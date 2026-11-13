@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+
+const props = defineProps<{
+  bytes: Uint8Array
+  /** Byte range to highlight (e.g. the bytes of the current step). */
+  highlightStart: number
+  highlightEnd: number
+}>()
+
+const BYTES_PER_ROW = 16
+const ROW_HEIGHT = 20
+const VISIBLE_FALLBACK = 10
+
+const container = ref<HTMLElement | null>(null)
+const scrollTop = ref(0)
+
+const totalRows = computed(() => Math.ceil(props.bytes.length / BYTES_PER_ROW))
+
+const visibleRows = computed(() => {
+  const height = container.value?.clientHeight ?? 0
+  return height > 0 ? Math.ceil(height / ROW_HEIGHT) + 2 : VISIBLE_FALLBACK
+})
+
+const firstRow = computed(() => {
+  const row = Math.floor(scrollTop.value / ROW_HEIGHT)
+  return Math.max(0, Math.min(row, Math.max(0, totalRows.value - visibleRows.value)))
+})
+
+const rows = computed(() => {
+  const result: { index: number; bytes: number[]; offset: number }[] = []
+  for (let i = 0; i < visibleRows.value; i++) {
+    const index = firstRow.value + i
+    if (index >= totalRows.value) break
+    const offset = index * BYTES_PER_ROW
+    result.push({
+      index,
+      offset,
+      bytes: [...props.bytes.subarray(offset, offset + BYTES_PER_ROW)],
+    })
+  }
+  return result
+})
+
+function onScroll(): void {
+  scrollTop.value = container.value?.scrollTop ?? 0
+}
+
+function byteClass(byteIndex: number): string {
+  if (byteIndex >= props.highlightStart && byteIndex < props.highlightEnd) {
+    return 'bg-sky-700/70 text-white'
+  }
+  return 'text-slate-300'
+}
+
+function asciiClass(byteIndex: number): string {
+  if (byteIndex >= props.highlightStart && byteIndex < props.highlightEnd) {
+    return 'bg-sky-700/70 text-white'
+  }
+  return 'text-slate-500'
+}
+
+// Auto-follow: keep the highlighted range in view.
+watch(
+  () => [props.highlightStart, props.highlightEnd],
+  ([start]) => {
+    const row = Math.floor(start / BYTES_PER_ROW)
+    const top = row * ROW_HEIGHT
+    const el = container.value
+    if (!el) return
+    if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+      el.scrollTop = Math.max(0, top - ROW_HEIGHT * 3)
+      scrollTop.value = el.scrollTop
+    }
+  },
+)
+
+function displayChar(byte: number): string {
+  if (byte >= 0x20 && byte < 0x7f) return String.fromCharCode(byte)
+  return '·'
+}
+</script>
+
+<template>
+  <div
+    ref="container"
+    data-testid="hex-view"
+    class="relative h-72 overflow-y-auto bg-slate-950 font-mono text-xs"
+    @scroll="onScroll"
+  >
+    <div :style="{ height: `${totalRows * ROW_HEIGHT}px`, position: 'relative' }">
+      <div :style="{ position: 'absolute', top: `${firstRow * ROW_HEIGHT}px`, left: 0, right: 0 }">
+        <div
+          v-for="row in rows"
+          :key="row.index"
+          class="flex whitespace-nowrap"
+          :style="{ height: `${ROW_HEIGHT}px`, lineHeight: `${ROW_HEIGHT}px` }"
+          :data-testid="`hex-row-${row.index}`"
+        >
+          <span class="w-20 shrink-0 pr-4 text-right text-slate-600">
+            {{ row.offset.toString(16).padStart(6, '0') }}
+          </span>
+          <span class="flex grow tracking-widest">
+            <span
+              v-for="(byte, i) in row.bytes"
+              :key="i"
+              class="inline-block w-[2ch] text-center"
+              :class="byteClass(row.offset + i)"
+            >
+              {{ byte.toString(16).padStart(2, '0') }}
+            </span>
+          </span>
+          <span class="flex shrink-0 pl-4">
+            <span
+              v-for="(byte, i) in row.bytes"
+              :key="i"
+              class="inline-block w-[1ch] text-center"
+              :class="asciiClass(row.offset + i)"
+            >
+              {{ displayChar(byte) }}
+            </span>
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,111 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+
+import HuffmanTableView from '@/components/HuffmanTableView.vue'
+import type { HuffmanTableInfo } from '@/lib/huffman'
+
+const table: HuffmanTableInfo = {
+  entries: [
+    { symbol: 1, codeBinary: '0', codeLength: 1 },
+    { symbol: 0, codeBinary: '10', codeLength: 2 },
+    { symbol: 2, codeBinary: '11', codeLength: 2 },
+  ],
+  symbolCount: 3,
+  complete: true,
+  empty: false,
+  alphabet: 'test',
+}
+
+describe('HuffmanTableView', () => {
+  it('renders a row per code with symbol, code and length', () => {
+    const wrapper = mount(HuffmanTableView, {
+      props: { table, alphabet: 'litlen' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-1"]').text()).toContain('0')
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('10')
+    expect(wrapper.find('[data-testid="huffman-row-2"]').text()).toContain('11')
+  })
+
+  it('renders literal/length meanings', () => {
+    const litlenTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 65, codeBinary: '00', codeLength: 2 },
+        { symbol: 256, codeBinary: '01', codeLength: 2 },
+        { symbol: 257, codeBinary: '10', codeLength: 2 },
+      ],
+      symbolCount: 3,
+      complete: true,
+      empty: false,
+      alphabet: 'litlen',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: litlenTable, alphabet: 'litlen' },
+    })
+    const row65 = wrapper.find('[data-testid="huffman-row-65"]').text()
+    const row256 = wrapper.find('[data-testid="huffman-row-256"]').text()
+    const row257 = wrapper.find('[data-testid="huffman-row-257"]').text()
+    expect(row65).toContain('literal A')
+    expect(row256).toContain('end of block')
+    expect(row257).toContain('match length 3')
+  })
+
+  it('renders distance meanings with extra bits', () => {
+    const distTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 0, codeBinary: '0', codeLength: 1 },
+        { symbol: 4, codeBinary: '1', codeLength: 1 },
+      ],
+      symbolCount: 2,
+      complete: true,
+      empty: false,
+      alphabet: 'dist',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: distTable, alphabet: 'dist' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('distance 1')
+    expect(wrapper.find('[data-testid="huffman-row-4"]').text()).toContain('distance 5 +1 extra bits')
+  })
+
+  it('renders code-length alphabet meanings', () => {
+    const clTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 16, codeBinary: '0', codeLength: 1 },
+        { symbol: 18, codeBinary: '1', codeLength: 1 },
+      ],
+      symbolCount: 2,
+      complete: true,
+      empty: false,
+      alphabet: 'cl',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: clTable, alphabet: 'cl' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-16"]').text()).toContain('copy previous length')
+    expect(wrapper.find('[data-testid="huffman-row-18"]').text()).toContain('repeat zero ×11–138')
+  })
+
+  it('filters rows by symbol', async () => {
+    const wrapper = mount(HuffmanTableView, {
+      props: { table, alphabet: 'litlen' },
+    })
+    await wrapper.find('input[type="search"]').setValue('2')
+    expect(wrapper.find('[data-testid="huffman-row-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="huffman-row-1"]').exists()).toBe(false)
+  })
+
+  it('highlights the current symbol row', () => {
+    const wrapper = mount(HuffmanTableView, {
+      props: { table, alphabet: 'litlen', highlightSymbol: 2 },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-2"]').classes()).toContain('bg-sky-900/60')
+  })
+
+  it('flags incomplete tables', () => {
+    const incomplete: HuffmanTableInfo = { ...table, complete: false }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: incomplete, alphabet: 'dist' },
+    })
+    expect(wrapper.text()).toContain('incomplete')
+  })
+})

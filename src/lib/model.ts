@@ -1,0 +1,417 @@
+/**
+ * Structural model of a decoded file, aggregated from the flat step log.
+ *
+ * `decodeAll` drains the step generator, replays the output bytes from the
+ * steps themselves (single source of truth), and builds the member/block
+ * tree that the UI navigates.
+ */
+import type { HuffmanTableInfo } from './huffman'
+import type { DecodeOptions } from './gzip/decode-gzip'
+import { decodeGzipSteps } from './gzip/decode-gzip'
+import type { BlockStats, DecodeStep } from './steps'
+import { stepOutputRange } from './steps'
+import { BYTE_INDEX_MAX_OUTPUT } from './limits'
+
+export interface BlockTables {
+  hlit?: number
+  hdist?: number
+  hclen?: number
+  cl?: HuffmanTableInfo
+  litlen?: HuffmanTableInfo
+  dist?: HuffmanTableInfo
+}
+
+export interface BlockModel {
+  memberIndex: number
+  index: number
+  type: 'stored' | 'fixed' | 'dynamic'
+  final: boolean
+  bitStart: number
+  bitEnd: number
+  outputStart: number
+  outputEnd: number
+  /** Step log range [stepStart, stepEnd) — inclusive start, exclusive end. */
+  stepStart: number
+  stepEnd: number
+  stats: BlockStats
+  tables: BlockTables
+}
+
+export interface GzipHeaderInfo {
+  magic: [number, number]
+  cm: number
+  flg: number
+  flags: { ftext: boolean; fhcrc: boolean; fextra: boolean; fname: boolean; fcomment: boolean }
+  mtime: number
+  xfl: number
+  os: number
+  extra?: { xlen: number; data: number[] }
+  fileName?: string
+  comment?: string
+  fhcrc?: number
+}
+
+export interface GzipTrailerInfo {
+  byteStart: number
+  crcExpected: number
+  crcActual: number
+  crcOk: boolean
+  isizeExpected: number
+  isizeActual: number
+  isizeOk: boolean
+}
+
+export interface MemberModel {
+  index: number
+  byteStart: number
+  byteEnd: number
+  headerEndByte: number
+  header?: GzipHeaderInfo
+  trailer?: GzipTrailerInfo
+  blocks: BlockModel[]
+  outputStart: number
+  outputEnd: number
+  /** Step log range [stepStart, stepEnd). */
+  stepStart: number
+  stepEnd: number
+  error?: string
+}
+
+export interface FileModel {
+  fileName: string
+  fileSize: number
+  steps: DecodeStep[]
+  members: MemberModel[]
+  /** Full decoded output of all members concatenated. */
+  output: Uint8Array
+  fineSteps: boolean
+  /** Global (non-member) error, e.g. trailing garbage. */
+  error?: string
+}
+
+export interface OutputMeta {
+  /** Index of the step that produced each output byte. */
+  byteStepIndex: Uint32Array
+  /** 1 if the byte came from a back-reference match (vs a literal/stored copy). */
+  byteIsMatch: Uint8Array
+}
+
+/** Rebuild the decoded output purely from the step log (validates the log too). */
+export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array {
+  let out = new Uint8Array(estimateOutputLength(steps))
+  let len = 0
+  const pushByte = (b: number) => {
+    if (len >= out.length) grow(1)
+    out[len++] = b
+  }
+  const grow = (extra: number) => {
+    if (len + extra <= out.length) return
+    let capacity = out.length
+    while (capacity < len + extra) capacity = Math.max(capacity * 2, 64)
+    const grown = new Uint8Array(capacity)
+    grown.set(out.subarray(0, len))
+    out = grown
+  }
+
+  for (const step of steps) {
+    switch (step.type) {
+      case 'deflate:token:literal':
+        pushByte(step.byte)
+        break
+      case 'deflate:token:match': {
+        const extra = step.length - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - step.distance
+        for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
+        len += step.length
+        break
+      }
+      case 'deflate:stored-copy': {
+        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
+        grow(src.length)
+        out.set(src, len)
+        len += src.length
+        break
+      }
+    }
+  }
+  return out.subarray(0, len)
+}
+
+function estimateOutputLength(steps: DecodeStep[]): number {
+  let total = 0
+  for (const step of steps) {
+    const range = stepOutputRange(step)
+    if (range) total = range[1]
+  }
+  return Math.max(total, 64)
+}
+
+/** Aggregate a structural FileModel from the flat step log. */
+export function buildModel(
+  bytes: Uint8Array,
+  steps: DecodeStep[],
+  fileName: string,
+  fineSteps: boolean,
+): FileModel {
+  const members: MemberModel[] = []
+  let currentMember: MemberModel | null = null
+  let currentBlock: BlockModel | null = null
+  let outputLen = 0
+  let lastBitEnd = 0
+  let globalError: string | undefined
+
+  const openMember = (index: number, byteStart: number, stepIndex: number): MemberModel => {
+    const member: MemberModel = {
+      index,
+      byteStart,
+      byteEnd: byteStart,
+      headerEndByte: byteStart,
+      blocks: [],
+      outputStart: outputLen,
+      outputEnd: outputLen,
+      stepStart: stepIndex,
+      stepEnd: stepIndex,
+    }
+    members.push(member)
+    return member
+  }
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!
+    lastBitEnd = Math.max(lastBitEnd, step.bitEnd)
+
+    switch (step.type) {
+      case 'gzip:member-start': {
+        currentMember = openMember(step.memberIndex, step.byteOffset, i)
+        break
+      }
+      case 'gzip:header-field': {
+        const member = currentMember
+        if (!member) break
+        const header: GzipHeaderInfo = (member.header ??= {
+          magic: [0x1f, 0x8b],
+          cm: 8,
+          flg: 0,
+          flags: { ftext: false, fhcrc: false, fextra: false, fname: false, fcomment: false },
+          mtime: 0,
+          xfl: 0,
+          os: 255,
+        })
+        switch (step.field) {
+          case 'magic':
+            header.magic = [step.raw[0]!, step.raw[1]!]
+            break
+          case 'cm':
+            header.cm = step.value as number
+            break
+          case 'flg': {
+            const flg = step.value as number
+            header.flg = flg
+            header.flags = {
+              ftext: !!(flg & 0x01),
+              fhcrc: !!(flg & 0x02),
+              fextra: !!(flg & 0x04),
+              fname: !!(flg & 0x08),
+              fcomment: !!(flg & 0x10),
+            }
+            break
+          }
+          case 'mtime':
+            header.mtime = step.value as number
+            break
+          case 'xfl':
+            header.xfl = step.value as number
+            break
+          case 'os':
+            header.os = step.value as number
+            break
+          case 'fextra':
+            if (typeof step.value === 'number') {
+              header.extra = { xlen: step.value, data: step.raw.slice(2) }
+            }
+            break
+          case 'fname':
+            header.fileName = step.value as string
+            break
+          case 'fcomment':
+            header.comment = step.value as string
+            break
+          case 'fhcrc':
+            header.fhcrc = step.value as number
+            break
+        }
+        member.headerEndByte = Math.ceil(step.bitEnd / 8)
+        member.stepEnd = i + 1
+        break
+      }
+      case 'deflate:block-start': {
+        const member = currentMember
+        if (!member) break
+        currentBlock = {
+          memberIndex: step.memberIndex,
+          index: step.blockIndex,
+          type:
+            step.blockType === 0 ? 'stored' : step.blockType === 1 ? 'fixed' : 'dynamic',
+          final: step.final,
+          bitStart: step.bitStart,
+          bitEnd: step.bitEnd,
+          outputStart: outputLen,
+          outputEnd: outputLen,
+          stepStart: i,
+          stepEnd: i + 1,
+          stats: { literals: 0, matches: 0, matchBytes: 0, outputBytes: 0 },
+          tables: {},
+        }
+        member.blocks.push(currentBlock)
+        break
+      }
+      case 'deflate:dynamic:counts': {
+        const block = currentBlock
+        if (!block) break
+        block.tables.hlit = step.hlit
+        block.tables.hdist = step.hdist
+        block.tables.hclen = step.hclen
+        break
+      }
+      case 'deflate:dynamic:cl-table': {
+        if (currentBlock) currentBlock.tables.cl = step.table
+        break
+      }
+      case 'deflate:table': {
+        if (currentBlock) currentBlock.tables[step.which] = step.table
+        break
+      }
+      case 'deflate:token:literal':
+      case 'deflate:token:match':
+      case 'deflate:stored-copy': {
+        const range = stepOutputRange(step)!
+        outputLen = Math.max(outputLen, range[1])
+        if (currentBlock) currentBlock.stepEnd = i + 1
+        if (currentMember) currentMember.stepEnd = i + 1
+        break
+      }
+      case 'deflate:block-end': {
+        const block = currentBlock
+        const member = currentMember
+        if (block) {
+          block.stats = step.stats
+          block.outputEnd = block.outputStart + step.stats.outputBytes
+          block.bitEnd = step.bitEnd
+          block.stepEnd = i + 1
+        }
+        if (member) member.stepEnd = i + 1
+        currentBlock = null
+        break
+      }
+      case 'gzip:trailer': {
+        const member = currentMember
+        if (member) {
+          member.trailer = {
+            byteStart: step.bitStart / 8,
+            crcExpected: step.crcExpected,
+            crcActual: step.crcActual,
+            crcOk: step.crcOk,
+            isizeExpected: step.isizeExpected,
+            isizeActual: step.isizeActual,
+            isizeOk: step.isizeOk,
+          }
+          member.stepEnd = i + 1
+        }
+        break
+      }
+      case 'gzip:member-end': {
+        const member = currentMember
+        if (member) {
+          member.byteEnd = step.bitEnd / 8
+          member.outputEnd = step.outputEnd
+          member.stepEnd = i + 1
+        }
+        currentMember = null
+        outputLen = Math.max(outputLen, step.outputEnd)
+        break
+      }
+      case 'decode:error': {
+        if (currentMember && step.stage === 'member decode') {
+          currentMember.error = step.message
+          currentMember.stepEnd = i + 1
+          currentMember.outputEnd = outputLen
+          currentMember.byteEnd = Math.ceil(step.bitEnd / 8)
+          if (currentBlock) {
+            currentBlock.stepEnd = i + 1
+            currentBlock.outputEnd = outputLen
+            currentBlock.bitEnd = step.bitEnd
+          }
+        } else {
+          globalError = step.message
+        }
+        break
+      }
+    }
+    // Every step inside an open structure extends its log range.
+    if (currentMember) currentMember.stepEnd = i + 1
+    if (currentBlock) currentBlock.stepEnd = i + 1
+  }
+
+  const output = replayOutput(bytes, steps)
+
+  return {
+    fileName,
+    fileSize: bytes.length,
+    steps,
+    members,
+    output,
+    fineSteps,
+    error: globalError,
+  }
+}
+
+/** Decode a whole file: drain the generator, aggregate the model. */
+export function decodeAll(
+  bytes: Uint8Array,
+  fileName: string,
+  options: DecodeOptions = {},
+): FileModel {
+  const fineSteps = options.fineSteps ?? false
+  const steps: DecodeStep[] = []
+  let globalError: string | undefined
+  try {
+    for (const step of decodeGzipSteps(bytes, options)) {
+      steps.push(step)
+    }
+  } catch (error) {
+    globalError = error instanceof Error ? error.message : String(error)
+    steps.push({
+      type: 'decode:error',
+      category: 'error',
+      bitStart: 0,
+      bitEnd: 0,
+      stage: 'decoder',
+      message: globalError,
+      description: `Decoder crashed: ${globalError}`,
+    })
+  }
+  const model = buildModel(bytes, steps, fileName, fineSteps)
+  if (globalError && !model.error) model.error = globalError
+  return model
+}
+
+/**
+ * Build the output-byte metadata used for highlighting and
+ * "click a byte → jump to its step". Only for reasonably sized outputs.
+ */
+export function buildOutputMeta(model: FileModel): OutputMeta | null {
+  if (model.output.length > BYTE_INDEX_MAX_OUTPUT) return null
+  const byteStepIndex = new Uint32Array(model.output.length)
+  const byteIsMatch = new Uint8Array(model.output.length)
+  for (let i = 0; i < model.steps.length; i++) {
+    const step = model.steps[i]!
+    const range = stepOutputRange(step)
+    if (!range) continue
+    for (let byte = range[0]; byte < range[1]; byte++) {
+      byteStepIndex[byte] = i
+      if (step.type === 'deflate:token:match') byteIsMatch[byte] = 1
+    }
+  }
+  return { byteStepIndex, byteIsMatch }
+}

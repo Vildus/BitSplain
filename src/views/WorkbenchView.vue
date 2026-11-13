@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
+
+import FileBar from '@/components/FileBar.vue'
+import MemberTree from '@/components/MemberTree.vue'
+import StepInspector from '@/components/StepInspector.vue'
+import TimelineBar from '@/components/TimelineBar.vue'
+import WarningBanner from '@/components/WarningBanner.vue'
+import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
+import BlocksPanel from '@/components/panels/BlocksPanel.vue'
+import Lz77Panel from '@/components/panels/Lz77Panel.vue'
+import OutputPanel from '@/components/panels/OutputPanel.vue'
+import OverviewPanel from '@/components/panels/OverviewPanel.vue'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { TABS, useViewStore } from '@/stores/view-store'
+
+const router = useRouter()
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+const viewStore = useViewStore()
+
+const panels = {
+  overview: OverviewPanel,
+  bitstream: BitStreamPanel,
+  blocks: BlocksPanel,
+  lz77: Lz77Panel,
+  output: OutputPanel,
+} as const
+
+const activePanel = computed(() => panels[viewStore.activeTab])
+
+// Guard: without a decoded file there is nothing to show.
+watch(
+  () => fileStore.status,
+  (status) => {
+    if (status !== 'ready') router.replace('/')
+  },
+  { immediate: true },
+)
+
+const currentBlockKey = computed(() => {
+  const block = viewStore.autoBlock
+  return block ? `${block.memberIndex}:${block.index}` : null
+})
+
+function onSelectBlock(memberIndex: number, blockIndex: number): void {
+  viewStore.selectBlock(memberIndex, blockIndex)
+  viewStore.setTab('blocks')
+}
+
+// Keyboard navigation: ← → step, space toggles playback.
+function onKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  ) {
+    return
+  }
+  switch (event.key) {
+    case 'ArrowRight':
+      event.preventDefault()
+      timeline.next()
+      break
+    case 'ArrowLeft':
+      event.preventDefault()
+      timeline.prev()
+      break
+    case ' ':
+      event.preventDefault()
+      if (timeline.playing) timeline.pause()
+      else timeline.play()
+      break
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+</script>
+
+<template>
+  <div v-if="fileStore.model" class="flex h-screen flex-col" data-testid="workbench">
+    <FileBar />
+    <WarningBanner
+      v-if="fileStore.warning"
+      :warning="fileStore.warning"
+      @dismiss="fileStore.clearWarning()"
+    />
+
+    <div class="flex min-h-0 flex-1">
+      <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
+        <MemberTree
+          :members="fileStore.model.members"
+          :selected-block-key="viewStore.selectedBlockKey"
+          :current-block-key="currentBlockKey"
+          @select="onSelectBlock"
+        />
+      </aside>
+
+      <main class="min-w-0 flex-1 overflow-y-auto">
+        <nav
+          class="sticky top-0 z-10 flex gap-1 border-b border-slate-800 bg-slate-950/90 px-4 py-2 backdrop-blur"
+          data-testid="tab-bar"
+        >
+          <button
+            v-for="tab in TABS"
+            :key="tab.id"
+            type="button"
+            :data-testid="`tab-${tab.id}`"
+            class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
+            :class="
+              viewStore.activeTab === tab.id
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+            "
+            @click="viewStore.setTab(tab.id)"
+          >
+            {{ tab.label }}
+          </button>
+        </nav>
+        <component :is="activePanel" />
+      </main>
+    </div>
+
+    <TimelineBar />
+    <StepInspector />
+  </div>
+</template>
