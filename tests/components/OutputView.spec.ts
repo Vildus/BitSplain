@@ -4,69 +4,93 @@ import { describe, expect, it } from 'vitest'
 import OutputView from '@/components/OutputView.vue'
 import { setupStores } from '../helpers/store-helpers'
 
+function mountOutput(
+  extra: {
+    highlightStart?: number
+    highlightEnd?: number
+    highlightIsMatch?: boolean
+    sourceStart?: number
+    sourceEnd?: number
+    byteIsMatch?: Uint8Array | null
+    byteStepIndex?: Uint32Array | null
+  } = {},
+) {
+  const { fileStore } = setupStores()
+  return mount(OutputView, {
+    props: {
+      output: fileStore.model!.output,
+      byteIsMatch: extra.byteIsMatch ?? null,
+      highlightStart: extra.highlightStart ?? 0,
+      highlightEnd: extra.highlightEnd ?? 0,
+      highlightIsMatch: extra.highlightIsMatch ?? false,
+      sourceStart: extra.sourceStart ?? 0,
+      sourceEnd: extra.sourceEnd ?? 0,
+      byteStepIndex: extra.byteStepIndex ?? null,
+    },
+  })
+}
+
 describe('OutputView', () => {
   it('renders rows of decoded output characters', () => {
-    const { fileStore } = setupStores()
-    const wrapper = mount(OutputView, {
-      props: {
-        output: fileStore.model!.output,
-        byteIsMatch: null,
-        highlightStart: 0,
-        highlightEnd: 1,
-        byteStepIndex: null,
-      },
-    })
+    const wrapper = mountOutput({ highlightStart: 0, highlightEnd: 1 })
     const rows = wrapper.findAll('[data-testid^="output-row-"]')
     expect(rows.length).toBeGreaterThan(2)
     const text = rows[0]!.text()
     expect(text).toMatch(/the quick brown fox|t/)
   })
 
-  it('highlights the current output range', () => {
-    const { fileStore } = setupStores()
-    const wrapper = mount(OutputView, {
-      props: {
-        output: fileStore.model!.output,
-        byteIsMatch: null,
-        highlightStart: 3,
-        highlightEnd: 6,
-        byteStepIndex: null,
-      },
-    })
-    // 3 highlighted chars inside the output area (the legend has one more).
-    const highlighted = wrapper
-      .find('[data-testid="output-view"]')
-      .findAll('.bg-sky-600')
+  it('highlights fresh literal bytes in blue', () => {
+    const wrapper = mountOutput({ highlightStart: 3, highlightEnd: 6 })
+    const highlighted = wrapper.find('[data-testid="output-view"]').findAll('.bg-sky-600')
     expect(highlighted.length).toBe(3)
   })
 
   it('colors match-produced bytes amber', () => {
     const { fileStore } = setupStores()
-    const wrapper = mount(OutputView, {
-      props: {
-        output: fileStore.model!.output,
-        byteIsMatch: fileStore.outputMeta!.byteIsMatch,
-        highlightStart: 0,
-        highlightEnd: 0,
-        byteStepIndex: null,
-      },
-    })
+    const wrapper = mountOutput({ byteIsMatch: fileStore.outputMeta!.byteIsMatch })
     expect(wrapper.findAll('.text-amber-300\\/80').length).toBeGreaterThan(0)
+  })
+
+  it('colors the current match amber and its copy source green', () => {
+    const wrapper = mountOutput({
+      highlightStart: 100,
+      highlightEnd: 105,
+      highlightIsMatch: true,
+      sourceStart: 60,
+      sourceEnd: 65,
+    })
+    // The match itself: amber.
+    expect(wrapper.find('[data-testid="output-view"]').findAll('.bg-amber-500').length).toBe(5)
+    // The source range it copies from: green.
+    expect(wrapper.find('[data-testid="output-view"]').findAll('.bg-emerald-600').length).toBe(5)
+  })
+
+  it('lets the match win over the source when the ranges overlap', () => {
+    // Overlapping copy: source 60..70, destination 65..75 → bytes 65..70
+    // belong to both; amber (the match) must win there.
+    const wrapper = mountOutput({
+      highlightStart: 65,
+      highlightEnd: 75,
+      highlightIsMatch: true,
+      sourceStart: 60,
+      sourceEnd: 70,
+    })
+    const view = wrapper.find('[data-testid="output-view"]')
+    expect(view.findAll('.bg-amber-500').length).toBe(10)
+    // Only the non-overlapping part of the source stays green: 60..65.
+    expect(view.findAll('.bg-emerald-600').length).toBe(5)
+  })
+
+  it('shows no source highlight for fresh bytes', () => {
+    const wrapper = mountOutput({ highlightStart: 3, highlightEnd: 6, highlightIsMatch: false })
+    expect(wrapper.find('[data-testid="output-view"]').findAll('.bg-emerald-600').length).toBe(0)
   })
 
   it('emits jump with the producing step index on click', async () => {
     const { fileStore } = setupStores()
     const byteStepIndex = fileStore.outputMeta!.byteStepIndex
     const target = 100
-    const wrapper = mount(OutputView, {
-      props: {
-        output: fileStore.model!.output,
-        byteIsMatch: null,
-        highlightStart: target,
-        highlightEnd: target + 1,
-        byteStepIndex,
-      },
-    })
+    const wrapper = mountOutput({ highlightStart: target, highlightEnd: target + 1, byteStepIndex })
     await wrapper.vm.$nextTick()
     // Click a character in the row containing byte 100 → row 1 (64 per row)
     const row = wrapper.find('[data-testid="output-row-1"]')

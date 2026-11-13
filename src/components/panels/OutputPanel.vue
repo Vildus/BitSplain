@@ -10,26 +10,54 @@ const timeline = useTimelineStore()
 
 const output = computed(() => fileStore.model?.output ?? new Uint8Array(0))
 
-const highlight = computed<[number, number]>(() => {
+/** The output range + nature of the current step. */
+const highlight = computed<{
+  start: number
+  end: number
+  isMatch: boolean
+  sourceStart: number
+  sourceEnd: number
+}>(() => {
   const step = timeline.currentStep
-  if (!step) return [0, 0]
+  if (!step) return { start: 0, end: 0, isMatch: false, sourceStart: 0, sourceEnd: 0 }
   switch (step.type) {
     case 'deflate:token:literal':
-      return [step.outputStart, step.outputStart + 1]
-    case 'deflate:token:match':
-      return [step.outputStart, step.outputStart + step.length]
+      return { start: step.outputStart, end: step.outputStart + 1, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+    case 'deflate:token:match': {
+      const sourceStart = step.outputStart - step.distance
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.length,
+        isMatch: true,
+        sourceStart,
+        sourceEnd: sourceStart + step.length,
+      }
+    }
     case 'deflate:stored-copy':
-      return [step.outputStart, step.outputStart + step.length]
+      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
     default: {
       // Non-token step: highlight the output position it relates to.
       const steps = timeline.steps
       for (let i = timeline.current; i >= 0; i--) {
         const s = steps[i]
-        if (s?.type === 'deflate:token:literal') return [s.outputStart, s.outputStart + 1]
-        if (s?.type === 'deflate:token:match') return [s.outputStart, s.outputStart + s.length]
-        if (s?.type === 'deflate:stored-copy') return [s.outputStart, s.outputStart + s.length]
+        if (s?.type === 'deflate:token:literal') {
+          return { start: s.outputStart, end: s.outputStart + 1, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+        }
+        if (s?.type === 'deflate:token:match') {
+          const sourceStart = s.outputStart - s.distance
+          return {
+            start: s.outputStart,
+            end: s.outputStart + s.length,
+            isMatch: true,
+            sourceStart,
+            sourceEnd: sourceStart + s.length,
+          }
+        }
+        if (s?.type === 'deflate:stored-copy') {
+          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+        }
       }
-      return [0, 0]
+      return { start: 0, end: 0, isMatch: false, sourceStart: 0, sourceEnd: 0 }
     }
   }
 })
@@ -44,8 +72,11 @@ function jump(stepIndex: number): void {
     <OutputView
       :output="output"
       :byte-is-match="fileStore.outputMeta?.byteIsMatch ?? null"
-      :highlight-start="highlight[0]"
-      :highlight-end="highlight[1]"
+      :highlight-start="highlight.start"
+      :highlight-end="highlight.end"
+      :highlight-is-match="highlight.isMatch"
+      :source-start="highlight.sourceStart"
+      :source-end="highlight.sourceEnd"
       :byte-step-index="fileStore.outputMeta?.byteStepIndex ?? null"
       @jump="jump"
     />

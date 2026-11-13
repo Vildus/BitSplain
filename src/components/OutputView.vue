@@ -8,6 +8,11 @@ const props = defineProps<{
   byteIsMatch: Uint8Array | null
   highlightStart: number
   highlightEnd: number
+  /** True when the highlighted range was written by an LZ77 match. */
+  highlightIsMatch: boolean
+  /** Copy source range of the current match (green), when applicable. */
+  sourceStart: number
+  sourceEnd: number
   byteStepIndex: Uint32Array | null
 }>()
 
@@ -50,9 +55,22 @@ function onScroll(): void {
 
 function charClass(byteIndex: number): string {
   const highlighted = byteIndex >= props.highlightStart && byteIndex < props.highlightEnd
-  const isMatch = props.byteIsMatch?.[byteIndex] === 1
-  if (highlighted) return 'bg-sky-600 text-white'
-  if (isMatch) return 'text-amber-300/80'
+  const inSource = byteIndex >= props.sourceStart && byteIndex < props.sourceEnd
+  if (highlighted && props.highlightIsMatch) {
+    // The match currently being stepped: amber, like the LZ77 window's
+    // destination range. Wins over the source highlight on overlap.
+    return 'bg-amber-500 font-bold text-slate-950'
+  }
+  if (inSource) {
+    // The bytes this match copies from: green, like the LZ77 window's
+    // source range.
+    return 'bg-emerald-600 text-white'
+  }
+  if (highlighted) {
+    // Fresh bytes written by the current step (literal / stored copy).
+    return 'bg-sky-600 text-white'
+  }
+  if (props.byteIsMatch?.[byteIndex] === 1) return 'text-amber-300/80'
   return 'text-slate-300'
 }
 
@@ -61,10 +79,11 @@ function onCharClick(byteIndex: number): void {
   if (stepIndex !== undefined && stepIndex > 0) emit('jump', stepIndex)
 }
 
-// Auto-follow the highlighted range.
+// Auto-follow the highlighted range (for matches, the source comes first).
 watch(
-  () => props.highlightStart,
-  (start) => {
+  () => [props.highlightStart, props.sourceStart],
+  ([highlightStart, sourceStart]) => {
+    const start = Math.min(highlightStart, sourceStart)
     const row = Math.floor(start / CHARS_PER_ROW)
     const top = row * ROW_HEIGHT
     const el = container.value
@@ -80,9 +99,13 @@ watch(
 <template>
   <div class="flex flex-col gap-2">
     <p class="px-1 text-[11px] text-slate-500">
-      <span class="text-slate-300">plain</span> = literal ·
-      <span class="text-amber-300">amber</span> = bytes written by an LZ77 match ·
-      <span class="rounded bg-sky-600 px-1 text-white">highlighted</span> = current step ·
+      <span class="rounded bg-sky-600 px-1 text-white">blue</span> = fresh bytes of the current
+      step ·
+      <span class="rounded bg-amber-500 px-1 text-slate-950">amber</span> = current match (its
+      copies) ·
+      <span class="rounded bg-emerald-600 px-1 text-white">green</span> = the source the current
+      match copies from ·
+      <span class="text-amber-300">plain amber</span> = other match-written bytes ·
       click any byte to jump to the step that produced it
     </p>
     <div
