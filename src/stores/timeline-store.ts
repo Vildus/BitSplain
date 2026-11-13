@@ -22,7 +22,6 @@ export const useTimelineStore = defineStore('timeline', () => {
   const current = ref(0)
   const playing = ref(false)
   const speedMs = ref(500)
-  const showFineSteps = ref(true)
   const enabledCategories = ref<Record<StepCategory, boolean>>(
     Object.fromEntries(STEP_CATEGORIES.map((c) => [c.id, true])) as Record<StepCategory, boolean>,
   )
@@ -36,7 +35,6 @@ export const useTimelineStore = defineStore('timeline', () => {
     const result: number[] = []
     for (let i = 0; i < steps.value.length; i++) {
       const step = steps.value[i]!
-      if (step.fine && !showFineSteps.value) continue
       if (!enabledCategories.value[step.category]) continue
       result.push(i)
     }
@@ -163,7 +161,6 @@ export const useTimelineStore = defineStore('timeline', () => {
     current,
     playing,
     speedMs,
-    showFineSteps,
     enabledCategories,
     steps,
     visibleStepIndices,

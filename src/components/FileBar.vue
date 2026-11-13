@@ -48,25 +48,6 @@ function loadAnother(): void {
     </div>
 
     <div class="ml-auto flex items-center gap-4">
-      <label
-        class="flex cursor-pointer items-center gap-2 text-xs text-slate-400"
-        :class="{ 'opacity-40': !fileStore.canToggleFineSteps }"
-        :title="
-          fileStore.canToggleFineSteps
-            ? 'Show one step per Huffman bit while decoding symbols'
-            : 'File too large for bit-level steps'
-        "
-      >
-        <input
-          type="checkbox"
-          data-testid="fine-steps-toggle"
-          class="accent-sky-500"
-          :disabled="!fileStore.canToggleFineSteps"
-          :checked="fileStore.fineSteps"
-          @change="fileStore.setFineSteps(($event.target as HTMLInputElement).checked)"
-        />
-        bit-level steps
-      </label>
       <button
         type="button"
         class="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-700"

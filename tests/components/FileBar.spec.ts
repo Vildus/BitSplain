@@ -14,16 +14,6 @@ describe('FileBar', () => {
     expect(wrapper.text()).toContain('steps')
   })
 
-  it('reflects the fine-steps state and toggles it', async () => {
-    const { pinia, fileStore } = setupStores()
-    const wrapper = mount(FileBar, { global: { plugins: [pinia] } })
-    const toggle = wrapper.find('[data-testid="fine-steps-toggle"]')
-    expect((toggle.element as HTMLInputElement).checked).toBe(false)
-    await toggle.setValue(true)
-    expect(fileStore.fineSteps).toBe(true)
-    expect((toggle.element as HTMLInputElement).checked).toBe(true)
-  })
-
   it('navigates back to the loader on "Load another file"', async () => {
     const { pinia } = setupStores()
     const router = createRouter({

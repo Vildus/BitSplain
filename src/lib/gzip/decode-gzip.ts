@@ -25,8 +25,7 @@ import {
 } from '../deflate/constants'
 
 export interface DecodeOptions {
-  /** Emit one step per Huffman bit while walking codes (default false). */
-  fineSteps?: boolean
+  // Reserved for future decoding options (e.g. streaming / sampling modes).
 }
 
 // ---------------------------------------------------------------------------
@@ -121,9 +120,8 @@ class DecodeError extends Error {
 
 export function* decodeGzipSteps(
   bytes: Uint8Array,
-  options: DecodeOptions = {},
+  _options: DecodeOptions = {},
 ): Generator<DecodeStep> {
-  const fineSteps = options.fineSteps ?? false
   const reader = new BitReader(bytes)
   const out = new OutputBuffer()
   let memberIndex = 0
@@ -314,10 +312,9 @@ export function* decodeGzipSteps(
       // DEFLATE stream (RFC 1951)
       // ---------------------------------------------------------------------
 
-      /** Decode one Huffman symbol, optionally yielding per-bit fine steps. */
+      /** Decode one Huffman symbol from the stream (bit-by-bit canonical walk). */
       const decodeSymbol = function* (
         table: HuffmanTable,
-        blockIndex: number,
       ): Generator<DecodeStep, DecodedSymbol> {
         const bitStart = reader.bitPosition
         let code = 0
@@ -326,20 +323,6 @@ export function* decodeGzipSteps(
         for (let len = 1; len <= table.maxCodeLength; len++) {
           const bit = reader.readBit()
           code |= bit
-          if (fineSteps) {
-            const codeSoFar = code.toString(2).padStart(len, '0')
-            yield {
-              type: 'deflate:symbol-bit',
-              category: 'symbol',
-              fine: true,
-              bitStart: reader.bitPosition - 1,
-              bitEnd: reader.bitPosition,
-              blockIndex,
-              bit,
-              codeSoFar,
-              description: `Huffman walk: read bit ${bit}, code so far "${codeSoFar}"`,
-            }
-          }
           const c = table.count[len]!
           if (code - first < c) {
             const symbol = table.symbolsSorted[index + (code - first)]!
@@ -501,7 +484,7 @@ export function* decodeGzipSteps(
             const total = hlit + hdist
             const lengths: number[] = []
             while (lengths.length < total) {
-              const decoded = yield* decodeSymbol(clTable, blockIndex)
+              const decoded = yield* decodeSymbol(clTable)
               if (decoded.symbol < 16) {
                 lengths.push(decoded.symbol)
                 yield {
@@ -600,7 +583,7 @@ export function* decodeGzipSteps(
 
           // ----- token loop shared by fixed and dynamic blocks -----
           while (true) {
-            const lit = yield* decodeSymbol(litTable, blockIndex)
+            const lit = yield* decodeSymbol(litTable)
             if (lit.symbol < 256) {
               const outputStart = out.length
               out.pushByte(lit.symbol)
@@ -640,7 +623,7 @@ export function* decodeGzipSteps(
               const lengthExtraRaw = lengthExtraCount > 0 ? reader.readBits(lengthExtraCount) : 0
               const length = LENGTH_BASE[lenIdx]! + lengthExtraRaw
 
-              const dist = yield* decodeSymbol(distTable, blockIndex)
+              const dist = yield* decodeSymbol(distTable)
               if (dist.symbol >= DIST_BASE.length) {
                 throw new DecodeError(`invalid distance symbol ${dist.symbol}`, reader.bitPosition)
               }

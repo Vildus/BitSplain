@@ -84,7 +84,6 @@ export interface FileModel {
   members: MemberModel[]
   /** Full decoded output of all members concatenated. */
   output: Uint8Array
-  fineSteps: boolean
   /** Global (non-member) error, e.g. trailing garbage. */
   error?: string
 }
@@ -152,7 +151,6 @@ export function buildModel(
   bytes: Uint8Array,
   steps: DecodeStep[],
   fileName: string,
-  fineSteps: boolean,
 ): FileModel {
   const members: MemberModel[] = []
   let currentMember: MemberModel | null = null
@@ -361,7 +359,6 @@ export function buildModel(
     steps,
     members,
     output,
-    fineSteps,
     error: globalError,
   }
 }
@@ -372,7 +369,6 @@ export function decodeAll(
   fileName: string,
   options: DecodeOptions = {},
 ): FileModel {
-  const fineSteps = options.fineSteps ?? false
   const steps: DecodeStep[] = []
   let globalError: string | undefined
   try {
@@ -391,7 +387,7 @@ export function decodeAll(
       description: `Decoder crashed: ${globalError}`,
     })
   }
-  const model = buildModel(bytes, steps, fileName, fineSteps)
+  const model = buildModel(bytes, steps, fileName)
   if (globalError && !model.error) model.error = globalError
   return model
 }

@@ -22,7 +22,6 @@ export function setupStores(
   setActivePinia(pinia)
   const fileStore = useFileStore()
   fileStore.loadBytes(gz, fileName)
-  fileStore.setFineSteps(false)
   const timeline = useTimelineStore()
   const view = useViewStore()
   return { pinia, fileStore, timeline, view }

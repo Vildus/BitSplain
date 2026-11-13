@@ -101,11 +101,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('codes', step.table.symbolCount)
       push('complete', step.table.complete)
       break
-    case 'deflate:symbol-bit':
-      push('block', `#${step.blockIndex}`)
-      push('bit', step.bit)
-      push('code so far', step.codeSoFar)
-      break
     case 'deflate:token:literal': {
       push('block', `#${step.blockIndex}`)
       push('symbol', `${step.symbol}`)

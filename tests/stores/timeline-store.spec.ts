@@ -7,11 +7,10 @@ import { useTimelineStore } from '@/stores/timeline-store'
 
 import { makeGz, repetitiveText } from '../helpers/gz'
 
-function setup(fineSteps = true) {
+function setup() {
   setActivePinia(createPinia())
   const fileStore = useFileStore()
-  fileStore.loadBytes(makeGz(repetitiveText(3000), { level: 9 }), 't.gz', )
-  fileStore.setFineSteps(fineSteps)
+  fileStore.loadBytes(makeGz(repetitiveText(3000), { level: 9 }), 't.gz')
   const timeline = useTimelineStore()
   return { fileStore, timeline }
 }
@@ -46,19 +45,8 @@ describe('timelineStore', () => {
     expect(timeline.current).toBeLessThan(10)
   })
 
-  it('filters out fine steps when disabled', () => {
-    const { timeline } = setup(true)
-    const withFine = timeline.visibleStepIndices.length
-    timeline.showFineSteps = false
-    const withoutFine = timeline.visibleStepIndices.length
-    expect(withoutFine).toBeLessThan(withFine)
-    for (const index of timeline.visibleStepIndices) {
-      expect(timeline.steps[index]!.fine).toBeFalsy()
-    }
-  })
-
   it('filters by category', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     const all = timeline.visibleStepIndices.length
     timeline.toggleCategory('token', false)
     expect(timeline.visibleStepIndices.length).toBeLessThan(all)
@@ -68,17 +56,17 @@ describe('timelineStore', () => {
   })
 
   it('next() skips hidden steps', () => {
-    const { timeline } = setup(false)
-    timeline.toggleCategory('symbol', false)
+    const { timeline } = setup()
+    timeline.toggleCategory('token', false)
     timeline.goTo(0)
-    // find first visible index > 0 that is not symbol
+    // find first visible index > 0 that is not a token step
     const nextVisible = timeline.visibleStepIndices.find((i) => i > 0)!
     timeline.next()
     expect(timeline.current).toBe(nextVisible)
   })
 
   it('next/prev stop at the ends of the visible window', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     timeline.goTo(0)
     timeline.prev()
     expect(timeline.current).toBe(0)
@@ -88,7 +76,7 @@ describe('timelineStore', () => {
   })
 
   it('play advances with the configured speed and stops at the end', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     timeline.setSpeed(50)
     timeline.goTo(0)
     timeline.play()
@@ -100,7 +88,7 @@ describe('timelineStore', () => {
   })
 
   it('restarts playback from the beginning when at the end', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     timeline.goTo(timeline.steps.length - 1)
     timeline.play()
     expect(timeline.current).toBeLessThan(timeline.steps.length - 1)
@@ -108,7 +96,7 @@ describe('timelineStore', () => {
   })
 
   it('rewinds when a new file is loaded', async () => {
-    const { fileStore, timeline } = setup(false)
+    const { fileStore, timeline } = setup()
     timeline.goTo(10)
     fileStore.loadBytes(makeGz('a different file'), 'other.gz')
     await nextTick()
@@ -117,14 +105,14 @@ describe('timelineStore', () => {
   })
 
   it('visibleRank counts the position among visible steps', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     const indices = timeline.visibleStepIndices
     timeline.goTo(indices[5]!)
     expect(timeline.visibleRank).toBe(5)
   })
 
   it('goToVisibleRank jumps to the n-th visible step', () => {
-    const { timeline } = setup(false)
+    const { timeline } = setup()
     const indices = timeline.visibleStepIndices
     timeline.goToVisibleRank(3)
     expect(timeline.current).toBe(indices[3])

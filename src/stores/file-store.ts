@@ -9,18 +9,11 @@ import { computed, ref } from 'vue'
 
 import { detectFormat } from '@/formats/registry'
 import type { FileModel, OutputMeta } from '@/lib/model'
-import { buildOutputMeta, decodeAll } from '@/lib/model'
-import {
-  FINE_STEPS_AUTO_MAX_BYTES,
-  MAX_COMPRESSED_BYTES,
-  WARN_UNCOMPRESSED_BYTES,
-} from '@/lib/limits'
+import { buildOutputMeta } from '@/lib/model'
+import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 import { getSample, getSampleBytes } from '@/samples'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
-
-/** Re-decoding with fine steps above this compressed size is refused. */
-const FINE_STEPS_HARD_MAX = 2 * 1024 * 1024
 
 export const useFileStore = defineStore('file', () => {
   const status = ref<LoadStatus>('idle')
@@ -30,16 +23,10 @@ export const useFileStore = defineStore('file', () => {
   const error = ref<string | null>(null)
   /** Dismissible "this file is big" warning. */
   const warning = ref<string | null>(null)
-  const fineSteps = ref(false)
 
   const outputMeta = computed<OutputMeta | null>(() =>
     model.value ? buildOutputMeta(model.value) : null,
   )
-
-  const canToggleFineSteps = computed(() => {
-    if (!bytes.value) return false
-    return bytes.value.length <= FINE_STEPS_HARD_MAX
-  })
 
   function clearWarning(): void {
     warning.value = null
@@ -70,11 +57,9 @@ export const useFileStore = defineStore('file', () => {
       return
     }
 
-    const useFineSteps = input.length <= FINE_STEPS_AUTO_MAX_BYTES
-    const decoded = format.decode(input, name, { fineSteps: useFineSteps })
+    const decoded = format.decode(input, name)
     bytes.value = input
     model.value = decoded
-    fineSteps.value = decoded.fineSteps
 
     if (decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
       warning.value = `Large file: ${decoded.output.length.toLocaleString()} bytes of output produce a very long step log — the UI may feel sluggish. You can dismiss this warning.`
@@ -105,16 +90,6 @@ export const useFileStore = defineStore('file', () => {
     loadBytes(bytes, sample.fileName)
   }
 
-  /** Toggle bit-level steps; re-decodes from the stored bytes. */
-  function setFineSteps(enabled: boolean): void {
-    if (!bytes.value || !model.value) return
-    if (enabled && !canToggleFineSteps.value) return
-    if (enabled === fineSteps.value) return
-    const decoded = decodeAll(bytes.value, fileName.value, { fineSteps: enabled })
-    model.value = decoded
-    fineSteps.value = enabled
-  }
-
   function reset(): void {
     status.value = 'idle'
     fileName.value = ''
@@ -131,13 +106,10 @@ export const useFileStore = defineStore('file', () => {
     model,
     error,
     warning,
-    fineSteps,
     outputMeta,
-    canToggleFineSteps,
     loadBytes,
     loadFile,
     loadSample,
-    setFineSteps,
     clearWarning,
     reset,
   }

@@ -15,7 +15,6 @@ const categoryLabels: Record<StepCategory, string> = {
   structure: 'structure',
   blockHeader: 'block header',
   table: 'huffman table',
-  symbol: 'symbol bits',
   token: 'token',
   error: 'error',
 }
@@ -26,7 +25,6 @@ const categoryClasses: Record<StepCategory, string> = {
   structure: 'bg-slate-800 text-slate-300 border-slate-700',
   blockHeader: 'bg-amber-950 text-amber-300 border-amber-800',
   table: 'bg-violet-950 text-violet-300 border-violet-800',
-  symbol: 'bg-sky-950 text-sky-300 border-sky-800',
   token: 'bg-emerald-950 text-emerald-300 border-emerald-800',
   error: 'bg-red-950 text-red-300 border-red-800',
 }

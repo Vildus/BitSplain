@@ -19,9 +19,8 @@ npm run dev        # start the dev server
 ```
 
 Open the app, drop a `.gz` file on it (or pick a built-in sample) and use the
-timeline at the bottom: `←`/`→` step, `space` plays, the scrubber jumps, the
-filter checkboxes hide/show step categories, and the "bit-level steps" toggle
-adds one step per Huffman bit.
+timeline at the bottom: `←`/`→` step, `space` plays, the scrubber jumps, and
+the filter checkboxes hide/show step categories.
 
 ## What you can see
 
@@ -120,5 +119,4 @@ The suite covers:
 
 Files are decoded eagerly in memory: the app hard-refuses compressed inputs
 above **10 MiB** and shows a dismissible warning when the output exceeds
-**1 MiB** (the step log grows with it). Bit-level steps auto-enable only for
-compressed inputs under **256 KiB**.
+**1 MiB** (the step log grows with it).

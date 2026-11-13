@@ -14,7 +14,6 @@ export type StepCategory =
   | 'structure'
   | 'blockHeader'
   | 'table'
-  | 'symbol'
   | 'token'
   | 'error'
 
@@ -25,8 +24,6 @@ export interface StepBase {
   bitEnd: number
   /** Human-readable one-liner shown in the timeline and inspector. */
   description: string
-  /** Fine-grained steps (e.g. single bits of a Huffman walk) can be toggled off in the UI. */
-  fine?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -183,16 +180,6 @@ export interface DeflateTableStep extends StepBase {
   table: HuffmanTableInfo
 }
 
-/** Fine-grained: a single bit consumed while walking a Huffman code. */
-export interface DeflateSymbolBitStep extends StepBase {
-  type: 'deflate:symbol-bit'
-  blockIndex: number
-  /** The bit value just consumed (it is the next MSB of the code being built). */
-  bit: number
-  /** Code accumulated so far, MSB first, as a binary string. */
-  codeSoFar: string
-}
-
 export interface DeflateLiteralStep extends StepBase {
   type: 'deflate:token:literal'
   blockIndex: number
@@ -269,7 +256,6 @@ export type DecodeStep =
   | DeflateCodeLengthRepeatStep
   | DeflateLengthsCompleteStep
   | DeflateTableStep
-  | DeflateSymbolBitStep
   | DeflateLiteralStep
   | DeflateMatchStep
   | DeflateEndOfBlockStep
@@ -283,7 +269,6 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
-  { id: 'symbol', label: 'symbol bits' },
   { id: 'token', label: 'tokens' },
   { id: 'error', label: 'errors' },
 ]

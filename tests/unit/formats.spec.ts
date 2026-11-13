@@ -40,6 +40,5 @@ describe('decodeAll model shape', () => {
     const model = decodeAll(gz, 'meta.gz')
     expect(model.fileName).toBe('meta.gz')
     expect(model.fileSize).toBe(gz.length)
-    expect(model.fineSteps).toBe(false)
   })
 })

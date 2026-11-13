@@ -3,12 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { decodeAll, buildOutputMeta, buildModel } from '@/lib/model'
 import { decodeGzipSteps } from '@/lib/gzip/decode-gzip'
 import type { FileModel } from '@/lib/model'
-import { MAX_HUFFMAN_CODE_LENGTH } from '@/lib/huffman'
 
 import { BitWriter, STRATEGIES, gzWrapDeflate, makeGz, randomBytes, repetitiveText } from '../helpers/gz'
 
-function decode(gz: Uint8Array, fineSteps = false): FileModel {
-  return decodeAll(gz, 'test.gz', { fineSteps })
+function decode(gz: Uint8Array): FileModel {
+  return decodeAll(gz, 'test.gz')
 }
 
 describe('gzip/DEFLATE decoder — round-trip vs node zlib oracle', () => {
@@ -324,7 +323,7 @@ describe('DEFLATE block decoding', () => {
 
 describe('step log invariants', () => {
   const gz = makeGz(repetitiveText(3000), { level: 9 })
-  const model = decode(gz, true) // with fine steps
+  const model = decode(gz)
 
   it('has consistent, monotonically advancing bit ranges', () => {
     // Summary steps (table built, lengths complete, tokens) re-anchor to the
@@ -335,26 +334,6 @@ describe('step log invariants', () => {
       expect(step.bitEnd).toBeGreaterThanOrEqual(step.bitStart)
       expect(step.bitEnd).toBeGreaterThanOrEqual(lastEnd)
       lastEnd = step.bitEnd
-    }
-    // Fine steps cover exactly one bit each.
-    for (const step of model.steps) {
-      if (step.fine) expect(step.bitEnd - step.bitStart).toBe(1)
-    }
-  })
-
-  it('has fine symbol-bit steps only when requested', () => {
-    expect(model.steps.some((s) => s.type === 'deflate:symbol-bit')).toBe(true)
-    const coarse = decode(gz, false)
-    expect(coarse.steps.some((s) => s.type === 'deflate:symbol-bit')).toBe(false)
-  })
-
-  it('marks fine steps with the fine flag', () => {
-    for (const step of model.steps) {
-      if (step.type === 'deflate:symbol-bit') {
-        expect(step.fine).toBe(true)
-        expect(step.bitEnd - step.bitStart).toBe(1)
-        expect(step.codeSoFar.length).toBeLessThanOrEqual(MAX_HUFFMAN_CODE_LENGTH)
-      }
     }
   })
 
@@ -415,30 +394,8 @@ describe('step log invariants', () => {
 
   it('builds a working model directly from a drained generator', () => {
     const steps = [...decodeGzipSteps(gz, {})]
-    const model2 = buildModel(gz, steps, 'direct.gz', false)
+    const model2 = buildModel(gz, steps, 'direct.gz')
     expect(model2.output.length).toBe(model.output.length)
     expect(model2.members.length).toBe(model.members.length)
-  })
-})
-
-describe('fine steps detail', () => {
-  it('walks Huffman codes bit by bit with a growing code-so-far', () => {
-    const model = decode(makeGz('aaa aaa aaa bbb'), true)
-    const bits = model.steps.filter((s) => s.type === 'deflate:symbol-bit') as Extract<
-      (typeof model.steps)[number],
-      { type: 'deflate:symbol-bit' }
-    >[]
-    expect(bits.length).toBeGreaterThan(3)
-    // Find a completed literal: the symbol-bit run right before it.
-    const literalIndex = model.steps.findIndex((s) => s.type === 'deflate:token:literal')
-    expect(literalIndex).toBeGreaterThan(0)
-    const preceding = model.steps
-      .slice(0, literalIndex)
-      .reverse()
-      .find((s) => s.type === 'deflate:symbol-bit') as Extract<
-      (typeof model.steps)[number],
-      { type: 'deflate:symbol-bit' }
-    >
-    expect(preceding.codeSoFar).toMatch(/^[01]+$/)
   })
 })

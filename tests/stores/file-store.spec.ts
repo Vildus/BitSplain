@@ -25,17 +25,15 @@ describe('fileStore', () => {
     expect(store.error).toBeNull()
     expect(store.model!.members).toHaveLength(1)
     expect(store.fileName).toBe('test.gz')
-    expect(store.fineSteps).toBe(true) // small file → auto fine steps
   })
 
-  it('auto-disables fine steps for larger inputs', () => {
+  it('decodes larger inputs without per-bit instrumentation steps', () => {
     const store = useFileStore()
-    const gz = makeGz(repetitiveText(400_000), { level: 9 }) // > 256 KiB compressed? check below
+    const gz = makeGz(repetitiveText(400_000), { level: 9 })
     store.loadBytes(gz, 'big.gz')
     expect(store.status).toBe('ready')
-    // The auto rule keys off the *compressed* size; repetitive text compresses
-    // far below 256 KiB, so fine steps stay on — assert consistently:
-    expect(store.fineSteps).toBe(gz.length <= 256 * 1024)
+    // Steps are token/table-level only — roughly one per output byte at most.
+    expect(store.model!.steps.length).toBeLessThan(store.model!.output.length + 1000)
   })
 
   it('rejects an empty file', () => {
@@ -77,19 +75,6 @@ describe('fileStore', () => {
     expect(store.warning).toMatch(/Large file/)
     store.clearWarning()
     expect(store.warning).toBeNull()
-  })
-
-  it('re-decodes with fine steps toggled', () => {
-    const store = useFileStore()
-    store.loadBytes(makeGz('toggle me'), 't.gz')
-    const before = store.model!.steps.length
-    store.setFineSteps(false)
-    expect(store.fineSteps).toBe(false)
-    expect(store.model!.steps.length).toBeLessThan(before)
-    expect(store.model!.steps.some((s) => s.type === 'deflate:symbol-bit')).toBe(false)
-    store.setFineSteps(true)
-    expect(store.fineSteps).toBe(true)
-    expect(store.model!.steps.some((s) => s.type === 'deflate:symbol-bit')).toBe(true)
   })
 
   it('loads a sample by id and errors on unknown ids', () => {

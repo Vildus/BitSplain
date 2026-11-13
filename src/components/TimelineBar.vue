@@ -14,7 +14,6 @@ const categoryColors: Record<StepCategory, string> = {
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',
-  symbol: 'bg-sky-700',
   token: 'bg-emerald-500',
   error: 'bg-red-600',
 }
@@ -117,19 +116,6 @@ function togglePlay(): void {
         />
         <span class="inline-block size-2 rounded-full" :class="categoryColors[cat.id]" />
         {{ cat.label }}
-      </label>
-      <label
-        v-if="timeline.steps.some((s) => s.fine)"
-        class="flex cursor-pointer items-center gap-1.5 select-none hover:text-slate-300"
-      >
-        <input
-          type="checkbox"
-          class="accent-sky-500"
-          data-testid="filter-fine"
-          :checked="timeline.showFineSteps"
-          @change="timeline.showFineSteps = ($event.target as HTMLInputElement).checked"
-        />
-        fine (bit) steps
       </label>
     </div>
   </div>

@@ -7,9 +7,7 @@ import { STEP_CATEGORIES } from '@/lib/steps'
 import { makeGz, repetitiveText } from '../helpers/gz'
 
 describe('stepFields', () => {
-  const model = decodeAll(makeGz(repetitiveText(4000), { level: 9 }), 'f.gz', {
-    fineSteps: true,
-  })
+  const model = decodeAll(makeGz(repetitiveText(4000), { level: 9 }), 'f.gz')
 
   const byType = (type: string) => model.steps.find((s) => s.type === type)
 

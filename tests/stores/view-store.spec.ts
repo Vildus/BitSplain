@@ -11,7 +11,6 @@ function setup() {
   setActivePinia(createPinia())
   const fileStore = useFileStore()
   fileStore.loadBytes(makeGz(repetitiveText(3000), { level: 9 }), 't.gz')
-  fileStore.setFineSteps(false)
   const timeline = useTimelineStore()
   const view = useViewStore()
   return { fileStore, timeline, view }
