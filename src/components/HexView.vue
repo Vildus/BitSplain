@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
   bytes: Uint8Array
@@ -60,20 +60,20 @@ function asciiClass(byteIndex: number): string {
   return 'text-slate-500'
 }
 
-// Auto-follow: keep the highlighted range in view.
-watch(
-  () => [props.highlightStart, props.highlightEnd],
-  ([start]) => {
-    const row = Math.floor(start / BYTES_PER_ROW)
-    const top = row * ROW_HEIGHT
-    const el = container.value
-    if (!el) return
-    if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
-      el.scrollTop = Math.max(0, top - ROW_HEIGHT * 3)
-      scrollTop.value = el.scrollTop
-    }
-  },
-)
+// Auto-follow: keep the highlighted range in view (on mount and on change).
+function followHighlight(): void {
+  const row = Math.floor(props.highlightStart / BYTES_PER_ROW)
+  const top = row * ROW_HEIGHT
+  const el = container.value
+  if (!el) return
+  if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+    el.scrollTop = Math.max(0, top - ROW_HEIGHT * 3)
+    scrollTop.value = el.scrollTop
+  }
+}
+
+onMounted(followHighlight)
+watch(() => props.highlightStart, followHighlight, { flush: 'post' })
 
 function displayChar(byte: number): string {
   if (byte >= 0x20 && byte < 0x7f) return String.fromCharCode(byte)

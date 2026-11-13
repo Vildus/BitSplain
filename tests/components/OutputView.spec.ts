@@ -86,6 +86,44 @@ describe('OutputView', () => {
     expect(wrapper.find('[data-testid="output-view"]').findAll('.bg-emerald-600').length).toBe(0)
   })
 
+  it('auto-follow scrolls to the step’s own output range, not the source', async () => {
+    const wrapper = mountOutput({
+      highlightStart: 500,
+      highlightEnd: 505,
+      highlightIsMatch: false,
+      sourceStart: 0,
+      sourceEnd: 0,
+    })
+    await wrapper.vm.$nextTick()
+    const el = wrapper.find('[data-testid="output-view"]').element
+    // Literal at byte 500 → row 7 → scrollTop = 7*20 - 3*20 = 80, not the top.
+    expect(el.scrollTop).toBe(80)
+
+    // A match writing bytes 2000..2006 copied from 1500: follow the
+    // destination (row 31), never the source (row ~23) or the top.
+    const matchWrapper = mountOutput({
+      highlightStart: 2000,
+      highlightEnd: 2006,
+      highlightIsMatch: true,
+      sourceStart: 1500,
+      sourceEnd: 1506,
+    })
+    await matchWrapper.vm.$nextTick()
+    const matchEl = matchWrapper.find('[data-testid="output-view"]').element
+    expect(matchEl.scrollTop).toBe(Math.floor(2000 / 64) * 20 - 60)
+  })
+
+  it('auto-follow keeps following when the step changes', async () => {
+    const wrapper = mountOutput({ highlightStart: 0, highlightEnd: 1 })
+    await wrapper.vm.$nextTick()
+    const el = wrapper.find('[data-testid="output-view"]').element
+    expect(el.scrollTop).toBe(0)
+    await wrapper.setProps({ highlightStart: 1280, highlightEnd: 1290 })
+    await wrapper.vm.$nextTick()
+    // Byte 1280 → row 20 → scrollTop = 20*20 - 60 = 340.
+    expect(el.scrollTop).toBe(340)
+  })
+
   it('emits jump with the producing step index on click', async () => {
     const { fileStore } = setupStores()
     const byteStepIndex = fileStore.outputMeta!.byteStepIndex

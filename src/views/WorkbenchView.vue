@@ -105,9 +105,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         />
       </aside>
 
-      <main class="min-w-0 flex-1 overflow-y-auto">
+      <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
         <nav
-          class="sticky top-0 z-10 flex gap-1 border-b border-slate-800 bg-slate-950/90 px-4 py-2 backdrop-blur"
+          class="flex shrink-0 gap-1 border-b border-slate-800 bg-slate-950/90 px-4 py-2 backdrop-blur"
           data-testid="tab-bar"
         >
           <button
@@ -126,7 +126,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             {{ tab.label }}
           </button>
         </nav>
-        <component :is="activePanel" />
+        <!-- Panels that want to fill the height (Output) size themselves
+             against this box, which excludes the tab bar — so no overflow. -->
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <component :is="activePanel" />
+        </div>
       </main>
 
       <!-- Current step inspector: docked right, mirroring the block tree on

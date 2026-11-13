@@ -93,6 +93,15 @@ test.describe('loading a built-in sample and walking the decode', () => {
     expect(viewport).not.toBeNull()
     // Well over half the viewport height (it used to be a fixed h-72 strip).
     expect(box!.height).toBeGreaterThan(viewport!.height * 0.6)
+
+    // And it fits exactly: the panel's scroll container must not scroll
+    // (the tab bar's height is no longer double-counted).
+    const overflow = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="output-panel"]')!
+      const scroller = panel.parentElement as HTMLElement
+      return scroller.scrollHeight - scroller.clientHeight
+    })
+    expect(overflow).toBeLessThanOrEqual(1)
   })
 
   test('selecting a block in the tree shows its detail', async ({ page }) => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { displayChar } from '@/utils/format'
 
@@ -79,21 +79,25 @@ function onCharClick(byteIndex: number): void {
   if (stepIndex !== undefined && stepIndex > 0) emit('jump', stepIndex)
 }
 
-// Auto-follow the highlighted range (for matches, the source comes first).
-watch(
-  () => [props.highlightStart, props.sourceStart],
-  ([highlightStart, sourceStart]) => {
-    const start = Math.min(highlightStart, sourceStart)
-    const row = Math.floor(start / CHARS_PER_ROW)
-    const top = row * ROW_HEIGHT
-    const el = container.value
-    if (!el) return
-    if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
-      el.scrollTop = Math.max(0, top - ROW_HEIGHT * 3)
-      scrollTop.value = el.scrollTop
-    }
-  },
-)
+// Auto-follow: keep the current step's output range in view, scrolling to
+// the START of the range it writes (the match destination for matches, the
+// byte itself for literals) — never to the copy source behind it.
+function followHighlight(): void {
+  const start = props.highlightStart
+  const row = Math.floor(start / CHARS_PER_ROW)
+  const top = row * ROW_HEIGHT
+  const el = container.value
+  if (!el) return
+  if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+    el.scrollTop = Math.max(0, top - ROW_HEIGHT * 3)
+    scrollTop.value = el.scrollTop
+  }
+}
+
+// On mount (e.g. switching to the Output tab mid-timeline) and on every
+// step change, keep the current range visible.
+onMounted(followHighlight)
+watch(() => props.highlightStart, followHighlight, { flush: 'post' })
 </script>
 
 <template>
