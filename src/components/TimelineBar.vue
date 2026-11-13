@@ -33,7 +33,7 @@ function togglePlay(): void {
 </script>
 
 <template>
-  <div data-testid="timeline-bar" class="border-t border-slate-800 bg-slate-900/80 px-4 py-2">
+  <div data-testid="timeline-bar" class="shrink-0 border-b border-slate-800 bg-slate-900/80 px-4 py-2">
     <!-- Controls row -->
     <div class="flex flex-wrap items-center gap-3">
       <div class="flex items-center gap-1">

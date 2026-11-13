@@ -91,6 +91,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       @dismiss="fileStore.clearWarning()"
     />
 
+    <!-- Timeline controls live between the title bar and the main view so the
+         layout below them never shifts height as steps change. -->
+    <TimelineBar />
+
     <div class="flex min-h-0 flex-1">
       <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
         <MemberTree
@@ -124,9 +128,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </nav>
         <component :is="activePanel" />
       </main>
-    </div>
 
-    <TimelineBar />
-    <StepInspector />
+      <!-- Current step inspector: docked right, mirroring the block tree on
+           the left. Fixed column height — only its inner fields scroll. -->
+      <aside class="w-80 shrink-0 overflow-hidden border-l border-slate-800 bg-slate-950/60">
+        <StepInspector />
+      </aside>
+    </div>
   </div>
 </template>
