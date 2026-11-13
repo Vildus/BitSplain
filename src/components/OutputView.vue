@@ -97,8 +97,8 @@ watch(
 </script>
 
 <template>
-  <div class="flex flex-col gap-2">
-    <p class="px-1 text-[11px] text-slate-500">
+  <div class="flex min-h-0 flex-1 flex-col gap-2">
+    <p class="shrink-0 px-1 text-[11px] text-slate-500">
       <span class="rounded bg-sky-600 px-1 text-white">blue</span> = fresh bytes of the current
       step ·
       <span class="rounded bg-amber-500 px-1 text-slate-950">amber</span> = current match (its
@@ -111,7 +111,7 @@ watch(
     <div
       ref="container"
       data-testid="output-view"
-      class="relative h-72 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-2 font-mono text-xs leading-5"
+      class="relative min-h-0 flex-1 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-2 font-mono text-xs leading-5"
       @scroll="onScroll"
     >
       <div :style="{ height: `${totalRows * ROW_HEIGHT}px`, position: 'relative' }">

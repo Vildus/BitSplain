@@ -68,7 +68,7 @@ function jump(stepIndex: number): void {
 </script>
 
 <template>
-  <div data-testid="output-panel" class="p-4">
+  <div data-testid="output-panel" class="flex h-full flex-col p-4">
     <OutputView
       :output="output"
       :byte-is-match="fileStore.outputMeta?.byteIsMatch ?? null"

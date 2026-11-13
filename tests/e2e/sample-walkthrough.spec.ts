@@ -81,6 +81,20 @@ test.describe('loading a built-in sample and walking the decode', () => {
     await expect(page.getByTestId('output-view')).toBeVisible()
   })
 
+  test('the output view fills the available vertical space', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-dynamic').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    await page.getByTestId('tab-output').click()
+    const box = await page.getByTestId('output-view').boundingBox()
+    const viewport = page.viewportSize()
+    expect(box).not.toBeNull()
+    expect(viewport).not.toBeNull()
+    // Well over half the viewport height (it used to be a fixed h-72 strip).
+    expect(box!.height).toBeGreaterThan(viewport!.height * 0.6)
+  })
+
   test('selecting a block in the tree shows its detail', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-dynamic').click()
