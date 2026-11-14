@@ -14,6 +14,24 @@ const viewStore = useViewStore()
 
 const entry = computed(() => fileStore.activeZipEntry)
 
+const zstdModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'zstd' ? m : null
+})
+
+function jumpToFrame(frameIndex: number): void {
+  const frame = zstdModel.value?.frames[frameIndex]
+  if (frame) timeline.goTo(frame.stepStart)
+  viewStore.setTab('blocks')
+}
+
+function jumpToBlockZstd(frameIndex: number, blockIndex: number): void {
+  const frame = zstdModel.value?.frames[frameIndex]
+  const block = frame?.blocks.find((b) => b.index === blockIndex)
+  if (block) timeline.goTo(block.stepStart)
+  viewStore.setTab('blocks')
+}
+
 const gzipMembers = computed(() => {
   const model = fileStore.model
   return model?.kind === 'gzip' ? model.members : []
@@ -64,8 +82,141 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
 
 <template>
   <div data-testid="overview-panel" class="space-y-5 p-4">
+    <!-- ============ zstd ============ -->
+    <template v-if="fileStore.isZstd && zstdModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">file</p>
+          <p class="mt-1 truncate font-mono text-lg text-sky-300">{{ zstdModel.fileName }}</p>
+          <p class="text-xs text-slate-500">{{ zstdModel.fileSize.toLocaleString() }} bytes</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded output</p>
+          <p class="mt-1 font-mono text-lg text-emerald-300">
+            {{ fileStore.scopeOutput.length.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">bytes across {{ zstdModel.frames.length }} frame(s)</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoder steps</p>
+          <p class="mt-1 font-mono text-lg text-amber-300">
+            {{ fileStore.timelineSteps.length.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">use the timeline to walk them</p>
+        </div>
+      </section>
+
+      <section
+        v-if="zstdModel.error"
+        class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300"
+      >
+        Container error: {{ zstdModel.error }}
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">Frames</h3>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-lg font-mono text-xs">
+            <thead class="text-slate-500">
+              <tr>
+                <th class="px-3 py-1.5 text-left font-semibold">#</th>
+                <th class="px-3 py-1.5 text-left font-semibold">bytes</th>
+                <th class="px-3 py-1.5 text-right font-semibold">window</th>
+                <th class="px-3 py-1.5 text-right font-semibold">blocks</th>
+                <th class="px-3 py-1.5 text-right font-semibold">output</th>
+                <th class="px-3 py-1.5 text-left font-semibold">checksum</th>
+                <th class="px-3 py-1.5" />
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="frame in zstdModel.frames"
+                :key="frame.index"
+                class="border-t border-slate-800/60 hover:bg-slate-900"
+              >
+                <td class="px-3 py-1 text-slate-500">{{ frame.index }}</td>
+                <td class="px-3 py-1 text-slate-400">{{ frame.byteStart }}–{{ frame.byteEnd }}</td>
+                <td class="px-3 py-1 text-right text-slate-500">
+                  {{ frame.windowSize ? frame.windowSize.toLocaleString() : '—' }}
+                </td>
+                <td class="px-3 py-1 text-right text-sky-300">{{ frame.blocks.length }}</td>
+                <td class="px-3 py-1 text-right text-emerald-300">
+                  {{ (frame.outputEnd - frame.outputStart).toLocaleString() }}
+                </td>
+                <td class="px-3 py-1">
+                  <span
+                    v-if="frame.checksum"
+                    class="rounded px-2 py-0.5 font-semibold"
+                    :class="frame.checksum.ok ? 'bg-emerald-950 text-emerald-400' : 'bg-red-950 text-red-400'"
+                  >
+                    XXH64 {{ frame.checksum.ok ? '✓ verified' : '✗ MISMATCH' }}
+                  </span>
+                  <span v-else class="text-slate-600">not stored</span>
+                </td>
+                <td class="px-3 py-1 text-right">
+                  <button
+                    type="button"
+                    class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                    @click="jumpToFrame(frame.index)"
+                  >
+                    walk →
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">All blocks</h3>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-lg font-mono text-xs">
+            <thead class="text-slate-500">
+              <tr>
+                <th class="px-3 py-1.5 text-left font-semibold">frame</th>
+                <th class="px-3 py-1.5 text-left font-semibold">block</th>
+                <th class="px-3 py-1.5 text-left font-semibold">type</th>
+                <th class="px-3 py-1.5 text-left font-semibold">last</th>
+                <th class="px-3 py-1.5 text-right font-semibold">bits</th>
+                <th class="px-3 py-1.5 text-right font-semibold">sequences</th>
+                <th class="px-3 py-1.5 text-right font-semibold">output</th>
+                <th class="px-3 py-1.5" />
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="block in zstdModel.frames.flatMap((f) => f.blocks)"
+                :key="`${block.frameIndex}-${block.index}`"
+                class="border-t border-slate-800/60 hover:bg-slate-900"
+              >
+                <td class="px-3 py-1 text-slate-500">{{ block.frameIndex }}</td>
+                <td class="px-3 py-1 text-slate-300">{{ block.index }}</td>
+                <td class="px-3 py-1 text-slate-300">{{ block.type }}</td>
+                <td class="px-3 py-1 text-slate-500">{{ block.last ? 'yes' : 'no' }}</td>
+                <td class="px-3 py-1 text-right text-slate-500">
+                  {{ block.bitStart }}–{{ block.bitEnd }}
+                </td>
+                <td class="px-3 py-1 text-right text-amber-400">{{ block.stats.sequences }}</td>
+                <td class="px-3 py-1 text-right text-sky-300">{{ block.stats.outputBytes }}</td>
+                <td class="px-3 py-1 text-right">
+                  <button
+                    type="button"
+                    class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                    @click="jumpToBlockZstd(block.frameIndex, block.index)"
+                  >
+                    walk →
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+
     <!-- ============ zip: entry scope ============ -->
-    <template v-if="fileStore.isZip">
+    <template v-else-if="fileStore.isZip">
       <section v-if="entry" class="grid gap-3 sm:grid-cols-3">
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <p class="text-[10px] uppercase tracking-wider text-slate-500">entry</p>

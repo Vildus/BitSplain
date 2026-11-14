@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import BlockDetail from '@/components/BlockDetail.vue'
+import type { BlockModel } from '@/lib/model'
 import { makeGz } from '../helpers/gz'
 import { setupStores } from '../helpers/store-helpers'
 
@@ -10,7 +11,7 @@ describe('BlockDetail', () => {
     const { pinia, view: viewStore } = setupStores()
     const block = viewStore.selectedBlock!
     const wrapper = mount(BlockDetail, {
-      props: { block },
+      props: { block: block as BlockModel },
       global: { plugins: [pinia] },
     })
     expect(wrapper.text()).toContain(`Block #${block.index}`)
@@ -23,7 +24,7 @@ describe('BlockDetail', () => {
   it('shows the three-step dynamic Huffman walkthrough', () => {
     const { pinia, view: viewStore } = setupStores()
     const wrapper = mount(BlockDetail, {
-      props: { block: viewStore.selectedBlock },
+      props: { block: viewStore.selectedBlock as BlockModel },
       global: { plugins: [pinia] },
     })
     expect(wrapper.text()).toContain('step 1 — code-length alphabet')
@@ -35,11 +36,15 @@ describe('BlockDetail', () => {
     const { pinia, view: viewStore } = setupStores()
     const block = viewStore.selectedBlock!
     const wrapper = mount(BlockDetail, {
-      props: { block },
+      props: { block: block as BlockModel },
       global: { plugins: [pinia] },
     })
-    expect(wrapper.findAll('[data-testid^="cl-lit-"]').length).toBe(block.tables.hlit)
-    expect(wrapper.findAll('[data-testid^="cl-dist-"]').length).toBe(block.tables.hdist)
+    expect(wrapper.findAll('[data-testid^="cl-lit-"]').length).toBe(
+      (block.tables as { hlit: number }).hlit,
+    )
+    expect(wrapper.findAll('[data-testid^="cl-dist-"]').length).toBe(
+      (block.tables as { hdist: number }).hdist,
+    )
   })
 
   it('shows stored block info for a level-0 file', () => {
@@ -49,7 +54,7 @@ describe('BlockDetail', () => {
     )
     void fileStore
     const wrapper = mount(BlockDetail, {
-      props: { block: viewStore.selectedBlock },
+      props: { block: viewStore.selectedBlock as BlockModel },
       global: { plugins: [pinia] },
     })
     expect(wrapper.text()).toContain('BTYPE = 00')
@@ -62,7 +67,7 @@ describe('BlockDetail', () => {
       'fixed.gz',
     )
     const wrapper = mount(BlockDetail, {
-      props: { block: viewStore.selectedBlock },
+      props: { block: viewStore.selectedBlock as BlockModel },
       global: { plugins: [pinia] },
     })
     expect(wrapper.text()).toContain('BTYPE = 01')
@@ -82,7 +87,7 @@ describe('BlockDetail', () => {
     expect(block.index).toBe(step.blockIndex)
 
     const wrapper = mount(BlockDetail, {
-      props: { block },
+      props: { block: block as BlockModel },
       global: { plugins: [pinia] },
     })
     await wrapper.vm.$nextTick()
@@ -115,7 +120,7 @@ describe('BlockDetail', () => {
     const block = view.selectedBlock!
 
     const wrapper = mount(BlockDetail, {
-      props: { block },
+      props: { block: block as BlockModel },
       global: { plugins: [pinia] },
     })
     await wrapper.vm.$nextTick()

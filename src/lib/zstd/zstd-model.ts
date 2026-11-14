@@ -23,6 +23,8 @@ export interface ZstdBlockTables {
 
 export interface ZstdBlockModel {
   frameIndex: number
+  /** Alias of frameIndex — the view layer keys blocks by their stream. */
+  memberIndex: number
   index: number
   type: 'raw' | 'rle' | 'compressed'
   last: boolean
@@ -108,6 +110,7 @@ export function decodeZstd(bytes: Uint8Array, fileName: string): ZstdFileModel {
         if (!frame) break
         currentBlock = {
           frameIndex: step.frameIndex,
+          memberIndex: step.frameIndex,
           index: step.blockIndex,
           type:
             step.blockType === 0 ? 'raw' : step.blockType === 1 ? 'rle' : 'compressed',

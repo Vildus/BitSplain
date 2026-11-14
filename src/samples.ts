@@ -65,6 +65,22 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['zip', 'stored', 'DEFLATE', 'UTF-8', 'comments'],
   },
   {
+    id: 'zstd-dynamic',
+    fileName: 'sample-dynamic.txt.zst',
+    title: 'Zstandard (FSE + Huffman)',
+    description:
+      'Made by the reference zstd CLI: Huffman-coded literals, three FSE sequence tables, repeat offsets and an XXH64 checksum. Watch the state machines decode sequence by sequence.',
+    tags: ['zstd', 'FSE', 'Huffman', 'sequences'],
+  },
+  {
+    id: 'zstd-rle',
+    fileName: 'sample-runs.txt.zst',
+    title: 'Zstandard (long runs)',
+    description:
+      'A 35,000-byte run of the same byte: the whole block is two sequences, one covering ~35,000 bytes with a distance-1 repeat offset — run-length via LZ mechanics.',
+    tags: ['zstd', 'runs', 'repeat offsets'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

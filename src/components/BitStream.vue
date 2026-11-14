@@ -7,6 +7,8 @@ const props = defineProps<{
   bytes: Uint8Array
   bitStart: number
   bitEnd: number
+  /** Bit order within each byte: DEFLATE reads LSB-first, zstd MSB-first. */
+  msbFirst?: boolean
 }>()
 
 const CONTEXT_BEFORE = 2
@@ -26,19 +28,27 @@ const windowBytes = computed(() => {
   return result
 })
 
+const caption = computed(() =>
+  props.msbFirst
+    ? 'zstd bitstreams are read MSB-first within each byte, backwards from the end of their section'
+    : 'bits are read LSB-first within each byte — highlighted bits belong to the current step',
+)
+
 function isHighlighted(bitIndex: number): boolean {
   return bitIndex >= props.bitStart && bitIndex < props.bitEnd
 }
 
 function bitValue(byteOffset: number, bitInByte: number): number {
-  return (props.bytes[byteOffset]! >>> bitInByte) & 1
+  // MSB-first reading takes bit 7 first; LSB-first takes bit 0 first.
+  const position = props.msbFirst ? 7 - bitInByte : bitInByte
+  return (props.bytes[byteOffset]! >>> position) & 1
 }
 </script>
 
 <template>
   <div data-testid="bit-stream" class="overflow-x-auto bg-slate-950 p-3 font-mono text-xs">
     <p class="mb-2 text-[10px] uppercase tracking-wider text-slate-600">
-      bits are read LSB-first within each byte — highlighted bits belong to the current step
+      {{ caption }}
       ({{ props.bitStart }}–{{ props.bitEnd }})
     </p>
     <table class="border-separate border-spacing-1">

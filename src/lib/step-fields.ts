@@ -193,6 +193,85 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('name', step.name)
       push('status', step.ok ? 'decoded' : 'decoded with errors')
       break
+    case 'zstd:frame-start':
+      push('frame', `#${step.frameIndex}`)
+      push('file offset', `byte ${step.byteOffset}`)
+      break
+    case 'zstd:frame-header-field':
+      push('frame', `#${step.frameIndex}`)
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'zstd:block-header':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('type', `${step.blockType}`)
+      push('Last_Block', step.last ? '1' : '0')
+      push('Block_Size', step.size)
+      break
+    case 'zstd:raw-block':
+      push('block', `#${step.blockIndex}`)
+      push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
+      push('length', step.length)
+      break
+    case 'zstd:rle-block':
+      push('block', `#${step.blockIndex}`)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')}`)
+      push('count', step.count)
+      break
+    case 'zstd:literals-section':
+      push('block', `#${step.blockIndex}`)
+      push('type', `${step.literalsType}`)
+      push('regenerated size', step.regeneratedSize)
+      if (step.compressedSize !== undefined) push('compressed size', step.compressedSize)
+      push('streams', step.streamCount)
+      break
+    case 'zstd:huffman-table':
+      push('block', `#${step.blockIndex}`)
+      push('weights encoding', step.weightsEncoding)
+      push('max bits', step.table.maxBits)
+      push('symbols', step.table.symbolCount)
+      break
+    case 'zstd:fse-table':
+      push('block', `#${step.blockIndex}`)
+      push('symbol type', step.which)
+      push('mode', `${step.mode}`)
+      if (step.table) {
+        push('accuracy log', step.table.accuracyLog)
+        push('states', step.table.states.length)
+        push('symbols', step.table.maxSymbol + 1)
+      }
+      if (step.rleSymbol !== undefined) push('RLE symbol', step.rleSymbol)
+      break
+    case 'zstd:sequence':
+      push('block', `#${step.blockIndex}`)
+      push('sequence', `#${step.sequenceIndex}`)
+      push('literals length', step.literalsLength)
+      push('match length', step.matchLength)
+      push('offset value', step.offsetValue)
+      push('resolved offset', step.offset)
+      push('repeat offsets after', step.repeatOffsets.join(' / '))
+      push('codes', `LL ${step.llCode} · ML ${step.mlCode} · OF ${step.ofCode}`)
+      break
+    case 'zstd:trailing-literals':
+      push('block', `#${step.blockIndex}`)
+      push('length', step.length)
+      break
+    case 'zstd:checksum':
+      push('frame', `#${step.frameIndex}`)
+      push('XXH64 stored', `0x${step.expected.toString(16).padStart(8, '0')}`)
+      push('XXH64 computed', `0x${step.actual.toString(16).padStart(8, '0')}`)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'zstd:frame-end':
+      push('frame', `#${step.frameIndex}`)
+      push('output range', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'zstd:skippable-frame':
+      push('frame size', step.frameSize)
+      push('magic variant', `0x184D2A5${step.magicVariant.toString(16)}`)
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

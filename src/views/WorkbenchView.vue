@@ -8,6 +8,7 @@ import ScopeBreadcrumb from '@/components/ScopeBreadcrumb.vue'
 import StepInspector from '@/components/StepInspector.vue'
 import TimelineBar from '@/components/TimelineBar.vue'
 import WarningBanner from '@/components/WarningBanner.vue'
+import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
@@ -108,6 +109,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <div class="flex min-h-0 flex-1">
       <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
         <ZipSidebar v-if="fileStore.isZip" />
+        <ZstdSidebar v-else-if="fileStore.isZstd" />
         <MemberTree
           v-else
           :members="gzipMembers"

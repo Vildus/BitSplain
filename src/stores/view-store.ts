@@ -10,6 +10,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import type { BlockModel } from '@/lib/model'
+import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -30,11 +31,11 @@ export const useViewStore = defineStore('view', () => {
 
   const activeTab = ref<WorkbenchTab>('overview')
 
-  /** Blocks of the current scope (gzip members, or the open zip entry). */
-  const scopeBlocks = computed<BlockModel[]>(() => fileStore.scopeBlocks)
+  /** Blocks of the current scope (gzip members, zstd frames, or the open zip entry). */
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel)[]>(() => fileStore.scopeBlocks)
 
   /** The block containing the current timeline step (null past the last block). */
-  const selectedBlock = computed<BlockModel | null>(() => {
+  const selectedBlock = computed<BlockModel | ZstdBlockModel | null>(() => {
     const blocks = scopeBlocks.value
     if (blocks.length === 0) return null
     const index = timeline.current

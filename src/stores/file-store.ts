@@ -10,6 +10,7 @@ import { computed, ref } from 'vue'
 
 import { detectFormat } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
+import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 import type { DecodeStep } from '@/lib/steps'
@@ -32,7 +33,10 @@ export const useFileStore = defineStore('file', () => {
 
   const isZip = computed(() => model.value?.kind === 'zip')
 
-  const activeZipEntry = computed<ZipEntryModel | null>(() => {
+  /** True when the loaded file is a zstd archive. */
+const isZstd = computed(() => model.value?.kind === 'zstd')
+
+const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
     return m.entries[activeEntry.value] ?? null
@@ -50,7 +54,7 @@ export const useFileStore = defineStore('file', () => {
   const scopeOutput = computed<Uint8Array>(() => {
     const m = model.value
     if (!m) return new Uint8Array(0)
-    if (m.kind === 'gzip') return m.output
+    if (m.kind === 'gzip' || m.kind === 'zstd') return m.output
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
   })
 
@@ -61,10 +65,11 @@ export const useFileStore = defineStore('file', () => {
   })
 
   /** Blocks of the current scope (empty for the zip container). */
-  const scopeBlocks = computed<BlockModel[]>(() => {
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel)[]>(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
+    if (m.kind === 'zstd') return m.frames.flatMap((frame) => frame.blocks)
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -171,6 +176,7 @@ export const useFileStore = defineStore('file', () => {
     warning,
     activeEntry,
     isZip,
+    isZstd,
     activeZipEntry,
     timelineSteps,
     scopeOutput,

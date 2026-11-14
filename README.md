@@ -3,14 +3,16 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz` or `.zip` file and watch it decode in front of you: gzip header
-fields, the zip End Of Central Directory and central directory listing, the
-files being listed one by one, stored/fixed/dynamic DEFLATE blocks, Huffman
-tables being constructed from code lengths, literals, LZ77 back-references —
-the whole process as a scrubbable timeline of decoder steps.
+Load a `.gz`, `.zip` or `.zst` file and watch it decode in front of you:
+gzip header fields, the zip End Of Central Directory and central directory
+listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
+from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
+and FSE state machines with repeat offsets — the whole process as a scrubbable
+timeline of decoder steps.
 
-> Supported: **gzip** and **ZIP** (stored + DEFLATE entries). The format
-> layer is a plugin registry, built to grow into Zstd, LZMA and friends.
+> Supported: **gzip**, **ZIP** (stored + DEFLATE entries) and **Zstandard**
+> (Huffman + FSE, checksums). The format layer is a plugin registry, built to
+> grow into LZMA and friends.
 
 ## Quick start
 
@@ -41,6 +43,10 @@ reality.
 - **Files tab** (zips) — the central directory as a table (name, method,
   mtime, CRC, sizes, offsets) with per-entry decode buttons; the listing
   pass is annotated like `unzip -l`.
+- **Blocks & Huffman tab (zstd)** — per block: literals section (raw / RLE /
+  Huffman / treeless), the Huffman weights table, and the three FSE state
+  tables (LL / OF / ML) with their modes (predefined / RLE / FSE / repeat),
+  rendered as state → symbol / nbBits / baseline tables.
 - **Bit stream tab** — the exact bits the current step consumes, shown in
   DEFLATE's read order (LSB-first within bytes — a classic source of
   confusion, made visible), plus a hex dump that follows the timeline.
@@ -71,6 +77,11 @@ src/
 │   ├── gzip/decode-gzip.ts   # gzip container: header, member framing, trailer
 │   ├── zip/decode-zip.ts     # zip container: EOCD/CD parse + lazy entries
 │   ├── zip/zip-model.ts      # ZipFileModel: eager container + per-entry decodes
+│   ├── zstd/decode-zstd.ts   # zstd frames, blocks, literals + sequences
+│   ├── zstd/fse.ts           # FSE (tANS) engine: counts, spread, state decode
+│   ├── zstd/huffman-zstd.ts  # zstd Huffman: weights, ranks, reverse streams
+│   ├── zstd/zstd-model.ts    # ZstdFileModel: frames → blocks
+│   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
 │   └── limits.ts         #   size guards (10 MiB hard cap, 1 MiB warning)
@@ -92,11 +103,12 @@ Key design decisions:
   *replayed* from the steps themselves (`replayOutput`), which doubles as a
   consistency check.
 - **Independent implementations are the test oracles**: node's zlib for
-  gzip round-trips, Python's `zipfile` for the embedded zip sample, and
-  `fflate` (devDependency only) for randomized zip fuzzing — plus a
-  byte-precise `ZipWriter` test helper for edge cases real tools won't emit
-  (data descriptors, wrong CRCs, encrypted flags, unsupported methods, SFX
-  prefixes). No third-party decompression library ships to production.
+  gzip round-trips, Python's `zipfile` for the embedded zip sample, `fflate`
+  (devDependency only) for randomized zip/zstd fuzzing, and the reference
+  `zstd` CLI for a 48-file zstd corpus (all levels, `--ultra`, `--long`,
+  checksummed, multi-frame, skippable) — plus a byte-precise `ZipWriter`
+  test helper for edge cases real tools won't emit. No third-party
+  decompression library ships to production.
 
 ## Testing
 

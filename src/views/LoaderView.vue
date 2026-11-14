@@ -26,9 +26,10 @@ async function onSample(id: string): Promise<void> {
         Lossless decompression, <span class="text-sky-400">step by step</span>
       </h1>
       <p class="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-        Load a gzipped file and watch DEFLATE (RFC 1951) decode it one decision at a time:
-        gzip header fields, stored/fixed/dynamic blocks, Huffman tables being built from code
-        lengths, literals, LZ77 back-references — every single bit accounted for.
+        Load a compressed file and watch it decode one decision at a time: gzip
+        headers and Huffman tables, zip central directories and lazy per-file
+        decoding, zstd FSE state machines and repeat offsets — every single
+        bit accounted for.
       </p>
     </header>
 
@@ -50,8 +51,8 @@ async function onSample(id: string): Promise<void> {
 
     <footer class="mt-12 text-center text-[11px] leading-relaxed text-slate-600">
       Everything runs locally in your browser — no uploads.<br />
-      Currently supported: gzip / DEFLATE and ZIP (stored + DEFLATE entries).
-      More formats (zstd, lzma…) are on the roadmap.
+      Currently supported: gzip / DEFLATE, ZIP (stored + DEFLATE entries) and
+      Zstandard (FSE + Huffman). More formats (lzma…) are on the roadmap.
     </footer>
   </main>
 </template>

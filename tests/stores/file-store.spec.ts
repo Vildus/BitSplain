@@ -97,10 +97,13 @@ describe('fileStore', () => {
       store.loadSample(sample.id)
       expect(store.status, sample.id).toBe('ready')
       expect(store.error, sample.id).toBeNull()
+      const model = store.model
       expect(
-        store.model?.kind === 'zip'
-          ? store.model.entries.length
-          : gzipModel(store).members.length,
+        model?.kind === 'zip'
+          ? model.entries.length
+          : model?.kind === 'zstd'
+            ? model.frames.length
+            : gzipModel(store).members.length,
         sample.id,
       ).toBeGreaterThan(0)
     }

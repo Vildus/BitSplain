@@ -15,6 +15,9 @@ const match = computed(() => {
   if (step?.type === 'deflate:token:match') {
     return { distance: step.distance, length: step.length, outputStart: step.outputStart }
   }
+  if (step?.type === 'zstd:sequence' && step.matchLength > 0) {
+    return { distance: step.offset, length: step.matchLength, outputStart: step.outputStart + step.literalsLength }
+  }
   return null
 })
 
@@ -26,6 +29,12 @@ const position = computed(() => {
     if (step?.type === 'deflate:token:literal') return step.outputStart + 1
     if (step?.type === 'deflate:token:match') return step.outputStart + step.length
     if (step?.type === 'deflate:stored-copy') return step.outputStart + step.length
+    if (step?.type === 'zstd:sequence') {
+      return step.outputStart + step.literalsLength + step.matchLength
+    }
+    if (step?.type === 'zstd:raw-block') return step.outputStart + step.length
+    if (step?.type === 'zstd:rle-block') return step.outputStart + step.count
+    if (step?.type === 'zstd:trailing-literals') return step.outputStart + step.length
   }
   return 0
 })

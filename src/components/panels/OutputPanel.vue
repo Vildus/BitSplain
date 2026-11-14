@@ -35,6 +35,23 @@ const highlight = computed<{
     }
     case 'deflate:stored-copy':
       return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+    case 'zstd:sequence': {
+      const matchStart = step.outputStart + step.literalsLength
+      const sourceStart = matchStart - step.offset
+      return {
+        start: step.outputStart,
+        end: matchStart + step.matchLength,
+        isMatch: step.matchLength > 0,
+        sourceStart,
+        sourceEnd: sourceStart + step.matchLength,
+      }
+    }
+    case 'zstd:raw-block':
+      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+    case 'zstd:rle-block':
+      return { start: step.outputStart, end: step.outputStart + step.count, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+    case 'zstd:trailing-literals':
+      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
     default: {
       // Non-token step: highlight the output position it relates to.
       const steps = timeline.steps
@@ -54,6 +71,26 @@ const highlight = computed<{
           }
         }
         if (s?.type === 'deflate:stored-copy') {
+          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+        }
+        if (s?.type === 'zstd:sequence') {
+          const matchStart = s.outputStart + s.literalsLength
+          const sourceStart = matchStart - s.offset
+          return {
+            start: s.outputStart,
+            end: matchStart + s.matchLength,
+            isMatch: s.matchLength > 0,
+            sourceStart,
+            sourceEnd: sourceStart + s.matchLength,
+          }
+        }
+        if (s?.type === 'zstd:raw-block') {
+          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+        }
+        if (s?.type === 'zstd:rle-block') {
+          return { start: s.outputStart, end: s.outputStart + s.count, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+        }
+        if (s?.type === 'zstd:trailing-literals') {
           return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
         }
       }
