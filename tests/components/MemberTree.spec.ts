@@ -5,17 +5,16 @@ import MemberTree from '@/components/MemberTree.vue'
 import { setupStores } from '../helpers/store-helpers'
 
 describe('MemberTree', () => {
-  function mountTree() {
-    const { pinia, fileStore, timeline } = setupStores()
+  function mountTree(selectedBlockKey: string | null = null) {
+    const { pinia, fileStore } = setupStores()
     const wrapper = mount(MemberTree, {
       props: {
         members: fileStore.model!.members,
-        selectedBlockKey: null,
-        currentBlockKey: null,
+        selectedBlockKey,
       },
       global: { plugins: [pinia] },
     })
-    return { wrapper, fileStore, timeline }
+    return { wrapper }
   }
 
   it('lists members with their blocks', () => {
@@ -37,10 +36,19 @@ describe('MemberTree', () => {
     expect(wrapper.emitted('select')).toEqual([[0, 0]])
   })
 
-  it('marks the block containing the current step with "here"', async () => {
-    const { wrapper, timeline } = mountTree()
-    timeline.goTo(30)
-    await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('◀ here')
+  it('rings the focused block (selection follows the timeline)', () => {
+    const { wrapper } = mountTree('0:0')
+    const focused = wrapper.find('[data-testid="block-0-0"]')
+    expect(focused.classes()).toContain('ring-1')
+    expect(focused.classes()).toContain('ring-amber-400')
+    // Without a focused block, no ring is shown.
+    const { wrapper: unselected } = mountTree(null)
+    expect(unselected.find('[data-testid="block-0-0"]').classes()).not.toContain('ring-1')
+  })
+
+  it('marks members with errors and trailer status', () => {
+    const { wrapper } = mountTree()
+    expect(wrapper.text()).toContain('CRC')
+    expect(wrapper.text()).toContain('ISIZE')
   })
 })

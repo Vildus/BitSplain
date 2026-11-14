@@ -8,12 +8,10 @@ import { fixedDistLengths, fixedLitLenLengths } from '@/lib/deflate/constants'
 import { HuffmanTable } from '@/lib/huffman'
 import type { BlockModel } from '@/lib/model'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { useViewStore } from '@/stores/view-store'
 
 const props = defineProps<{ block: BlockModel | null }>()
 
 const timeline = useTimelineStore()
-const viewStore = useViewStore()
 
 /** Fixed-block tables are not stored in the model — derive them on demand. */
 const fixedLitLen = HuffmanTable.fromLengths(fixedLitLenLengths()).toInfo('fixed literal/length')
@@ -84,8 +82,6 @@ const typeBadgeClass = computed(() => {
       return 'bg-slate-800 text-slate-300 border-slate-700'
   }
 })
-
-const isAutoFollowing = computed(() => viewStore.selectedBlockKey === null)
 </script>
 
 <template>
@@ -103,15 +99,6 @@ const isAutoFollowing = computed(() => viewStore.selectedBlockKey === null)
         >
           BFINAL = {{ block.final ? '1 (last in member)' : '0' }}
         </span>
-        <button
-          v-if="!isAutoFollowing"
-          type="button"
-          class="ml-auto rounded-lg bg-slate-800 px-3 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
-          data-testid="follow-timeline"
-          @click="viewStore.followTimeline()"
-        >
-          ⟳ follow timeline
-        </button>
       </header>
 
       <dl class="grid grid-cols-2 gap-x-8 gap-y-1 font-mono text-xs sm:grid-cols-4">

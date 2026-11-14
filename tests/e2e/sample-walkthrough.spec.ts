@@ -104,16 +104,21 @@ test.describe('loading a built-in sample and walking the decode', () => {
     expect(overflow).toBeLessThanOrEqual(1)
   })
 
-  test('selecting a block in the tree shows its detail', async ({ page }) => {
+  test('selecting a block jumps the timeline to its first step', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-dynamic').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Walk into the middle of the block first.
+    await page.getByTestId('timeline-scrubber').fill('200')
 
     await page.getByTestId('block-0-0').click()
     await expect(page.getByTestId('block-detail')).toContainText('BTYPE = 10')
     // A dynamic block renders three Huffman tables (code-length, litlen, dist).
     await expect(page.getByTestId('huffman-table').first()).toBeVisible()
     expect(await page.getByTestId('huffman-table').count()).toBe(3)
+    // The timeline jumped to the block's first step.
+    await expect(page.getByTestId('step-description')).toContainText('Block #0')
   })
 
   test('category filters reduce the visible step count', async ({ page }) => {

@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import type { BlockModel, MemberModel } from '@/lib/model'
-import { useTimelineStore } from '@/stores/timeline-store'
 
 const props = defineProps<{
   members: MemberModel[]
+  /** Key of the focused block ("member:block"), always in sync with the timeline. */
   selectedBlockKey: string | null
-  currentBlockKey: string | null
 }>()
 
 const emit = defineEmits<{ select: [memberIndex: number, blockIndex: number] }>()
-
-const timeline = useTimelineStore()
 
 function blockKey(block: BlockModel): string {
   return `${block.memberIndex}:${block.index}`
@@ -31,11 +28,6 @@ const typeClasses: Record<BlockModel['type'], string> = {
   stored: 'bg-teal-950 text-teal-400 border-teal-800',
   fixed: 'bg-violet-950 text-violet-300 border-violet-800',
   dynamic: 'bg-sky-950 text-sky-300 border-sky-800',
-}
-
-function isCurrentStepInBlock(block: BlockModel): boolean {
-  const index = timeline.current
-  return index >= block.stepStart && index < block.stepEnd
 }
 </script>
 
@@ -72,9 +64,6 @@ function isCurrentStepInBlock(block: BlockModel): boolean {
               props.selectedBlockKey === blockKey(block)
                 ? 'ring-1 ring-amber-400'
                 : 'hover:brightness-125',
-              props.currentBlockKey === blockKey(block) && props.selectedBlockKey !== blockKey(block)
-                ? 'border-amber-500/50'
-                : '',
             ]"
             :title="`bits ${block.bitStart}–${block.bitEnd}`"
             @click="emit('select', block.memberIndex, block.index)"
@@ -88,7 +77,6 @@ function isCurrentStepInBlock(block: BlockModel): boolean {
                 {{ block.stats.literals }} lit · {{ block.stats.matches }} match ·
                 {{ block.stats.outputBytes }} B
               </span>
-              <span v-if="isCurrentStepInBlock(block)" class="text-amber-400"> ◀ here </span>
             </span>
             <span class="block text-[10px] opacity-60">
               bits {{ block.bitStart.toLocaleString() }}–{{ block.bitEnd.toLocaleString() }}

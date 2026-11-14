@@ -40,11 +40,6 @@ watch(
   { immediate: true },
 )
 
-const currentBlockKey = computed(() => {
-  const block = viewStore.autoBlock
-  return block ? `${block.memberIndex}:${block.index}` : null
-})
-
 function onSelectBlock(memberIndex: number, blockIndex: number): void {
   viewStore.selectBlock(memberIndex, blockIndex)
   viewStore.setTab('blocks')
@@ -100,7 +95,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <MemberTree
           :members="fileStore.model.members"
           :selected-block-key="viewStore.selectedBlockKey"
-          :current-block-key="currentBlockKey"
           @select="onSelectBlock"
         />
       </aside>

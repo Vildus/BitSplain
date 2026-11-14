@@ -1,5 +1,10 @@
 /**
- * viewStore: which tab is open, which block is selected, output navigation.
+ * viewStore: which tab is open and which block is focused.
+ *
+ * The block selection is always in sync with the timeline: the focused block
+ * is the one containing the current step, and manually selecting a block
+ * jumps the timeline to that block's first step (so the two can never
+ * disagree).
  */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
@@ -23,10 +28,9 @@ export const useViewStore = defineStore('view', () => {
   const timeline = useTimelineStore()
 
   const activeTab = ref<WorkbenchTab>('overview')
-  /** null = auto-follow the block containing the current step. */
-  const selectedBlockKey = ref<string | null>(null)
 
-  const autoBlock = computed<BlockModel | null>(() => {
+  /** The block containing the current timeline step (null before the first block). */
+  const selectedBlock = computed<BlockModel | null>(() => {
     const model = fileStore.model
     if (!model) return null
     const index = timeline.current
@@ -39,39 +43,37 @@ export const useViewStore = defineStore('view', () => {
     return null
   })
 
-  const selectedBlock = computed<BlockModel | null>(() => {
-    if (!selectedBlockKey.value) return autoBlock.value
-    const [memberIndex, blockIndex] = selectedBlockKey.value.split(':').map(Number)
-    return (
-      fileStore.model?.members[memberIndex!]?.blocks.find((b) => b.index === blockIndex) ?? null
-    )
+  /** Stable key of the focused block, e.g. "0:2" (member 0, block 2). */
+  const selectedBlockKey = computed<string | null>(() => {
+    const block = selectedBlock.value
+    return block ? `${block.memberIndex}:${block.index}` : null
   })
 
   function setTab(tab: WorkbenchTab): void {
     activeTab.value = tab
   }
 
+  /** Selecting a block jumps the timeline to its first step — selection
+   *  and timeline position can never disagree. Playback stops so the
+   *  block doesn't immediately scroll away again. */
   function selectBlock(memberIndex: number, blockIndex: number): void {
-    selectedBlockKey.value = `${memberIndex}:${blockIndex}`
-  }
-
-  function followTimeline(): void {
-    selectedBlockKey.value = null
+    const member = fileStore.model?.members[memberIndex]
+    const block = member?.blocks.find((b) => b.index === blockIndex)
+    if (!block) return
+    timeline.pause()
+    timeline.goTo(block.stepStart)
   }
 
   function reset(): void {
     activeTab.value = 'overview'
-    selectedBlockKey.value = null
   }
 
   return {
     activeTab,
-    selectedBlockKey,
-    autoBlock,
     selectedBlock,
+    selectedBlockKey,
     setTab,
     selectBlock,
-    followTimeline,
     reset,
   }
 })

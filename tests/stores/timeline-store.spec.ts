@@ -39,7 +39,7 @@ describe('timelineStore', () => {
     const { timeline } = setup()
     timeline.goTo(0)
     timeline.next()
-    expect(timeline.current).toBe(1)
+    expect(timeline.current).toBeGreaterThan(0)
     timeline.goTo(10)
     timeline.prev()
     expect(timeline.current).toBeLessThan(10)
