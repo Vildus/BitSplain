@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 import GzipHeaderCard from '@/components/GzipHeaderCard.vue'
+import { formatDosTime, methodName } from '@/lib/zip/decode-zip'
+import type { ZipEntryVerifyStep } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -8,8 +12,50 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 const viewStore = useViewStore()
 
+const entry = computed(() => fileStore.activeZipEntry)
+
+const gzipMembers = computed(() => {
+  const model = fileStore.model
+  return model?.kind === 'gzip' ? model.members : []
+})
+
+const container = computed(() => {
+  const model = fileStore.model
+  return model?.kind === 'zip' ? model.container : null
+})
+
+const verify = computed<ZipEntryVerifyStep | null>(() => {
+  const steps = fileStore.timelineSteps
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if (step?.type === 'zip:entry-verify') return step
+  }
+  return null
+})
+
+/** Local header fields vs. central directory values, with mismatch flags. */
+const localHeaderRows = computed(() => {
+  const e = entry.value
+  if (!e) return []
+  const rows: { field: string; local: string; central: string; differs: boolean }[] = []
+  const push = (field: string, local: string, central: string, differs: boolean) =>
+    rows.push({ field, local, central, differs })
+  const steps = e.decoded?.steps ?? []
+  const headerFields = steps.filter((s) => s.type === 'zip:local-header-field')
+  for (const step of headerFields) {
+    if (step.type !== 'zip:local-header-field') continue
+    push(
+      step.field,
+      String(step.value ?? ''),
+      step.centralValue !== undefined ? String(step.centralValue) : '(not compared)',
+      step.centralValue !== undefined && String(step.centralValue) !== String(step.value),
+    )
+  }
+  return rows
+})
+
 function jumpToBlock(memberIndex: number, blockIndex: number): void {
-  const member = fileStore.model?.members[memberIndex]
+  const member = fileStore.model?.kind === 'gzip' ? fileStore.model.members[memberIndex] : null
   const block = member?.blocks.find((b) => b.index === blockIndex)
   if (block) timeline.goTo(block.stepStart)
   viewStore.setTab('blocks')
@@ -18,6 +64,145 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
 
 <template>
   <div data-testid="overview-panel" class="space-y-5 p-4">
+    <!-- ============ zip: entry scope ============ -->
+    <template v-if="fileStore.isZip">
+      <section v-if="entry" class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">entry</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ entry.name }}</p>
+          <p class="text-xs text-slate-500">{{ methodName(entry.method) }}</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">sizes</p>
+          <p class="mt-1 font-mono text-lg text-amber-300">
+            {{ entry.compressedSize.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">
+            compressed → {{ entry.uncompressedSize.toLocaleString() }} uncompressed
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">verification</p>
+          <p class="mt-1 font-mono text-sm">
+            <span :class="verify?.crcOk ? 'text-emerald-400' : 'text-red-400'">
+              CRC-32 {{ verify?.crcOk ? '✓' : '✗' }}
+            </span>
+            <span class="mx-2 text-slate-600">·</span>
+            <span :class="verify?.sizeOk ? 'text-emerald-400' : 'text-red-400'">
+              size {{ verify?.sizeOk ? '✓' : '✗' }}
+            </span>
+          </p>
+          <p class="text-xs text-slate-500">
+            modified {{ formatDosTime(entry.mtimeDos) }}
+          </p>
+        </div>
+      </section>
+
+      <section
+        v-if="entry?.decodeError"
+        class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300"
+      >
+        Entry decode error: {{ entry.decodeError }}
+      </section>
+
+      <section v-if="entry" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">Local header vs. central directory</h3>
+        <p class="mb-3 text-xs leading-relaxed text-slate-500">
+          Real decoders trust the central directory; the local header can carry placeholders when
+          the entry was streamed (data descriptor). Fields that disagree are highlighted.
+        </p>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-lg font-mono text-xs">
+            <thead class="text-slate-500">
+              <tr>
+                <th class="px-3 py-1.5 text-left font-semibold">field</th>
+                <th class="px-3 py-1.5 text-left font-semibold">local header</th>
+                <th class="px-3 py-1.5 text-left font-semibold">central directory</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in localHeaderRows"
+                :key="row.field"
+                class="border-t border-slate-800/60"
+                :class="{ 'bg-red-950/40': row.differs }"
+              >
+                <td class="px-3 py-1 text-orange-300">{{ row.field }}</td>
+                <td class="px-3 py-1 text-slate-300">{{ row.local }}</td>
+                <td class="px-3 py-1 text-slate-400">{{ row.central }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+
+    <!-- ============ zip: container scope ============ -->
+    <template v-else-if="fileStore.isZip && container">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">archive</p>
+          <p class="mt-1 truncate font-mono text-lg text-sky-300">{{ fileStore.model?.fileName }}</p>
+          <p class="text-xs text-slate-500">{{ fileStore.model?.fileSize.toLocaleString() }} bytes</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">entries</p>
+          <p class="mt-1 font-mono text-lg text-emerald-300">
+            {{ container.entryCount.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">
+            listed from the central directory — nothing decompressed
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">container steps</p>
+          <p class="mt-1 font-mono text-lg text-amber-300">
+            {{ fileStore.timelineSteps.length.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">open an entry to decode it</p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">End Of Central Directory</h3>
+        <dl class="grid grid-cols-2 gap-x-8 gap-y-1 font-mono text-xs sm:grid-cols-3">
+          <div>
+            <dt class="text-slate-500">EOCD offset</dt>
+            <dd class="text-slate-300">{{ container.eocdOffset.toLocaleString() }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">CD offset</dt>
+            <dd class="text-slate-300">{{ container.cdOffset.toLocaleString() }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">CD size</dt>
+            <dd class="text-slate-300">{{ container.cdSize.toLocaleString() }} B</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">entries</dt>
+            <dd class="text-slate-300">{{ container.entryCount }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">prefix (SFX stub)</dt>
+            <dd class="text-slate-300">{{ container.prefixBytes.toLocaleString() }} B</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">comment</dt>
+            <dd class="truncate text-slate-300">{{ container.comment || '(none)' }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section
+        v-if="fileStore.model?.error"
+        class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300"
+      >
+        Container error: {{ fileStore.model.error }}
+      </section>
+    </template>
+
+    <!-- ============ gzip ============ -->
+    <template v-else>
     <section class="grid gap-3 sm:grid-cols-3">
       <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
         <p class="text-[10px] uppercase tracking-wider text-slate-500">file</p>
@@ -29,7 +214,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
       <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
         <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded output</p>
         <p class="mt-1 font-mono text-lg text-emerald-300">
-          {{ fileStore.model?.output.length.toLocaleString() }}
+          {{ fileStore.scopeOutput.length.toLocaleString() }}
         </p>
         <p class="text-xs text-slate-500">bytes across all members</p>
       </div>
@@ -43,7 +228,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
     </section>
 
     <GzipHeaderCard
-      v-for="member in fileStore.model?.members ?? []"
+      v-for="member in gzipMembers"
       :key="member.index"
       :member="member"
     />
@@ -67,7 +252,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           </thead>
           <tbody>
             <tr
-              v-for="block in (fileStore.model?.members ?? []).flatMap((m) => m.blocks)"
+              v-for="block in gzipMembers.flatMap((m) => m.blocks)"
               :key="`${block.memberIndex}-${block.index}`"
               class="border-t border-slate-800/60 hover:bg-slate-900"
             >
@@ -95,5 +280,6 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
         </table>
       </div>
     </section>
+    </template>
   </div>
 </template>

@@ -35,7 +35,7 @@ function onDrop(event: DragEvent): void {
       <input
         data-testid="file-input"
         type="file"
-        accept=".gz,.gzip,application/gzip"
+        accept=".gz,.gzip,.zip,.jar,application/gzip,application/zip"
         class="sr-only"
         @change="onChange"
       />

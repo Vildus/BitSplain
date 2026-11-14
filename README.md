@@ -3,13 +3,14 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz` file and watch gzip (RFC 1952) + DEFLATE (RFC 1951) decode it in
-front of you: header fields, stored/fixed/dynamic blocks, Huffman tables being
-constructed from code lengths, literals, LZ77 back-references — the whole
-process as a scrubbable timeline of decoder steps.
+Load a `.gz` or `.zip` file and watch it decode in front of you: gzip header
+fields, the zip End Of Central Directory and central directory listing, the
+files being listed one by one, stored/fixed/dynamic DEFLATE blocks, Huffman
+tables being constructed from code lengths, literals, LZ77 back-references —
+the whole process as a scrubbable timeline of decoder steps.
 
-> v1 supports **gzip / DEFLATE**. The format layer is a plugin registry, built
-> to grow into zip, Zstd, LZMA and friends.
+> Supported: **gzip** and **ZIP** (stored + DEFLATE entries). The format
+> layer is a plugin registry, built to grow into Zstd, LZMA and friends.
 
 ## Quick start
 
@@ -18,15 +19,28 @@ npm install
 npm run dev        # start the dev server
 ```
 
-Open the app, drop a `.gz` file on it (or pick a built-in sample) and use the
-timeline at the bottom: `←`/`→` step, `space` plays, the scrubber jumps, and
-the filter checkboxes hide/show step categories.
+Open the app, drop a compressed file on it (or pick a built-in sample) and use
+the timeline: `←`/`→` step, `space` plays, the scrubber jumps, and the filter
+checkboxes hide/show step categories.
+
+**ZIP archives work like a real unzip tool**: loading a zip only lists it
+(EOCD + central directory walk — no decompression). Clicking a file entry
+decodes *that* entry on demand; the timeline then walks its steps, and the
+breadcrumb (`container › file.txt`) switches between the listing scope and
+the entry's decode scope. Only what you open gets decompressed — like in
+reality.
 
 ## What you can see
 
 - **Overview tab** — the gzip header field by field (magic, CM, FLG flags,
   MTIME, XFL, OS, FEXTRA/FNAME/FCOMMENT/FHCRC), trailer CRC-32/ISIZE
-  verification, and a table of all blocks with their stats.
+  verification, and a table of all blocks with their stats. For zips: the
+  EOCD summary, or — when an entry is open — its local header compared
+  field-by-field against the central directory (placeholders from streamed
+  entries stand out).
+- **Files tab** (zips) — the central directory as a table (name, method,
+  mtime, CRC, sizes, offsets) with per-entry decode buttons; the listing
+  pass is annotated like `unzip -l`.
 - **Bit stream tab** — the exact bits the current step consumes, shown in
   DEFLATE's read order (LSB-first within bytes — a classic source of
   confusion, made visible), plus a hex dump that follows the timeline.
@@ -53,13 +67,15 @@ src/
 │   ├── bit-reader.ts     #   LSB-first bit reader with exact bit positions
 │   ├── huffman.ts        #   canonical Huffman construction + decoding
 │   ├── crc32.ts          #   CRC-32 (RFC 1952) + FHCRC
-│   ├── deflate/constants.ts  # RFC 1951 length/distance/fixed tables
-│   ├── gzip/decode-gzip.ts   # THE decoder: a generator yielding DecodeSteps
-│   ├── steps.ts          #   the step model (discriminated union of ~20 types)
-│   ├── model.ts          #   decodeAll: steps → FileModel tree + output replay
+│   ├── deflate/          #   shared DEFLATE stream decoder + RFC 1951 tables
+│   ├── gzip/decode-gzip.ts   # gzip container: header, member framing, trailer
+│   ├── zip/decode-zip.ts     # zip container: EOCD/CD parse + lazy entries
+│   ├── zip/zip-model.ts      # ZipFileModel: eager container + per-entry decodes
+│   ├── model.ts          #   gzip model + block aggregation + output replay
+│   ├── steps.ts          #   the step model (discriminated union of ~30 types)
 │   └── limits.ts         #   size guards (10 MiB hard cap, 1 MiB warning)
-├── formats/              # plugin registry (gzip today, zip/zstd/lzma later)
-├── stores/               # Pinia: file (loading/model), timeline (playback),
+├── formats/              # plugin registry (gzip, zip today; zstd/lzma later)
+├── stores/               # Pinia: file (model + scopes), timeline (playback),
 │                         #        view (tabs/selection)
 ├── components/           # presentational components + tab panels
 └── views/                # LoaderView (drop zone + samples), WorkbenchView
@@ -67,19 +83,20 @@ src/
 
 Key design decisions:
 
-- **The decoder is a generator** (`decodeGzipSteps`). v1 drains it eagerly,
-  but the step log is anchored to absolute bit positions, so the planned
-  streaming/virtualization iteration only changes the consumer.
-- **The step log is the single source of truth.** The decoded output is
+- **The decoders are generators.** gzip decodes eagerly today, but zip entry
+  decoding is already lazy (`openEntry` is the only decompression trigger,
+  cached per entry) — a planned streaming/virtualization iteration only
+  changes the consumer. Every step is anchored to absolute bit positions in
+  the input.
+- **The step log is the single source of truth.** Decoded output is
   *replayed* from the steps themselves (`replayOutput`), which doubles as a
   consistency check.
-- **node's zlib is the test oracle** — the decoder is fuzz-tested against it
-  across compression levels and strategies (stored, fixed, huffman-only, RLE).
-  No third-party decompression library ships to production.
-- **Samples are embedded** as base64 (generated by
-  `scripts/generate-samples.mjs`) because static servers may serve `.gz`
-  files with `Content-Encoding: gzip`, which browsers transparently decode —
-  exactly the bytes we want to inspect.
+- **Independent implementations are the test oracles**: node's zlib for
+  gzip round-trips, Python's `zipfile` for the embedded zip sample, and
+  `fflate` (devDependency only) for randomized zip fuzzing — plus a
+  byte-precise `ZipWriter` test helper for edge cases real tools won't emit
+  (data descriptors, wrong CRCs, encrypted flags, unsupported methods, SFX
+  prefixes). No third-party decompression library ships to production.
 
 ## Testing
 

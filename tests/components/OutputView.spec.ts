@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import OutputView from '@/components/OutputView.vue'
-import { setupStores } from '../helpers/store-helpers'
+import { gzipModel, setupStores } from '../helpers/store-helpers'
 
 function mountOutput(
   extra: {
@@ -18,7 +18,7 @@ function mountOutput(
   const { fileStore } = setupStores()
   return mount(OutputView, {
     props: {
-      output: fileStore.model!.output,
+      output: gzipModel(fileStore).output,
       byteIsMatch: extra.byteIsMatch ?? null,
       highlightStart: extra.highlightStart ?? 0,
       highlightEnd: extra.highlightEnd ?? 0,

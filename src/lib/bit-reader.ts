@@ -112,10 +112,10 @@ export class BitReader {
     if (this.pos & 7) {
       throw new BitReaderError('readAlignedBytes requires byte alignment', this.pos)
     }
-    const byteIndex = this.pos >>> 3
-    if (byteIndex + length > this.bytes.length) {
+    if (this.pos + length * 8 > this.length) {
       throw new BitReaderError('Unexpected end of input reading raw bytes', this.pos)
     }
+    const byteIndex = this.pos >>> 3
     this.pos += length * 8
     return this.bytes.subarray(byteIndex, byteIndex + length)
   }

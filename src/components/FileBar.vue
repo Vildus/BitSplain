@@ -11,10 +11,21 @@ const fileStore = useFileStore()
 const stats = computed(() => {
   const model = fileStore.model
   if (!model) return null
+  if (model.kind === 'zip') {
+    return {
+      compressed: model.fileSize,
+      output: fileStore.scopeOutput.length,
+      members: model.entries.length,
+      membersLabel: `${model.entries.length} entr${model.entries.length === 1 ? 'y' : 'ies'}`,
+      blocks: fileStore.scopeBlocks.length,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,
     members: model.members.length,
+    membersLabel: `${model.members.length} member${model.members.length === 1 ? '' : 's'}`,
     blocks: model.members.reduce((acc, m) => acc + m.blocks.length, 0),
     steps: model.steps.length,
   }
@@ -40,7 +51,7 @@ function loadAnother(): void {
         </p>
         <p class="text-[11px] text-slate-500">
           {{ formatBytes(stats.compressed) }} compressed → {{ formatBytes(stats.output) }} output ·
-          {{ stats.members }} member{{ stats.members === 1 ? '' : 's' }} ·
+          {{ stats.membersLabel }} ·
           {{ stats.blocks }} block{{ stats.blocks === 1 ? '' : 's' }} ·
           {{ stats.steps.toLocaleString() }} steps
         </p>

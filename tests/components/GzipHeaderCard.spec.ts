@@ -4,12 +4,12 @@ import { describe, expect, it } from 'vitest'
 
 import GzipHeaderCard from '@/components/GzipHeaderCard.vue'
 import { decodeAll } from '@/lib/model'
-import { setupStores } from '../helpers/store-helpers'
+import { gzipModel, setupStores } from '../helpers/store-helpers'
 
 describe('GzipHeaderCard', () => {
   it('renders the standard header fields', () => {
     const { fileStore } = setupStores()
-    const member = fileStore.model!.members[0]!
+    const member = gzipModel(fileStore).members[0]!
     const wrapper = mount(GzipHeaderCard, { props: { member } })
     expect(wrapper.find('[data-testid="header-field-magic"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="header-field-CM"]').text()).toContain('8')
@@ -19,7 +19,7 @@ describe('GzipHeaderCard', () => {
 
   it('shows verified trailer status for a valid member', () => {
     const { fileStore } = setupStores()
-    const member = fileStore.model!.members[0]!
+    const member = gzipModel(fileStore).members[0]!
     const wrapper = mount(GzipHeaderCard, { props: { member } })
     const trailer = wrapper.find('[data-testid="trailer-status"]').text()
     expect(trailer).toContain('CRC-32')
@@ -59,7 +59,7 @@ describe('GzipHeaderCard', () => {
 
   it('shows decode errors on the member', () => {
     const { fileStore } = setupStores()
-    const member = { ...fileStore.model!.members[0]!, error: 'kaboom' }
+    const member = { ...gzipModel(fileStore).members[0]!, error: 'kaboom' }
     const wrapper = mount(GzipHeaderCard, { props: { member } })
     expect(wrapper.text()).toContain('kaboom')
   })

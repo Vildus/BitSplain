@@ -1,16 +1,20 @@
 /**
- * fileStore: owns the loaded file, its bytes, and the decoded FileModel.
+ * fileStore: owns the loaded file, its bytes, and the decoded model.
  *
- * Decoding is synchronous (v1 decodes eagerly); the loading status still goes
- * through a microtask so the UI can render a loading state.
+ * For gzip the whole file decodes eagerly. For zip the container parses
+ * eagerly (cheap) and entries decode lazily on demand — `openEntry` is the
+ * only thing that triggers decompression, mirroring real unzip behaviour.
  */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { detectFormat } from '@/formats/registry'
-import type { FileModel, OutputMeta } from '@/lib/model'
-import { buildOutputMeta } from '@/lib/model'
+import type { BlockModel, OutputMeta } from '@/lib/model'
+import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
+import type { DecodeStep } from '@/lib/steps'
+import type { ZipEntryModel } from '@/lib/zip/zip-model'
+import { decodeZipEntry } from '@/lib/zip/zip-model'
 import { getSample, getSampleBytes } from '@/samples'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -19,14 +23,50 @@ export const useFileStore = defineStore('file', () => {
   const status = ref<LoadStatus>('idle')
   const fileName = ref('')
   const bytes = ref<Uint8Array | null>(null)
-  const model = ref<FileModel | null>(null)
+  const model = ref<LoadedFileModel | null>(null)
   const error = ref<string | null>(null)
   /** Dismissible "this file is big" warning. */
   const warning = ref<string | null>(null)
+  /** ZIP only: the entry whose step log the timeline shows (null = container). */
+  const activeEntry = ref<number | null>(null)
 
-  const outputMeta = computed<OutputMeta | null>(() =>
-    model.value ? buildOutputMeta(model.value) : null,
-  )
+  const isZip = computed(() => model.value?.kind === 'zip')
+
+  const activeZipEntry = computed<ZipEntryModel | null>(() => {
+    const m = model.value
+    if (m?.kind !== 'zip' || activeEntry.value === null) return null
+    return m.entries[activeEntry.value] ?? null
+  })
+
+  /** Steps of the current scope: the gzip file, the zip container, or one entry. */
+  const timelineSteps = computed<DecodeStep[]>(() => {
+    const m = model.value
+    if (!m) return []
+    if (m.kind === 'gzip') return m.steps
+    return activeZipEntry.value?.decoded?.steps ?? m.steps
+  })
+
+  /** Decoded output of the current scope (empty for the zip container). */
+  const scopeOutput = computed<Uint8Array>(() => {
+    const m = model.value
+    if (!m) return new Uint8Array(0)
+    if (m.kind === 'gzip') return m.output
+    return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
+  })
+
+  const outputMeta = computed<OutputMeta | null>(() => {
+    const output = scopeOutput.value
+    if (output.length === 0) return null
+    return buildOutputMeta(timelineSteps.value, output.length)
+  })
+
+  /** Blocks of the current scope (empty for the zip container). */
+  const scopeBlocks = computed<BlockModel[]>(() => {
+    const m = model.value
+    if (!m) return []
+    if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
+    return activeZipEntry.value?.decoded?.blocks ?? []
+  })
 
   function clearWarning(): void {
     warning.value = null
@@ -37,6 +77,7 @@ export const useFileStore = defineStore('file', () => {
     error.value = null
     warning.value = null
     model.value = null
+    activeEntry.value = null
     fileName.value = name
 
     if (input.length === 0) {
@@ -53,7 +94,7 @@ export const useFileStore = defineStore('file', () => {
     const format = detectFormat(input)
     if (!format) {
       status.value = 'error'
-      error.value = `This does not look like a supported compressed file (expected a gzip member: magic 1f 8b 08). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
+      error.value = `This does not look like a supported compressed file (expected gzip magic 1f 8b 08 or a zip structure). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
       return
     }
 
@@ -61,7 +102,7 @@ export const useFileStore = defineStore('file', () => {
     bytes.value = input
     model.value = decoded
 
-    if (decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
+    if (decoded.kind === 'gzip' && decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
       warning.value = `Large file: ${decoded.output.length.toLocaleString()} bytes of output produce a very long step log — the UI may feel sluggish. You can dismiss this warning.`
     }
 
@@ -81,13 +122,34 @@ export const useFileStore = defineStore('file', () => {
       error.value = `Unknown sample "${id}"`
       return
     }
-    const bytes = getSampleBytes(id)
-    if (!bytes) {
+    const sampleBytes = getSampleBytes(id)
+    if (!sampleBytes) {
       status.value = 'error'
       error.value = `Sample "${sample.title}" has no embedded data — run \`npm run samples\`.`
       return
     }
-    loadBytes(bytes, sample.fileName)
+    loadBytes(sampleBytes, sample.fileName)
+  }
+
+  /**
+   * ZIP only: open an entry, lazily decoding it (once — the result is
+   * cached on the entry). This is the ONLY trigger for decompression.
+   */
+  function openEntry(index: number): void {
+    const m = model.value
+    if (m?.kind !== 'zip') return
+    const entry = m.entries[index]
+    if (!entry) return
+    decodeZipEntry(bytes.value!, entry)
+    if (entry.decoded && entry.decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
+      warning.value = `Large entry: "${entry.name}" decompresses to ${entry.decoded.output.length.toLocaleString()} bytes — the step log is long and the UI may feel sluggish. You can dismiss this warning.`
+    }
+    activeEntry.value = index
+  }
+
+  /** ZIP only: return to the container (listing) scope. */
+  function closeEntry(): void {
+    activeEntry.value = null
   }
 
   function reset(): void {
@@ -97,6 +159,7 @@ export const useFileStore = defineStore('file', () => {
     model.value = null
     error.value = null
     warning.value = null
+    activeEntry.value = null
   }
 
   return {
@@ -106,10 +169,18 @@ export const useFileStore = defineStore('file', () => {
     model,
     error,
     warning,
+    activeEntry,
+    isZip,
+    activeZipEntry,
+    timelineSteps,
+    scopeOutput,
     outputMeta,
+    scopeBlocks,
     loadBytes,
     loadFile,
     loadSample,
+    openEntry,
+    closeEntry,
     clearWarning,
     reset,
   }

@@ -56,7 +56,8 @@ describe('stepFields', () => {
     const ids = STEP_CATEGORIES.map((c) => c.id)
     const present = new Set(model.steps.map((s) => s.category))
     for (const id of ids) {
-      if (id === 'error') continue // no error in a valid file
+      // No error or zip steps exist in a valid gzip fixture.
+      if (id === 'error' || id === 'zipContainer') continue
       expect(present.has(id as never), `category ${id}`).toBe(true)
     }
   })

@@ -8,7 +8,7 @@ import { useTimelineStore } from '@/stores/timeline-store'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const output = computed(() => fileStore.model?.output ?? new Uint8Array(0))
+const output = computed(() => fileStore.scopeOutput)
 
 const match = computed(() => {
   const step = timeline.currentStep

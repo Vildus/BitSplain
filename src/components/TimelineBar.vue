@@ -11,6 +11,7 @@ const timeline = useTimelineStore()
 const categoryColors: Record<StepCategory, string> = {
   gzipHeader: 'bg-fuchsia-600',
   gzipTrailer: 'bg-fuchsia-400',
+  zipContainer: 'bg-orange-500',
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',

@@ -6,6 +6,7 @@ import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
 
 import { makeGz, repetitiveText } from '../helpers/gz'
+import { gzipModel } from '../helpers/store-helpers'
 
 function setup() {
   setActivePinia(createPinia())
@@ -28,7 +29,7 @@ describe('viewStore', () => {
 
   it('the focused block always follows the timeline', () => {
     const { timeline, view, fileStore } = setup()
-    const block = fileStore.model!.members[0]!.blocks[0]!
+    const block = (fileStore.model?.kind === 'gzip' ? fileStore.model : gzipModel(fileStore)).members[0]!.blocks[0]!
     const midBlockStep = Math.floor((block.stepStart + block.stepEnd) / 2)
     timeline.goTo(midBlockStep)
     expect(view.selectedBlock).not.toBeNull()
@@ -45,7 +46,7 @@ describe('viewStore', () => {
 
   it('selecting a block jumps the timeline to its first step and pauses', () => {
     const { timeline, view, fileStore } = setup()
-    const block = fileStore.model!.members[0]!.blocks[0]!
+    const block = (fileStore.model?.kind === 'gzip' ? fileStore.model : gzipModel(fileStore)).members[0]!.blocks[0]!
     // Move somewhere else first.
     timeline.goTo(block.stepEnd - 1)
     timeline.play()

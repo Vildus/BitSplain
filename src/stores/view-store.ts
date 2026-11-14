@@ -13,10 +13,11 @@ import type { BlockModel } from '@/lib/model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
-export type WorkbenchTab = 'overview' | 'bitstream' | 'blocks' | 'lz77' | 'output'
+export type WorkbenchTab = 'overview' | 'files' | 'bitstream' | 'blocks' | 'lz77' | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'files', label: 'Files' },
   { id: 'bitstream', label: 'Bit stream' },
   { id: 'blocks', label: 'Blocks & Huffman' },
   { id: 'lz77', label: 'LZ77 window' },
@@ -29,21 +30,21 @@ export const useViewStore = defineStore('view', () => {
 
   const activeTab = ref<WorkbenchTab>('overview')
 
-  /** The block containing the current timeline step (null before the first block). */
+  /** Blocks of the current scope (gzip members, or the open zip entry). */
+  const scopeBlocks = computed<BlockModel[]>(() => fileStore.scopeBlocks)
+
+  /** The block containing the current timeline step (null past the last block). */
   const selectedBlock = computed<BlockModel | null>(() => {
-    const model = fileStore.model
-    if (!model) return null
+    const blocks = scopeBlocks.value
+    if (blocks.length === 0) return null
     const index = timeline.current
-    for (const member of model.members) {
-      if (index >= member.stepEnd) continue
-      for (const block of member.blocks) {
-        if (index < block.stepEnd) return block
-      }
+    for (const block of blocks) {
+      if (index < block.stepEnd) return block
     }
     return null
   })
 
-  /** Stable key of the focused block, e.g. "0:2" (member 0, block 2). */
+  /** Stable key of the focused block, e.g. "0:2" (member/entry 0, block 2). */
   const selectedBlockKey = computed<string | null>(() => {
     const block = selectedBlock.value
     return block ? `${block.memberIndex}:${block.index}` : null
@@ -57,8 +58,9 @@ export const useViewStore = defineStore('view', () => {
    *  and timeline position can never disagree. Playback stops so the
    *  block doesn't immediately scroll away again. */
   function selectBlock(memberIndex: number, blockIndex: number): void {
-    const member = fileStore.model?.members[memberIndex]
-    const block = member?.blocks.find((b) => b.index === blockIndex)
+    const block = scopeBlocks.value.find(
+      (b) => b.memberIndex === memberIndex && b.index === blockIndex,
+    )
     if (!block) return
     timeline.pause()
     timeline.goTo(block.stepStart)

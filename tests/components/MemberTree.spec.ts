@@ -2,14 +2,14 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import MemberTree from '@/components/MemberTree.vue'
-import { setupStores } from '../helpers/store-helpers'
+import { gzipModel, setupStores } from '../helpers/store-helpers'
 
 describe('MemberTree', () => {
   function mountTree(selectedBlockKey: string | null = null) {
     const { pinia, fileStore } = setupStores()
     const wrapper = mount(MemberTree, {
       props: {
-        members: fileStore.model!.members,
+        members: gzipModel(fileStore).members,
         selectedBlockKey,
       },
       global: { plugins: [pinia] },

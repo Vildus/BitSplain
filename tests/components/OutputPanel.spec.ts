@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import OutputPanel from '@/components/panels/OutputPanel.vue'
-import { setupStores } from '../helpers/store-helpers'
+import { gzipModel, setupStores } from '../helpers/store-helpers'
 
 describe('OutputPanel', () => {
   it('renders the output view with the legend', () => {
@@ -21,7 +21,7 @@ describe('OutputPanel', () => {
     timeline.goTo(matchIndex)
     await wrapper.vm.$nextTick()
 
-    const matchStep = fileStore.model!.steps[matchIndex]!
+    const matchStep = gzipModel(fileStore).steps[matchIndex]!
     if (matchStep.type !== 'deflate:token:match') throw new Error('not a match step')
 
     const view = wrapper.find('[data-testid="output-view"]')

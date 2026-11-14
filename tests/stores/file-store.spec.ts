@@ -6,6 +6,7 @@ import { MAX_COMPRESSED_BYTES } from '@/lib/limits'
 import { SAMPLES } from '@/samples'
 
 import { makeGz, repetitiveText } from '../helpers/gz'
+import { gzipModel } from '../helpers/store-helpers'
 
 describe('fileStore', () => {
   beforeEach(() => {
@@ -23,7 +24,7 @@ describe('fileStore', () => {
     store.loadBytes(makeGz('hello world'), 'test.gz')
     expect(store.status).toBe('ready')
     expect(store.error).toBeNull()
-    expect(store.model!.members).toHaveLength(1)
+    expect(gzipModel(store).members).toHaveLength(1)
     expect(store.fileName).toBe('test.gz')
   })
 
@@ -33,7 +34,7 @@ describe('fileStore', () => {
     store.loadBytes(gz, 'big.gz')
     expect(store.status).toBe('ready')
     // Steps are token/table-level only — roughly one per output byte at most.
-    expect(store.model!.steps.length).toBeLessThan(store.model!.output.length + 1000)
+    expect(gzipModel(store).steps.length).toBeLessThan(gzipModel(store).output.length + 1000)
   })
 
   it('rejects an empty file', () => {
@@ -55,7 +56,7 @@ describe('fileStore', () => {
     const store = useFileStore()
     store.loadBytes(new TextEncoder().encode('not gzip at all'), 'file.txt')
     expect(store.status).toBe('error')
-    expect(store.error).toMatch(/gzip member/)
+    expect(store.error).toMatch(/gzip magic/)
   })
 
   it('keeps partial model data for corrupted files', () => {
@@ -64,7 +65,7 @@ describe('fileStore', () => {
     gz[gz.length - 8] ^= 0xff // corrupt the CRC
     store.loadBytes(gz, 'corrupt.gz')
     expect(store.status).toBe('ready') // decode finished with a recorded mismatch
-    expect(store.model!.members[0]!.trailer!.crcOk).toBe(false)
+    expect(gzipModel(store).members[0]!.trailer!.crcOk).toBe(false)
   })
 
   it('warns (dismissibly) for large outputs', () => {
@@ -83,8 +84,8 @@ describe('fileStore', () => {
     expect(store.status).toBe('ready')
     expect(store.fileName).toBe('sample-dynamic.txt.gz')
     // Embedded bytes decode to real gzip content.
-    expect(store.model!.members).toHaveLength(1)
-    expect(store.model!.members[0]!.blocks.length).toBeGreaterThan(0)
+    expect(gzipModel(store).members).toHaveLength(1)
+    expect(gzipModel(store).members[0]!.blocks.length).toBeGreaterThan(0)
 
     store.loadSample('does-not-exist')
     expect(store.status).toBe('error')
@@ -96,7 +97,12 @@ describe('fileStore', () => {
       store.loadSample(sample.id)
       expect(store.status, sample.id).toBe('ready')
       expect(store.error, sample.id).toBeNull()
-      expect(store.model!.members.length, sample.id).toBeGreaterThan(0)
+      expect(
+        store.model?.kind === 'zip'
+          ? store.model.entries.length
+          : gzipModel(store).members.length,
+        sample.id,
+      ).toBeGreaterThan(0)
     }
   })
 

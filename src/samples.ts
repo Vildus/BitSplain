@@ -56,6 +56,22 @@ export const SAMPLES: SampleInfo[] = [
       'Hand-crafted header with every optional field set, including a header CRC16.',
     tags: ['FTEXT', 'FHCRC', 'FEXTRA', 'FNAME', 'FCOMMENT'],
   },
+  {
+    id: 'zip-mixed',
+    fileName: 'sample-mixed.zip',
+    title: 'ZIP archive (mixed)',
+    description:
+      'A real zip made with Python\u2019s zipfile: DEFLATE entries, a stored entry, a directory, a UTF-8 name, entry comments and an archive comment. Entries decode on demand when you click them.',
+    tags: ['zip', 'stored', 'DEFLATE', 'UTF-8', 'comments'],
+  },
+  {
+    id: 'zip-streamed',
+    fileName: 'sample-streamed.zip',
+    title: 'Streamed ZIP (data descriptor)',
+    description:
+      'Hand-crafted zip whose entry defers CRC and sizes to a data descriptor after the data (flag bit 3) — how streaming zippers write when they cannot seek back.',
+    tags: ['zip', 'data descriptor', 'streaming'],
+  },
 ]
 
 export function getSample(id: string): SampleInfo | undefined {

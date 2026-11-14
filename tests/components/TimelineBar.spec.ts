@@ -2,8 +2,8 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import TimelineBar from '@/components/TimelineBar.vue'
-import { useTimelineStore } from '@/stores/timeline-store'
 import { setupStores } from '../helpers/store-helpers'
+import { useTimelineStore } from '@/stores/timeline-store'
 
 describe('TimelineBar', () => {
   let stores: ReturnType<typeof setupStores>

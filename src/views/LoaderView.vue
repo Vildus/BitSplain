@@ -50,7 +50,8 @@ async function onSample(id: string): Promise<void> {
 
     <footer class="mt-12 text-center text-[11px] leading-relaxed text-slate-600">
       Everything runs locally in your browser — no uploads.<br />
-      Currently supported: gzip / DEFLATE. More formats (zip, zstd, lzma…) are on the roadmap.
+      Currently supported: gzip / DEFLATE and ZIP (stored + DEFLATE entries).
+      More formats (zstd, lzma…) are on the roadmap.
     </footer>
   </main>
 </template>

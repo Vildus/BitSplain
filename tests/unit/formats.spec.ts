@@ -1,21 +1,31 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { detectFormat, gzipFormat, registry } from '@/formats/registry'
+import { detectFormat, gzipFormat, registry, zipFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
-  it('registers exactly the gzip plugin for now', () => {
-    expect(registry).toHaveLength(1)
-    expect(registry[0]!.id).toBe('gzip')
+  it('registers the gzip and zip plugins', () => {
+    expect(registry).toHaveLength(2)
+    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip'])
   })
 
   it('detects gzip files by magic + CM', () => {
     expect(detectFormat(makeGz('hello'))).toBe(gzipFormat)
   })
 
+  it('detects zip files by local header signature and by EOCD scan', () => {
+    // Plain zip: starts with PK\x03\x04.
+    expect(detectFormat(Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0, 0]))).toBe(zipFormat)
+    // Prefixed/self-extracting: no local header at 0, but an EOCD at the end.
+    const eocdOnly = Uint8Array.from([
+      0x4d, 0x5a, 0x90, 0x00, // fake stub
+      0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ])
+    expect(detectFormat(eocdOnly)).toBe(zipFormat)
+  })
+
   it('rejects other formats', () => {
-    expect(detectFormat(Uint8Array.from([0x50, 0x4b, 0x03, 0x04]))).toBeNull() // zip
     expect(detectFormat(Uint8Array.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]))).toBeNull() // zstd
     expect(detectFormat(new TextEncoder().encode('plain text'))).toBeNull()
     expect(detectFormat(new Uint8Array(0))).toBeNull()
@@ -29,7 +39,7 @@ describe('format registry', () => {
 
   it('decodes through the plugin', () => {
     const model = gzipFormat.decode(makeGz('via plugin'), 'p.gz')
-    expect(new TextDecoder().decode(model.output)).toBe('via plugin')
+    expect(model.kind === 'gzip' && new TextDecoder().decode(model.output)).toBe('via plugin')
     expect(model.fileName).toBe('p.gz')
   })
 })

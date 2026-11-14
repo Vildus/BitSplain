@@ -28,7 +28,7 @@ export const useTimelineStore = defineStore('timeline', () => {
 
   let playTimer: ReturnType<typeof setInterval> | null = null
 
-  const steps = computed<DecodeStep[]>(() => fileStore.model?.steps ?? [])
+  const steps = computed<DecodeStep[]>(() => fileStore.timelineSteps)
 
   /** Indices of steps visible under the current filters (in log order). */
   const visibleStepIndices = computed<number[]>(() => {
@@ -148,9 +148,11 @@ export const useTimelineStore = defineStore('timeline', () => {
     current.value = 0
   }
 
-  // New file loaded → rewind to the start.
+  // New file loaded → rewind to the start. A zip scope change (opening an
+  // entry / returning to the container) rewinds too — each scope starts
+  // its walk from the beginning.
   watch(
-    () => fileStore.model,
+    () => [fileStore.model, fileStore.activeEntry],
     () => {
       stopPlayback()
       current.value = 0

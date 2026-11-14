@@ -135,6 +135,64 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('match bytes', step.stats.matchBytes)
       push('output bytes', step.stats.outputBytes)
       break
+    case 'zip:eocd-search':
+      push('EOCD offset', step.foundOffset >= 0 ? String(step.foundOffset) : 'not found')
+      push('scanned from', `byte ${step.scannedFrom}`)
+      break
+    case 'zip:eocd-field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'zip:cd-entry':
+      push('entry', `#${step.entryIndex}`)
+      push('name', step.name)
+      push('method', `${step.method}`)
+      push('flags', `0x${step.flags.toString(16).padStart(4, '0')}`)
+      push('compressed size', step.compressedSize)
+      push('uncompressed size', step.uncompressedSize)
+      push('CRC-32', `0x${step.crc32.toString(16).padStart(8, '0')}`)
+      push('local header', `byte ${step.localHeaderOffset}`)
+      push('directory', step.isDirectory ? 'yes' : 'no')
+      if (step.comment) push('comment', step.comment)
+      break
+    case 'zip:entry-start':
+      push('entry', `#${step.entryIndex}`)
+      push('name', step.name)
+      break
+    case 'zip:local-header-field':
+      push('entry', `#${step.entryIndex}`)
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('local value', String(step.value))
+      if (step.centralValue !== undefined) push('central directory', String(step.centralValue))
+      break
+    case 'zip:stored-entry':
+      push('entry', `#${step.entryIndex}`)
+      push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
+      push('length', step.length)
+      break
+    case 'zip:data-descriptor':
+      push('entry', `#${step.entryIndex}`)
+      push('signature', step.hasSignature ? '50 4B 07 08 present' : 'absent')
+      push('CRC-32', `0x${step.crc32.toString(16).padStart(8, '0')}`)
+      push('compressed size', step.compressedSize)
+      push('uncompressed size', step.uncompressedSize)
+      break
+    case 'zip:entry-verify':
+      push('entry', `#${step.entryIndex}`)
+      push('CRC-32 stored', `0x${step.crcExpected.toString(16).padStart(8, '0')}`)
+      push('CRC-32 computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
+      push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
+      push('size stored', `${step.sizeExpected}`)
+      push('size actual', `${step.sizeActual}`)
+      push('size status', step.sizeOk ? 'OK' : 'MISMATCH')
+      break
+    case 'zip:entry-end':
+      push('entry', `#${step.entryIndex}`)
+      push('name', step.name)
+      push('status', step.ok ? 'decoded' : 'decoded with errors')
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

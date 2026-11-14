@@ -11,6 +11,7 @@ import type { HuffmanTableInfo } from './huffman'
 export type StepCategory =
   | 'gzipHeader'
   | 'gzipTrailer'
+  | 'zipContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -240,6 +241,118 @@ export interface DecodeErrorStep extends StepBase {
   message: string
 }
 
+// ---------------------------------------------------------------------------
+// ZIP container steps (PKWARE APPNOTE)
+// ---------------------------------------------------------------------------
+
+export interface ZipEocdSearchStep extends StepBase {
+  type: 'zip:eocd-search'
+  /** Byte offset where the EOCD signature was found (-1 = not found). */
+  foundOffset: number
+  /** First byte offset examined while scanning backwards. */
+  scannedFrom: number
+  /** Bytes before the zip data (self-extracting stub). */
+  prefixBytes: number
+}
+
+export type ZipEocdField =
+  | 'disk'
+  | 'cd-disk'
+  | 'entries-disk'
+  | 'entries-total'
+  | 'cd-size'
+  | 'cd-offset'
+  | 'comment'
+
+export interface ZipEocdFieldStep extends StepBase {
+  type: 'zip:eocd-field'
+  field: ZipEocdField
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface ZipCdEntryStep extends StepBase {
+  type: 'zip:cd-entry'
+  entryIndex: number
+  name: string
+  versionMadeBy: number
+  versionNeeded: number
+  flags: number
+  method: number
+  mtimeDos: number
+  crc32: number
+  compressedSize: number
+  uncompressedSize: number
+  localHeaderOffset: number
+  comment?: string
+  isDirectory: boolean
+}
+
+export interface ZipEntryStartStep extends StepBase {
+  type: 'zip:entry-start'
+  entryIndex: number
+  name: string
+}
+
+export type ZipLocalHeaderField =
+  | 'signature'
+  | 'version-needed'
+  | 'flags'
+  | 'method'
+  | 'mtime'
+  | 'crc'
+  | 'compressed-size'
+  | 'uncompressed-size'
+  | 'name'
+  | 'extra'
+
+export interface ZipLocalHeaderFieldStep extends StepBase {
+  type: 'zip:local-header-field'
+  entryIndex: number
+  field: ZipLocalHeaderField
+  raw: number[]
+  value?: number | string
+  /** Value the central directory recorded for this field, when it differs. */
+  centralValue?: number | string
+  meaning: string
+}
+
+export interface ZipStoredEntryStep extends StepBase {
+  type: 'zip:stored-entry'
+  entryIndex: number
+  byteOffset: number
+  length: number
+  outputStart: number
+}
+
+export interface ZipDataDescriptorStep extends StepBase {
+  type: 'zip:data-descriptor'
+  entryIndex: number
+  hasSignature: boolean
+  crc32: number
+  compressedSize: number
+  uncompressedSize: number
+}
+
+export interface ZipEntryVerifyStep extends StepBase {
+  type: 'zip:entry-verify'
+  entryIndex: number
+  crcExpected: number
+  crcActual: number
+  crcOk: boolean
+  sizeExpected: number
+  sizeActual: number
+  sizeOk: boolean
+}
+
+export interface ZipEntryEndStep extends StepBase {
+  type: 'zip:entry-end'
+  entryIndex: number
+  name: string
+  ok: boolean
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -260,12 +373,22 @@ export type DecodeStep =
   | DeflateMatchStep
   | DeflateEndOfBlockStep
   | DeflateBlockEndStep
+  | ZipEocdSearchStep
+  | ZipEocdFieldStep
+  | ZipCdEntryStep
+  | ZipEntryStartStep
+  | ZipLocalHeaderFieldStep
+  | ZipStoredEntryStep
+  | ZipDataDescriptorStep
+  | ZipEntryVerifyStep
+  | ZipEntryEndStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
 export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'gzipHeader', label: 'gzip header' },
   { id: 'gzipTrailer', label: 'gzip trailer' },
+  { id: 'zipContainer', label: 'zip container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -281,6 +404,8 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
     case 'deflate:token:match':
       return [step.outputStart, step.outputStart + step.length]
     case 'deflate:stored-copy':
+      return [step.outputStart, step.outputStart + step.length]
+    case 'zip:stored-entry':
       return [step.outputStart, step.outputStart + step.length]
     default:
       return null

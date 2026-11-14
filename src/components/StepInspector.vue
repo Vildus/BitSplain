@@ -12,6 +12,7 @@ const rows = computed(() => (timeline.currentStep ? stepFields(timeline.currentS
 const categoryLabels: Record<StepCategory, string> = {
   gzipHeader: 'gzip header',
   gzipTrailer: 'gzip trailer',
+  zipContainer: 'zip container',
   structure: 'structure',
   blockHeader: 'block header',
   table: 'huffman table',
@@ -22,6 +23,7 @@ const categoryLabels: Record<StepCategory, string> = {
 const categoryClasses: Record<StepCategory, string> = {
   gzipHeader: 'bg-fuchsia-950 text-fuchsia-300 border-fuchsia-800',
   gzipTrailer: 'bg-fuchsia-950 text-fuchsia-300 border-fuchsia-800',
+  zipContainer: 'bg-orange-950 text-orange-300 border-orange-800',
   structure: 'bg-slate-800 text-slate-300 border-slate-700',
   blockHeader: 'bg-amber-950 text-amber-300 border-amber-800',
   table: 'bg-violet-950 text-violet-300 border-violet-800',

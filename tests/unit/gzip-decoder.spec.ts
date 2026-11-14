@@ -348,7 +348,7 @@ describe('step log invariants', () => {
   })
 
   it('produces a byte→step index covering every output byte', () => {
-    const meta = buildOutputMeta(model)!
+    const meta = buildOutputMeta(model.steps, model.output.length)!
     expect(meta.byteStepIndex.length).toBe(model.output.length)
     for (let i = 0; i < meta.byteStepIndex.length; i++) {
       const stepIndex = meta.byteStepIndex[i]!

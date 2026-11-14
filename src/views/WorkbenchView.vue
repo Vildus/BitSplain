@@ -4,14 +4,17 @@ import { useRouter } from 'vue-router'
 
 import FileBar from '@/components/FileBar.vue'
 import MemberTree from '@/components/MemberTree.vue'
+import ScopeBreadcrumb from '@/components/ScopeBreadcrumb.vue'
 import StepInspector from '@/components/StepInspector.vue'
 import TimelineBar from '@/components/TimelineBar.vue'
 import WarningBanner from '@/components/WarningBanner.vue'
+import ZipSidebar from '@/components/ZipSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
+import ZipFilesPanel from '@/components/panels/ZipFilesPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { TABS, useViewStore } from '@/stores/view-store'
@@ -23,6 +26,7 @@ const viewStore = useViewStore()
 
 const panels = {
   overview: OverviewPanel,
+  files: ZipFilesPanel,
   bitstream: BitStreamPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
@@ -30,6 +34,14 @@ const panels = {
 } as const
 
 const activePanel = computed(() => panels[viewStore.activeTab])
+
+/** The Files tab only exists for zip archives. */
+const visibleTabs = computed(() => TABS.filter((tab) => tab.id !== 'files' || fileStore.isZip))
+
+const gzipMembers = computed(() => {
+  const model = fileStore.model
+  return model?.kind === 'gzip' ? model.members : []
+})
 
 // Guard: without a decoded file there is nothing to show.
 watch(
@@ -86,14 +98,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       @dismiss="fileStore.clearWarning()"
     />
 
+    <!-- Timeline scope (zip: container vs. entry) — shown above the controls. -->
+    <ScopeBreadcrumb />
+
     <!-- Timeline controls live between the title bar and the main view so the
          layout below them never shifts height as steps change. -->
     <TimelineBar />
 
     <div class="flex min-h-0 flex-1">
       <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
+        <ZipSidebar v-if="fileStore.isZip" />
         <MemberTree
-          :members="fileStore.model.members"
+          v-else
+          :members="gzipMembers"
           :selected-block-key="viewStore.selectedBlockKey"
           @select="onSelectBlock"
         />
@@ -105,7 +122,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           data-testid="tab-bar"
         >
           <button
-            v-for="tab in TABS"
+            v-for="tab in visibleTabs"
             :key="tab.id"
             type="button"
             :data-testid="`tab-${tab.id}`"

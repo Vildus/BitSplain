@@ -78,6 +78,7 @@ export interface MemberModel {
 }
 
 export interface FileModel {
+  kind: 'gzip'
   fileName: string
   fileSize: number
   steps: DecodeStep[]
@@ -87,6 +88,9 @@ export interface FileModel {
   /** Global (non-member) error, e.g. trailing garbage. */
   error?: string
 }
+
+/** Any decoded file, regardless of container format. */
+export type LoadedFileModel = FileModel | import('./zip/zip-model').ZipFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -354,6 +358,7 @@ export function buildModel(
   const output = replayOutput(bytes, steps)
 
   return {
+    kind: 'gzip',
     fileName,
     fileSize: bytes.length,
     steps,
@@ -393,15 +398,92 @@ export function decodeAll(
 }
 
 /**
+ * Aggregate BlockModels from a bare step log (used by zip entry decodes,
+ * which have no member framing). Block `memberIndex` carries the owning
+ * stream index (the zip entry).
+ */
+export function buildBlocksFromSteps(steps: DecodeStep[]): BlockModel[] {
+  const blocks: BlockModel[] = []
+  let current: BlockModel | null = null
+  let outputLen = 0
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!
+    switch (step.type) {
+      case 'deflate:block-start': {
+        current = {
+          memberIndex: step.memberIndex,
+          index: step.blockIndex,
+          type: step.blockType === 0 ? 'stored' : step.blockType === 1 ? 'fixed' : 'dynamic',
+          final: step.final,
+          bitStart: step.bitStart,
+          bitEnd: step.bitEnd,
+          outputStart: outputLen,
+          outputEnd: outputLen,
+          stepStart: i,
+          stepEnd: i + 1,
+          stats: { literals: 0, matches: 0, matchBytes: 0, outputBytes: 0 },
+          tables: {},
+        }
+        blocks.push(current)
+        break
+      }
+      case 'deflate:dynamic:counts':
+        if (current) {
+          current.tables.hlit = step.hlit
+          current.tables.hdist = step.hdist
+          current.tables.hclen = step.hclen
+        }
+        break
+      case 'deflate:dynamic:cl-table':
+        if (current) current.tables.cl = step.table
+        break
+      case 'deflate:table':
+        if (current) current.tables[step.which] = step.table
+        break
+      case 'deflate:token:literal':
+        outputLen = Math.max(outputLen, step.outputStart + 1)
+        if (current) current.stepEnd = i + 1
+        break
+      case 'deflate:token:match':
+        outputLen = Math.max(outputLen, step.outputStart + step.length)
+        if (current) current.stepEnd = i + 1
+        break
+      case 'deflate:stored-copy':
+        outputLen = Math.max(outputLen, step.outputStart + step.length)
+        if (current) current.stepEnd = i + 1
+        break
+      case 'zip:stored-entry':
+        outputLen = Math.max(outputLen, step.outputStart + step.length)
+        if (current) current.stepEnd = i + 1
+        break
+      case 'deflate:block-end':
+        if (current) {
+          current.stats = step.stats
+          current.outputEnd = current.outputStart + step.stats.outputBytes
+          current.bitEnd = step.bitEnd
+          current.stepEnd = i + 1
+        }
+        current = null
+        break
+    }
+    if (current) current.stepEnd = i + 1
+  }
+  return blocks
+}
+
+/**
  * Build the output-byte metadata used for highlighting and
  * "click a byte → jump to its step". Only for reasonably sized outputs.
  */
-export function buildOutputMeta(model: FileModel): OutputMeta | null {
-  if (model.output.length > BYTE_INDEX_MAX_OUTPUT) return null
-  const byteStepIndex = new Uint32Array(model.output.length)
-  const byteIsMatch = new Uint8Array(model.output.length)
-  for (let i = 0; i < model.steps.length; i++) {
-    const step = model.steps[i]!
+export function buildOutputMeta(
+  steps: DecodeStep[],
+  outputLength: number,
+): OutputMeta | null {
+  if (outputLength > BYTE_INDEX_MAX_OUTPUT) return null
+  const byteStepIndex = new Uint32Array(outputLength)
+  const byteIsMatch = new Uint8Array(outputLength)
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!
     const range = stepOutputRange(step)
     if (!range) continue
     for (let byte = range[0]; byte < range[1]; byte++) {
