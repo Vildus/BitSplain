@@ -44,6 +44,40 @@ describe('HexView', () => {
     expect(hexCells.element.textContent!.replace(/\s/g, '').length).toBe(32)
   })
 
+  it('groups hex digits into byte pairs with gaps only between bytes', () => {
+    const wrapper = mount(HexView, {
+      props: { bytes, highlightStart: 0, highlightEnd: 0 },
+    })
+    const row = wrapper.find('[data-testid="hex-row-0"]')
+    const hexContainer = row.findAll('span')[1]!
+
+    // No letter-spacing: it adds gaps after every digit, which visually
+    // regroups pairs ("1 e6 a3 4" instead of "1e 6a 34").
+    expect(hexContainer.classes()).not.toContain('tracking-widest')
+    expect(hexContainer.classes()).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^tracking-/)]),
+    )
+
+    // Each byte cell is a fixed 2ch block holding exactly two hex digits.
+    const byteCells = [...hexContainer.element.children].filter(
+      (el) => (el as HTMLElement).classList.contains('w-[2ch]'),
+    )
+    expect(byteCells.length).toBe(16)
+    for (const cell of byteCells) {
+      expect(cell.textContent).toMatch(/^[0-9a-f]{2}$/)
+    }
+
+    // Byte separators sit between cells (15 gaps + a wider mid-row word gap).
+    const separators = [...hexContainer.element.children].filter(
+      (el) => (el as HTMLElement).classList.contains('w-[0.6ch]'),
+    )
+    expect(separators.length).toBe(14) // 15 between-byte gaps minus the wide one
+    const wordGaps = [...hexContainer.element.children].filter(
+      (el) => (el as HTMLElement).classList.contains('w-[1.25ch]'),
+    )
+    expect(wordGaps.length).toBe(1)
+  })
+
   it('handles an empty buffer', () => {
     const wrapper = mount(HexView, {
       props: { bytes: new Uint8Array(0), highlightStart: 0, highlightEnd: 0 },

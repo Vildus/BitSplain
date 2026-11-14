@@ -100,25 +100,34 @@ function displayChar(byte: number): string {
           <span class="w-20 shrink-0 pr-4 text-right text-slate-600">
             {{ row.offset.toString(16).padStart(6, '0') }}
           </span>
-          <span class="flex grow tracking-widest">
-            <span
-              v-for="(byte, i) in row.bytes"
-              :key="i"
-              class="inline-block w-[2ch] text-center"
-              :class="byteClass(row.offset + i)"
-            >
-              {{ byte.toString(16).padStart(2, '0') }}
-            </span>
+          <!-- Each byte is a fixed 2ch cell with gaps only BETWEEN bytes, so
+               digits pair up visually ("1e 6a 34"), never letter-spaced
+               apart ("1 e6 a3 4"). A wider separator splits 8-byte words. -->
+          <span class="flex shrink-0 grow">
+            <template v-for="(byte, i) in row.bytes" :key="i">
+              <span v-if="i === 8" class="w-[1.25ch] shrink-0" aria-hidden="true" />
+              <span class="w-[2ch] shrink-0 text-center" :class="byteClass(row.offset + i)">
+                {{ byte.toString(16).padStart(2, '0') }}
+              </span>
+              <span
+                v-if="i < row.bytes.length - 1 && i !== 7"
+                class="w-[0.6ch] shrink-0"
+                aria-hidden="true"
+              />
+            </template>
           </span>
           <span class="flex shrink-0 pl-4">
-            <span
-              v-for="(byte, i) in row.bytes"
-              :key="i"
-              class="inline-block w-[1ch] text-center"
-              :class="asciiClass(row.offset + i)"
-            >
-              {{ displayChar(byte) }}
-            </span>
+            <template v-for="(byte, i) in row.bytes" :key="i">
+              <span v-if="i === 8" class="w-[1.25ch] shrink-0" aria-hidden="true" />
+              <span class="w-[1ch] shrink-0 text-center" :class="asciiClass(row.offset + i)">
+                {{ displayChar(byte) }}
+              </span>
+              <span
+                v-if="i < row.bytes.length - 1 && i !== 7"
+                class="w-[0.6ch] shrink-0"
+                aria-hidden="true"
+              />
+            </template>
           </span>
         </div>
       </div>
