@@ -71,6 +71,69 @@ describe('BlockDetail', () => {
     expect(wrapper.text()).toContain('288 codes')
   })
 
+  it('highlights the decoded symbol in the CL table and its path in the tree', async () => {
+    const { pinia, timeline, view } = setupStores()
+    const clIndex = timeline.steps.findIndex((s) => s.type === 'deflate:dynamic:code-length')
+    expect(clIndex).toBeGreaterThan(-1)
+    timeline.goTo(clIndex)
+    const step = timeline.steps[clIndex]!
+    if (step.type !== 'deflate:dynamic:code-length') throw new Error('not a code-length step')
+    const block = view.selectedBlock!
+    expect(block.index).toBe(step.blockIndex)
+
+    const wrapper = mount(BlockDetail, {
+      props: { block },
+      global: { plugins: [pinia] },
+    })
+    await wrapper.vm.$nextTick()
+
+    // Table: the decoded symbol's row is highlighted.
+    const row = wrapper.find(`[data-testid="huffman-row-${step.symbol}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.classes()).toContain('bg-sky-900/60')
+
+    // Tree: the code path is lit up (highlighted edges + leaf).
+    const tree = wrapper.findAll('[data-testid="huffman-tree"]').find((t) => t.find('svg').exists())
+    expect(tree).toBeDefined()
+    const litEdges = tree!
+      .find('svg')
+      .findAll('line')
+      .filter((line) => line.attributes('stroke') === '#38bdf8')
+    expect(litEdges.length).toBe(step.codeBinary.length)
+    expect(tree!.find('svg').findAll('[fill="#0ea5e9"]').length).toBeGreaterThan(0)
+  })
+
+  it('highlights repeat operators (16/17/18) in the CL table and tree', async () => {
+    const { pinia, timeline, view } = setupStores()
+    const repeatIndex = timeline.steps.findIndex(
+      (s) => s.type === 'deflate:dynamic:code-length-repeat',
+    )
+    expect(repeatIndex).toBeGreaterThan(-1)
+    timeline.goTo(repeatIndex)
+    const step = timeline.steps[repeatIndex]!
+    if (step.type !== 'deflate:dynamic:code-length-repeat') throw new Error('not a repeat step')
+    const block = view.selectedBlock!
+
+    const wrapper = mount(BlockDetail, {
+      props: { block },
+      global: { plugins: [pinia] },
+    })
+    await wrapper.vm.$nextTick()
+
+    // The op itself is the symbol that was decoded — its row highlights…
+    const row = wrapper.find(`[data-testid="huffman-row-${step.op}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.classes()).toContain('bg-sky-900/60')
+    // …and the tree shows its code path.
+    const tree = wrapper.findAll('[data-testid="huffman-tree"]').find((t) => t.find('svg').exists())
+    expect(tree).toBeDefined()
+    const litEdges = tree!
+      .find('svg')
+      .findAll('line')
+      .filter((line) => line.attributes('stroke') === '#38bdf8')
+    expect(litEdges.length).toBeGreaterThan(0)
+  })
+
   it('renders the empty state when no block is selected', () => {
     const pinia = setupStores().pinia
     const wrapper = mount(BlockDetail, {

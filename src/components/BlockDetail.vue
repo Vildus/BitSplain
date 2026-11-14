@@ -32,6 +32,14 @@ const codeLengths = computed<{ litLengths: number[]; distLengths: number[] }>(()
   return { litLengths: [], distLengths: [] }
 })
 
+/** Look up a symbol's canonical code in a table (for steps that don't carry it). */
+function codeForSymbol(
+  table: BlockModel['tables']['cl'],
+  symbol: number,
+): string | undefined {
+  return table?.entries.find((e) => e.symbol === symbol)?.codeBinary
+}
+
 const blockHighlight = computed(() => {
   const step = timeline.currentStep
   const block = props.block
@@ -50,7 +58,15 @@ const blockHighlight = computed(() => {
     case 'deflate:eob':
       return { litlenSymbol: 256, litlenCode: step.codeBinary }
     case 'deflate:dynamic:code-length':
-      return { clSymbol: step.symbol }
+      // The symbol just decoded from the code-length alphabet.
+      return { clSymbol: step.symbol, clCode: step.codeBinary }
+    case 'deflate:dynamic:code-length-repeat':
+      // A repeat operator (16/17/18) is itself a code-length symbol: its
+      // op number is the symbol that was decoded, so highlight that.
+      return {
+        clSymbol: step.op,
+        clCode: codeForSymbol(props.block?.tables.cl, step.op),
+      }
     default:
       return {}
   }
@@ -200,7 +216,7 @@ const isAutoFollowing = computed(() => viewStore.selectedBlockKey === null)
               :highlight-symbol="blockHighlight.clSymbol"
             />
           </div>
-          <HuffmanTree v-if="block.tables.cl" :table="block.tables.cl" />
+          <HuffmanTree v-if="block.tables.cl" :table="block.tables.cl" :highlight-code="blockHighlight.clCode" />
         </div>
       </div>
 
