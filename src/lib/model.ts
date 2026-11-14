@@ -90,7 +90,10 @@ export interface FileModel {
 }
 
 /** Any decoded file, regardless of container format. */
-export type LoadedFileModel = FileModel | import('./zip/zip-model').ZipFileModel
+export type LoadedFileModel =
+  | FileModel
+  | import('./zip/zip-model').ZipFileModel
+  | import('./zstd/zstd-model').ZstdFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -103,6 +106,7 @@ export interface OutputMeta {
 export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array {
   let out = new Uint8Array(estimateOutputLength(steps))
   let len = 0
+  let currentLiterals: Uint8Array | null = null
   const pushByte = (b: number) => {
     if (len >= out.length) grow(1)
     out[len++] = b
@@ -134,6 +138,50 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         grow(src.length)
         out.set(src, len)
         len += src.length
+        break
+      }
+      case 'zstd:literals-section':
+        currentLiterals = step.literals ?? null
+        break
+      case 'zstd:raw-block': {
+        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
+        grow(src.length)
+        out.set(src, len)
+        len += src.length
+        break
+      }
+      case 'zstd:rle-block': {
+        grow(step.count)
+        out.fill(step.byte, len, len + step.count)
+        len += step.count
+        break
+      }
+      case 'zstd:sequence': {
+        if (currentLiterals) {
+          const lit = currentLiterals.subarray(
+            step.literalStart,
+            step.literalStart + step.literalsLength,
+          )
+          grow(lit.length)
+          out.set(lit, len)
+          len += lit.length
+        } else if (step.literalsLength > 0) {
+          throw new Error('replay: sequence before its literals section')
+        }
+        const extra = step.matchLength - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - step.offset
+        for (let i = 0; i < step.matchLength; i++) out[len + i] = out[src + i]!
+        len += step.matchLength
+        break
+      }
+      case 'zstd:trailing-literals': {
+        if (currentLiterals) {
+          const lit = currentLiterals.subarray(step.literalStart, step.literalStart + step.length)
+          grow(lit.length)
+          out.set(lit, len)
+          len += lit.length
+        }
         break
       }
     }

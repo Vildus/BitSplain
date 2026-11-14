@@ -30,6 +30,7 @@
     "@vitest/coverage-v8": "^5.0.0",
     "@vue/test-utils": "^2.4.6",
     "fflate": "^0.8.3",
+    "fzstd": "^0.1.1",
     "jsdom": "^27.0.0",
     "tailwindcss": "^4.1.0",
     "typescript": "~5.9.0",

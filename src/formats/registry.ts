@@ -6,6 +6,7 @@ import type { DecodeOptions } from '@/lib/gzip/decode-gzip'
 import { decodeAll, type LoadedFileModel } from '@/lib/model'
 import { decodeZipContainer } from '@/lib/zip/zip-model'
 import { LOCAL_HEADER_SIG, findEocd } from '@/lib/zip/decode-zip'
+import { decodeZstd } from '@/lib/zstd/zstd-model'
 
 export interface FormatPlugin {
   id: string
@@ -52,7 +53,27 @@ export const zipFormat: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [gzipFormat, zipFormat]
+export const ZSTD_MAGIC_BYTES = [0x28, 0xb5, 0x2f, 0xfd] as const
+
+export const zstdFormat: FormatPlugin = {
+  id: 'zstd',
+  name: 'Zstandard (RFC 8878)',
+  extensions: ['zst', 'zstd'],
+  detect(bytes) {
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === ZSTD_MAGIC_BYTES[0] &&
+      bytes[1] === ZSTD_MAGIC_BYTES[1] &&
+      bytes[2] === ZSTD_MAGIC_BYTES[2] &&
+      bytes[3] === ZSTD_MAGIC_BYTES[3]
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeZstd(bytes, fileName)
+  },
+}
+
+export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat]
 
 /** Find the plugin that recognizes these bytes, or null. */
 export function detectFormat(bytes: Uint8Array): FormatPlugin | null {

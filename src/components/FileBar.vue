@@ -21,6 +21,16 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'zstd') {
+    return {
+      compressed: model.fileSize,
+      output: model.output.length,
+      members: model.frames.length,
+      membersLabel: `${model.frames.length} frame${model.frames.length === 1 ? '' : 's'}`,
+      blocks: model.frames.reduce((acc, f) => acc + f.blocks.length, 0),
+      steps: model.steps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { detectFormat, gzipFormat, registry, zipFormat } from '@/formats/registry'
+import { detectFormat, gzipFormat, registry, zipFormat, zstdFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
-  it('registers the gzip and zip plugins', () => {
-    expect(registry).toHaveLength(2)
-    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip'])
+  it('registers the gzip, zip and zstd plugins', () => {
+    expect(registry).toHaveLength(3)
+    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd'])
   })
 
   it('detects gzip files by magic + CM', () => {
@@ -25,8 +25,11 @@ describe('format registry', () => {
     expect(detectFormat(eocdOnly)).toBe(zipFormat)
   })
 
+  it('detects zstd files by magic number', () => {
+    expect(detectFormat(Uint8Array.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]))).toBe(zstdFormat)
+  })
+
   it('rejects other formats', () => {
-    expect(detectFormat(Uint8Array.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]))).toBeNull() // zstd
     expect(detectFormat(new TextEncoder().encode('plain text'))).toBeNull()
     expect(detectFormat(new Uint8Array(0))).toBeNull()
   })

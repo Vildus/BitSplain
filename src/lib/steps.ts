@@ -7,11 +7,14 @@
  * aggregates the structural ones into the `FileModel` tree.
  */
 import type { HuffmanTableInfo } from './huffman'
+import type { FseTableInfo } from './zstd/fse'
+import type { ZstdHuffmanTableInfo } from './zstd/huffman-zstd'
 
 export type StepCategory =
   | 'gzipHeader'
   | 'gzipTrailer'
   | 'zipContainer'
+  | 'zstdContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -353,6 +356,144 @@ export interface ZipEntryEndStep extends StepBase {
   ok: boolean
 }
 
+// ---------------------------------------------------------------------------
+// Zstandard steps (RFC 8878)
+// ---------------------------------------------------------------------------
+
+export interface ZstdSkippableFrameStep extends StepBase {
+  type: 'zstd:skippable-frame'
+  frameSize: number
+  magicVariant: number
+}
+
+export interface ZstdFrameStartStep extends StepBase {
+  type: 'zstd:frame-start'
+  frameIndex: number
+  byteOffset: number
+}
+
+export type ZstdFrameHeaderField =
+  | 'magic'
+  | 'descriptor'
+  | 'window'
+  | 'dictionary-id'
+  | 'content-size'
+
+export interface ZstdFrameHeaderFieldStep extends StepBase {
+  type: 'zstd:frame-header-field'
+  frameIndex: number
+  field: ZstdFrameHeaderField
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface ZstdBlockHeaderStep extends StepBase {
+  type: 'zstd:block-header'
+  frameIndex: number
+  blockIndex: number
+  last: boolean
+  blockType: number
+  size: number
+}
+
+export interface ZstdRawBlockStep extends StepBase {
+  type: 'zstd:raw-block'
+  frameIndex: number
+  blockIndex: number
+  byteOffset: number
+  length: number
+  outputStart: number
+}
+
+export interface ZstdRleBlockStep extends StepBase {
+  type: 'zstd:rle-block'
+  frameIndex: number
+  blockIndex: number
+  byte: number
+  count: number
+  outputStart: number
+}
+
+export interface ZstdLiteralsSectionStep extends StepBase {
+  type: 'zstd:literals-section'
+  frameIndex: number
+  blockIndex: number
+  literalsType: number
+  regeneratedSize: number
+  compressedSize?: number
+  streamCount: number
+  /** The decoded literals buffer (used for sequence execution and replay). */
+  literals?: Uint8Array
+}
+
+export interface ZstdHuffmanTableStep extends StepBase {
+  type: 'zstd:huffman-table'
+  frameIndex: number
+  blockIndex: number
+  /** How the weights were encoded: 'raw', 'fse', or 'reused' (treeless). */
+  weightsEncoding: 'raw' | 'fse' | 'reused'
+  table: ZstdHuffmanTableInfo
+}
+
+export type ZstdFseWhich = 'LL' | 'OF' | 'ML'
+
+export interface ZstdFseTableStep extends StepBase {
+  type: 'zstd:fse-table'
+  frameIndex: number
+  blockIndex: number
+  which: ZstdFseWhich
+  /** Predefined / RLE / FSE / Repeat. */
+  mode: number
+  table?: FseTableInfo
+  rleSymbol?: number
+}
+
+export interface ZstdSequenceStep extends StepBase {
+  type: 'zstd:sequence'
+  frameIndex: number
+  blockIndex: number
+  sequenceIndex: number
+  llCode: number
+  mlCode: number
+  ofCode: number
+  literalsLength: number
+  matchLength: number
+  /** The raw offset value (1-3 are repeat codes). */
+  offsetValue: number
+  /** The resolved back-reference distance. */
+  offset: number
+  /** Repeat-offset history AFTER this sequence. */
+  repeatOffsets: [number, number, number]
+  outputStart: number
+  literalStart: number
+}
+
+export interface ZstdTrailingLiteralsStep extends StepBase {
+  type: 'zstd:trailing-literals'
+  frameIndex: number
+  blockIndex: number
+  length: number
+  outputStart: number
+  literalStart: number
+}
+
+export interface ZstdChecksumStep extends StepBase {
+  type: 'zstd:checksum'
+  frameIndex: number
+  expected: number
+  actual: number
+  ok: boolean
+}
+
+export interface ZstdFrameEndStep extends StepBase {
+  type: 'zstd:frame-end'
+  frameIndex: number
+  outputStart: number
+  outputEnd: number
+  byteEnd: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -382,6 +523,19 @@ export type DecodeStep =
   | ZipDataDescriptorStep
   | ZipEntryVerifyStep
   | ZipEntryEndStep
+  | ZstdSkippableFrameStep
+  | ZstdFrameStartStep
+  | ZstdFrameHeaderFieldStep
+  | ZstdBlockHeaderStep
+  | ZstdRawBlockStep
+  | ZstdRleBlockStep
+  | ZstdLiteralsSectionStep
+  | ZstdHuffmanTableStep
+  | ZstdFseTableStep
+  | ZstdSequenceStep
+  | ZstdTrailingLiteralsStep
+  | ZstdChecksumStep
+  | ZstdFrameEndStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -389,6 +543,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'gzipHeader', label: 'gzip header' },
   { id: 'gzipTrailer', label: 'gzip trailer' },
   { id: 'zipContainer', label: 'zip container' },
+  { id: 'zstdContainer', label: 'zstd container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -406,6 +561,14 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
     case 'deflate:stored-copy':
       return [step.outputStart, step.outputStart + step.length]
     case 'zip:stored-entry':
+      return [step.outputStart, step.outputStart + step.length]
+    case 'zstd:raw-block':
+      return [step.outputStart, step.outputStart + step.length]
+    case 'zstd:rle-block':
+      return [step.outputStart, step.outputStart + step.count]
+    case 'zstd:sequence':
+      return [step.outputStart, step.outputStart + step.literalsLength + step.matchLength]
+    case 'zstd:trailing-literals':
       return [step.outputStart, step.outputStart + step.length]
     default:
       return null
