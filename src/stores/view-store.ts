@@ -20,7 +20,7 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'files', label: 'Files' },
   { id: 'bitstream', label: 'Bit stream' },
-  { id: 'blocks', label: 'Blocks & Huffman' },
+  { id: 'blocks', label: 'Blocks & Codes' },
   { id: 'lz77', label: 'LZ77 window' },
   { id: 'output', label: 'Output' },
 ]

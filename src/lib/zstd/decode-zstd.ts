@@ -16,6 +16,8 @@ import {
   readNormalizedCounts,
   FseState,
   FseError,
+  type FseCountRecord,
+  type FseStreamRecord,
 } from './fse'
 import {
   decodeHuffmanStream,
@@ -401,7 +403,22 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
 
           let literals: Uint8Array
           let literalsSectionEnd: number
-          let huffmanStep: { table: ZstdHuffmanTable; bytes: number } | null = null
+          let huffmanStep: {
+            table: ZstdHuffmanTable
+            bytes: number
+            weights?: FseStreamRecord[]
+            reused: boolean
+          } | null = null
+          /** Per-literal decode records (Huffman literals only). */
+          const literalRecords: {
+            symbol: number
+            codeBinary: string
+            streamIndex: number
+            position: number
+            bitStart: number
+            bitEnd: number
+          }[] = []
+          let streamSizes: number[] | undefined
           if (literalsType === LITERALS_RAW) {
             literals = bytes.subarray(blockStart + headerSize, blockStart + headerSize + regeneratedSize)
             literalsSectionEnd = blockStart + headerSize + regeneratedSize
@@ -416,7 +433,12 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               const description = readHuffmanTable(bytes, blockStart + headerSize, blockEnd)
               huffmanTable = description.table
               tableBytes = description.bytesConsumed
-              huffmanStep = { table: description.table, bytes: tableBytes }
+              huffmanStep = {
+                table: description.table,
+                bytes: tableBytes,
+                weights: description.weightRecords,
+                reused: false,
+              }
             } else {
               if (!huffmanTable) {
                 throw new ZstdDecodeError(
@@ -424,6 +446,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                   blockStart,
                 )
               }
+              huffmanStep = { table: huffmanTable, bytes: 0, reused: true }
             }
             const table = huffmanTable
             const streamsStart = blockStart + headerSize + tableBytes
@@ -434,7 +457,25 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
 
             const decoded = new Uint8Array(regeneratedSize)
             if (streamCount === 1) {
-              decoded.set(decodeHuffmanStream(table, bytes, streamsStart, streamsEnd, regeneratedSize), 0)
+              decoded.set(
+                decodeHuffmanStream(
+                  table,
+                  bytes,
+                  streamsStart,
+                  streamsEnd,
+                  regeneratedSize,
+                  (record, index) =>
+                    literalRecords.push({
+                      symbol: record.symbol,
+                      codeBinary: record.codeBinary,
+                      streamIndex: 0,
+                      position: index,
+                      bitStart: record.bitStart,
+                      bitEnd: record.bitEnd,
+                    }),
+                ),
+                0,
+              )
             } else {
               // Jump table: 3 × LE16 stream sizes (RFC 8878 §3.1.1.3.1.6).
               const s1 = readLE16(bytes, streamsStart)
@@ -444,6 +485,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               if (s1 + s2 + s3 + 6 > streamsEnd - streamsStart) {
                 throw new ZstdDecodeError('jump table sizes exceed the literals section', streamsStart)
               }
+              streamSizes = [s1, s2, s3, stream4Size]
               const segmentSize = (regeneratedSize + 3) >>> 2
               const counts = [
                 Math.min(segmentSize, regeneratedSize),
@@ -453,12 +495,28 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               ]
               const sizes = [s1, s2, s3, stream4Size]
               let offset = streamsStart + 6
-              for (let i = 0; i < 4; i++) {
+              for (let streamIndex = 0; streamIndex < 4; streamIndex++) {
+                const base = streamIndex * segmentSize
                 decoded.set(
-                  decodeHuffmanStream(table, bytes, offset, offset + sizes[i]!, counts[i]!),
-                  i * segmentSize,
+                  decodeHuffmanStream(
+                    table,
+                    bytes,
+                    offset,
+                    offset + sizes[streamIndex]!,
+                    counts[streamIndex]!,
+                    (record, index) =>
+                      literalRecords.push({
+                        symbol: record.symbol,
+                        codeBinary: record.codeBinary,
+                        streamIndex,
+                        position: base + index,
+                        bitStart: record.bitStart,
+                        bitEnd: record.bitEnd,
+                      }),
+                  ),
+                  base,
                 )
-                offset += sizes[i]!
+                offset += sizes[streamIndex]!
               }
             }
             literals = decoded
@@ -476,11 +534,18 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             regeneratedSize,
             compressedSize,
             streamCount,
+            streamSizes,
             literals,
             description: `Literals section: ${literalsTypeName(literalsType)}, ${regeneratedSize.toLocaleString()} literals${compressedSize !== undefined ? ` (${compressedSize.toLocaleString()} bytes compressed${streamCount > 1 ? `, ${streamCount} streams` : ''})` : ''}`,
           }
 
           if (huffmanStep) {
+            const headerByte = bytes[blockStart + headerSize]!
+            const weightsEncoding: 'raw' | 'fse' | 'reused' = huffmanStep.reused
+              ? 'reused'
+              : headerByte >= 128
+                ? 'raw'
+                : 'fse'
             yield {
               type: 'zstd:huffman-table',
               category: 'table',
@@ -488,9 +553,51 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               bitEnd: (blockStart + headerSize + huffmanStep.bytes) * 8,
               frameIndex,
               blockIndex,
-              weightsEncoding: bytes[blockStart + headerSize]! >= 128 ? 'raw' : 'fse',
+              weightsEncoding,
               table: huffmanStep.table.toInfo(),
-              description: `Huffman table for literals: ${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols (weights ${bytes[blockStart + headerSize]! >= 128 ? 'raw 4-bit' : 'FSE-compressed'})`,
+              description: huffmanStep.reused
+                ? `Huffman table for literals: reused from the previous compressed block (${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols) — no tree description in the stream`
+                : `Huffman table for literals: ${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols (weights ${headerByte >= 128 ? 'raw 4-bit' : 'FSE-compressed'})`,
+            }
+
+            // Per-weight decode steps (FSE-compressed weights only).
+            for (const record of huffmanStep.weights ?? []) {
+              yield {
+                type: 'zstd:huffman-weight',
+                category: 'table',
+                bitStart: record.bitStart,
+                bitEnd: record.bitEnd,
+                frameIndex,
+                blockIndex,
+                stateIndex: record.stateIndex,
+                state: record.state,
+                symbol: record.symbol,
+                nbBits: record.nbBits,
+                extraBits: record.extraBits,
+                nextState: record.nextState,
+                description: `Huffman weight: state${record.stateIndex} = ${record.state} → weight ${record.symbol} (${record.symbol === 0 ? 'absent symbol' : `${huffmanStep.table.maxBits}+1−${record.symbol} = ${huffmanStep.table.maxBits + 1 - record.symbol}-bit code`}), reads ${record.nbBits} bit${record.nbBits === 1 ? '' : 's'} → state ${record.nextState}`,
+              }
+            }
+          }
+
+          // Per-literal decode steps (Huffman literals only).
+          for (const record of literalRecords) {
+            const printable =
+              record.symbol >= 0x20 && record.symbol < 0x7f
+                ? `"${String.fromCharCode(record.symbol)}"`
+                : `0x${record.symbol.toString(16).padStart(2, '0')}`
+            yield {
+              type: 'zstd:literal',
+              category: 'token',
+              bitStart: record.bitStart,
+              bitEnd: record.bitEnd,
+              frameIndex,
+              blockIndex,
+              symbol: record.symbol,
+              codeBinary: record.codeBinary,
+              streamIndex: record.streamIndex,
+              position: record.position,
+              description: `Literal ${printable} — Huffman code "${record.codeBinary}"${streamCount > 1 ? ` (stream ${record.streamIndex + 1})` : ''} → literals buffer position ${record.position}`,
             }
           }
 
@@ -546,6 +653,8 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             // Read/build the three tables (in LL, OF, ML order).
             let tableCursor = seqStart + seqHeaderSize + 1
             const built: Partial<Record<ZstdFseWhich, FseTable>> = {}
+            /** Per-which normalized-count read records (FSE mode only). */
+            const fseCountRecords = new Map<ZstdFseWhich, FseCountRecord[]>()
             for (const which of ['LL', 'OF', 'ML'] as const) {
               const tableStartPos = tableCursor
               const mode = modes[which]
@@ -561,9 +670,16 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 built[which] = FseTable.rle(symbol)
               } else if (mode === TABLE_MODE_FSE) {
                 const reader = new LsbForwardReader(bytes, tableCursor, blockEnd)
-                const normalized = readNormalizedCounts(reader, maxSymbol, maxAccuracy)
+                const countRecords: FseCountRecord[] = []
+                const normalized = readNormalizedCounts(
+                  reader,
+                  maxSymbol,
+                  maxAccuracy,
+                  (record) => countRecords.push(record),
+                )
                 tableCursor += reader.bytesConsumed
                 built[which] = FseTable.fromCounts(normalized.accuracyLog, normalized.counts, normalized.maxSymbol)
+                fseCountRecords.set(which, countRecords)
               } else {
                 const previous = seqTables[which]
                 if (!previous) {
@@ -586,27 +702,92 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 rleSymbol: mode === TABLE_MODE_RLE ? table.states[0]!.symbol : undefined,
                 description: `${which} table: ${tableModeName(mode)} mode${mode === TABLE_MODE_FSE ? ` (accuracy log ${table.accuracyLog}, read from the bitstream)` : mode === TABLE_MODE_RLE ? ` (symbol ${table.states[0]!.symbol} for every sequence)` : mode === TABLE_MODE_PREDEFINED ? ' (fixed distribution from the spec)' : ' (reused from the previous block)'}`,
               }
+
+              // Per-read steps walking the table description (FSE mode).
+              for (const record of fseCountRecords.get(which) ?? []) {
+                if (record.kind === 'accuracy') {
+                  yield {
+                    type: 'zstd:fse-count',
+                    category: 'table',
+                    bitStart: record.bitStart,
+                    bitEnd: record.bitEnd,
+                    frameIndex,
+                    blockIndex,
+                    which,
+                    kind: 'accuracy',
+                    description: `${which} table description: read 4 bits → accuracy log ${table.accuracyLog} = ${table.states.length} states`,
+                  }
+                } else if (record.kind === 'zero-run') {
+                  yield {
+                    type: 'zstd:fse-count',
+                    category: 'table',
+                    bitStart: record.bitStart,
+                    bitEnd: record.bitEnd,
+                    frameIndex,
+                    blockIndex,
+                    which,
+                    kind: 'zero-run',
+                    symbol: record.symbol,
+                    runLength: record.runLength,
+                    description: `${which} table description: zero run — symbols ${record.symbol}..${record.symbol! + record.runLength! - 1} get probability 0 (2-bit repeat flags)`,
+                  }
+                } else {
+                  const count = record.count!
+                  yield {
+                    type: 'zstd:fse-count',
+                    category: 'table',
+                    bitStart: record.bitStart,
+                    bitEnd: record.bitEnd,
+                    frameIndex,
+                    blockIndex,
+                    which,
+                    kind: 'count',
+                    symbol: record.symbol,
+                    count,
+                    description: `${which} table description: symbol ${record.symbol} gets probability ${count === -1 ? '−1 ("less than one" — a single cell at the end of the table)' : `${count}/${table.states.length}`}`,
+                  }
+                }
+              }
             }
             seqTables = { LL: built.LL!, OF: built.OF!, ML: built.ML! }
 
             // ---- sequence bitstream: reverse reading ----
             const bitReader = new ReverseBitReader(bytes, tableCursor, blockEnd)
+            const initBitEnd = bitReader.absoluteBitPosition
             const stateLL = new FseState(seqTables.LL!, bitReader)
             const stateOF = new FseState(seqTables.OF!, bitReader)
             const stateML = new FseState(seqTables.ML!, bitReader)
+            yield {
+              type: 'zstd:fse-init',
+              category: 'table',
+              bitStart: bitReader.absoluteBitPosition,
+              bitEnd: initBitEnd,
+              frameIndex,
+              blockIndex,
+              stateLL: stateLL.state,
+              stateOF: stateOF.state,
+              stateML: stateML.state,
+              description: `Initialize FSE states from the end of the bitstream: LL=${stateLL.state} (code ${stateLL.symbol}), OF=${stateOF.state} (code ${stateOF.symbol}), ML=${stateML.state} (code ${stateML.symbol})`,
+            }
 
             let literalCursor = 0
             let sequenceIndex = 0
             while (sequenceIndex < nbSeq) {
               const bitEnd = bitReader.absoluteBitPosition
+              const stateLLUsed = stateLL.state
+              const stateOFUsed = stateOF.state
+              const stateMLUsed = stateML.state
               const llCode = stateLL.symbol
               const mlCode = stateML.symbol
               const ofCode = stateOF.symbol
 
               // Extra bits, in order: offset, match length, literals length.
-              const offsetValue = (1 << ofCode) + bitReader.readBits(ofCode)
-              const matchLength = ML_CODES[mlCode]![0] + bitReader.readBits(ML_CODES[mlCode]![1])
-              const literalsLength = LL_CODES[llCode]![0] + bitReader.readBits(LL_CODES[llCode]![1])
+              const ofExtra = bitReader.readBits(ofCode)
+              const offsetValue = (1 << ofCode) + ofExtra
+              const mlExtra = bitReader.readBits(ML_CODES[mlCode]![1])
+              const matchLength = ML_CODES[mlCode]![0] + mlExtra
+              const llExtra = bitReader.readBits(LL_CODES[llCode]![1])
+              const literalsLength = LL_CODES[llCode]![0] + llExtra
 
               const [offset, newRep] = resolveOffset(offsetValue, literalsLength, rep)
               rep = newRep
@@ -629,6 +810,19 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               }
               out.pushRepeating(offset, matchLength)
 
+              // State updates (LL, ML, OF) — not after the last sequence.
+              let nextStateLL: number | undefined
+              let nextStateOF: number | undefined
+              let nextStateML: number | undefined
+              if (sequenceIndex + 1 < nbSeq) {
+                stateLL.update(bitReader)
+                stateML.update(bitReader)
+                stateOF.update(bitReader)
+                nextStateLL = stateLL.state
+                nextStateOF = stateOF.state
+                nextStateML = stateML.state
+              }
+
               yield {
                 type: 'zstd:sequence',
                 category: 'token',
@@ -647,18 +841,20 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 repeatOffsets: [...rep],
                 outputStart,
                 literalStart: literalCursor,
-                description: `Sequence #${sequenceIndex}: copy ${literalsLength} literal${literalsLength === 1 ? '' : 's'}, then match ${matchLength} bytes from ${offset} back${offsetValue <= 3 ? ` (repeat code ${offsetValue})` : ''}`,
+                stateLL: stateLLUsed,
+                stateOF: stateOFUsed,
+                stateML: stateMLUsed,
+                nextStateLL,
+                nextStateOF,
+                nextStateML,
+                llExtra,
+                mlExtra,
+                ofExtra,
+                description: `Sequence #${sequenceIndex}: LL state ${stateLLUsed} → code ${llCode} (+${llExtra} extra = ${literalsLength} literals), OF state ${stateOFUsed} → code ${ofCode} (+${ofExtra} = offset ${offsetValue}), ML state ${stateMLUsed} → code ${mlCode} (+${mlExtra} = ${matchLength}-byte match${offsetValue <= 3 ? `, repeat code ${offsetValue}` : ''})`,
               }
 
               literalCursor += literalsLength
               sequenceIndex++
-
-              // State updates (LL, ML, OF) — not after the last sequence.
-              if (sequenceIndex < nbSeq) {
-                stateLL.update(bitReader)
-                stateML.update(bitReader)
-                stateOF.update(bitReader)
-              }
             }
 
             // Trailing literals after the last sequence.

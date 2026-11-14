@@ -212,6 +212,9 @@ export function decodeZstd(bytes: Uint8Array, fileName: string): ZstdFileModel {
         break
       }
     }
+    // Literal / FSE-count / weight / init steps all live inside the
+    // current block and extend its step range.
+    if (currentBlock) currentBlock.stepEnd = i + 1
     if (currentFrame) currentFrame.stepEnd = i + 1
     if (currentBlock) currentBlock.stepEnd = i + 1
   }

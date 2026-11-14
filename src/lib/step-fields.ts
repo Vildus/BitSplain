@@ -244,6 +244,40 @@ export function stepFields(step: DecodeStep): StepField[] {
       }
       if (step.rleSymbol !== undefined) push('RLE symbol', step.rleSymbol)
       break
+    case 'zstd:literal': {
+      const ch =
+        step.symbol >= 0x20 && step.symbol < 0x7f
+          ? `"${String.fromCharCode(step.symbol)}"`
+          : '(non-printable)'
+      push('symbol', `${step.symbol} ${ch}`)
+      push('Huffman code', step.codeBinary)
+      push('stream', `${step.streamIndex + 1}`)
+      push('buffer position', `${step.position}`)
+      break
+    }
+    case 'zstd:huffman-weight':
+      push('state', `state${step.stateIndex} = ${step.state}`)
+      push('weight', step.symbol)
+      push('bits read', `${step.nbBits} (extra ${step.extraBits})`)
+      push('next state', step.nextState)
+      break
+    case 'zstd:fse-count':
+      push('symbol type', step.which)
+      if (step.kind === 'accuracy') {
+        push('read', '4 bits (accuracy log − 5)')
+      } else if (step.kind === 'zero-run') {
+        push('run start', step.symbol ?? 0)
+        push('run length', step.runLength ?? 0)
+      } else {
+        push('symbol', step.symbol ?? 0)
+        push('probability', step.count === -1 ? '−1 (less than one)' : step.count ?? 0)
+      }
+      break
+    case 'zstd:fse-init':
+      push('LL state', step.stateLL)
+      push('OF state', step.stateOF)
+      push('ML state', step.stateML)
+      break
     case 'zstd:sequence':
       push('block', `#${step.blockIndex}`)
       push('sequence', `#${step.sequenceIndex}`)
@@ -253,6 +287,11 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('resolved offset', step.offset)
       push('repeat offsets after', step.repeatOffsets.join(' / '))
       push('codes', `LL ${step.llCode} · ML ${step.mlCode} · OF ${step.ofCode}`)
+      push('FSE states', `LL ${step.stateLL} · OF ${step.stateOF} · ML ${step.stateML}`)
+      if (step.nextStateLL !== undefined) {
+        push('states after update', `LL ${step.nextStateLL} · OF ${step.nextStateOF} · ML ${step.nextStateML}`)
+      }
+      push('extra bits', `LL +${step.llExtra} · ML +${step.mlExtra} · OF +${step.ofExtra}`)
       break
     case 'zstd:trailing-literals':
       push('block', `#${step.blockIndex}`)

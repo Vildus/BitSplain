@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
-import HuffmanTableView from '@/components/HuffmanTableView.vue'
-import type { FseTableInfo } from '@/lib/zstd/fse'
+import FseStateGrid from '@/components/FseStateGrid.vue'
+import HuffmanTree from '@/components/HuffmanTree.vue'
 import { tableModeName } from '@/lib/zstd/constants'
+import type { FseTableInfo } from '@/lib/zstd/fse'
 import type { ZstdBlockModel, ZstdFileModel } from '@/lib/zstd/zstd-model'
 import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
 
 const props = defineProps<{ block: ZstdBlockModel }>()
 
 const fileStore = useFileStore()
+const timeline = useTimelineStore()
 
 const model = computed<ZstdFileModel | null>(() => {
   const m = fileStore.model
   return m?.kind === 'zstd' ? m : null
 })
-
-const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null)
 
 const literalsTypeName = (type: number | undefined): string => {
   switch (type) {
@@ -33,16 +34,178 @@ const literalsTypeName = (type: number | undefined): string => {
   }
 }
 
-const fseTables = computed(() => {
-  const entries: { which: string; mode: number; modeName: string; table?: FseTableInfo; rleSymbol?: number }[] = []
+// ---------------------------------------------------------------------------
+// FSE tables: state grids with progressive reveal + live state highlighting
+// ---------------------------------------------------------------------------
+
+interface FseView {
+  which: 'LL' | 'OF' | 'ML'
+  mode: number
+  modeName: string
+  table?: FseTableInfo
+  rleSymbol?: number
+  revealed: number | 'all'
+}
+
+/** The current timeline step (if it belongs to this block). */
+const currentStepInBlock = computed(() => {
+  const steps = fileStore.timelineSteps
+  const index = timeline.current
+  if (index < props.block.stepStart || index >= props.block.stepEnd) return null
+  return steps[index] ?? null
+})
+
+const fseViews = computed<FseView[]>(() => {
+  const views: FseView[] = []
   for (const which of ['LL', 'OF', 'ML'] as const) {
     const entry = props.block.tables.fse?.[which]
-    if (entry) {
-      entries.push({ which, mode: entry.mode, modeName: tableModeName(entry.mode), table: entry.table, rleSymbol: entry.rleSymbol })
+    if (!entry) continue
+    views.push({
+      which,
+      mode: entry.mode,
+      modeName: tableModeName(entry.mode),
+      table: entry.table,
+      rleSymbol: entry.rleSymbol,
+      revealed: revealedSymbolsFor(which, entry.mode),
+    })
+  }
+  return views
+})
+
+/**
+ * How many symbols' probabilities have been read at the current timeline
+ * position ('all' once the description walk is complete).
+ */
+function revealedSymbolsFor(which: 'LL' | 'OF' | 'ML', mode: number): number | 'all' {
+  const steps = fileStore.timelineSteps
+  const current = timeline.current
+  let revealed: number | 'all' = 0
+  let seenTableFor = false
+  for (let i = props.block.stepStart; i < props.block.stepEnd && i <= current; i++) {
+    const step = steps[i]
+    if (!step) continue
+    if (step.type === 'zstd:fse-table' && step.which === which) {
+      seenTableFor = true
+      continue
     }
+    if (step.type === 'zstd:fse-count' && step.which === which) {
+      if (step.kind === 'count') revealed = (step.symbol ?? 0) + 1
+      else if (step.kind === 'zero-run') revealed = (step.symbol ?? 0) + (step.runLength ?? 0)
+      // 'accuracy' doesn't reveal symbols yet.
+    } else if (seenTableFor && step.type !== 'zstd:fse-count') {
+      // Any later step for this table's block means the walk is done.
+      revealed = 'all'
+    }
+  }
+  // Predefined/RLE/repeat tables have no description walk in the stream.
+  if (mode !== 2 && revealed === 0 && seenTableFor) revealed = 'all'
+  return revealed
+}
+
+/** Live states to highlight per table for the current step. */
+const activeStatesFor = computed<Record<'LL' | 'OF' | 'ML', number[]>>(() => {
+  const step = currentStepInBlock.value
+  if (!step) return { LL: [], OF: [], ML: [] }
+  if (step.type === 'zstd:fse-init') {
+    return { LL: [step.stateLL], OF: [step.stateOF], ML: [step.stateML] }
+  }
+  if (step.type === 'zstd:sequence') {
+    return { LL: [step.stateLL], OF: [step.stateOF], ML: [step.stateML] }
+  }
+  return { LL: [], OF: [], ML: [] }
+})
+
+/** Symbols that produced the current sequence's codes (soft highlight). */
+const activeSymbolsFor = computed<Record<'LL' | 'OF' | 'ML', number[]>>(() => {
+  const step = currentStepInBlock.value
+  if (step?.type !== 'zstd:sequence') return { LL: [], OF: [], ML: [] }
+  return { LL: [step.llCode], OF: [step.ofCode], ML: [step.mlCode] }
+})
+
+/**
+ * State-transition strip for the current sequence: state → read nbBits →
+ * baseline + bits = next state, per table.
+ */
+const transitions = computed<
+  | {
+      which: 'LL' | 'OF' | 'ML'
+      table: FseTableInfo
+      state: number
+      entry: { symbol: number; nbBits: number; baseline: number }
+      nextState?: number
+      extraBits?: number
+    }[]
+  | null
+>(() => {
+  const step = currentStepInBlock.value
+  if (step?.type !== 'zstd:sequence') return null
+  const result = []
+  for (const view of fseViews.value) {
+    if (!view.table) continue
+    const state =
+      view.which === 'LL' ? step.stateLL : view.which === 'OF' ? step.stateOF : step.stateML
+    const nextState =
+      view.which === 'LL'
+        ? step.nextStateLL
+        : view.which === 'OF'
+          ? step.nextStateOF
+          : step.nextStateML
+    const entry = view.table.states[state]
+    if (!entry) continue
+    result.push({ which: view.which, table: view.table, state, entry, nextState })
+  }
+  return result
+})
+
+// ---------------------------------------------------------------------------
+// Huffman table + tree for literals
+// ---------------------------------------------------------------------------
+
+const huffmanSort = ref<'weight' | 'symbol'>('weight')
+
+const huffmanEntries = computed(() => {
+  const info = props.block.tables.huffman
+  if (!info) return []
+  const entries = info.entries.map((e) => ({ ...e }))
+  if (huffmanSort.value === 'symbol') {
+    entries.sort((a, b) => a.symbol - b.symbol)
   }
   return entries
 })
+
+/** The current literal's code (for tree + table highlighting). */
+const currentLiteral = computed(() => {
+  const step = currentStepInBlock.value
+  if (step?.type !== 'zstd:literal') return null
+  return step
+})
+
+const huffmanTreeTable = computed(() => {
+  const info = props.block.tables.huffman
+  if (!info) return null
+  return {
+    entries: info.entries.map((e) => ({
+      symbol: e.symbol,
+      codeBinary: e.codeBinary,
+      codeLength: e.codeLength,
+    })),
+    symbolCount: info.symbolCount,
+    complete: true,
+    empty: false,
+    alphabet: 'zstd literals',
+  }
+})
+
+const literalCount = computed(() => {
+  const steps = fileStore.timelineSteps
+  let count = 0
+  for (let i = props.block.stepStart; i < props.block.stepEnd; i++) {
+    if (steps[i]?.type === 'zstd:literal') count++
+  }
+  return count
+})
+
+const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null)
 </script>
 
 <template>
@@ -132,14 +295,21 @@ const fseTables = computed(() => {
 
     <!-- Compressed: literals + FSE tables -->
     <template v-else>
+      <!-- ======== literals ======== -->
       <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
         <h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
           literals section
         </h4>
-        <dl class="grid grid-cols-2 gap-x-8 gap-y-1 font-mono text-xs sm:grid-cols-3">
+        <dl class="grid grid-cols-2 gap-x-8 gap-y-1 font-mono text-xs sm:grid-cols-4">
           <div>
             <dt class="text-slate-500">type</dt>
             <dd class="text-slate-300">{{ literalsTypeName(block.tables.literalsType) }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">literal steps</dt>
+            <dd class="text-slate-300">
+              {{ literalCount > 0 ? literalCount.toLocaleString() : '—' }}
+            </dd>
           </div>
           <div>
             <dt class="text-slate-500">Huffman max bits</dt>
@@ -150,99 +320,172 @@ const fseTables = computed(() => {
             <dd class="text-slate-300">{{ block.tables.huffman?.symbolCount ?? '—' }}</dd>
           </div>
         </dl>
+        <p
+          v-if="literalCount > 0"
+          class="mt-2 text-[11px] leading-relaxed text-slate-500"
+        >
+          Each Huffman-decoded literal is one timeline step — step through the "tokens" to watch
+          codes being read one symbol at a time.
+        </p>
       </section>
 
-      <div v-if="block.tables.huffman" class="space-y-2">
+      <!-- ======== Huffman table + tree ======== -->
+      <section v-if="block.tables.huffman" class="space-y-2">
         <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-500">
-          Huffman table (literals) — weights → code lengths
+          Huffman table (literals) — weights → canonical codes
         </h4>
-        <HuffmanTableView
-          :table="{
-            entries: block.tables.huffman.weights
-              .map((weight, symbol) => ({ symbol, weight }))
-              .filter((e) => e.weight > 0)
-              .map((e) => ({
-                symbol: e.symbol,
-                codeBinary: '',
-                codeLength: block.tables.huffman!.lengths[e.symbol]!,
-              })),
-            symbolCount: block.tables.huffman.symbolCount,
-            complete: true,
-            empty: false,
-            alphabet: 'zstd literals (weights)',
-          }"
-          alphabet="litlen"
-        />
-      </div>
+        <div class="flex items-center gap-2 text-[11px] text-slate-500">
+          <span>sort:</span>
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5"
+            :class="huffmanSort === 'weight' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'"
+            data-testid="huffman-sort-weight"
+            @click="huffmanSort = 'weight'"
+          >
+            by weight (canonical)
+          </button>
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5"
+            :class="huffmanSort === 'symbol' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'"
+            data-testid="huffman-sort-symbol"
+            @click="huffmanSort = 'symbol'"
+          >
+            by symbol
+          </button>
+          <span v-if="currentLiteral" class="text-sky-300">
+            current: code "{{ currentLiteral.codeBinary }}" (stream {{ currentLiteral.streamIndex + 1 }})
+          </span>
+        </div>
+        <div class="max-h-72 overflow-y-auto rounded-lg border border-slate-800">
+          <table class="w-full font-mono text-xs">
+            <thead class="sticky top-0 bg-slate-900 text-slate-500">
+              <tr>
+                <th class="px-3 py-1.5 text-left font-semibold">symbol</th>
+                <th class="px-3 py-1.5 text-left font-semibold">weight</th>
+                <th class="px-3 py-1.5 text-left font-semibold">code (MSB first)</th>
+                <th class="px-3 py-1.5 text-left font-semibold">len</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="entry in huffmanEntries"
+                :key="entry.symbol"
+                :data-testid="`zstd-huffman-row-${entry.symbol}`"
+                class="border-t border-slate-800/60"
+                :class="currentLiteral?.symbol === entry.symbol ? 'bg-sky-900/60' : 'hover:bg-slate-900'"
+              >
+                <td class="px-3 py-1 text-slate-300">{{ entry.symbol }}</td>
+                <td class="px-3 py-1 text-slate-500">{{ entry.weight }}</td>
+                <td class="px-3 py-1 font-bold tracking-widest text-sky-300">{{ entry.codeBinary }}</td>
+                <td class="px-3 py-1 text-slate-500">{{ entry.codeLength }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <details open>
+          <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
+            show as a tree
+          </summary>
+          <HuffmanTree
+            v-if="huffmanTreeTable"
+            :table="huffmanTreeTable"
+            :highlight-code="currentLiteral?.codeBinary"
+          />
+        </details>
+      </section>
 
-      <section class="space-y-3">
+      <!-- ======== FSE tables ======== -->
+      <section class="space-y-4">
         <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-500">
           FSE tables (sequences) — state machines from normalized counts
         </h4>
         <p class="text-[11px] leading-relaxed text-slate-500">
-          Each of the three symbol types (literal length, offset, match length) is decoded by its
-          own Finite State Entropy table: every state maps to a symbol plus a baseline and a
-          number of bits; the next state is baseline + readBits(nbBits). Repeat mode reuses the
-          previous block's table — decoding state carries across blocks.
+          Each symbol type (literal length, offset, match length) is decoded by its own Finite
+          State Entropy table: every state maps to a symbol, a baseline and a bit count; the next
+          state is baseline + readBits(nbBits). The grid starts empty and fills in as the
+          normalized counts are read from the bitstream — step through the "Huffman tables"
+          steps. The highlighted cell is the live state for the current timeline step.
         </p>
+
         <div
-          v-for="entry in fseTables"
-          :key="entry.which"
+          v-for="view in fseViews"
+          :key="view.which"
           class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+          :data-testid="`fse-grid-${view.which}`"
         >
           <header class="mb-2 flex flex-wrap items-center gap-2">
-            <h5 class="font-mono text-xs font-bold text-slate-300">{{ entry.which }}</h5>
+            <h5 class="font-mono text-xs font-bold text-slate-300">{{ view.which }}</h5>
             <span
               class="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
               :class="
-                entry.mode === 0
+                view.mode === 0
                   ? 'bg-slate-800 text-slate-300 border-slate-700'
-                  : entry.mode === 1
+                  : view.mode === 1
                     ? 'bg-amber-950 text-amber-300 border-amber-800'
-                    : entry.mode === 2
+                    : view.mode === 2
                       ? 'bg-violet-950 text-violet-300 border-violet-800'
                       : 'bg-teal-950 text-teal-300 border-teal-800'
               "
             >
-              {{ entry.modeName }}
+              {{ view.modeName }}
             </span>
-            <span v-if="entry.table" class="text-[11px] text-slate-500">
-              accuracy log {{ entry.table.accuracyLog }} ·
-              {{ entry.table.states.length }} states ·
-              {{ entry.table.maxSymbol + 1 }} symbols
+            <span v-if="view.table" class="text-[11px] text-slate-500">
+              accuracy log {{ view.table.accuracyLog }} ·
+              {{ view.table.states.length }} states ·
+              {{ view.table.maxSymbol + 1 }} symbols
             </span>
-            <span v-if="entry.rleSymbol !== undefined" class="font-mono text-[11px] text-amber-300">
-              symbol {{ entry.rleSymbol }} for every sequence
+            <span v-if="view.rleSymbol !== undefined" class="font-mono text-[11px] text-amber-300">
+              symbol {{ view.rleSymbol }} for every sequence
             </span>
           </header>
-          <div v-if="entry.table && entry.table.states.length <= 64" class="overflow-x-auto">
-            <table class="w-full font-mono text-xs">
-              <thead class="text-slate-500">
-                <tr>
-                  <th class="px-2 py-1 text-left font-semibold">state</th>
-                  <th class="px-2 py-1 text-left font-semibold">symbol</th>
-                  <th class="px-2 py-1 text-left font-semibold">nbBits</th>
-                  <th class="px-2 py-1 text-left font-semibold">baseline</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(state, i) in entry.table.states"
-                  :key="i"
-                  class="border-t border-slate-800/60"
-                >
-                  <td class="px-2 py-0.5 text-slate-500">{{ i }}</td>
-                  <td class="px-2 py-0.5 text-sky-300">{{ state.symbol }}</td>
-                  <td class="px-2 py-0.5 text-slate-400">{{ state.nbBits }}</td>
-                  <td class="px-2 py-0.5 text-slate-400">{{ state.baseline }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else-if="entry.table" class="text-[11px] text-slate-500">
-            {{ entry.table.states.length }} states — walk the timeline's "Huffman tables" steps to
-            see the table being read from the bitstream.
+
+          <FseStateGrid
+            v-if="view.table"
+            :table="view.table"
+            :revealed-symbols="view.revealed"
+            :active-states="activeStatesFor[view.which] ?? []"
+            :active-symbols="activeSymbolsFor[view.which] ?? []"
+          />
+          <p
+            v-if="view.mode === 2 && view.revealed !== 'all'"
+            class="mt-2 text-[11px] text-slate-500"
+          >
+            Revealed {{ view.revealed }} symbols — keep
+            stepping through the table description to fill the grid.
           </p>
+        </div>
+
+        <!-- Transition strip for the current sequence -->
+        <div
+          v-if="transitions && transitions.length"
+          class="rounded-xl border border-sky-900/50 bg-sky-950/20 p-4"
+          data-testid="fse-transitions"
+        >
+          <h5 class="mb-2 text-xs font-semibold text-sky-200">
+            State transitions for the current sequence
+          </h5>
+          <div class="flex flex-wrap gap-6 font-mono text-xs">
+            <div v-for="t in transitions" :key="t.which" class="flex items-center gap-1">
+              <span class="text-slate-400">{{ t.which }}:</span>
+              <span class="rounded bg-sky-900 px-1.5 py-0.5 text-sky-200">state {{ t.state }}</span>
+              <span class="text-slate-500">→</span>
+              <span class="text-slate-300">symbol {{ t.entry.symbol }}</span>
+              <span class="text-slate-500">→</span>
+              <span class="text-slate-400">read {{ t.entry.nbBits }} bits</span>
+              <template v-if="t.nextState !== undefined">
+                <span class="text-slate-500">→</span>
+                <span class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">state {{ t.nextState }}</span>
+                <span class="text-slate-500">
+                  (= {{ t.entry.baseline }} + {{ t.nextState - t.entry.baseline }})
+                </span>
+              </template>
+              <template v-else>
+                <span class="text-slate-600">(last sequence — no update)</span>
+              </template>
+            </div>
+          </div>
         </div>
       </section>
     </template>

@@ -4,7 +4,13 @@
  * weights may themselves be FSE-compressed, and the coded streams are read
  * BACKWARD (MSB-first from the end of each stream).
  */
-import { FseTable, LsbForwardReader, readNormalizedCounts, decodeTwoStateFseStream } from './fse'
+import {
+  FseTable,
+  LsbForwardReader,
+  readNormalizedCounts,
+  decodeTwoStateFseStream,
+  type FseStreamRecord,
+} from './fse'
 import { ReverseBitReader } from './reverse-bit-reader'
 
 export const HUF_MAX_BITS = 11
@@ -25,6 +31,10 @@ export interface ZstdHuffmanTableInfo {
   weights: number[]
   /** Code length per symbol. */
   lengths: number[]
+  /** Canonical code per symbol, MSB-first binary ('' for unused symbols). */
+  codes: string[]
+  /** Entries sorted by (weight, symbol) — the RFC 8878 §4.2.1.3 order. */
+  entries: { symbol: number; weight: number; codeLength: number; codeBinary: string }[]
   symbolCount: number
 }
 
@@ -36,10 +46,14 @@ export interface ZstdHuffmanTableInfo {
  * rank[w], assigned in symbol order.
  */
 export class ZstdHuffmanTable {
+  /** Canonical code per symbol (MSB-first binary), set after construction. */
+  codes: string[] = []
+
   private constructor(
     readonly maxBits: number,
-    private readonly symbols: Int16Array,
-    private readonly lengths: Uint8Array,
+    /** Flat lookup: 2^maxBits entries, indexed by the next maxBits bits. */
+    readonly symbols: Int16Array,
+    readonly lengths: Uint8Array,
     readonly weights: number[],
     readonly codeLengths: number[],
   ) {}
@@ -83,6 +97,7 @@ export class ZstdHuffmanTable {
     const tableSize = 1 << maxBits
     const symbols = new Int16Array(tableSize).fill(-1)
     const lengths = new Uint8Array(tableSize)
+    const codes: string[] = new Array(weights.length).fill('')
     const seenInWeight = new Int32Array(maxBits + 1)
     for (let symbol = 0; symbol < weights.length; symbol++) {
       const weight = weights[symbol]!
@@ -95,10 +110,14 @@ export class ZstdHuffmanTable {
         symbols[position + i] = symbol
         lengths[position + i] = codeLength
       }
+      // The code is the top codeLength bits of the slot position.
+      codes[symbol] = (position >>> (weight - 1)).toString(2).padStart(codeLength, '0')
     }
 
     const codeLengths = weights.map((w) => (w === 0 ? 0 : maxBits + 1 - w))
-    return new ZstdHuffmanTable(maxBits, symbols, lengths, weights, codeLengths)
+    const table = new ZstdHuffmanTable(maxBits, symbols, lengths, weights, codeLengths)
+    table.codes = codes
+    return table
   }
 
   /** Decode one symbol from a reverse bitstream. */
@@ -114,10 +133,21 @@ export class ZstdHuffmanTable {
   }
 
   toInfo(): ZstdHuffmanTableInfo {
+    const entries = this.weights
+      .map((weight, symbol) => ({
+        symbol,
+        weight,
+        codeLength: this.codeLengths[symbol]!,
+        codeBinary: this.codes[symbol] ?? '',
+      }))
+      .filter((e) => e.weight > 0)
+      .sort((a, b) => a.weight - b.weight || a.symbol - b.symbol)
     return {
       maxBits: this.maxBits,
       weights: [...this.weights],
       lengths: [...this.codeLengths],
+      codes: [...this.codes],
+      entries,
       symbolCount: this.weights.filter((w) => w > 0).length,
     }
   }
@@ -127,6 +157,8 @@ export interface HuffmanDescriptionResult {
   table: ZstdHuffmanTable
   /** Total bytes consumed by the tree description. */
   bytesConsumed: number
+  /** Per-weight decode records (FSE-compressed weights only). */
+  weightRecords?: FseStreamRecord[]
 }
 
 /**
@@ -176,8 +208,15 @@ export function readHuffmanTable(
     region.start + tableDescBytes,
     region.end,
   )
-  const weights = decodeTwoStateFseStream(fseTable, bitReader, 255)
-  return { table: completeAndBuild(weights), bytesConsumed: 1 + regionSize }
+  const weightRecords: FseStreamRecord[] = []
+  const weights = decodeTwoStateFseStream(fseTable, bitReader, 255, (record) =>
+    weightRecords.push(record),
+  )
+  return {
+    table: completeAndBuild(weights),
+    bytesConsumed: 1 + regionSize,
+    weightRecords,
+  }
 }
 
 /**
@@ -208,17 +247,45 @@ function completeAndBuild(weights: number[]): ZstdHuffmanTable {
  * Decode a Huffman-coded literals stream (RFC 8878 §4.2.2): read backward
  * from the end, `symbolCount` symbols.
  */
+/** One recorded literal decode from a Huffman stream. */
+export interface HuffmanLiteralRecord {
+  symbol: number
+  codeBinary: string
+  codeLength: number
+  bitStart: number
+  bitEnd: number
+}
+
 export function decodeHuffmanStream(
   table: ZstdHuffmanTable,
   bytes: Uint8Array,
   start: number,
   end: number,
   symbolCount: number,
+  onSymbol?: (record: HuffmanLiteralRecord, index: number) => void,
 ): Uint8Array {
   const reader = new ReverseBitReader(bytes, start, end)
   const output = new Uint8Array(symbolCount)
   for (let i = 0; i < symbolCount; i++) {
-    output[i] = table.decode(reader)
+    const bitEnd = reader.absoluteBitPosition
+    const index = reader.peekBits(table.maxBits)
+    const symbol = table.symbols[index]!
+    const length = table.lengths[index]!
+    if (symbol < 0) {
+      throw new ZstdHuffmanError('invalid Huffman code in stream')
+    }
+    reader.consume(length)
+    onSymbol?.(
+      {
+        symbol,
+        codeBinary: (index >>> (table.maxBits - length)).toString(2).padStart(length, '0'),
+        codeLength: length,
+        bitStart: reader.absoluteBitPosition,
+        bitEnd,
+      },
+      i,
+    )
+    output[i] = symbol
   }
   return output
 }

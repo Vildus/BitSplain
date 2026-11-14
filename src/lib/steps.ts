@@ -423,8 +423,63 @@ export interface ZstdLiteralsSectionStep extends StepBase {
   regeneratedSize: number
   compressedSize?: number
   streamCount: number
+  /** Compressed size of each stream (4-stream layouts). */
+  streamSizes?: number[]
   /** The decoded literals buffer (used for sequence execution and replay). */
   literals?: Uint8Array
+}
+
+/** One Huffman-decoded literal symbol (zstd literals are decoded per-symbol). */
+export interface ZstdLiteralStep extends StepBase {
+  type: 'zstd:literal'
+  frameIndex: number
+  blockIndex: number
+  symbol: number
+  /** The Huffman code consumed, MSB first. */
+  codeBinary: string
+  streamIndex: number
+  /** Position within the literals buffer. */
+  position: number
+}
+
+/** One normalized-count read while walking an FSE table description. */
+export interface ZstdFseCountStep extends StepBase {
+  type: 'zstd:fse-count'
+  frameIndex: number
+  blockIndex: number
+  which: ZstdFseWhich
+  /** 'accuracy' = the accuracy-log read, 'count' = one symbol's probability, 'zero-run' = a run of zero probabilities. */
+  kind: 'accuracy' | 'count' | 'zero-run'
+  symbol?: number
+  count?: number
+  /** For zero-runs: how many additional zero-probability symbols the run covers. */
+  runLength?: number
+}
+
+/** One weight decoded from the (possibly FSE-compressed) Huffman tree description. */
+export interface ZstdHuffmanWeightStep extends StepBase {
+  type: 'zstd:huffman-weight'
+  frameIndex: number
+  blockIndex: number
+  /** Which of the two interleaved FSE states produced this weight. */
+  stateIndex: 1 | 2
+  /** The FSE state value before the update. */
+  state: number
+  /** The weight value (the decoded symbol). */
+  symbol: number
+  nbBits: number
+  extraBits: number
+  nextState: number
+}
+
+/** The three initial FSE states read from the end of the sequence bitstream. */
+export interface ZstdFseInitStep extends StepBase {
+  type: 'zstd:fse-init'
+  frameIndex: number
+  blockIndex: number
+  stateLL: number
+  stateOF: number
+  stateML: number
 }
 
 export interface ZstdHuffmanTableStep extends StepBase {
@@ -467,6 +522,18 @@ export interface ZstdSequenceStep extends StepBase {
   repeatOffsets: [number, number, number]
   outputStart: number
   literalStart: number
+  /** FSE states that determined this sequence's codes. */
+  stateLL: number
+  stateOF: number
+  stateML: number
+  /** States after the updates (absent on the last sequence). */
+  nextStateLL?: number
+  nextStateOF?: number
+  nextStateML?: number
+  /** Raw extra-bit values read from the bitstream. */
+  llExtra: number
+  mlExtra: number
+  ofExtra: number
 }
 
 export interface ZstdTrailingLiteralsStep extends StepBase {
@@ -530,8 +597,12 @@ export type DecodeStep =
   | ZstdRawBlockStep
   | ZstdRleBlockStep
   | ZstdLiteralsSectionStep
+  | ZstdLiteralStep
   | ZstdHuffmanTableStep
+  | ZstdHuffmanWeightStep
   | ZstdFseTableStep
+  | ZstdFseCountStep
+  | ZstdFseInitStep
   | ZstdSequenceStep
   | ZstdTrailingLiteralsStep
   | ZstdChecksumStep

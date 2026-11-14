@@ -75,6 +75,30 @@ export class FseError extends Error {
   }
 }
 
+/** One recorded read while walking an FSE table description. */
+export interface FseCountRecord {
+  kind: 'accuracy' | 'count' | 'zero-run'
+  symbol?: number
+  count?: number
+  runLength?: number
+  bitStart: number
+  bitEnd: number
+}
+
+/** One recorded symbol decode + state update from an FSE stream. */
+export interface FseStreamRecord {
+  stateIndex: 1 | 2
+  /** The FSE state value before the update. */
+  state: number
+  symbol: number
+  nbBits: number
+  baseline: number
+  extraBits: number
+  nextState: number
+  bitStart: number
+  bitEnd: number
+}
+
 export interface NormalizedCounts {
   accuracyLog: number
   /** Normalized probability per symbol; -1 = "less than one", 0 = unused. */
@@ -92,9 +116,16 @@ export function readNormalizedCounts(
   reader: LsbForwardReader,
   maxSymbolValue: number,
   maxAccuracyLog: number,
+  onRead?: (record: FseCountRecord) => void,
 ): NormalizedCounts {
   // 4 bits: accuracy log - 5.
+  const accuracyBitStart = reader.absoluteBitPosition
   const accuracyLog = reader.readBits(4) + FSE_MIN_ACCURACY
+  onRead?.({
+    kind: 'accuracy',
+    bitStart: accuracyBitStart,
+    bitEnd: reader.absoluteBitPosition,
+  })
   if (accuracyLog > Math.min(maxAccuracyLog, FSE_MAX_ACCURACY)) {
     throw new FseError(`FSE accuracy log ${accuracyLog} exceeds the maximum ${maxAccuracyLog}`)
   }
@@ -112,6 +143,8 @@ export function readNormalizedCounts(
   while (remaining > 1 && symbol <= maxSymbolValue) {
     if (previous0) {
       // Run of zero probabilities: 2-bit flags; 0b11 extends by 3 more zeros.
+      const runStartSymbol = symbol
+      const runBitStart = reader.absoluteBitPosition
       while (true) {
         const pair = reader.readBits(2)
         if (pair === 3) {
@@ -121,6 +154,13 @@ export function readNormalizedCounts(
           break
         }
       }
+      onRead?.({
+        kind: 'zero-run',
+        symbol: runStartSymbol,
+        runLength: symbol - runStartSymbol,
+        bitStart: runBitStart,
+        bitEnd: reader.absoluteBitPosition,
+      })
       previous0 = false
       if (symbol > maxSymbolValue) break
     }
@@ -128,6 +168,7 @@ export function readNormalizedCounts(
       // Variable-width probability: small values use one bit fewer
       // (RFC 8878 Table 20).
       const max = 2 * threshold - 1 - remaining
+      const countBitStart = reader.absoluteBitPosition
       const lowBits = reader.peekBits(nbBits - 1)
       let value: number
       if (lowBits < max) {
@@ -140,6 +181,13 @@ export function readNormalizedCounts(
       }
       value-- // value 0 encodes the "less than one" probability -1.
       const count = value
+      onRead?.({
+        kind: 'count',
+        symbol,
+        count,
+        bitStart: countBitStart,
+        bitEnd: reader.absoluteBitPosition,
+      })
       remaining -= count < 0 ? -count : count
       if (remaining < 0) {
         throw new FseError('FSE normalized counts overflow the accuracy log budget')
@@ -334,21 +382,44 @@ export function decodeTwoStateFseStream(
   table: FseTable,
   reader: ReverseBitReader,
   maxSymbols: number,
+  onSymbol?: (record: FseStreamRecord) => void,
 ): number[] {
   const output: number[] = []
   const state1 = new FseState(table, reader)
   const state2 = new FseState(table, reader)
+
+  const update = (state: FseState, stateIndex: 1 | 2): number => {
+    const entry = table.states[state.state]!
+    const bitEnd = reader.absoluteBitPosition
+    const extraBits = reader.readBits(entry.nbBits)
+    const bitStart = reader.absoluteBitPosition
+    const prevState = state.state
+    state.state = entry.baseline + extraBits
+    onSymbol?.({
+      stateIndex,
+      state: prevState,
+      symbol: entry.symbol,
+      nbBits: entry.nbBits,
+      baseline: entry.baseline,
+      extraBits,
+      nextState: state.state,
+      bitStart,
+      bitEnd,
+    })
+    return entry.symbol
+  }
+
   // Terminate on OVERFLOW only (a read needed zero-padding) — a state whose
   // update consumes 0 bits is legal, so mere exhaustion is not the end.
   while (output.length < maxSymbols) {
-    output.push(state1.update(reader))
+    output.push(update(state1, 1))
     if (reader.hasOverflowed) {
-      output.push(state2.update(reader))
+      output.push(update(state2, 2))
       break
     }
-    output.push(state2.update(reader))
+    output.push(update(state2, 2))
     if (reader.hasOverflowed) {
-      output.push(state1.update(reader))
+      output.push(update(state1, 1))
       break
     }
   }

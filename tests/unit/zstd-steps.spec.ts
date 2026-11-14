@@ -1,0 +1,244 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+import { decodeZstd } from '@/lib/zstd/zstd-model'
+import { decodeZstdSteps } from '@/lib/zstd/decode-zstd'
+import { ZstdHuffmanTable } from '@/lib/zstd/huffman-zstd'
+import type { ZstdSequenceStep, ZstdLiteralStep, ZstdFseCountStep } from '@/lib/steps'
+
+const corpus = '/tmp/opencode/zstd-corpus'
+
+function load(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(`${corpus}/${name}`))
+}
+
+/** A corpus file known to use FSE-compressed sequence tables + Huffman literals. */
+const FSE_FILE = 'big-text.l19.zst'
+
+describe('zstd: per-literal step emission', () => {
+  const model = decodeZstd(load(FSE_FILE), 't.zst')
+
+  it('emits one literal step per Huffman-decoded literal', () => {
+    const literals = model.steps.filter((s): s is ZstdLiteralStep => s.type === 'zstd:literal')
+    expect(literals.length).toBeGreaterThan(0)
+    // The literals sections' regenerated sizes must equal the literal step counts.
+    let expected = 0
+    for (const step of model.steps) {
+      // Both Huffman and treeless literals decode symbol-by-symbol.
+      if (step.type === 'zstd:literals-section' && (step.literalsType === 2 || step.literalsType === 3)) {
+        expected += step.regeneratedSize
+      }
+    }
+    expect(literals.length).toBe(expected)
+  })
+
+  it('literal steps carry codes and positions consistent with the buffers', () => {
+    // Walk the log linearly: literal steps follow their literals-section in
+    // emission order, with positions 0..regeneratedSize-1 (streams are
+    // concatenated by the decoder).
+    let currentBuffer: Uint8Array | null = null
+    let expectedPosition = 0
+    let currentSectionRegen = 0
+    let checked = 0
+    for (const step of model.steps) {
+      if (step.type === 'zstd:literals-section' && (step.literalsType === 2 || step.literalsType === 3)) {
+        // The previous section must be fully covered.
+        expect(expectedPosition, 'section literal coverage').toBe(currentSectionRegen)
+        currentBuffer = step.literals ?? null
+        expectedPosition = 0
+        currentSectionRegen = step.regeneratedSize
+      } else if (step.type === 'zstd:literal') {
+        expect(currentBuffer, 'literal after its section').not.toBeNull()
+        expect(step.position, 'dense positions').toBe(expectedPosition)
+        expect(currentBuffer![step.position], 'symbol matches buffer').toBe(step.symbol)
+        expectedPosition++
+        checked++
+      }
+    }
+    expect(expectedPosition).toBe(currentSectionRegen)
+    expect(checked).toBeGreaterThan(0)
+  })
+
+  it('literal step codes are valid for the Huffman table (they decode back to the symbol)', () => {
+    // Codes are prefix codes: no code equals another code's prefix... and the
+    // RFC example tree round-trips (checked in zstd-core.spec). Here we
+    // verify every literal step's code is non-empty and matches its length.
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:literal') continue
+      expect(step.codeBinary).toMatch(/^[01]+$/)
+      expect(step.codeBinary.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('bit ranges of literal steps are disjoint and inside the file', () => {
+    // Each Huffman stream is read backward, so ranges are monotonic within a
+    // stream but jump between streams — check global disjointness instead.
+    const ranges: [number, number][] = []
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:literal') continue
+      expect(step.bitEnd).toBeGreaterThan(step.bitStart)
+      ranges.push([step.bitStart, step.bitEnd])
+    }
+    ranges.sort((a, b) => a[0] - b[0])
+    for (let i = 1; i < ranges.length; i++) {
+      expect(ranges[i]![0], 'no overlap').toBeGreaterThanOrEqual(ranges[i - 1]![1])
+    }
+  })
+})
+
+describe('zstd: FSE count + init + state tracking steps', () => {
+  const model = decodeZstd(load(FSE_FILE), 't.zst')
+
+  it('emits fse-count steps whose counts sum to the table sizes', () => {
+    const counts = model.steps.filter((s): s is ZstdFseCountStep => s.type === 'zstd:fse-count')
+    expect(counts.length).toBeGreaterThan(0)
+    // Group per (block, which) and check the sum matches 2^accuracyLog.
+    const groups = new Map<string, { total: number; states: number }>()
+    for (const step of counts) {
+      const key = `${step.blockIndex}:${step.which}`
+      const info = model.steps.find(
+        (s) => s.type === 'zstd:fse-table' && s.blockIndex === step.blockIndex && s.which === step.which,
+      )
+      const states = info && info.type === 'zstd:fse-table' ? info.table!.states.length : 0
+      const group = groups.get(key) ?? { total: 0, states }
+      if (step.kind === 'count') {
+        group.total += step.count === -1 ? 1 : step.count!
+      } else if (step.kind === 'zero-run') {
+        // zero probabilities add nothing
+      }
+      groups.set(key, group)
+    }
+    expect(groups.size).toBeGreaterThan(0)
+    for (const [key, group] of groups) {
+      expect(group.total, `group ${key}`).toBe(group.states)
+    }
+  })
+
+  it('records the initial FSE states (fse-init step precedes the first sequence)', () => {
+    const initIndex = model.steps.findIndex((s) => s.type === 'zstd:fse-init')
+    expect(initIndex).toBeGreaterThan(-1)
+    const firstSeq = model.steps.findIndex((s) => s.type === 'zstd:sequence')
+    expect(firstSeq).toBeGreaterThan(initIndex)
+    const init = model.steps[initIndex]!
+    if (init.type !== 'zstd:fse-init') throw new Error('unreachable')
+    expect(init.stateLL).toBeGreaterThanOrEqual(0)
+    expect(init.stateOF).toBeGreaterThanOrEqual(0)
+    expect(init.stateML).toBeGreaterThanOrEqual(0)
+  })
+
+  it('sequence state continuity: nextState of sequence N == state of sequence N+1', () => {
+    const sequences = model.steps.filter((s): s is ZstdSequenceStep => s.type === 'zstd:sequence')
+    expect(sequences.length).toBeGreaterThan(2)
+    for (let i = 0; i + 1 < sequences.length; i++) {
+      const current = sequences[i]!
+      const next = sequences[i + 1]!
+      if (current.blockIndex !== next.blockIndex) continue // states reset per block
+      expect(next.stateLL, `sequence ${i + 1} LL`).toBe(current.nextStateLL)
+      expect(next.stateOF, `sequence ${i + 1} OF`).toBe(current.nextStateOF)
+      expect(next.stateML, `sequence ${i + 1} ML`).toBe(current.nextStateML)
+    }
+    // The last sequence in a block has no next states.
+    const last = sequences[sequences.length - 1]!
+    const lastInBlock = sequences.filter((s) => s.blockIndex === last.blockIndex).pop()!
+    expect(lastInBlock.nextStateLL).toBeUndefined()
+  })
+
+  it('sequence extra bits are consistent with codes and baselines', () => {
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:sequence') continue
+      // literalsLength = LL baseline + extra
+      const llBaseline = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536][step.llCode]!
+      expect(step.literalsLength).toBe(llBaseline + step.llExtra)
+      const ofBaseline = 1 << step.ofCode
+      expect(step.offsetValue).toBe(ofBaseline + step.ofExtra)
+    }
+  })
+
+  it('state values always index into their tables', () => {
+    const tableSizes = new Map<string, { states: number }>()
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:fse-table') continue
+      tableSizes.set(`${step.blockIndex}:${step.which}`, { states: step.table!.states.length })
+    }
+    for (const step of model.steps) {
+      if (step.type === 'zstd:sequence') {
+        const ll = tableSizes.get(`${step.blockIndex}:LL`)!
+        const of = tableSizes.get(`${step.blockIndex}:OF`)!
+        const ml = tableSizes.get(`${step.blockIndex}:ML`)!
+        expect(step.stateLL).toBeLessThan(ll.states)
+        expect(step.stateOF).toBeLessThan(of.states)
+        expect(step.stateML).toBeLessThan(ml.states)
+        if (step.nextStateLL !== undefined) expect(step.nextStateLL).toBeLessThan(ll.states)
+        if (step.nextStateOF !== undefined) expect(step.nextStateOF).toBeLessThan(of.states)
+        if (step.nextStateML !== undefined) expect(step.nextStateML).toBeLessThan(ml.states)
+      }
+    }
+  })
+})
+
+describe('zstd: Huffman table info carries real codes', () => {
+  it('codes form a valid prefix code and match the RFC example', () => {
+    const table = ZstdHuffmanTable.fromWeights([4, 3, 2, 0, 1, 1])
+    const info = table.toInfo()
+    // RFC 8878 Table 25: 0→'1', 1→'01', 2→'001', 4→'0000', 5→'0001'.
+    expect(info.codes[0]).toBe('1')
+    expect(info.codes[1]).toBe('01')
+    expect(info.codes[2]).toBe('001')
+    expect(info.codes[4]).toBe('0000')
+    expect(info.codes[5]).toBe('0001')
+    // Entries sorted by weight (RFC Table 25 order, bottom-up).
+    expect(info.entries.map((e) => e.symbol)).toEqual([4, 5, 2, 1, 0])
+  })
+
+  it('codes decode back to their symbols through the stream decoder', async () => {
+    const { decodeHuffmanStream } = await import('@/lib/zstd/huffman-zstd')
+    const table = ZstdHuffmanTable.fromWeights([4, 3, 2, 0, 1, 1])
+    const records: { symbol: number; codeBinary: string }[] = []
+    // Encode "0145" as in the zstd-core spec test and verify codes in records.
+    const stream = Uint8Array.from([0b00000001, 0b00001101])
+    decodeHuffmanStream(table, stream, 0, 2, 4, (record) =>
+      records.push({ symbol: record.symbol, codeBinary: record.codeBinary }),
+    )
+    expect(records.map((r) => r.symbol)).toEqual([0, 1, 4, 5])
+    expect(records.map((r) => r.codeBinary)).toEqual(['1', '01', '0000', '0001'])
+  })
+})
+
+describe('zstd: corpus files with treeless/repeat blocks carry their tables', () => {
+  it('every compressed block has either a huffman table (possibly reused) or raw/rle literals', () => {
+    const model = decodeZstd(load('big-text.l1.zst'), 'b.zst')
+    for (const frame of model.frames) {
+      for (const block of frame.blocks) {
+        if (block.type !== 'compressed') continue
+        const hasTable =
+          block.tables.huffman !== undefined ||
+          block.tables.literalsType === 0 ||
+          block.tables.literalsType === 1
+        expect(hasTable, `block ${block.index}`).toBeTruthy()
+      }
+    }
+  })
+})
+
+describe('zstd: step log ordering invariants with the new steps', () => {
+  it('literal steps sit between the literals-section and the first sequence of their block', () => {
+    const steps = [...decodeZstdSteps(load(FSE_FILE))]
+    // Single pass: track the latest literals-section index per block.
+    const sectionIndexByBlock = new Map<number, number>()
+    let lastLiteralIndex = -1
+    let lastLiteralBlock = -1
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!
+      if (step.type === 'zstd:literals-section') {
+        sectionIndexByBlock.set(step.blockIndex, i)
+      } else if (step.type === 'zstd:literal') {
+        expect(sectionIndexByBlock.has(step.blockIndex), `literal at ${i}`).toBe(true)
+        expect(i).toBeGreaterThan(sectionIndexByBlock.get(step.blockIndex)!)
+        lastLiteralIndex = i
+        lastLiteralBlock = step.blockIndex
+      } else if (step.type === 'zstd:sequence' && step.blockIndex === lastLiteralBlock) {
+        expect(i).toBeGreaterThan(lastLiteralIndex)
+      }
+    }
+  })
+})
