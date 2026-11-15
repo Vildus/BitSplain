@@ -8,9 +8,11 @@ import ScopeBreadcrumb from '@/components/ScopeBreadcrumb.vue'
 import StepInspector from '@/components/StepInspector.vue'
 import TimelineBar from '@/components/TimelineBar.vue'
 import WarningBanner from '@/components/WarningBanner.vue'
+import PngSidebar from '@/components/PngSidebar.vue'
 import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
+import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
@@ -31,6 +33,7 @@ const panels = {
   files: ZipFilesPanel,
   bitstream: BitStreamPanel,
   literals: LiteralsPanel,
+  image: ImagePanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
   output: OutputPanel,
@@ -42,7 +45,9 @@ const activePanel = computed(() => panels[viewStore.activeTab])
 const visibleTabs = computed(() =>
   TABS.filter(
     (tab) =>
-      (tab.id !== 'files' || fileStore.isZip) && (tab.id !== 'literals' || fileStore.isZstd),
+      (tab.id !== 'files' || fileStore.isZip) &&
+      (tab.id !== 'literals' || fileStore.isZstd) &&
+      (tab.id !== 'image' || fileStore.isPng),
   ),
 )
 
@@ -117,6 +122,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
         <ZipSidebar v-if="fileStore.isZip" />
         <ZstdSidebar v-else-if="fileStore.isZstd" />
+        <PngSidebar v-else-if="fileStore.isPng" />
         <MemberTree
           v-else
           :members="gzipMembers"

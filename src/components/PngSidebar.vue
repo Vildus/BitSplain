@@ -1,0 +1,122 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+const viewStore = useViewStore()
+
+const model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'png' ? m : null
+})
+
+/** Scanlines complete at the current timeline position. */
+const completedScanlines = computed(() => {
+  const scanlines = model.value?.scanlines ?? []
+  const current = timeline.current
+  let count = 0
+  for (const scanline of scanlines) {
+    if (scanline.stepIndex <= current) count++
+    else break
+  }
+  return count
+})
+
+function chunkBadge(critical: boolean): string {
+  return critical ? 'bg-red-950 text-red-400 border-red-900' : 'bg-slate-800 text-slate-400 border-slate-700'
+}
+</script>
+
+<template>
+  <nav data-testid="png-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
+    <section v-if="model">
+      <header class="mb-1 flex items-center gap-2">
+        <h3 class="font-bold text-slate-300">PNG image</h3>
+        <span class="text-[10px] text-slate-500">
+          {{ model.info.width }}×{{ model.info.height }}
+        </span>
+      </header>
+      <p class="mb-1 text-[11px] text-slate-500">
+        {{ model.info.bitDepth }}-bit
+        {{
+          model.info.colorType === 0
+            ? 'greyscale'
+            : model.info.colorType === 2
+              ? 'truecolour'
+              : model.info.colorType === 3
+                ? 'palette'
+                : model.info.colorType === 4
+                  ? 'grey+alpha'
+                  : 'RGBA'
+        }}
+        {{ model.info.interlaced ? '· Adam7 interlaced' : '' }}
+        <template v-if="model.apng"> · APNG (static image only)</template>
+      </p>
+      <p class="mb-3 text-[11px] text-slate-500">
+        {{ completedScanlines }}/{{ model.scanlines.length }} scanlines decoded
+      </p>
+
+      <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">chunks</h4>
+      <ul class="space-y-1">
+        <li v-for="(chunk, i) in model.chunks" :key="i">
+          <button
+            type="button"
+            :data-testid="`png-chunk-${i}`"
+            class="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1 text-left transition-colors hover:brightness-125"
+            :class="{ 'opacity-50': !chunk.crcOk }"
+            :title="`bytes ${chunk.byteStart}–${chunk.byteEnd}${chunk.crcOk ? ' · CRC ✓' : ' · CRC ✗'}`"
+            @click="viewStore.setTab('overview')"
+          >
+            <span class="font-mono font-semibold text-slate-300">{{ chunk.type }}</span>
+            <span class="flex items-center gap-1">
+              <span
+                v-if="chunk.critical"
+                class="rounded border px-1 text-[9px] font-semibold"
+                :class="chunkBadge(chunk.critical)"
+              >
+                critical
+              </span>
+              <span class="text-[10px] text-slate-500">{{ chunk.byteEnd - chunk.byteStart }} B</span>
+              <span class="text-[10px]" :class="chunk.crcOk ? 'text-emerald-400' : 'text-red-400'">
+                {{ chunk.crcOk ? '✓' : '✗' }}
+              </span>
+            </span>
+          </button>
+        </li>
+      </ul>
+
+      <h4 class="mb-1 mt-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        deflate blocks (IDAT stream)
+      </h4>
+      <ul class="space-y-1">
+        <li v-for="block in model.blocks" :key="`${block.memberIndex}-${block.index}`">
+          <button
+            type="button"
+            :data-testid="`block-${block.memberIndex}-${block.index}`"
+            class="w-full rounded-lg border px-2 py-1 text-left transition-colors"
+            :class="[
+              block.type === 'stored'
+                ? 'bg-teal-950 text-teal-400 border-teal-800'
+                : block.type === 'fixed'
+                  ? 'bg-violet-950 text-violet-300 border-violet-800'
+                  : 'bg-sky-950 text-sky-300 border-sky-800',
+              viewStore.selectedBlockKey === `${block.memberIndex}:${block.index}`
+                ? 'ring-1 ring-amber-400'
+                : 'hover:brightness-125',
+            ]"
+            @click="viewStore.selectBlock(block.memberIndex, block.index)"
+          >
+            <span class="flex items-center justify-between gap-2">
+              <span class="font-semibold"> block #{{ block.index }} </span>
+              <span class="text-[10px]">{{ block.type }}</span>
+            </span>
+          </button>
+        </li>
+      </ul>
+    </section>
+  </nav>
+</template>

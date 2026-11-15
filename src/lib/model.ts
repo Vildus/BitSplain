@@ -94,6 +94,7 @@ export type LoadedFileModel =
   | FileModel
   | import('./zip/zip-model').ZipFileModel
   | import('./zstd/zstd-model').ZstdFileModel
+  | import('./png/png-model').PngFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */

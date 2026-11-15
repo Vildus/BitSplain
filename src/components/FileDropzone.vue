@@ -23,7 +23,7 @@ function onDrop(event: DragEvent): void {
   >
     <div class="text-4xl text-slate-600 transition-colors group-hover:text-sky-400"> gzip</div>
     <div class="text-center">
-      <p class="text-lg text-slate-300">Drop a <span class="font-bold text-sky-400">.gz</span>, <span class="font-bold text-sky-400">.zip</span> or <span class="font-bold text-sky-400">.zst</span> file here</p>
+      <p class="text-lg text-slate-300">Drop a <span class="font-bold text-sky-400">.gz</span>, <span class="font-bold text-sky-400">.zip</span>, <span class="font-bold text-sky-400">.zst</span> or <span class="font-bold text-sky-400">.png</span> file here</p>
       <p class="mt-1 text-sm text-slate-500">
         Everything is decoded locally in your browser — the file is never uploaded.
       </p>
@@ -35,7 +35,7 @@ function onDrop(event: DragEvent): void {
       <input
         data-testid="file-input"
         type="file"
-        accept=".gz,.gzip,.zip,.jar,.zst,.zstd,application/gzip,application/zip,application/zstd"
+        accept=".gz,.gzip,.zip,.jar,.zst,.zstd,.png,application/gzip,application/zip,application/zstd,image/png"
         class="sr-only"
         @change="onChange"
       />

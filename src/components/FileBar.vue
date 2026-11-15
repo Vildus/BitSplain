@@ -31,6 +31,16 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'png') {
+    return {
+      compressed: model.fileSize,
+      output: model.pixels.length / 4,
+      members: model.chunks.length,
+      membersLabel: `${model.chunks.length} chunk${model.chunks.length === 1 ? '' : 's'}`,
+      blocks: model.blocks.length,
+      steps: model.steps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

@@ -199,6 +199,34 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('name', step.name)
       push('status', step.ok ? 'decoded' : 'decoded with errors')
       break
+    case 'zlib:header-field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'zlib:adler-check':
+      push('Adler-32 stored', `0x${step.expected.toString(16).padStart(8, '0')}`)
+      push('Adler-32 computed', `0x${step.actual.toString(16).padStart(8, '0')}`)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'png:signature':
+      break
+    case 'png:chunk':
+      push('chunk type', step.chunkType)
+      push('length', step.length)
+      push('CRC-32', step.crcOk ? 'OK' : 'MISMATCH')
+      push('critical', step.critical ? 'yes (must be understood)' : 'no (ancillary)')
+      break
+    case 'png:ihdr-field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      break
+    case 'png:scanline':
+      push('pass', step.pass === 0 ? '1 (or non-interlaced)' : `${step.pass + 1}/7`)
+      push('row', `${step.rowIndex}`)
+      push('filter type', `${step.filterType}`)
+      push('filtered range', `${step.filteredStart}–${step.filteredEnd}`)
+      break
     case 'zstd:frame-start':
       push('frame', `#${step.frameIndex}`)
       push('file offset', `byte ${step.byteOffset}`)

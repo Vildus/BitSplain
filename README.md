@@ -3,16 +3,17 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz`, `.zip` or `.zst` file and watch it decode in front of you:
+Load a `.gz`, `.zip`, `.zst` or `.png` file and watch it decode in front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
 and FSE state machines with repeat offsets — the whole process as a scrubbable
 timeline of decoder steps.
 
-> Supported: **gzip**, **ZIP** (stored + DEFLATE entries) and **Zstandard**
-> (Huffman + FSE, checksums). The format layer is a plugin registry, built to
-> grow into LZMA and friends.
+> Supported: **gzip**, **ZIP** (stored + DEFLATE entries), **Zstandard**
+> (Huffman + FSE, checksums) and **PNG** (chunks, zlib, scanline filters,
+> Adam7). The format layer is a plugin registry, built to grow into LZMA
+> and friends.
 
 ## Quick start
 
@@ -24,6 +25,15 @@ npm run dev        # start the dev server
 Open the app, drop a compressed file on it (or pick a built-in sample) and use
 the timeline: `←`/`→` step, `space` plays, the scrubber jumps, and the filter
 checkboxes hide/show step categories.
+
+**PNG works like a real image decoder**: chunks with per-chunk CRC
+verification, the IDAT zlib stream decoded by the shared DEFLATE engine, and
+then — interleaved with the decompression steps, exactly like a streaming
+decoder — per-scanline filter steps (None/Sub/Up/Average/Paeth). The **Image
+tab paints the picture scanline by scanline as you scrub the timeline**, with
+a color-coded filter strip alongside and a hover inspector showing each
+pixel's filter math (the a/b/c neighbors and the predictor formula). Adam7
+interlacing shows the seven passes filling in at their true positions.
 
 **ZIP archives work like a real unzip tool**: loading a zip only lists it
 (EOCD + central directory walk — no decompression). Clicking a file entry
@@ -75,6 +85,9 @@ reality.
   when `length > distance`.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
+- **Image tab (PNG)** — the canvas paints progressively with the timeline,
+  a filter strip (one color-coded cell per scanline), the Adam7 pass map,
+  and a hover pixel inspector showing the filter math.
 
 The **member/block tree** on the left navigates the file structure, and the
 **step inspector** at the bottom shows the full details of the current step.
@@ -95,6 +108,10 @@ src/
 │   ├── zstd/fse.ts           # FSE (tANS) engine: counts, spread, state decode
 │   ├── zstd/huffman-zstd.ts  # zstd Huffman: weights, ranks, reverse streams
 │   ├── zstd/zstd-model.ts    # ZstdFileModel: frames → blocks
+│   ├── png/decode-png.ts     # PNG chunks, IHDR, scanline-interleaved filters
+│   ├── png/filters.ts        # None/Sub/Up/Average/Paeth reversal
+│   ├── png/pixels.ts         # sample unpacking, color types, Adam7 geometry
+│   ├── zlib/decode-zlib.ts   # RFC 1950 wrapper (CMF/FLG + Adler-32)
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
@@ -118,11 +135,12 @@ Key design decisions:
   consistency check.
 - **Independent implementations are the test oracles**: node's zlib for
   gzip round-trips, Python's `zipfile` for the embedded zip sample, `fflate`
-  (devDependency only) for randomized zip/zstd fuzzing, and the reference
-  `zstd` CLI for a 48-file zstd corpus (all levels, `--ultra`, `--long`,
-  checksummed, multi-frame, skippable) — plus a byte-precise `ZipWriter`
-  test helper for edge cases real tools won't emit. No third-party
-  decompression library ships to production.
+  (devDependency only) for randomized zip/zstd fuzzing, the reference `zstd`
+  CLI for a 48-file zstd corpus, and **PIL for a 39-file PNG corpus** (all
+  color types × bit depths × interlace, every filter, palette+tRNS) with
+  pixel-exact RGBA comparison — plus a byte-precise `ZipWriter` test helper
+  for edge cases real tools won't emit. No third-party decompression library
+  ships to production.
 
 ## Testing
 

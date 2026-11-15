@@ -81,6 +81,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['zstd', 'runs', 'repeat offsets'],
   },
   {
+    id: 'png-photo',
+    fileName: 'sample-photo.png',
+    title: 'PNG (RGBA, all filters)',
+    description:
+      'A 64×48 RGBA gradient image using all five scanline filters — watch the image paint scanline by scanline as the DEFLATE stream decodes, with the zlib header and Adler-32 verified.',
+    tags: ['png', 'RGBA', 'filters'],
+  },
+  {
+    id: 'png-palette',
+    fileName: 'sample-palette.png',
+    title: 'PNG (palette + tRNS)',
+    description:
+      'Indexed colour with a 16-entry palette and per-index transparency (tRNS) — see PLTE swatches and palette lookups.',
+    tags: ['png', 'palette', 'tRNS'],
+  },
+  {
+    id: 'png-interlaced',
+    fileName: 'sample-interlaced.png',
+    title: 'PNG (Adam7 interlaced)',
+    description:
+      'Interlaced greyscale image: seven Adam7 passes fill in the picture progressively, pixels landing at their true positions.',
+    tags: ['png', 'Adam7', 'interlaced'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

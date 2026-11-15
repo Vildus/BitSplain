@@ -7,6 +7,8 @@ import { decodeAll, type LoadedFileModel } from '@/lib/model'
 import { decodeZipContainer } from '@/lib/zip/zip-model'
 import { LOCAL_HEADER_SIG, findEocd } from '@/lib/zip/decode-zip'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
+import { decodePng } from '@/lib/png/png-model'
+import { PNG_SIGNATURE } from '@/lib/png/decode-png'
 
 export interface FormatPlugin {
   id: string
@@ -73,7 +75,19 @@ export const zstdFormat: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat]
+export const pngFormat: FormatPlugin = {
+  id: 'png',
+  name: 'PNG (W3C PNG 3rd edition / zlib + DEFLATE + filters)',
+  extensions: ['png'],
+  detect(bytes) {
+    return bytes.length >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b)
+  },
+  decode(bytes, fileName) {
+    return decodePng(bytes, fileName)
+  },
+}
+
+export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat]
 
 /** Find the plugin that recognizes these bytes, or null. */
 export function detectFormat(bytes: Uint8Array): FormatPlugin | null {

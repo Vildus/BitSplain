@@ -98,14 +98,15 @@ describe('fileStore', () => {
       expect(store.status, sample.id).toBe('ready')
       expect(store.error, sample.id).toBeNull()
       const model = store.model
-      expect(
+      const count =
         model?.kind === 'zip'
           ? model.entries.length
           : model?.kind === 'zstd'
             ? model.frames.length
-            : gzipModel(store).members.length,
-        sample.id,
-      ).toBeGreaterThan(0)
+            : model?.kind === 'png'
+              ? model.chunks.length
+              : gzipModel(store).members.length
+      expect(count, sample.id).toBeGreaterThan(0)
     }
   })
 

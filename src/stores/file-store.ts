@@ -34,9 +34,12 @@ export const useFileStore = defineStore('file', () => {
   const isZip = computed(() => model.value?.kind === 'zip')
 
   /** True when the loaded file is a zstd archive. */
-const isZstd = computed(() => model.value?.kind === 'zstd')
+  const isZstd = computed(() => model.value?.kind === 'zstd')
 
-const activeZipEntry = computed<ZipEntryModel | null>(() => {
+  /** True when the loaded file is a PNG image. */
+  const isPng = computed(() => model.value?.kind === 'png')
+
+  const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
     return m.entries[activeEntry.value] ?? null
@@ -177,6 +180,7 @@ const activeZipEntry = computed<ZipEntryModel | null>(() => {
     activeEntry,
     isZip,
     isZstd,
+    isPng,
     activeZipEntry,
     timelineSteps,
     scopeOutput,

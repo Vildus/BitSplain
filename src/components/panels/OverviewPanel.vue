@@ -19,6 +19,28 @@ const zstdModel = computed(() => {
   return m?.kind === 'zstd' ? m : null
 })
 
+const pngModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'png' ? m : null
+})
+
+function colorTypeName(colorType: number): string {
+  switch (colorType) {
+    case 0:
+      return 'greyscale'
+    case 2:
+      return 'truecolour'
+    case 3:
+      return 'palette'
+    case 4:
+      return 'grey+alpha'
+    case 6:
+      return 'RGBA'
+    default:
+      return `unknown (${colorType})`
+  }
+}
+
 function jumpToFrame(frameIndex: number): void {
   const frame = zstdModel.value?.frames[frameIndex]
   if (frame) timeline.goTo(frame.stepStart)
@@ -211,6 +233,103 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
               </tr>
             </tbody>
           </table>
+        </div>
+      </section>
+    </template>
+
+    <!-- ============ PNG ============ -->
+    <template v-if="fileStore.isPng && pngModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">image</p>
+          <p class="mt-1 font-mono text-lg text-sky-300">
+            {{ pngModel.info.width }}×{{ pngModel.info.height }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ pngModel.info.bitDepth }}-bit, {{ colorTypeName(pngModel.info.colorType) }}
+            <template v-if="pngModel.info.interlaced">· Adam7 interlaced</template>
+            <template v-if="pngModel.apng"> · APNG (static image only)</template>
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">chunks</p>
+          <p class="mt-1 font-mono text-lg text-emerald-300">
+            {{ pngModel.chunks.length }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ pngModel.chunks.filter((c) => c.critical).length }} critical ·
+            {{ pngModel.chunks.every((c) => c.crcOk) ? 'all CRCs ✓' : 'CRC MISMATCH present' }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoder steps</p>
+          <p class="mt-1 font-mono text-lg text-amber-300">
+            {{ fileStore.timelineSteps.length.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ pngModel.scanlines.length.toLocaleString() }} scanlines ·
+            {{ pngModel.blocks.length }} deflate block(s)
+          </p>
+        </div>
+      </section>
+
+      <section v-if="pngModel.error" class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300">
+        Decode error: {{ pngModel.error }}
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">Chunks</h3>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-lg font-mono text-xs">
+            <thead class="text-slate-500">
+              <tr>
+                <th class="px-3 py-1.5 text-left font-semibold">#</th>
+                <th class="px-3 py-1.5 text-left font-semibold">type</th>
+                <th class="px-3 py-1.5 text-right font-semibold">bytes</th>
+                <th class="px-3 py-1.5 text-right font-semibold">size</th>
+                <th class="px-3 py-1.5 text-left font-semibold">CRC-32</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(chunk, i) in pngModel.chunks"
+                :key="i"
+                class="border-t border-slate-800/60 hover:bg-slate-900"
+              >
+                <td class="px-3 py-1 text-slate-500">{{ i }}</td>
+                <td class="px-3 py-1 text-slate-300">
+                  {{ chunk.type }}
+                  <span v-if="chunk.critical" class="text-[9px] text-red-400"> critical </span>
+                </td>
+                <td class="px-3 py-1 text-right text-slate-500">
+                  {{ chunk.byteStart }}–{{ chunk.byteEnd }}
+                </td>
+                <td class="px-3 py-1 text-right text-slate-400">
+                  {{ chunk.byteEnd - chunk.byteStart }}
+                </td>
+                <td class="px-3 py-1">
+                  <span :class="chunk.crcOk ? 'text-emerald-400' : 'text-red-400'">
+                    {{ chunk.crcOk ? '✓' : '✗' }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section v-if="pngModel.palette && pngModel.palette.rgb.length > 0" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-3 text-sm font-bold text-slate-200">Palette (PLTE)</h3>
+        <div class="flex flex-wrap gap-1">
+          <span
+            v-for="i in pngModel.palette.rgb.length / 3"
+            :key="i"
+            class="h-6 w-6 rounded-sm border border-black/30"
+            :style="{
+              backgroundColor: `rgb(${pngModel.palette!.rgb[(i - 1) * 3]}, ${pngModel.palette!.rgb[(i - 1) * 3 + 1]}, ${pngModel.palette!.rgb[(i - 1) * 3 + 2]})`,
+            }"
+            :title="`index ${i - 1}`"
+          />
         </div>
       </section>
     </template>
