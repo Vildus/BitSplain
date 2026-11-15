@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 
-import { decodePngSteps } from '@/lib/png/decode-png'
+import { buildIdatBitMapper, decodePngSteps } from '@/lib/png/decode-png'
 import { paethPredictor, unfilterRow, filterBpp } from '@/lib/png/filters'
 import {
   ADAM7_PASSES,
@@ -248,5 +248,122 @@ describe('PNG error handling', () => {
   it('rejects a non-PNG file', () => {
     const steps = [...decodePngSteps(new TextEncoder().encode('not a png'))]
     expect(steps.find((s) => s.type === 'decode:error')).toBeDefined()
+  })
+})
+
+describe('IDAT stream → file offset mapping (bit-stream view regression)', () => {
+  // The zlib/deflate steps used to carry offsets relative to the concatenated
+  // IDAT stream, so the bit-stream/hex views showed the PNG signature and
+  // IHDR text where the zlib header should be. Steps must be file-absolute.
+
+  it('the zlib header step points at the first IDAT payload bytes', () => {
+    const filtered = [0, ...Array.from({ length: 4 }, (_, i) => i)] // 1×1 grey + filter byte... sized freely
+    const bytes = craftPng([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0], filtered)
+    const steps = [...decodePngSteps(bytes)]
+    const header = steps.find((s) => s.type === 'zlib:header-field' && s.field === 'cmf')
+    expect(header).toBeDefined()
+    const offset = header!.bitStart / 8
+    // The IDAT payload starts right after the IHDR chunk.
+    const idatStart = 8 + 25 + 8 // signature + IHDR chunk (12+13) + IDAT header
+    expect(offset).toBe(idatStart)
+    expect(bytes[offset]).toBe(0x78) // zlib CMF magic
+    expect(header!.bitEnd - header!.bitStart).toBe(16) // CMF+FLG byte pair
+  })
+
+  it('scanline and adler steps point inside the IDAT chunk, monotonically', () => {
+    const filtered = Array.from({ length: 5 * 2 }, (_, i) => (i % 5 === 0 ? 1 : i)) // 2 rows of 1×1 grey
+    const bytes = craftPng([0, 0, 0, 1, 0, 0, 0, 2, 8, 0, 0, 0, 0], filtered)
+    const steps = [...decodePngSteps(bytes)]
+    const gen = decodePngSteps(bytes)
+    let result = gen.next()
+    while (!result.done) result = gen.next()
+
+    const idat = result.value.chunks.find((c) => c.type === 'IDAT')!
+    expect(idat).toBeDefined()
+    const dataStart = idat.dataStart
+    const dataEnd = idat.byteEnd - 4 // before the CRC
+
+    const scanlines = steps.filter((s) => s.type === 'png:scanline')
+    expect(scanlines.length).toBe(2)
+    let lastEnd = dataStart * 8
+    for (const step of scanlines) {
+      expect(step.bitStart).toBeGreaterThanOrEqual(dataStart * 8)
+      expect(step.bitEnd).toBeLessThanOrEqual(dataEnd * 8)
+      expect(step.bitStart).toBeGreaterThanOrEqual(lastEnd) // in decode order
+      lastEnd = step.bitEnd
+    }
+    const adler = steps.find((s) => s.type === 'zlib:adler-check')!
+    expect(adler.bitStart / 8).toBe(dataEnd - 4) // last 4 payload bytes
+  })
+
+  it('multi-IDAT: steps map into the right IDAT part of the file', () => {
+    // Build a PNG whose zlib stream is split across two IDAT chunks.
+    // 3×3 greyscale: each row = filter byte + 3 data bytes.
+    const filtered = [0, 1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9]
+    const zlibStream = zlibDeflate(filtered)
+    const chunk = (type: string, data: Uint8Array): number[] => {
+      const body = [...Buffer.from(type, 'ascii'), ...data]
+      let crc = 0xffffffff
+      for (const byte of body) {
+        crc = crc ^ byte
+        for (let k = 0; k < 8; k++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1
+      }
+      crc = (crc ^ 0xffffffff) >>> 0
+      return [
+        data.length >>> 24,
+        (data.length >>> 16) & 0xff,
+        (data.length >>> 8) & 0xff,
+        data.length & 0xff,
+        ...body,
+        crc >>> 24,
+        (crc >>> 16) & 0xff,
+        (crc >>> 8) & 0xff,
+        crc & 0xff,
+      ]
+    }
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    const ihdr = chunk('IHDR', Uint8Array.from([0, 0, 0, 3, 0, 0, 0, 3, 8, 0, 0, 0, 0]))
+    const split = Math.floor(zlibStream.length / 2)
+    const idat1 = chunk('IDAT', zlibStream.subarray(0, split))
+    const idat2 = chunk('IDAT', zlibStream.subarray(split))
+    const iend = chunk('IEND', new Uint8Array(0))
+    const bytes = Uint8Array.from([...sig, ...ihdr, ...idat1, ...idat2, ...iend])
+
+    const steps = [...decodePngSteps(bytes)]
+    const gen = decodePngSteps(bytes)
+    let result = gen.next()
+    while (!result.done) result = gen.next()
+    const idats = result.value.chunks.filter((c) => c.type === 'IDAT')
+    expect(idats.length).toBe(2)
+
+    // The zlib header is the very start of IDAT #1.
+    const header = steps.find((s) => s.type === 'zlib:header-field')!
+    expect(header.bitStart / 8).toBe(idats[0]!.dataStart)
+    expect(bytes[header.bitStart / 8]).toBe(zlibStream[0])
+
+    // Steps past the split land inside IDAT #2, not right after IDAT #1
+    // (which would be IDAT #2's length+type header bytes).
+    const adler = steps.find((s) => s.type === 'zlib:adler-check')!
+    expect(adler.bitStart / 8).toBeGreaterThanOrEqual(idats[1]!.dataStart)
+    expect(adler.bitEnd / 8).toBe(idats[1]!.byteEnd - 4)
+  })
+})
+
+describe('buildIdatBitMapper (pure mapping)', () => {
+  it('maps stream offsets through non-contiguous parts', () => {
+    const mapper = buildIdatBitMapper([
+      { dataStart: 100, data: new Uint8Array(10) },
+      { dataStart: 300, data: new Uint8Array(5) },
+    ])
+    expect(mapper(0)).toBe(800) // 100 * 8
+    expect(mapper(9 * 8 + 3)).toBe(109 * 8 + 3) // last byte of part 1
+    expect(mapper(10 * 8)).toBe(300 * 8) // first byte of part 2
+    expect(mapper(14 * 8 + 1)).toBe(304 * 8 + 1)
+    expect(mapper(20 * 8)).toBe(310 * 8) // past the end continues from part 2
+  })
+
+  it('passes bits through unchanged with no parts', () => {
+    const mapper = buildIdatBitMapper([])
+    expect(mapper(123)).toBe(123)
   })
 })

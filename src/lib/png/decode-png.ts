@@ -107,7 +107,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
   let palette: PngPalette | null = null
   let trns: TrnsKey | null = null
   let apng = false
-  const idatParts: Uint8Array[] = []
+  const idatParts: { data: Uint8Array; dataStart: number }[] = []
 
   try {
     // ---- chunk loop ----
@@ -280,7 +280,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         }
       } else if (type === 'IDAT') {
         sawIdat = true
-        idatParts.push(data)
+        idatParts.push({ data, dataStart })
         yield {
           type: 'png:chunk',
           category: 'pngContainer',
@@ -343,8 +343,33 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
     if (!sawIdat) throw new DecodeError('missing IDAT chunk', position * 8)
 
     // ---- the zlib stream (concatenated IDATs) ----
-    const zlibBytes = idatParts.length === 1 ? idatParts[0]! : concatBytes(idatParts)
-    const result = yield* decodeIdatStream(zlibBytes, info, palette, trns, chunks)
+    const zlibBytes =
+      idatParts.length === 1
+        ? idatParts[0]!.data
+        : concatBytes(idatParts.map((part) => part.data))
+    // Steps inside the zlib stream carry offsets relative to the concatenated
+    // stream; the app's byte/bit views are file-absolute, so remap every step
+    // through the IDAT map (stream offset → file offset). Without this, the
+    // zlib header (bit 0 of the stream) highlighted the PNG signature etc.
+    const mapIdatBit = buildIdatBitMapper(idatParts)
+    let result: PngDecodeResult
+    try {
+      result = yield* remapIdatBits(decodeIdatStream(zlibBytes, info, palette, trns, chunks), mapIdatBit)
+    } catch (error) {
+      const bitPos =
+        error instanceof DecodeError ? mapIdatBit(error.bitPosition) : 0
+      const message = error instanceof Error ? error.message : String(error)
+      yield {
+        type: 'decode:error',
+        category: 'error',
+        bitStart: bitPos,
+        bitEnd: bitPos,
+        stage: 'zlib stream',
+        message,
+        description: `PNG decode error: ${message}`,
+      }
+      return emptyResult(chunks, info, palette, trns, apng)
+    }
     return { ...result, apng }
   } catch (error) {
     const bitPos =
@@ -467,6 +492,8 @@ function* decodeIdatStream(
   let previousRow = new Uint8Array(0)
   let scanlineCursor = 0
   let currentPassIndex = 0
+  /** Input bits (stream-relative) consumed so far — delimits each row's span. */
+  let rowBitStart = 16
 
   const tryEmitScanlines = function* (): Generator<DecodeStep> {
     while (currentPassIndex < perRow.length) {
@@ -485,7 +512,7 @@ function* decodeIdatStream(
       if (filterType > 4) {
         throw new DecodeError(
           `invalid filter type ${filterType} in pass ${state.pass}, row ${state.row}`,
-          rowStart,
+          reader.bitPosition,
         )
       }
       const row = Uint8Array.from(filtered.subarray(rowStart + 1, rowEnd))
@@ -522,8 +549,12 @@ function* decodeIdatStream(
       yield {
         type: 'png:scanline',
         category: 'token',
-        bitStart: rowStart * 8,
-        bitEnd: rowEnd * 8,
+        // The deflate input bits that produced this row (stream-relative;
+        // remapped to file offsets by remapIdatBits). filteredStart/End below
+        // are OUTPUT positions in the filtered scanline stream, used by the
+        // Output tab — a different coordinate space, on purpose.
+        bitStart: rowBitStart,
+        bitEnd: reader.bitPosition,
         pass: state.pass,
         rowIndex: state.row,
         filterType,
@@ -531,6 +562,7 @@ function* decodeIdatStream(
         filteredEnd: rowEnd,
         description: `Scanline ${rowDesc}: ${filterName(filterType)} filter — unfilter ${rowEnd - rowStart - 1} bytes${info.interlaced ? ` → image row ${y}` : ''}`,
       }
+      rowBitStart = reader.bitPosition
 
       scanlineCursor = rowEnd
       state.row++
@@ -576,8 +608,58 @@ function* decodeIdatStream(
   }
 }
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const total = parts.reduce((acc, p) => acc + p.length, 0)
+// ---------------------------------------------------------------------------
+// IDAT stream → file offset mapping
+// ---------------------------------------------------------------------------
+
+/**
+ * The zlib stream is the concatenation of all IDAT chunk payloads, which are
+ * not contiguous in the file. Build a mapper from stream-relative bit offsets
+ * to file-absolute ones so steps point at the bytes the bit/hex views show.
+ */
+export function buildIdatBitMapper(
+  parts: { dataStart: number; data: Uint8Array }[],
+): (bit: number) => number {
+  let streamByte = 0
+  const spans = parts.map((part) => {
+    const span = { streamStart: streamByte, streamEnd: streamByte + part.data.length, fileStart: part.dataStart }
+    streamByte += part.data.length
+    return span
+  })
+  return (bit: number): number => {
+    const byte = Math.floor(bit / 8)
+    for (const span of spans) {
+      if (byte >= span.streamStart && byte < span.streamEnd) {
+        return (span.fileStart + byte - span.streamStart) * 8 + (bit % 8)
+      }
+    }
+    // Past the end (or no IDATs): continue past the last part's file range.
+    const last = spans[spans.length - 1]
+    if (!last) return bit
+    return (last.fileStart + byte - last.streamStart) * 8 + (bit % 8)
+  }
+}
+
+/**
+ * Re-tag every step from the zlib stream with file-absolute bit offsets.
+ * Preserves the wrapped generator's return value (the decode result).
+ */
+function* remapIdatBits(
+  steps: Generator<DecodeStep, PngDecodeResult>,
+  mapBit: (bit: number) => number,
+): Generator<DecodeStep, PngDecodeResult> {
+  let next = steps.next()
+  while (!next.done) {
+    const step = next.value
+    const length = step.bitEnd - step.bitStart
+    const bitStart = mapBit(step.bitStart)
+    yield { ...step, bitStart, bitEnd: bitStart + length }
+    next = steps.next()
+  }
+  return next.value
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {  const total = parts.reduce((acc, p) => acc + p.length, 0)
   const out = new Uint8Array(total)
   let offset = 0
   for (const part of parts) {
