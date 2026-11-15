@@ -125,10 +125,133 @@ describe('PixelCanvas (jsdom: state only — real pixels verified in E2E)', () =
     fire(container.element, 'pointermove', { clientX: 90, clientY: 30, button: 0 })
     fire(container.element, 'pointerup', { clientX: 90, clientY: 30, button: 0 })
     await nextTick()
-    // Zoom label unchanged by pan; canvas offset style moved by (40, -20).
-    const style = wrapper.find('[data-testid="image-canvas"]').attributes('style') ?? ''
-    expect(style).toContain('left:')
-    expect(style).toContain('top:')
+    // The image moved with the drag: the viewport offset changed from the
+    // pre-pan value (the canvas itself is viewport-sized and static).
+    const offsetX = parseFloat(container.attributes('data-offset-x')!)
+    expect(offsetX).not.toBe(0)
+    expect(wrapper.find('[data-testid="image-canvas"]').attributes('style')).toContain('cursor:')
+  })
+})
+
+describe('PixelCanvas paint performance (op-count regression)', () => {
+  /**
+   * The canvas used to paint per-pixel: one fillRect per image pixel per
+   * repaint (65k+ per frame at 256×256, 2M at fullHD — the "2 fps" bug).
+   * The layered architecture must keep a repaint at O(1) canvas operations:
+   * one drawImage blit (+ one for the minimap), one putImageData per compose.
+   * This test fails if anyone reintroduces per-pixel painting.
+   */
+  it('a repaint performs O(1) canvas ops regardless of image size', async () => {
+    const size = 256
+    const total = size * size
+    const pixels = new Uint8Array(total * 4)
+    for (let i = 0; i < total; i++) {
+      pixels[i * 4] = (i % 256)!
+      pixels[i * 4 + 1] = 90
+      pixels[i * 4 + 2] = 200
+      pixels[i * 4 + 3] = 255
+    }
+    const rowBytes = size * 4 + 1
+    const scanlines = Array.from({ length: size }, (_, row) => ({
+      pass: 0,
+      rowIndex: row,
+      filteredStart: row * rowBytes,
+      filteredEnd: (row + 1) * rowBytes,
+      stepIndex: 100 + row,
+      filterType: 1,
+    }))
+
+    // Mock 2D context (jsdom has none) that counts the expensive ops.
+    const calls = { fillRect: 0, drawImage: 0, putImageData: 0, clearRect: 0, stroke: 0 }
+    let composeData: Uint8ClampedArray | null = null
+    const mockCtx = {
+      setTransform: () => {},
+      clearRect: () => {
+        calls.clearRect++
+      },
+      drawImage: () => {
+        calls.drawImage++
+      },
+      putImageData: () => {
+        calls.putImageData++
+      },
+      fillRect: () => {
+        calls.fillRect++
+      },
+      strokeRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {
+        calls.stroke++
+      },
+      createImageData: (w: number, h: number) => {
+        composeData = new Uint8ClampedArray(w * h * 4)
+        return { width: w, height: h, data: composeData }
+      },
+      imageSmoothingEnabled: true,
+    }
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const mockContext = mockCtx as unknown as CanvasRenderingContext2D
+    HTMLCanvasElement.prototype.getContext = (() =>
+      mockContext) as unknown as typeof HTMLCanvasElement.prototype.getContext
+
+    // Deterministic rAF: collect callbacks, flush manually.
+    const rafQueue: FrameRequestCallback[] = []
+    const origRaf = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    }) as typeof window.requestAnimationFrame
+    const flushFrames = () => {
+      const queue = [...rafQueue]
+      rafQueue.length = 0
+      for (const cb of queue) cb(performance.now())
+    }
+
+    try {
+      const { pinia } = setupPng()
+      const wrapper = mount(PixelCanvas, {
+        props: { pixels, info: { width: size, height: size, bitDepth: 8, colorType: 6, interlaced: false }, scanlines, completedCount: 0, byteOffset: null },
+        global: { plugins: [pinia] },
+      })
+      flushFrames() // initial paint: full compose
+      const afterFirst = { ...calls }
+      expect(afterFirst.fillRect).toBe(0) // the old code: 65,536 fillRects
+      expect(afterFirst.putImageData).toBe(1)
+
+      // Scrub forward 128 scanlines — incremental compose, O(1) per repaint.
+      await wrapper.setProps({ completedCount: 128 })
+      flushFrames()
+      expect(calls.fillRect).toBe(0)
+      expect(calls.putImageData).toBe(2) // +1 dirty-rect upload
+      expect(calls.drawImage).toBeLessThanOrEqual(4) // main canvas + minimap per paint
+
+      // Another forward step: still one dirty-rect putImageData.
+      await wrapper.setProps({ completedCount: 129 })
+      flushFrames()
+      expect(calls.fillRect).toBe(0)
+      expect(calls.putImageData).toBe(3)
+
+      // Scrub backwards — one full recompose, still no per-pixel ops.
+      await wrapper.setProps({ completedCount: 3 })
+      flushFrames()
+      expect(calls.fillRect).toBe(0)
+      expect(calls.putImageData).toBe(4)
+
+      // Compose correctness: row 0 decoded from pixels, row 255 still checkerboard.
+      expect(composeData).not.toBeNull()
+      const data = composeData!
+      expect(data[0]).toBe(0) // pixel 0: r = 0 % 256
+      expect(data[1]).toBe(90)
+      expect(data[2]).toBe(200)
+      const undecoded = (255 * size + 255) * 4
+      expect(data[undecoded]).toBe(15) // checkerboard #0f172a (x+y even)
+      expect(data[undecoded + 2]).toBe(42)
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      window.requestAnimationFrame = origRaf
+    }
   })
 })
 

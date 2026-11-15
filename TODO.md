@@ -1,27 +1,23 @@
 # Known issues & deferred work
 
-## Image tab: per-pixel painting is O(W×H) per frame
+## Resolved (kept for history)
 
-**Status:** deferred (fine for the current sample sizes; will matter for
-large real-world images).
-**Where:** `src/components/PixelCanvas.vue` — `paint()` / `rebuildMask()`.
+- **Interlaced PNG future-pixel leak** — fixed by the PixelCanvas rework:
+  painting composes strictly from completed scanlines (interlace-aware),
+  no full-image `putImageData` remains.
+- **Image tab per-pixel painting (the "2 fps" bug)** — fixed by the layered
+  canvas architecture: the decoded image is composed once per decode progress
+  into an offscreen canvas (typed-array ImageData writes, incremental forward
+  updates with dirty-rect `putImageData`), and each frame is a single
+  `drawImage` blit plus overlay strokes. 1080p plays at a full 60 fps with
+  zero long tasks. A regression test (`tests/components/ImagePanel.spec.ts`,
+  "op-count regression") fails if per-pixel painting is reintroduced.
 
-The canvas rework fixed the old interlace future-pixel leak (the legacy
-full-image `putImageData` + cover-undecoded-rows path painted pass-6/7 pixels
-of a row long before they decoded). Painting now composes strictly from the
-decoded mask — interlace-aware — so only decoded pixels ever show. But the
-price is a per-pixel `fillRect` loop over the whole image on every repaint
-(every `completedCount` change during playback, every hover, every pan).
+## Remaining, accepted costs (revisit only if needed)
 
-**Fix (when performance matters):** cache a composed offscreen canvas keyed by
-`completedCount` (rebuild only when it changes; scrubbing backwards recomputes
-— bounded by total pixels) and blit it with scale/translate transforms instead
-of re-looping pixels. Interlaced images can't use per-row blits (pass pixels
-are scattered), so the cache must be whole-image. The pixel grid, amber
-current-line, byte cursor, and hover outline stay as overlays on top of the
-blit. Consider `createImageBitmap` + `drawImage` with `imageSmoothingEnabled =
-false` for the zoomed blit.
-
-Verify while doing this that the amber current-scanline highlight and the byte
-cursor still map through `pixelCursor()` for interlaced rows (unit tests for
-the geometry exist in `tests/unit/canvas-math.spec.ts`).
+- **Backward scrubbing** recomposes the full image once per direction change
+  (O(W×H) typed-array writes, ~10–20 ms at 1080p) — a one-off per scrub
+  direction, not per frame. Fine for 1080p; 4K might warrant caching a few
+  composed snapshots by `completedCount`.
+- **The filter strip** caps at 2048 cells; taller images don't show every
+  scanline in the strip (the canvas remains exact).

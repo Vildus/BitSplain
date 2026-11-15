@@ -19,13 +19,7 @@ test.describe('PNG images', () => {
     await expect(page.getByTestId('filter-strip')).toBeVisible()
 
     // At step 0 nothing is painted; after walking onto scanline steps, rows appear.
-    const initial = await page.evaluate(() => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const ctx = canvas.getContext('2d')!
-      // Sample the center pixel before any scanline.
-      const data = ctx.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data
-      return [...data]
-    })
+    const initial = await sample(page, 32.5, 24.5)
 
     // Jump to the last scanline step: the full image is painted.
     await page.evaluate(() => {
@@ -39,20 +33,16 @@ test.describe('PNG images', () => {
     })
     // Let the repaint animation frame run.
     await page.waitForTimeout(200)
-    const painted = await page.evaluate(() => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const ctx = canvas.getContext('2d')!
-      const data = ctx.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data
-      return [...data]
-    })
+    const painted = await sample(page, 32.5, 24.5)
 
     // The unpainted region is the dark "unknown" fill; painted is a real color.
     expect(painted).not.toEqual(initial)
     // The center pixel of the gradient image is a real RGBA value.
     expect(painted[3]).toBeGreaterThan(0)
 
-    // The hover inspector shows filter math.
-    await page.getByTestId('image-canvas').hover({ position: { x: 30, y: 20 } })
+    // The hover inspector shows filter math. (The image is centered in the
+    // container at fit, so hover well inside it.)
+    await page.getByTestId('image-canvas').hover({ position: { x: 100, y: 100 } })
     await expect(page.getByTestId('filter-math')).toContainText('filter')
     await expect(page.getByTestId('filter-math')).toContainText('Recon')
   })
@@ -155,39 +145,52 @@ test.describe('PNG images', () => {
     })
     // Let the repaint animation frame run.
     await page.waitForTimeout(200)
-    // Sample mid-cell (off the pixel grid lines, which are visible at fit zoom).
-    const scale = await canvasScale(page)
-    const halfPainted = await page.evaluate(
-      ({ zoom }) => {
-        const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-        const ctx = canvas.getContext('2d')!
-        const x = Math.round(32 * zoom + zoom / 2)
-        const top = ctx.getImageData(x, Math.round(2 * zoom + zoom / 2), 1, 1).data
-        const bottom = ctx.getImageData(x, Math.round(46 * zoom + zoom / 2), 1, 1).data
-        return { top: [...top], bottom: [...bottom] }
-      },
-      { zoom: scale.zoom },
-    )
+    // Sample mid-cell (off the pixel grid lines, which are visible at fit zoom):
+    // the top row is painted, the bottom row is still the dark checkerboard.
+    const top = await sample(page, 32.5, 2.5)
+    const bottom = await sample(page, 32.5, 46.5)
+    const halfPainted = { top, bottom }
     // The top row shows the gradient image (r ≈ 129 at x=32), the bottom row
     // is still covered by the dark "not yet decoded" checkerboard (r ≈ 30).
     expect(halfPainted.top[0]).toBeGreaterThan(80)
     expect(halfPainted.bottom[0]).toBeLessThan(60)
   })
 
-  /** Read the canvas' exact scale (CSS px per image px) and image size. */
-  async function canvasScale(page: import('@playwright/test').Page) {
+  /**
+   * The canvas viewport transform (from the container's data attributes):
+   * screen = offset + image × zoom. Lets tests sample exact image pixels.
+   */
+  async function canvasTransform(page: import('@playwright/test').Page) {
     return page.evaluate(() => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const app = document.querySelector('#app') as HTMLElement & {
-        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      const el = document.querySelector('[data-testid="pixel-canvas-container"]') as HTMLElement
+      return {
+        zoom: parseFloat(el.dataset.zoom!),
+        offsetX: parseFloat(el.dataset.offsetX!),
+        offsetY: parseFloat(el.dataset.offsetY!),
       }
-      const pinia = app.__vue_app__.config.globalProperties.$pinia
-      const file = pinia._s.get('file')
-      const width = file.model.info.width as number
-      const height = file.model.info.height as number
-      const dpr = window.devicePixelRatio || 1
-      return { zoom: canvas.width / (dpr * width), width, height, dpr }
     })
+  }
+
+  /**
+   * Sample the canvas at a (possibly fractional) image coordinate. Pass
+   * x+0.5/y+0.5 for a pixel's center, or an exact integer to hit a boundary
+   * (grid line, amber scanline glow).
+   */
+  function sample(page: import('@playwright/test').Page, x: number, y: number) {
+    return page.evaluate(
+      ({ x, y }) => {
+        const el = document.querySelector('[data-testid="pixel-canvas-container"]') as HTMLElement
+        const zoom = parseFloat(el.dataset.zoom!)
+        const offsetX = parseFloat(el.dataset.offsetX!)
+        const offsetY = parseFloat(el.dataset.offsetY!)
+        const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const sx = Math.round(offsetX + x * zoom)
+        const sy = Math.round(offsetY + y * zoom)
+        return [...ctx.getImageData(sx, sy, 1, 1).data]
+      },
+      { x, y },
+    )
   }
 
   test('wheel zooms to the cursor and the pixel grid appears', async ({ page }) => {
@@ -209,25 +212,16 @@ test.describe('PNG images', () => {
     await page.waitForTimeout(200)
     await expect(page.getByTestId('zoom-label')).toHaveText('×7.5')
 
-    const { zoom } = await canvasScale(page)
-    expect(zoom).toBeGreaterThan(6) // grid threshold
+    const transform = await canvasTransform(page)
+    expect(transform.zoom).toBeGreaterThan(6) // grid threshold
 
     // The grid line at the pixel-5/6 boundary is tinted slate; the center of
     // pixel 6 is the pure image color — they must differ noticeably.
-    const colors = await page.evaluate((zoom: number) => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const ctx = canvas.getContext('2d')!
-      const lineX = Math.round(6 * zoom) // the 1px boundary line's pixel
-      const centerX = Math.round(6 * zoom + zoom / 2)
-      const y = Math.round(5 * zoom + zoom / 2)
-      return {
-        line: [...ctx.getImageData(lineX, y, 1, 1).data],
-        center: [...ctx.getImageData(centerX, y, 1, 1).data],
-      }
-    }, zoom)
-    const dr = Math.abs(colors.line[0]! - colors.center[0]!)
-    const dg = Math.abs(colors.line[1]! - colors.center[1]!)
-    const db = Math.abs(colors.line[2]! - colors.center[2]!)
+    const line = await sample(page, 6, 5.5)
+    const center = await sample(page, 6.5, 5.5)
+    const dr = Math.abs(line[0]! - center[0]!)
+    const dg = Math.abs(line[1]! - center[1]!)
+    const db = Math.abs(line[2]! - center[2]!)
     expect(Math.max(dr, dg, db)).toBeGreaterThan(8)
   })
 
@@ -250,19 +244,30 @@ test.describe('PNG images', () => {
     })
     await page.waitForTimeout(200)
 
-    const { zoom } = await canvasScale(page)
-    const glow = await page.evaluate((zoom: number) => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const ctx = canvas.getContext('2d')!
-      const x = Math.round(32 * zoom + zoom / 2) // mid-cell: off the grid lines
-      const at = (row: number) => [...ctx.getImageData(x, Math.round(row * zoom), 1, 1).data]
-      return { glowing: at(24), other: at(10) }
-    }, zoom)
+    // The amber stroke straddles the row boundary; sample the strip around it
+    // and require an amber pixel somewhere (the exact covered pixel depends
+    // on where the boundary falls between device pixels).
+    const t = await canvasTransform(page)
+    const glowStrip = await page.evaluate(
+      ({ t }) => {
+        const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const x = Math.round(t.offsetX + 32.5 * t.zoom)
+        const yb = Math.round(t.offsetY + 24 * t.zoom)
+        const strip: number[][] = []
+        for (let y = yb - 2; y <= yb + 2; y++) {
+          strip.push([...ctx.getImageData(x, y, 1, 1).data])
+        }
+        return strip
+      },
+      { t },
+    )
+    const other = await sample(page, 32.5, 10.5)
     const isAmber = (p: number[]) => p[0]! > 140 && p[1]! > 90 && p[2]! < 140
     // The boundary of the just-completed row glows amber #fbbf24.
-    expect(isAmber(glow.glowing)).toBe(true)
+    expect(glowStrip.some((row) => isAmber(row))).toBe(true)
     // An earlier row is pure image content, not amber.
-    expect(isAmber(glow.other)).toBe(false)
+    expect(isAmber(other)).toBe(false)
   })
 
   test('the byte cursor sweeps the in-progress row on literal steps', async ({ page }) => {
@@ -285,12 +290,8 @@ test.describe('PNG images', () => {
     await expect(readout).toContainText('image row 0')
 
     // The cursor itself is a sky-blue sliver at the row's start.
-    const { zoom } = await canvasScale(page)
-    const cursorColor = await page.evaluate((zoom: number) => {
-      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
-      const ctx = canvas.getContext('2d')!
-      return [...ctx.getImageData(1, Math.round(zoom / 2), 1, 1).data]
-    }, zoom)
+    const t = await canvasTransform(page)
+    const cursorColor = await sample(page, 0.5 / t.zoom, 0.5)
     expect(cursorColor[2]).toBeGreaterThan(160) // sky blue dominant
     expect(cursorColor[0]).toBeLessThan(140)
 
@@ -320,12 +321,15 @@ test.describe('PNG images', () => {
     await page.getByTestId('sample-png-photo').click()
     await page.getByTestId('tab-image').click()
 
-    const { zoom } = await canvasScale(page)
+    const t = await canvasTransform(page)
     const canvas = page.getByTestId('image-canvas')
     const box = await canvas.boundingBox()
     expect(box).not.toBeNull()
-    // Click the center of image pixel (10, 10).
-    await page.mouse.click(box!.x + 10 * zoom + zoom / 2, box!.y + 10 * zoom + zoom / 2)
+    // Click the center of image pixel (10, 10) — screen = offset + image × zoom.
+    await page.mouse.click(
+      box!.x + t.offsetX + 10 * t.zoom + t.zoom / 2,
+      box!.y + t.offsetY + 10 * t.zoom + t.zoom / 2,
+    )
     await page.waitForTimeout(100)
 
     const jumped = await page.evaluate(() => {
@@ -374,12 +378,13 @@ test.describe('PNG images', () => {
     const after = await minimapData()
     expect(after).not.toBe(before)
 
-    // Fit restores the whole-image view (canvas fills the container again).
+    // Fit restores the whole-image view: back to fit zoom (≈×8) with the
+    // image centered — offsets non-negative (image fully inside the view).
     await page.getByTestId('zoom-fit').click()
     await page.waitForTimeout(200)
-    const fitted = await canvas.boundingBox()
-    expect(fitted!.width).toBeGreaterThan(400)
-    const containerBox2 = await page.getByTestId('pixel-canvas-container').boundingBox()
-    expect(fitted!.width).toBeLessThanOrEqual(containerBox2!.width + 1)
+    const fittedTransform = await canvasTransform(page)
+    expect(fittedTransform.zoom).toBeLessThan(10) // was ~×14.5 while zoomed in
+    expect(fittedTransform.offsetX).toBeGreaterThanOrEqual(-1)
+    expect(fittedTransform.offsetY).toBeGreaterThanOrEqual(-1)
   })
 })

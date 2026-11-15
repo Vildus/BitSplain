@@ -170,119 +170,201 @@ function onClick(): void {
 }
 
 // --- painting ---
-let lastPaintedCount = -1
+//
+// Performance architecture: the decoded image is composed ONCE per decode
+// progress into an offscreen image-sized canvas (via typed-array ImageData
+// writes, incrementally — only newly completed scanlines), and every frame
+// is a single drawImage blit of that canvas through the zoom/pan transform,
+// plus a handful of overlay strokes. Repainting on hover/pan/zoom/timeline
+// steps is therefore O(visible grid lines), never O(pixels). This is what
+// keeps 1080p images smooth where per-pixel fillRect did not.
+
 let paintFrame: number | null = null
 
-/** Which pixels are decoded: 1 per decoded pixel (interlace-accurate). */
-let decodedMask: Uint8Array | null = null
+/** Offscreen canvas holding decoded pixels + the undecoded checkerboard. */
+let composeCanvas: HTMLCanvasElement | null = null
+let composeCtx: CanvasRenderingContext2D | null = null
+let composeImage: ImageData | null = null
+/** The completedCount the compose canvas currently reflects. */
+let composedCount = -1
 
-function rebuildMask(): void {
-  const total = props.info.width * props.info.height
-  if (!decodedMask || decodedMask.length !== total) {
-    decodedMask = new Uint8Array(total)
-  } else {
-    decodedMask.fill(0)
+const CHECKER_A: readonly [number, number, number] = [15, 23, 42] // #0f172a
+const CHECKER_B: readonly [number, number, number] = [30, 41, 59] // #1e293b
+
+/** Write one scanline's decoded pixels into the compose ImageData. */
+function applyScanline(scanline: (typeof props.scanlines)[number]): void {
+  const { width, height, interlaced } = props.info
+  const geometry = interlaced ? ADAM7_PASSES[scanline.pass]! : null
+  const y = geometry ? geometry.yStart + scanline.rowIndex * geometry.yStep : scanline.rowIndex
+  if (y < 0 || y >= height) return
+  const data = composeImage!.data
+  const pixels = props.pixels
+  const xStart = geometry ? geometry.xStart : 0
+  const xStep = geometry ? geometry.xStep : 1
+  for (let x = xStart; x < width; x += xStep) {
+    const o = (y * width + x) * 4
+    data[o] = pixels[o]!
+    data[o + 1] = pixels[o + 1]!
+    data[o + 2] = pixels[o + 2]!
+    data[o + 3] = 255
   }
+}
+
+/** Full rebuild of the compose canvas (new image, or scrubbed backwards). */
+function recomposeAll(): void {
+  const { width, height } = props.info
+  if (!composeCanvas || composeCanvas.width !== width || composeCanvas.height !== height) {
+    composeCanvas = document.createElement('canvas')
+    composeCanvas.width = width
+    composeCanvas.height = height
+    composeCtx = composeCanvas.getContext('2d')
+    if (!composeCtx) return // jsdom: no 2D context; E2E does real pixels.
+    composeImage = composeCtx.createImageData(width, height)
+  }
+  if (!composeCtx || !composeImage) return
+  const data = composeImage.data
+  const total = width * height
+  for (let i = 0; i < total; i++) {
+    const o = i * 4
+    const checker = (((i % width) + ((i / width) | 0)) & 1) === 0 ? CHECKER_A : CHECKER_B
+    data[o] = checker[0]
+    data[o + 1] = checker[1]
+    data[o + 2] = checker[2]
+    data[o + 3] = 255
+  }
+  composedCount = 0
   for (let i = 0; i < props.completedCount; i++) {
-    const s = props.scanlines[i]
-    if (!s) break
-    const geometry = props.info.interlaced ? ADAM7_PASSES[s.pass]! : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
-    const y = geometry.yStart + s.rowIndex * geometry.yStep
-    if (y >= props.info.height) continue
-    for (let x = geometry.xStart; x < props.info.width; x += geometry.xStep) {
-      decodedMask[y * props.info.width + x] = 1
-    }
+    const scanline = props.scanlines[i]
+    if (!scanline) break
+    applyScanline(scanline)
+    composedCount = i + 1
   }
+  composeCtx.putImageData(composeImage, 0, 0)
+}
+
+/** Bring the compose canvas up to date (incremental when possible). */
+function syncCompose(): void {
+  if (!composeCanvas || !composeCtx || !composeImage) {
+    recomposeAll()
+    return
+  }
+  if (props.completedCount === composedCount) return
+  if (props.completedCount < composedCount) {
+    recomposeAll() // scrubbed backwards
+    return
+  }
+  // Forward: only the newly completed scanlines.
+  let dirtyMinY = Number.POSITIVE_INFINITY
+  let dirtyMaxY = Number.NEGATIVE_INFINITY
+  const rowOf = (scanline: (typeof props.scanlines)[number]): number => {
+    const geometry = props.info.interlaced ? ADAM7_PASSES[scanline.pass]! : null
+    return geometry ? geometry.yStart + scanline.rowIndex * geometry.yStep : scanline.rowIndex
+  }
+  for (let i = composedCount; i < props.completedCount; i++) {
+    const scanline = props.scanlines[i]
+    if (!scanline) break
+    applyScanline(scanline)
+    const y = rowOf(scanline)
+    if (y >= 0 && y < props.info.height) {
+      dirtyMinY = Math.min(dirtyMinY, y)
+      dirtyMaxY = Math.max(dirtyMaxY, y)
+    }
+    composedCount = i + 1
+  }
+  if (dirtyMinY <= dirtyMaxY) {
+    // Dirty-rect upload: only the rows that actually changed.
+    composeCtx.putImageData(
+      composeImage,
+      0,
+      0,
+      0,
+      dirtyMinY,
+      composeImage.width,
+      dirtyMaxY - dirtyMinY + 1,
+    )
+  }
+}
+
+function invalidateCompose(): void {
+  composeCanvas = null
+  composeCtx = null
+  composeImage = null
+  composedCount = -1
 }
 
 function paint(): void {
   paintFrame = null
   const canvas = canvasRef.value
-  const minimap = minimapRef.value
   if (!canvas) return
   const ctx = canvas.getContext('2d')
   if (!ctx) return // jsdom: no 2D context; E2E does real pixel verification.
 
-  const { info, pixels } = props
-  const zoom = viewport.value.zoom
+  const { info } = props
+  const { offsetX, offsetY, zoom } = viewport.value
   const dpr = window.devicePixelRatio || 1
-  const cssW = Math.max(1, Math.round(info.width * zoom))
-  const cssH = Math.max(1, Math.round(info.height * zoom))
+
+  // The main canvas is container-sized; the image is transformed into it.
+  const cssW = Math.max(1, Math.round(containerSize().w))
+  const cssH = Math.max(1, Math.round(containerSize().h))
   if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
     canvas.width = Math.round(cssW * dpr)
     canvas.height = Math.round(cssH * dpr)
   }
-  canvas.style.width = `${cssW}px`
-  canvas.style.height = `${cssH}px`
 
-  if (props.completedCount !== lastPaintedCount) {
-    rebuildMask()
-    lastPaintedCount = props.completedCount
-  }
+  syncCompose()
 
-  // Draw pixel by pixel at the current zoom (image → canvas transform).
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cssW, cssH)
 
-  const showGrid = gridVisible(zoom)
-  const px = Math.max(1, zoom)
-  const mask = decodedMask!
-
-  for (let y = 0; y < info.height; y++) {
-    for (let x = 0; x < info.width; x++) {
-      const idx = y * info.width + x
-      if (mask[idx]) {
-        const offset = idx * 4
-        ctx.fillStyle = `rgb(${pixels[offset]}, ${pixels[offset + 1]}, ${pixels[offset + 2]})`
-        ctx.fillRect(x * px, y * px, px, px)
-      } else {
-        // Undecoded: dark checkerboard.
-        ctx.fillStyle = ((x + y) & 1) === 0 ? '#0f172a' : '#1e293b'
-        ctx.fillRect(x * px, y * px, px, px)
-      }
-    }
+  // One blit for the whole image, nearest-neighbour at zoom ≥ 1.
+  if (composeCanvas) {
+    ctx.imageSmoothingEnabled = zoom < 1
+    ctx.drawImage(composeCanvas, offsetX, offsetY, info.width * zoom, info.height * zoom)
+    ctx.imageSmoothingEnabled = true
   }
 
-  // Pixel grid at high zoom (under the highlight overlays).
-  if (showGrid) {
+  const px = Math.max(1, zoom)
+  const imgW = info.width * px
+
+  // Pixel grid at high zoom (under the highlight overlays), clipped to the
+  // visible image range so it stays O(visible), not O(image).
+  if (gridVisible(zoom)) {
+    const x0 = Math.max(0, Math.floor(-offsetX / px))
+    const x1 = Math.min(info.width, Math.ceil((cssW - offsetX) / px))
+    const y0 = Math.max(0, Math.floor(-offsetY / px))
+    const y1 = Math.min(info.height, Math.ceil((cssH - offsetY) / px))
+    const lines = (from: number, to: number, step: number, vertical: boolean) => {
+      ctx.beginPath()
+      for (let v = from; v <= to; v += step) {
+        const s = Math.round((vertical ? offsetX : offsetY) + v * px) + 0.5
+        if (vertical) {
+          ctx.moveTo(s, Math.max(0, offsetY + y0 * px))
+          ctx.lineTo(s, Math.min(cssH, offsetY + y1 * px))
+        } else {
+          ctx.moveTo(Math.max(0, offsetX + x0 * px), s)
+          ctx.lineTo(Math.min(cssW, offsetX + x1 * px), s)
+        }
+      }
+      ctx.stroke()
+    }
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
     ctx.lineWidth = 1
-    ctx.beginPath()
-    for (let x = 0; x <= info.width; x++) {
-      const sx = Math.round(x * px) + 0.5
-      ctx.moveTo(sx, 0)
-      ctx.lineTo(sx, cssH)
-    }
-    for (let y = 0; y <= info.height; y++) {
-      const sy = Math.round(y * px) + 0.5
-      ctx.moveTo(0, sy)
-      ctx.lineTo(cssW, sy)
-    }
-    ctx.stroke()
+    lines(x0, x1, 1, true)
+    lines(y0, y1, 1, false)
     // Chunk lines every 8 px, stronger.
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)'
-    ctx.beginPath()
-    for (let x = 0; x <= info.width; x += 8) {
-      const sx = Math.round(x * px) + 0.5
-      ctx.moveTo(sx, 0)
-      ctx.lineTo(sx, cssH)
-    }
-    for (let y = 0; y <= info.height; y += 8) {
-      const sy = Math.round(y * px) + 0.5
-      ctx.moveTo(0, sy)
-      ctx.lineTo(cssW, sy)
-    }
-    ctx.stroke()
+    lines(Math.ceil(x0 / 8) * 8, x1, 8, true)
+    lines(Math.ceil(y0 / 8) * 8, y1, 8, false)
   }
 
   // Current scanline highlight: the most recently completed one glows amber.
   if (props.completedCount > 0) {
     const s = props.scanlines[props.completedCount - 1]!
-    const geometry = info.interlaced ? ADAM7_PASSES[s.pass]! : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
-    const y = geometry.yStart + s.rowIndex * geometry.yStep
+    const geometry = info.interlaced ? ADAM7_PASSES[s.pass]! : null
+    const y = geometry ? geometry.yStart + s.rowIndex * geometry.yStep : s.rowIndex
     ctx.strokeStyle = '#fbbf24'
     ctx.lineWidth = Math.max(1.5, px * 0.15)
-    ctx.strokeRect(0, y * px, cssW, px)
+    ctx.strokeRect(offsetX, offsetY + y * px, imgW, px)
   }
 
   // Live within-row byte cursor.
@@ -296,7 +378,12 @@ function paint(): void {
     })
     if (cursor) {
       ctx.fillStyle = 'rgba(56, 189, 248, 0.9)'
-      ctx.fillRect(cursor.x * px, cursor.y * px, Math.max(2, px * 0.2), px)
+      ctx.fillRect(
+        offsetX + cursor.x * px,
+        offsetY + cursor.y * px,
+        Math.max(2, px * 0.2),
+        px,
+      )
     }
   }
 
@@ -304,46 +391,42 @@ function paint(): void {
   if (hoveredPixel.value) {
     ctx.strokeStyle = '#38bdf8'
     ctx.lineWidth = 2
-    ctx.strokeRect(hoveredPixel.value.x * px, hoveredPixel.value.y * px, px, px)
+    ctx.strokeRect(
+      offsetX + hoveredPixel.value.x * px,
+      offsetY + hoveredPixel.value.y * px,
+      px,
+      px,
+    )
   }
 
-  // Minimap.
-  if (minimap) {
-    paintMinimap(minimap)
-  }
+  const minimap = minimapRef.value
+  if (minimap) paintMinimap(minimap)
 }
 
 function paintMinimap(minimap: HTMLCanvasElement): void {
   const ctx = minimap.getContext('2d')
-  if (!ctx) return
-  const { info, pixels } = props
+  if (!ctx || !composeCanvas) return
+  const { info } = props
   const maxW = 140
   const maxH = 100
   const scale = Math.min(maxW / info.width, maxH / info.height)
-  minimap.width = Math.max(1, Math.round(info.width * scale))
-  minimap.height = Math.max(1, Math.round(info.height * scale))
-  ctx.clearRect(0, 0, minimap.width, minimap.height)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, minimap.width, minimap.height)
-  const mask = decodedMask!
-  for (let y = 0; y < info.height; y++) {
-    for (let x = 0; x < info.width; x++) {
-      const idx = y * info.width + x
-      if (mask[idx]) {
-        const offset = idx * 4
-        ctx.fillStyle = `rgb(${pixels[offset]}, ${pixels[offset + 1]}, ${pixels[offset + 2]})`
-        ctx.fillRect(x * scale, y * scale, Math.max(1, scale), Math.max(1, scale))
-      }
-    }
+  const w = Math.max(1, Math.round(info.width * scale))
+  const h = Math.max(1, Math.round(info.height * scale))
+  if (minimap.width !== w || minimap.height !== h) {
+    minimap.width = w
+    minimap.height = h
   }
+  ctx.clearRect(0, 0, w, h)
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(composeCanvas, 0, 0, w, h)
   // Viewport rectangle.
   const rect = containerRef.value?.getBoundingClientRect()
-  const canvasRect = canvasRef.value?.getBoundingClientRect()
-  if (rect && canvasRect) {
-    const visibleLeft = Math.max(0, (rect.left - canvasRect.left) / viewport.value.zoom)
-    const visibleTop = Math.max(0, (rect.top - canvasRect.top) / viewport.value.zoom)
-    const visibleW = Math.min(info.width, rect.width / viewport.value.zoom)
-    const visibleH = Math.min(info.height, rect.height / viewport.value.zoom)
+  if (rect) {
+    const { offsetX, offsetY, zoom } = viewport.value
+    const visibleLeft = Math.max(0, -offsetX / zoom)
+    const visibleTop = Math.max(0, -offsetY / zoom)
+    const visibleW = Math.min(info.width, rect.width / zoom)
+    const visibleH = Math.min(info.height, rect.height / zoom)
     ctx.strokeStyle = '#38bdf8'
     ctx.lineWidth = 1
     ctx.strokeRect(visibleLeft * scale, visibleTop * scale, visibleW * scale, visibleH * scale)
@@ -355,10 +438,20 @@ function requestPaint(): void {
   paintFrame = requestAnimationFrame(paint)
 }
 
+// Repaint triggers — individual sources, never a deep watch over the pixel
+// buffer (deep-watching a multi-megabyte Uint8Array was itself a frame cost).
+watch(viewport, requestPaint)
+watch(() => props.completedCount, requestPaint)
+watch(() => props.byteOffset, requestPaint)
+watch(hoveredPixel, requestPaint)
+// A new image (pixels or dimensions) invalidates the compose cache.
 watch(
-  () => [viewport.value, props.completedCount, props.byteOffset, hoveredPixel.value, props.pixels],
-  requestPaint,
-  { deep: true },
+  () => [props.pixels, props.info.width, props.info.height],
+  () => {
+    invalidateCompose()
+    applyFit()
+    requestPaint()
+  },
 )
 
 const zoomLabel = computed(() => {
@@ -434,6 +527,9 @@ onBeforeUnmount(() => {
       ref="containerRef"
       class="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
       data-testid="pixel-canvas-container"
+      :data-zoom="viewport.zoom"
+      :data-offset-x="viewport.offsetX"
+      :data-offset-y="viewport.offsetY"
       @wheel="onWheel"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -444,13 +540,8 @@ onBeforeUnmount(() => {
       <canvas
         ref="canvasRef"
         data-testid="image-canvas"
-        class="absolute"
-        :style="{
-          left: `${viewport.offsetX}px`,
-          top: `${viewport.offsetY}px`,
-          imageRendering: viewport.zoom < 3 ? 'pixelated' : 'auto',
-          cursor: isPanning ? 'grabbing' : 'crosshair',
-        }"
+        class="absolute inset-0 h-full w-full"
+        :style="{ cursor: isPanning ? 'grabbing' : 'crosshair' }"
       />
       <!-- Minimap overlay -->
       <div class="absolute bottom-2 right-2 rounded border border-slate-700 bg-slate-950/90 p-1" data-testid="minimap">
