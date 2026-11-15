@@ -220,6 +220,65 @@ describe('zstd: corpus files with treeless/repeat blocks carry their tables', ()
   })
 })
 
+describe('zstd: literal/sequence categories and weight plumbing', () => {
+  const model = decodeZstd(load('big-text.l19.zst'), 'w.zst')
+
+  it('uses the literal category for literal steps and sequence for sequences', () => {
+    for (const step of model.steps) {
+      if (step.type === 'zstd:literal') expect(step.category).toBe('literal')
+      if (step.type === 'zstd:sequence') expect(step.category).toBe('sequence')
+      if (step.type === 'zstd:trailing-literals') expect(step.category).toBe('literal')
+    }
+    // Both categories are filterable.
+    expect(model.steps.some((s) => s.category === 'literal')).toBe(true)
+    expect(model.steps.some((s) => s.category === 'sequence')).toBe(true)
+  })
+
+  it('weight steps carry dense weightIndex values per block', () => {
+    const perBlock = new Map<number, number>()
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:huffman-weight') continue
+      const expected = perBlock.get(step.blockIndex) ?? 0
+      expect(step.weightIndex, `block ${step.blockIndex}`).toBe(expected)
+      perBlock.set(step.blockIndex, expected + 1)
+    }
+    expect(perBlock.size).toBeGreaterThan(0)
+  })
+
+  it('the huffman-table step carries the weight FSE table when weights are FSE-compressed', () => {
+    const fseTables = model.steps.filter(
+      (s) => s.type === 'zstd:huffman-table' && s.weightsEncoding === 'fse',
+    )
+    expect(fseTables.length).toBeGreaterThan(0)
+    for (const step of fseTables) {
+      if (step.type !== 'zstd:huffman-table') continue
+      expect(step.weightsTable).toBeDefined()
+      expect(step.weightsTable!.states.length).toBeGreaterThan(0)
+    }
+    // Raw/reused encodings carry no weight table.
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:huffman-table' || step.weightsEncoding === 'fse') continue
+      expect(step.weightsTable).toBeUndefined()
+    }
+  })
+
+  it('buildOutputMeta marks sequence match parts but not their literal parts', async () => {
+    const { buildOutputMeta } = await import('@/lib/model')
+    const meta = buildOutputMeta(model.steps, model.output.length)
+    expect(meta).not.toBeNull()
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:sequence') continue
+      const matchStart = step.outputStart + step.literalsLength
+      if (step.literalsLength > 0) {
+        expect(meta!.byteIsMatch[step.outputStart]!, 'literal part').toBe(0)
+      }
+      if (step.matchLength > 0 && matchStart < model.output.length) {
+        expect(meta!.byteIsMatch[matchStart]!, 'match part').toBe(1)
+      }
+    }
+  })
+})
+
 describe('zstd: step log ordering invariants with the new steps', () => {
   it('literal steps sit between the literals-section and the first sequence of their block', () => {
     const steps = [...decodeZstdSteps(load(FSE_FILE))]

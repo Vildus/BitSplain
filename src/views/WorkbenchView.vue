@@ -11,6 +11,7 @@ import WarningBanner from '@/components/WarningBanner.vue'
 import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
+import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
@@ -29,6 +30,7 @@ const panels = {
   overview: OverviewPanel,
   files: ZipFilesPanel,
   bitstream: BitStreamPanel,
+  literals: LiteralsPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
   output: OutputPanel,
@@ -36,8 +38,13 @@ const panels = {
 
 const activePanel = computed(() => panels[viewStore.activeTab])
 
-/** The Files tab only exists for zip archives. */
-const visibleTabs = computed(() => TABS.filter((tab) => tab.id !== 'files' || fileStore.isZip))
+/** The Files tab only exists for zip archives; Literals only for zstd. */
+const visibleTabs = computed(() =>
+  TABS.filter(
+    (tab) =>
+      (tab.id !== 'files' || fileStore.isZip) && (tab.id !== 'literals' || fileStore.isZstd),
+  ),
+)
 
 const gzipMembers = computed(() => {
   const model = fileStore.model

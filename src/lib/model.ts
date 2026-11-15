@@ -534,6 +534,16 @@ export function buildOutputMeta(
     const step = steps[i]!
     const range = stepOutputRange(step)
     if (!range) continue
+    if (step.type === 'zstd:sequence') {
+      // A sequence's output = literals copied (fresh) + match bytes (LZ77):
+      // the first literalsLength bytes come from the literals buffer.
+      const literalEnd = Math.min(range[0] + step.literalsLength, range[1])
+      for (let byte = range[0]; byte < range[1]; byte++) {
+        byteStepIndex[byte] = i
+        byteIsMatch[byte] = byte >= literalEnd ? 1 : 0
+      }
+      continue
+    }
     for (let byte = range[0]; byte < range[1]; byte++) {
       byteStepIndex[byte] = i
       if (step.type === 'deflate:token:match') byteIsMatch[byte] = 1

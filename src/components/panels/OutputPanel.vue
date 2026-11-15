@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 import OutputView from '@/components/OutputView.vue'
+import type { DecodeStep } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -10,93 +11,119 @@ const timeline = useTimelineStore()
 
 const output = computed(() => fileStore.scopeOutput)
 
-/** The output range + nature of the current step. */
-const highlight = computed<{
+interface OutputHighlight {
+  /** Amber range: the match part of the current step. */
   start: number
   end: number
   isMatch: boolean
+  /** Blue range: bytes freshly copied from the literals buffer. */
+  freshStart: number
+  freshEnd: number
   sourceStart: number
   sourceEnd: number
-}>(() => {
-  const step = timeline.currentStep
-  if (!step) return { start: 0, end: 0, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+}
+
+const NONE: OutputHighlight = {
+  start: 0,
+  end: 0,
+  isMatch: false,
+  freshStart: 0,
+  freshEnd: 0,
+  sourceStart: 0,
+  sourceEnd: 0,
+}
+
+/** Map a step to its output highlight (NONE for steps that write nothing). */
+function highlightOf(step: DecodeStep): OutputHighlight {
   switch (step.type) {
     case 'deflate:token:literal':
-      return { start: step.outputStart, end: step.outputStart + 1, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+      return {
+        start: step.outputStart,
+        end: step.outputStart + 1,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + 1,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'deflate:token:match': {
       const sourceStart = step.outputStart - step.distance
       return {
         start: step.outputStart,
         end: step.outputStart + step.length,
         isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
         sourceStart,
         sourceEnd: sourceStart + step.length,
       }
     }
     case 'deflate:stored-copy':
-      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
+    case 'zstd:raw-block':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.length,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + step.length,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'zstd:rle-block':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.count,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + step.count,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'zstd:trailing-literals':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.length,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + step.length,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'zstd:sequence': {
       const matchStart = step.outputStart + step.literalsLength
       const sourceStart = matchStart - step.offset
       return {
-        start: step.outputStart,
+        // Amber: only the match-written part.
+        start: matchStart,
         end: matchStart + step.matchLength,
         isMatch: step.matchLength > 0,
+        // Blue: the literals this sequence copies into the output.
+        freshStart: step.outputStart,
+        freshEnd: matchStart,
         sourceStart,
         sourceEnd: sourceStart + step.matchLength,
       }
     }
-    case 'zstd:raw-block':
-      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-    case 'zstd:rle-block':
-      return { start: step.outputStart, end: step.outputStart + step.count, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-    case 'zstd:trailing-literals':
-      return { start: step.outputStart, end: step.outputStart + step.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-    default: {
-      // Non-token step: highlight the output position it relates to.
-      const steps = timeline.steps
-      for (let i = timeline.current; i >= 0; i--) {
-        const s = steps[i]
-        if (s?.type === 'deflate:token:literal') {
-          return { start: s.outputStart, end: s.outputStart + 1, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-        }
-        if (s?.type === 'deflate:token:match') {
-          const sourceStart = s.outputStart - s.distance
-          return {
-            start: s.outputStart,
-            end: s.outputStart + s.length,
-            isMatch: true,
-            sourceStart,
-            sourceEnd: sourceStart + s.length,
-          }
-        }
-        if (s?.type === 'deflate:stored-copy') {
-          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-        }
-        if (s?.type === 'zstd:sequence') {
-          const matchStart = s.outputStart + s.literalsLength
-          const sourceStart = matchStart - s.offset
-          return {
-            start: s.outputStart,
-            end: matchStart + s.matchLength,
-            isMatch: s.matchLength > 0,
-            sourceStart,
-            sourceEnd: sourceStart + s.matchLength,
-          }
-        }
-        if (s?.type === 'zstd:raw-block') {
-          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-        }
-        if (s?.type === 'zstd:rle-block') {
-          return { start: s.outputStart, end: s.outputStart + s.count, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-        }
-        if (s?.type === 'zstd:trailing-literals') {
-          return { start: s.outputStart, end: s.outputStart + s.length, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-        }
-      }
-      return { start: 0, end: 0, isMatch: false, sourceStart: 0, sourceEnd: 0 }
-    }
+    default:
+      return NONE
   }
+}
+
+/** The output range + nature of the current step. */
+const highlight = computed<OutputHighlight>(() => {
+  const step = timeline.currentStep
+  if (!step) return NONE
+  const direct = highlightOf(step)
+  if (direct !== NONE) return direct
+  // Non-token step: highlight the output position it relates to.
+  const steps = timeline.steps
+  for (let i = timeline.current; i >= 0; i--) {
+    const s = steps[i]
+    if (!s) break
+    const result = highlightOf(s)
+    if (result !== NONE) return result
+  }
+  return NONE
 })
 
 function jump(stepIndex: number): void {
@@ -112,6 +139,8 @@ function jump(stepIndex: number): void {
       :highlight-start="highlight.start"
       :highlight-end="highlight.end"
       :highlight-is-match="highlight.isMatch"
+      :fresh-start="highlight.freshStart"
+      :fresh-end="highlight.freshEnd"
       :source-start="highlight.sourceStart"
       :source-end="highlight.sourceEnd"
       :byte-step-index="fileStore.outputMeta?.byteStepIndex ?? null"

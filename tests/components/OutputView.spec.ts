@@ -9,6 +9,8 @@ function mountOutput(
     highlightStart?: number
     highlightEnd?: number
     highlightIsMatch?: boolean
+    freshStart?: number
+    freshEnd?: number
     sourceStart?: number
     sourceEnd?: number
     byteIsMatch?: Uint8Array | null
@@ -16,13 +18,16 @@ function mountOutput(
   } = {},
 ) {
   const { fileStore } = setupStores()
+  const isMatch = extra.highlightIsMatch ?? false
   return mount(OutputView, {
     props: {
       output: gzipModel(fileStore).output,
       byteIsMatch: extra.byteIsMatch ?? null,
       highlightStart: extra.highlightStart ?? 0,
       highlightEnd: extra.highlightEnd ?? 0,
-      highlightIsMatch: extra.highlightIsMatch ?? false,
+      highlightIsMatch: isMatch,
+      freshStart: extra.freshStart ?? (isMatch ? extra.highlightStart ?? 0 : extra.highlightStart ?? 0),
+      freshEnd: extra.freshEnd ?? (isMatch ? extra.highlightStart ?? 0 : extra.highlightEnd ?? 0),
       sourceStart: extra.sourceStart ?? 0,
       sourceEnd: extra.sourceEnd ?? 0,
       byteStepIndex: extra.byteStepIndex ?? null,
@@ -118,7 +123,7 @@ describe('OutputView', () => {
     await wrapper.vm.$nextTick()
     const el = wrapper.find('[data-testid="output-view"]').element
     expect(el.scrollTop).toBe(0)
-    await wrapper.setProps({ highlightStart: 1280, highlightEnd: 1290 })
+    await wrapper.setProps({ highlightStart: 1280, highlightEnd: 1290, freshStart: 1280, freshEnd: 1290 })
     await wrapper.vm.$nextTick()
     // Byte 1280 → row 20 → scrollTop = 20*20 - 60 = 340.
     expect(el.scrollTop).toBe(340)

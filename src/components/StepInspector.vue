@@ -18,6 +18,8 @@ const categoryLabels: Record<StepCategory, string> = {
   blockHeader: 'block header',
   table: 'huffman table',
   token: 'token',
+  literal: 'literal',
+  sequence: 'sequence',
   error: 'error',
 }
 
@@ -30,6 +32,8 @@ const categoryClasses: Record<StepCategory, string> = {
   blockHeader: 'bg-amber-950 text-amber-300 border-amber-800',
   table: 'bg-violet-950 text-violet-300 border-violet-800',
   token: 'bg-emerald-950 text-emerald-300 border-emerald-800',
+  literal: 'bg-emerald-950 text-emerald-300 border-emerald-800',
+  sequence: 'bg-amber-950 text-amber-300 border-amber-800',
   error: 'bg-red-950 text-red-300 border-red-800',
 }
 </script>

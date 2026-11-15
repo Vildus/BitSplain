@@ -57,7 +57,9 @@ describe('stepFields', () => {
     const present = new Set(model.steps.map((s) => s.category))
     for (const id of ids) {
       // No error or zip steps exist in a valid gzip fixture.
-      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer') continue
+      // No error, zip/zstd container, or zstd-only literal/sequence steps
+      // exist in a valid gzip fixture.
+      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'literal' || id === 'sequence') continue
       expect(present.has(id as never), `category ${id}`).toBe(true)
     }
   })

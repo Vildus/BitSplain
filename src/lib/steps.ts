@@ -19,6 +19,8 @@ export type StepCategory =
   | 'blockHeader'
   | 'table'
   | 'token'
+  | 'literal'
+  | 'sequence'
   | 'error'
 
 export interface StepBase {
@@ -467,6 +469,8 @@ export interface ZstdHuffmanWeightStep extends StepBase {
   state: number
   /** The weight value (the decoded symbol). */
   symbol: number
+  /** Index in the weights array = the literal symbol this weight belongs to. */
+  weightIndex: number
   nbBits: number
   extraBits: number
   nextState: number
@@ -489,6 +493,8 @@ export interface ZstdHuffmanTableStep extends StepBase {
   /** How the weights were encoded: 'raw', 'fse', or 'reused' (treeless). */
   weightsEncoding: 'raw' | 'fse' | 'reused'
   table: ZstdHuffmanTableInfo
+  /** The FSE table used to compress the weights (FSE-encoded weights only). */
+  weightsTable?: FseTableInfo
 }
 
 export type ZstdFseWhich = 'LL' | 'OF' | 'ML'
@@ -619,6 +625,8 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
   { id: 'token', label: 'tokens' },
+  { id: 'literal', label: 'literals' },
+  { id: 'sequence', label: 'sequences' },
   { id: 'error', label: 'errors' },
 ]
 

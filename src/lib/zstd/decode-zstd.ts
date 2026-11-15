@@ -18,6 +18,7 @@ import {
   FseError,
   type FseCountRecord,
   type FseStreamRecord,
+  type FseTableInfo,
 } from './fse'
 import {
   decodeHuffmanStream,
@@ -407,6 +408,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             table: ZstdHuffmanTable
             bytes: number
             weights?: FseStreamRecord[]
+            weightsFseTable?: FseTableInfo
             reused: boolean
           } | null = null
           /** Per-literal decode records (Huffman literals only). */
@@ -437,6 +439,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 table: description.table,
                 bytes: tableBytes,
                 weights: description.weightRecords,
+                weightsFseTable: description.weightsFseTable,
                 reused: false,
               }
             } else {
@@ -555,13 +558,16 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               blockIndex,
               weightsEncoding,
               table: huffmanStep.table.toInfo(),
+              weightsTable: huffmanStep.weightsFseTable,
               description: huffmanStep.reused
                 ? `Huffman table for literals: reused from the previous compressed block (${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols) — no tree description in the stream`
                 : `Huffman table for literals: ${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols (weights ${headerByte >= 128 ? 'raw 4-bit' : 'FSE-compressed'})`,
             }
 
-            // Per-weight decode steps (FSE-compressed weights only).
-            for (const record of huffmanStep.weights ?? []) {
+            // Per-weight decode steps (FSE-compressed weights only). The
+            // weight index in the stream is the literal symbol it belongs to.
+            for (let weightIndex = 0; weightIndex < (huffmanStep.weights ?? []).length; weightIndex++) {
+              const record = huffmanStep.weights![weightIndex]!
               yield {
                 type: 'zstd:huffman-weight',
                 category: 'table',
@@ -572,10 +578,11 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 stateIndex: record.stateIndex,
                 state: record.state,
                 symbol: record.symbol,
+                weightIndex,
                 nbBits: record.nbBits,
                 extraBits: record.extraBits,
                 nextState: record.nextState,
-                description: `Huffman weight: state${record.stateIndex} = ${record.state} → weight ${record.symbol} (${record.symbol === 0 ? 'absent symbol' : `${huffmanStep.table.maxBits}+1−${record.symbol} = ${huffmanStep.table.maxBits + 1 - record.symbol}-bit code`}), reads ${record.nbBits} bit${record.nbBits === 1 ? '' : 's'} → state ${record.nextState}`,
+                description: `Huffman weight #${weightIndex} (for symbol ${weightIndex}): state${record.stateIndex} = ${record.state} → weight ${record.symbol} (${record.symbol === 0 ? 'absent symbol' : `${huffmanStep.table.maxBits}+1−${record.symbol} = ${huffmanStep.table.maxBits + 1 - record.symbol}-bit code`}), reads ${record.nbBits} bit${record.nbBits === 1 ? '' : 's'} → state ${record.nextState}`,
               }
             }
           }
@@ -588,7 +595,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 : `0x${record.symbol.toString(16).padStart(2, '0')}`
             yield {
               type: 'zstd:literal',
-              category: 'token',
+              category: 'literal',
               bitStart: record.bitStart,
               bitEnd: record.bitEnd,
               frameIndex,
@@ -628,7 +635,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             out.pushBytes(literals)
             yield {
               type: 'zstd:trailing-literals',
-              category: 'token',
+              category: 'literal',
               bitStart: seqStart * 8,
               bitEnd: (seqStart + seqHeaderSize) * 8,
               frameIndex,
@@ -825,7 +832,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
 
               yield {
                 type: 'zstd:sequence',
-                category: 'token',
+                category: 'sequence',
                 bitStart: bitReader.absoluteBitPosition,
                 bitEnd,
                 frameIndex,
@@ -863,7 +870,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               out.pushBytes(literals.subarray(literalCursor))
               yield {
                 type: 'zstd:trailing-literals',
-                category: 'token',
+                category: 'literal',
                 bitStart: blockEnd * 8 - 8,
                 bitEnd: blockEnd * 8,
                 frameIndex,

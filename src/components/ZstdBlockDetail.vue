@@ -205,6 +205,29 @@ const literalCount = computed(() => {
   return count
 })
 
+/** The current weight step (row light-up + weight-FSE grid), if any. */
+const currentWeightStep = computed(() => {
+  const step = currentStepInBlock.value
+  if (step?.type === 'zstd:huffman-weight') return step
+  return null
+})
+
+/** Literal-symbol meaning for the Huffman table's meaning column. */
+function literalMeaning(symbol: number): string {
+  if (symbol >= 0x20 && symbol < 0x7f) {
+    return `literal ${String.fromCharCode(symbol)}`
+  }
+  if (symbol === 0x0a) return 'newline'
+  if (symbol === 0x09) return 'tab'
+  return 'non-printable'
+}
+
+/** The weight-compression FSE table (shown while decoding weights). */
+const weightsFseTable = computed<FseTableInfo | null>(() => {
+  const info = props.block.tables.huffmanWeightsFse
+  return info ?? null
+})
+
 const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null)
 </script>
 
@@ -366,6 +389,7 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
                 <th class="px-3 py-1.5 text-left font-semibold">weight</th>
                 <th class="px-3 py-1.5 text-left font-semibold">code (MSB first)</th>
                 <th class="px-3 py-1.5 text-left font-semibold">len</th>
+                <th class="px-3 py-1.5 text-left font-semibold">meaning</th>
               </tr>
             </thead>
             <tbody>
@@ -374,16 +398,31 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
                 :key="entry.symbol"
                 :data-testid="`zstd-huffman-row-${entry.symbol}`"
                 class="border-t border-slate-800/60"
-                :class="currentLiteral?.symbol === entry.symbol ? 'bg-sky-900/60' : 'hover:bg-slate-900'"
+                :class="[
+                  currentLiteral?.symbol === entry.symbol
+                    ? 'bg-sky-900/60'
+                    : currentWeightStep?.weightIndex === entry.symbol
+                      ? 'bg-violet-900/60'
+                      : 'hover:bg-slate-900',
+                ]"
               >
                 <td class="px-3 py-1 text-slate-300">{{ entry.symbol }}</td>
                 <td class="px-3 py-1 text-slate-500">{{ entry.weight }}</td>
                 <td class="px-3 py-1 font-bold tracking-widest text-sky-300">{{ entry.codeBinary }}</td>
                 <td class="px-3 py-1 text-slate-500">{{ entry.codeLength }}</td>
+                <td class="px-3 py-1 text-slate-400">{{ literalMeaning(entry.symbol) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p
+          v-if="currentWeightStep"
+          class="text-[11px] text-violet-300"
+          data-testid="weight-decode-hint"
+        >
+          Decoding weight for symbol {{ currentWeightStep.weightIndex }} (row highlighted above) —
+          the finished table is shown; the stream is still assembling it.
+        </p>
         <details open>
           <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
             show as a tree
@@ -394,6 +433,36 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
             :highlight-code="currentLiteral?.codeBinary"
           />
         </details>
+
+        <!-- Weight-compression FSE table: visible while the weights decode. -->
+        <div
+          v-if="currentWeightStep && weightsFseTable"
+          class="rounded-xl border border-violet-900/50 bg-violet-950/20 p-4"
+          data-testid="weight-fse-grid"
+        >
+          <header class="mb-2 flex flex-wrap items-center gap-2">
+            <h5 class="font-mono text-xs font-bold text-violet-200">
+              weight-compression FSE table
+            </h5>
+            <span class="text-[11px] text-slate-500">
+              accuracy log {{ weightsFseTable.accuracyLog }} ·
+              {{ weightsFseTable.states.length }} states
+            </span>
+            <span class="text-[11px] text-violet-300">
+              state{{ currentWeightStep.stateIndex }} = {{ currentWeightStep.state }} → weight
+              {{ currentWeightStep.symbol }} → state {{ currentWeightStep.nextState }}
+            </span>
+          </header>
+          <FseStateGrid
+            :table="weightsFseTable"
+            revealed-symbols="all"
+            :active-states="[currentWeightStep.state]"
+          />
+          <p class="mt-2 text-[11px] text-slate-500">
+            The two interleaved states (state1, state2) take turns producing weights for symbols
+            0, 1, 2… — the highlighted cell is the live state.
+          </p>
+        </div>
       </section>
 
       <!-- ======== FSE tables ======== -->

@@ -43,14 +43,28 @@ reality.
 - **Files tab** (zips) — the central directory as a table (name, method,
   mtime, CRC, sizes, offsets) with per-entry decode buttons; the listing
   pass is annotated like `unzip -l`.
-- **Blocks & Huffman tab (zstd)** — per block: literals section (raw / RLE /
-  Huffman / treeless), the Huffman weights table, and the three FSE state
-  tables (LL / OF / ML) with their modes (predefined / RLE / FSE / repeat),
-  rendered as state → symbol / nbBits / baseline tables.
+- **Literals tab (zstd)** — the block's decoded literals buffer, with a
+  cursor on the literal currently being decoded, the consumed segment
+  highlighted when a sequence executes, and a read cursor showing where
+  the next sequence will read from.
+- **Blocks & Codes tab (zstd)** — per block: literals section, the Huffman
+  table with real codes, meanings and a tree view (both highlight the
+  current literal's code; the row being weighed lights up during weight
+  decoding, along with the weight-compression FSE grid), and the three FSE
+  tables as **state grids**: every state is a cell (symbol, nbBits,
+  baseline) colored by symbol, the grid starts empty and fills in as the
+  normalized counts are read step-by-step, and the live FSE states light
+  up as sequences decode — with a transition strip showing the state →
+  read bits → next-state arithmetic. Literal decoding is per-symbol (one
+  timeline step per Huffman code, badged LITERAL vs SEQUENCE), and the
+  Huffman-weight stream and FSE table descriptions are walked
+  step-by-step too. In the Output tab, sequences color their
+  literal-copied bytes blue and their match-written bytes amber (with
+  the green copy source); idle bytes are tinted by origin.
 - **Bit stream tab** — the exact bits the current step consumes, shown in
   DEFLATE's read order (LSB-first within bytes — a classic source of
   confusion, made visible), plus a hex dump that follows the timeline.
-- **Blocks & Huffman tab** — the block-centric view: header bits (BFINAL /
+- **Blocks & Codes tab (DEFLATE)** — the block-centric view: header bits (BFINAL /
   BTYPE), per-block stats, and for dynamic blocks the full three-stage table
   construction: the 19-symbol code-length alphabet (HCLEN × 3 bits), the
   HLIT+HDIST code lengths as a color-coded grid, and the final canonical

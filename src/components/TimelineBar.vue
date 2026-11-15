@@ -17,6 +17,8 @@ const categoryColors: Record<StepCategory, string> = {
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',
   token: 'bg-emerald-500',
+  literal: 'bg-emerald-400',
+  sequence: 'bg-amber-400',
   error: 'bg-red-600',
 }
 

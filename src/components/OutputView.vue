@@ -10,6 +10,14 @@ const props = defineProps<{
   highlightEnd: number
   /** True when the highlighted range was written by an LZ77 match. */
   highlightIsMatch: boolean
+  /**
+   * Fresh (literal-copied) sub-range of the current step (blue). For DEFLATE
+   * this equals the highlight; for zstd sequences the literal part of the
+   * output is blue while the match part is amber. Defaults to the highlight
+   * when highlightIsMatch is false.
+   */
+  freshStart: number
+  freshEnd: number
   /** Copy source range of the current match (green), when applicable. */
   sourceStart: number
   sourceEnd: number
@@ -54,9 +62,10 @@ function onScroll(): void {
 }
 
 function charClass(byteIndex: number): string {
-  const highlighted = byteIndex >= props.highlightStart && byteIndex < props.highlightEnd
+  const inMatch = byteIndex >= props.highlightStart && byteIndex < props.highlightEnd
   const inSource = byteIndex >= props.sourceStart && byteIndex < props.sourceEnd
-  if (highlighted && props.highlightIsMatch) {
+  const inFresh = byteIndex >= props.freshStart && byteIndex < props.freshEnd
+  if (inMatch && props.highlightIsMatch) {
     // The match currently being stepped: amber, like the LZ77 window's
     // destination range. Wins over the source highlight on overlap.
     return 'bg-amber-500 font-bold text-slate-950'
@@ -66,8 +75,9 @@ function charClass(byteIndex: number): string {
     // source range.
     return 'bg-emerald-600 text-white'
   }
-  if (highlighted) {
-    // Fresh bytes written by the current step (literal / stored copy).
+  if (inFresh) {
+    // Fresh bytes written by the current step (literal / stored copy /
+    // the literal part of a zstd sequence).
     return 'bg-sky-600 text-white'
   }
   if (props.byteIsMatch?.[byteIndex] === 1) return 'text-amber-300/80'
@@ -83,7 +93,7 @@ function onCharClick(byteIndex: number): void {
 // the START of the range it writes (the match destination for matches, the
 // byte itself for literals) — never to the copy source behind it.
 function followHighlight(): void {
-  const start = props.highlightStart
+  const start = Math.min(props.highlightStart, props.freshStart)
   const row = Math.floor(start / CHARS_PER_ROW)
   const top = row * ROW_HEIGHT
   const el = container.value
@@ -103,13 +113,14 @@ watch(() => props.highlightStart, followHighlight, { flush: 'post' })
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-2">
     <p class="shrink-0 px-1 text-[11px] text-slate-500">
-      <span class="rounded bg-sky-600 px-1 text-white">blue</span> = fresh bytes of the current
-      step ·
-      <span class="rounded bg-amber-500 px-1 text-slate-950">amber</span> = current match (its
-      copies) ·
+      <span class="rounded bg-sky-600 px-1 text-white">blue</span> = bytes copied from the
+      literals buffer by the current step ·
+      <span class="rounded bg-amber-500 px-1 text-slate-950">amber</span> = the current match's
+      copies ·
       <span class="rounded bg-emerald-600 px-1 text-white">green</span> = the source the current
       match copies from ·
-      <span class="text-amber-300">plain amber</span> = other match-written bytes ·
+      <span class="text-amber-300">plain amber</span> = other match-written bytes,
+      <span class="text-slate-300">white</span> = literal-origin bytes ·
       click any byte to jump to the step that produced it
     </p>
     <div

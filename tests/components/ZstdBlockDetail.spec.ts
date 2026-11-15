@@ -41,8 +41,8 @@ describe('FseStateGrid', () => {
     const cells = wrapper.findAll('[data-testid^="fse-cell-"]')
     // Symbol 0's cells are revealed (4 cells with a bold symbol);
     // symbol 1's cells show only the faint state index.
-    expect(cells.filter((c) => c.find('span.text-xs').exists())).toHaveLength(4)
-    expect(cells.filter((c) => c.find('span.text-\\[7px\\].text-slate-700').exists())).toHaveLength(4)
+    expect(cells.filter((c) => c.find('span.text-\\[11px\\]').exists())).toHaveLength(4)
+    expect(cells.filter((c) => c.find('span.text-\\[6px\\].text-slate-700').exists())).toHaveLength(4)
   })
 
   it('reveals everything with "all"', () => {
@@ -50,7 +50,7 @@ describe('FseStateGrid', () => {
       props: { table: smallTable, revealedSymbols: 'all', activeStates: [] },
     })
     const cells = wrapper.findAll('[data-testid^="fse-cell-"]')
-    expect(cells.filter((c) => c.find('span.text-xs').exists())).toHaveLength(8)
+    expect(cells.filter((c) => c.find('span.text-\\[11px\\]').exists())).toHaveLength(8)
   })
 
   it('highlights the active state cell', () => {
@@ -178,6 +178,57 @@ describe('ZstdBlockDetail (grid + huffman views)', () => {
     expect(wrapper.text()).toContain(`"${step.codeBinary}"`)
   })
 
+  it('shows the weight-FSE grid and highlights the table row during weight decoding', async () => {
+    const { pinia, fileStore, timeline } = setupZstd()
+    // Pick a weight step for a symbol that ends up present in the table
+    // (weight 0 = absent → no row to highlight).
+    let weightIndex = -1
+    for (let i = 0; i < fileStore.timelineSteps.length; i++) {
+      const step = fileStore.timelineSteps[i]
+      if (step?.type === 'zstd:huffman-weight' && step.symbol > 0) {
+        weightIndex = i
+        break
+      }
+    }
+    if (weightIndex === -1) return
+    timeline.goTo(weightIndex)
+    const wrapper = mount(ZstdBlockDetail, {
+      props: { block: firstBlock() },
+      global: { plugins: [pinia] },
+    })
+    await nextTick()
+    // The weight compression FSE grid appears only during weight decoding.
+    expect(wrapper.find('[data-testid="weight-fse-grid"]').exists()).toBe(true)
+    const step = fileStore.timelineSteps[weightIndex]!
+    if (step.type !== 'zstd:huffman-weight') throw new Error('unreachable')
+    // The live state cell is highlighted in the weight grid.
+    const cell = wrapper.find(
+      `[data-testid="weight-fse-grid"] [data-testid="fse-cell-${step.state}"]`,
+    )
+    expect(cell.exists()).toBe(true)
+    expect(cell.classes()).toContain('ring-2')
+    // The Huffman table row for the symbol being weighed lights up.
+    const row = wrapper.find(`[data-testid="zstd-huffman-row-${step.weightIndex}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.classes()).toContain('bg-violet-900/60')
+    // Away from weight steps the grid disappears.
+    const seqIndex = fileStore.timelineSteps.findIndex((s) => s.type === 'zstd:sequence')
+    timeline.goTo(seqIndex)
+    await nextTick()
+    expect(wrapper.find('[data-testid="weight-fse-grid"]').exists()).toBe(false)
+  })
+
+  it('shows a meaning column in the Huffman table', () => {
+    const { pinia } = setupZstd()
+    const wrapper = mount(ZstdBlockDetail, {
+      props: { block: firstBlock() },
+      global: { plugins: [pinia] },
+    })
+    expect(wrapper.text()).toContain('meaning')
+    // Printable symbols render as literal meanings.
+    expect(wrapper.text()).toMatch(/literal/)
+  })
+
   it('fills the grid progressively across fse-count steps', async () => {
     const { pinia, fileStore, timeline } = setupZstd()
     const countIndex = fileStore.timelineSteps.findIndex((s) => s.type === 'zstd:fse-count')
@@ -192,11 +243,11 @@ describe('ZstdBlockDetail (grid + huffman views)', () => {
       global: { plugins: [pinia] },
     })
     await nextTick()
-    const before = wrapper.findAll('[data-testid^="fse-cell-"]').filter((c) => c.find('span.text-xs').exists()).length
+    const before = wrapper.findAll('[data-testid^="fse-cell-"]').filter((c) => c.find('span.text-\\[11px\\]').exists()).length
     // Step onto the count steps.
     timeline.goTo(countIndex + 1)
     await nextTick()
-    const after = wrapper.findAll('[data-testid^="fse-cell-"]').filter((c) => c.find('span.text-xs').exists()).length
+    const after = wrapper.findAll('[data-testid^="fse-cell-"]').filter((c) => c.find('span.text-\\[11px\\]').exists()).length
     expect(after).toBeGreaterThanOrEqual(before)
   })
 })

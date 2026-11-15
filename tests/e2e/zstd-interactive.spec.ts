@@ -94,4 +94,124 @@ test.describe('zstd interactive decoding', () => {
     await page.getByTestId('sample-zstd-dynamic').click()
     await expect(page.getByTestId('tab-blocks')).toContainText('Blocks & Codes')
   })
+
+  test('LITERALS and SEQUENCE badges differentiate the steps', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-zstd-dynamic').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Step onto a literal: the badge says 'literal'.
+    const literalBadge = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:literal'))
+      return pinia._s.get('timeline').currentStep.category as string
+    })
+    expect(literalBadge).toBe('literal')
+
+    const sequenceBadge = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:sequence'))
+      return pinia._s.get('timeline').currentStep.category as string
+    })
+    expect(sequenceBadge).toBe('sequence')
+    await expect(page.getByTestId('step-inspector')).toContainText('sequence')
+  })
+
+  test('the Literals tab shows the buffer, cursor, and consumed segments', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-zstd-dynamic').click()
+    await page.getByTestId('tab-literals').click()
+    await expect(page.getByTestId('literals-view')).toBeVisible()
+
+    // Step onto a literal: exactly one blue cursor byte.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:literal'))
+    })
+    const blueCount = await page.locator('[data-testid="literals-view"] .bg-sky-600').count()
+    expect(blueCount).toBe(1)
+
+    // Step onto a sequence: the consumed segment lights green.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = timeline.steps
+      const seqIndex = steps.findIndex(
+        (s: { type: string; literalsLength?: number }) =>
+          s.type === 'zstd:sequence' && (s.literalsLength ?? 0) > 0,
+      )
+      timeline.goTo(seqIndex)
+    })
+    const greenCount = await page.locator('[data-testid="literals-view"] .bg-emerald-600').count()
+    expect(greenCount).toBeGreaterThan(0)
+  })
+
+  test('the Output tab splits sequences into blue literals and amber matches', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-zstd-dynamic').click()
+    await page.getByTestId('tab-output').click()
+    await expect(page.getByTestId('output-view')).toBeVisible()
+
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = timeline.steps
+      const seqIndex = steps.findIndex(
+        (s: { type: string; literalsLength?: number; matchLength?: number }) =>
+          s.type === 'zstd:sequence' && (s.literalsLength ?? 0) > 0 && (s.matchLength ?? 0) > 0,
+      )
+      timeline.goTo(seqIndex)
+    })
+    // Blue (literal part) and amber (match part) both present.
+    const blue = await page.locator('[data-testid="output-view"] .bg-sky-600').count()
+    const amber = await page.locator('[data-testid="output-view"] .bg-amber-500').count()
+    expect(blue).toBeGreaterThan(0)
+    expect(amber).toBeGreaterThan(0)
+  })
+
+  test('the weight-FSE grid appears during weight decoding', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-zstd-dynamic').click()
+    await page.getByTestId('tab-blocks').click()
+
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:huffman-weight'))
+    })
+    await expect(page.getByTestId('weight-fse-grid')).toBeVisible()
+    await expect(page.locator('[data-testid="weight-fse-grid"] .ring-sky-400').first()).toBeVisible()
+
+    // Away from the weight steps it disappears.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:sequence'))
+    })
+    await expect(page.getByTestId('weight-fse-grid')).toHaveCount(0)
+  })
 })

@@ -14,12 +14,13 @@ import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
-export type WorkbenchTab = 'overview' | 'files' | 'bitstream' | 'blocks' | 'lz77' | 'output'
+export type WorkbenchTab = 'overview' | 'files' | 'bitstream' | 'literals' | 'blocks' | 'lz77' | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'files', label: 'Files' },
   { id: 'bitstream', label: 'Bit stream' },
+  { id: 'literals', label: 'Literals' },
   { id: 'blocks', label: 'Blocks & Codes' },
   { id: 'lz77', label: 'LZ77 window' },
   { id: 'output', label: 'Output' },

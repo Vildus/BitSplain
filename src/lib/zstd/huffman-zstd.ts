@@ -10,6 +10,7 @@ import {
   readNormalizedCounts,
   decodeTwoStateFseStream,
   type FseStreamRecord,
+  type FseTableInfo,
 } from './fse'
 import { ReverseBitReader } from './reverse-bit-reader'
 
@@ -159,6 +160,8 @@ export interface HuffmanDescriptionResult {
   bytesConsumed: number
   /** Per-weight decode records (FSE-compressed weights only). */
   weightRecords?: FseStreamRecord[]
+  /** The FSE table used to compress the weights (FSE-compressed weights only). */
+  weightsFseTable?: FseTableInfo
 }
 
 /**
@@ -216,6 +219,7 @@ export function readHuffmanTable(
     table: completeAndBuild(weights),
     bytesConsumed: 1 + regionSize,
     weightRecords,
+    weightsFseTable: fseTable.toInfo(),
   }
 }
 

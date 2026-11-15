@@ -23,7 +23,7 @@ function isRevealed(symbol: number): boolean {
 }
 
 function cellClasses(stateIndex: number, symbol: number): string[] {
-  const classes = ['relative', 'flex', 'h-11', 'flex-col', 'items-center', 'justify-center', 'rounded-sm', 'border']
+  const classes = ['relative', 'flex', 'h-8', 'flex-col', 'items-center', 'justify-center', 'rounded-sm', 'border']
   if (!isRevealed(symbol)) {
     classes.push('border-slate-800/60', 'bg-slate-900/40')
     return classes
@@ -59,7 +59,7 @@ function cellStyle(stateIndex: number, symbol: number): Record<string, string> {
 <template>
   <div
     class="grid gap-px"
-    style="grid-template-columns: repeat(16, minmax(0, 1fr))"
+    style="grid-template-columns: repeat(auto-fill, minmax(26px, 1fr))"
     data-testid="fse-state-grid"
   >
     <div
@@ -71,12 +71,12 @@ function cellStyle(stateIndex: number, symbol: number): Record<string, string> {
       :title="`state ${i} → symbol ${state.symbol}, read ${state.nbBits} bits, next state = ${state.baseline} + bits`"
     >
       <template v-if="isRevealed(state.symbol)">
-        <span class="absolute left-0.5 top-0 text-[7px] leading-none opacity-60">{{ i }}</span>
-        <span class="text-xs font-bold leading-none">{{ state.symbol }}</span>
-        <span class="text-[7px] leading-none opacity-80">{{ state.nbBits }}b·{{ state.baseline }}</span>
+        <span class="absolute left-0.5 top-0 text-[6px] leading-none opacity-60">{{ i }}</span>
+        <span class="text-[11px] font-bold leading-none">{{ state.symbol }}</span>
+        <span class="text-[6px] leading-none opacity-80">{{ state.nbBits }}b·{{ state.baseline }}</span>
       </template>
       <template v-else>
-        <span class="absolute left-0.5 top-0 text-[7px] leading-none text-slate-700">{{ i }}</span>
+        <span class="absolute left-0.5 top-0 text-[6px] leading-none text-slate-700">{{ i }}</span>
       </template>
     </div>
   </div>

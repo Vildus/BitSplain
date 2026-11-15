@@ -18,6 +18,8 @@ export interface ZstdBlockStats {
 export interface ZstdBlockTables {
   literalsType?: number
   huffman?: ZstdHuffmanTableInfo
+  /** The FSE table used to compress the Huffman weights (FSE mode only). */
+  huffmanWeightsFse?: FseTableInfo
   fse?: Partial<Record<ZstdFseWhich, { mode: number; table?: FseTableInfo; rleSymbol?: number }>>
 }
 
@@ -135,7 +137,10 @@ export function decodeZstd(bytes: Uint8Array, fileName: string): ZstdFileModel {
         break
       }
       case 'zstd:huffman-table': {
-        if (currentBlock) currentBlock.tables.huffman = step.table
+        if (currentBlock) {
+          currentBlock.tables.huffman = step.table
+          currentBlock.tables.huffmanWeightsFse = step.weightsTable
+        }
         break
       }
       case 'zstd:fse-table': {
