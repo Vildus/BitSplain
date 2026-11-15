@@ -326,7 +326,11 @@ function paint(): void {
     ctx.imageSmoothingEnabled = true
   }
 
-  const px = Math.max(1, zoom)
+  // Overlays share the image's exact scale (the blit above). They must NOT
+  // clamp the scale to ≥1: at zoom < 1 the image shrinks with margins around
+  // it, and clamped overlays would draw at 1 px/pixel — overflowing the image
+  // and offset from the cursor (the "two divergent scales" bug).
+  const px = zoom
   const imgW = info.width * px
 
   // Pixel grid at high zoom (under the highlight overlays), clipped to the
@@ -382,7 +386,14 @@ function paint(): void {
     })
     ctx.fillStyle = 'rgba(56, 189, 248, 0.55)'
     for (const rect of rects) {
-      ctx.fillRect(offsetX + rect.x * px, offsetY + rect.y * px, rect.w * px, px)
+      // At heavy zoom-out the highlight keeps a minimum visible size so the
+      // decode position never disappears.
+      ctx.fillRect(
+        offsetX + rect.x * px,
+        offsetY + rect.y * px,
+        Math.max(2, rect.w * px),
+        Math.max(2, px),
+      )
     }
   }
 

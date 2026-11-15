@@ -383,6 +383,69 @@ test.describe('PNG images', () => {
     expect(jumped.current).toBe(jumped.expected)
   })
 
+  test('zoomed out with margins: overlays stay on the image (scale regression)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-png-photo').click()
+    await page.getByTestId('tab-image').click()
+
+    // Amber line on image row 24 (25 scanlines completed).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const scanlineSteps = timeline.steps
+        .map((s: any, i: any) => ({ type: s.type, i }))
+        .filter((s: any) => s.type === 'png:scanline')
+      timeline.goTo(scanlineSteps[24].i)
+    })
+    await page.waitForTimeout(200)
+
+    // Zoom out until the image is smaller than the container (margins).
+    for (let i = 0; i < 12; i++) {
+      await page.getByTestId('zoom-out').click()
+    }
+    await page.waitForTimeout(200)
+    const t = await canvasTransform(page)
+    expect(t.zoom).toBeLessThan(1) // margins around the image now
+    const imageRight = t.offsetX + 64 * t.zoom
+
+    // The amber highlight must not overflow the image: just past the right
+    // edge (on the amber row's boundary) there is no amber. Before the fix
+    // the stroke was drawn at width × 1 and bled past the image.
+    const amberY = t.offsetY + 24 * t.zoom
+    const s = await page.evaluate(
+      ({ x, y }) => {
+        const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        return {
+          outside: [...ctx.getImageData(Math.round(x) + 4, Math.round(y), 1, 1).data],
+          edge: [...ctx.getImageData(Math.round(x) - 2, Math.round(y), 1, 1).data],
+        }
+      },
+      { x: imageRight, y: amberY },
+    )
+    const isAmber = (p: number[]) => p[0]! > 140 && p[1]! > 90 && p[2]! < 140
+    expect(isAmber(s.outside)).toBe(false) // beyond the image: plain background
+    expect(isAmber(s.edge)).toBe(true) // at the image edge: the amber line
+
+    // Hover: the outline sits on the pixel under the cursor, not offset
+    // from it. Park the mouse over image pixel (10, 10).
+    const container = await page.getByTestId('pixel-canvas-container').boundingBox()
+    await page.mouse.move(
+      container!.x + t.offsetX + 10 * t.zoom + t.zoom / 2,
+      container!.y + t.offsetY + 10 * t.zoom + t.zoom / 2,
+    )
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('filter-math')).toContainText('pixel (10, 10)')
+    // The hover outline (sky blue) is drawn around that pixel's position:
+    // its left boundary is at offset + 10 × zoom — the sample there is
+    // blue-dominant. (Before the fix it was drawn at 10 × 1, off the pixel.)
+    const outline = await sample(page, 10, 10.5)
+    expect(outline[2]).toBeGreaterThan(outline[0])
+  })
+
   test('the minimap tracks pan, and fit restores the overview', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-png-photo').click()
