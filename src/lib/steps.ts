@@ -259,6 +259,25 @@ export interface DecodeErrorStep extends StepBase {
 }
 
 // ---------------------------------------------------------------------------
+// zlib stream steps (RFC 1950)
+// ---------------------------------------------------------------------------
+
+export interface ZlibHeaderFieldStep extends StepBase {
+  type: 'zlib:header-field'
+  field: 'cmf' | 'flg'
+  raw: number[]
+  value?: number
+  meaning: string
+}
+
+export interface ZlibAdlerCheckStep extends StepBase {
+  type: 'zlib:adler-check'
+  expected: number
+  actual: number
+  ok: boolean
+}
+
+// ---------------------------------------------------------------------------
 // ZIP container steps (PKWARE APPNOTE)
 // ---------------------------------------------------------------------------
 
@@ -368,6 +387,39 @@ export interface ZipEntryEndStep extends StepBase {
   entryIndex: number
   name: string
   ok: boolean
+}
+
+// ---------------------------------------------------------------------------
+// PNG steps (W3C PNG 3rd edition)
+// ---------------------------------------------------------------------------
+
+export interface PngSignatureStep extends StepBase {
+  type: 'png:signature'
+}
+
+export interface PngChunkStep extends StepBase {
+  type: 'png:chunk'
+  chunkType: string
+  length: number
+  crcOk: boolean
+  critical: boolean
+}
+
+export interface PngIhdrFieldStep extends StepBase {
+  type: 'png:ihdr-field'
+  field: string
+  raw: number[]
+  meaning: string
+}
+
+export interface PngScanlineStep extends StepBase {
+  type: 'png:scanline'
+  pass: number
+  rowIndex: number
+  filterType: number
+  /** Range in the filtered byte stream (the DEFLATE output). */
+  filteredStart: number
+  filteredEnd: number
 }
 
 // ---------------------------------------------------------------------------
@@ -609,6 +661,12 @@ export type DecodeStep =
   | ZipDataDescriptorStep
   | ZipEntryVerifyStep
   | ZipEntryEndStep
+  | ZlibHeaderFieldStep
+  | ZlibAdlerCheckStep
+  | PngSignatureStep
+  | PngChunkStep
+  | PngIhdrFieldStep
+  | PngScanlineStep
   | ZstdSkippableFrameStep
   | ZstdFrameStartStep
   | ZstdFrameHeaderFieldStep
