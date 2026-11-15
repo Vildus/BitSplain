@@ -423,16 +423,11 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
           Decoding weight for symbol {{ currentWeightStep.weightIndex }} (row highlighted above) —
           the finished table is shown; the stream is still assembling it.
         </p>
-        <details open>
-          <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
-            show as a tree
-          </summary>
-          <HuffmanTree
-            v-if="huffmanTreeTable"
-            :table="huffmanTreeTable"
-            :highlight-code="currentLiteral?.codeBinary"
-          />
-        </details>
+        <HuffmanTree
+          v-if="huffmanTreeTable"
+          :table="huffmanTreeTable"
+          :highlight-code="currentLiteral?.codeBinary"
+        />
 
         <!-- Weight-compression FSE table: visible while the weights decode. -->
         <div

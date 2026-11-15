@@ -68,6 +68,12 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('HDIST', step.hdist)
       push('HCLEN', step.hclen)
       break
+    case 'deflate:dynamic:cl-length':
+      push('block', `#${step.blockIndex}`)
+      push('read', `${step.readIndex + 1} of the permuted order`)
+      push('symbol', step.symbol)
+      push('code length', `${step.value} bits`)
+      break
     case 'deflate:dynamic:cl-lengths':
       push('block', `#${step.blockIndex}`)
       push('HCLEN', step.hclen)

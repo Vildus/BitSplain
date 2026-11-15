@@ -30,6 +30,38 @@ const codeLengths = computed<{ litLengths: number[]; distLengths: number[] }>(()
   return { litLengths: [], distLengths: [] }
 })
 
+/** How many combined code-length positions the timeline has revealed. */
+const lengthsRevealed = computed<number | undefined>(() => {
+  const steps = timeline.steps
+  const current = timeline.current
+  const block = props.block
+  if (!block) return undefined
+  let revealed = 0
+  for (let i = block.stepStart; i < block.stepEnd && i <= current; i++) {
+    const step = steps[i]
+    if (!step) continue
+    if (step.type === 'deflate:dynamic:code-length') {
+      revealed = Math.max(revealed, step.position + 1)
+    } else if (step.type === 'deflate:dynamic:code-length-repeat') {
+      revealed = Math.max(revealed, step.position + step.repeat)
+    }
+  }
+  return revealed
+})
+
+/** The highlighted segment in the lengths grid, if stepping through it. */
+const lengthsHighlight = computed<{ start: number; length: number } | null>(() => {
+  const step = timeline.steps[timeline.current]
+  if (!step) return null
+  if (step.type === 'deflate:dynamic:code-length') {
+    return { start: step.position, length: 1 }
+  }
+  if (step.type === 'deflate:dynamic:code-length-repeat') {
+    return { start: step.position, length: step.repeat }
+  }
+  return null
+})
+
 /** Look up a symbol's canonical code in a table (for steps that don't carry it). */
 function codeForSymbol(
   table: BlockModel['tables']['cl'],
@@ -55,6 +87,10 @@ const blockHighlight = computed(() => {
       }
     case 'deflate:eob':
       return { litlenSymbol: 256, litlenCode: step.codeBinary }
+    case 'deflate:dynamic:cl-length':
+      // Reading a 3-bit code length for a code-length symbol: highlight
+      // that symbol's row in the CL table.
+      return { clSymbol: step.symbol }
     case 'deflate:dynamic:code-length':
       // The symbol just decoded from the code-length alphabet.
       return { clSymbol: step.symbol, clCode: step.codeBinary }
@@ -161,21 +197,11 @@ const typeBadgeClass = computed(() => {
       <div class="grid gap-4 xl:grid-cols-2">
         <div class="space-y-2">
           <HuffmanTableView :table="fixedLitLen" alphabet="litlen" :highlight-symbol="blockHighlight.litlenSymbol" />
-          <details>
-            <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
-              show as a tree
-            </summary>
-            <HuffmanTree :table="fixedLitLen" :highlight-code="blockHighlight.litlenCode" />
-          </details>
+          <HuffmanTree :table="fixedLitLen" :highlight-code="blockHighlight.litlenCode" />
         </div>
         <div class="space-y-2">
           <HuffmanTableView :table="fixedDist" alphabet="dist" :highlight-symbol="blockHighlight.distSymbol" />
-          <details>
-            <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
-              show as a tree
-            </summary>
-            <HuffmanTree :table="fixedDist" :highlight-code="blockHighlight.distCode" />
-          </details>
+          <HuffmanTree :table="fixedDist" :highlight-code="blockHighlight.distCode" />
         </div>
       </div>
     </section>
@@ -220,6 +246,9 @@ const typeBadgeClass = computed(() => {
           :dist-lengths="codeLengths.distLengths"
           :hlit="block.tables.hlit ?? 0"
           :hdist="block.tables.hdist ?? 0"
+          :revealed-count="lengthsRevealed"
+          :highlight-start="lengthsHighlight?.start"
+          :highlight-length="lengthsHighlight?.length"
         />
       </div>
 
@@ -234,12 +263,7 @@ const typeBadgeClass = computed(() => {
               alphabet="litlen"
               :highlight-symbol="blockHighlight.litlenSymbol"
             />
-            <details>
-              <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
-                show as a tree
-              </summary>
-              <HuffmanTree :table="block.tables.litlen" :highlight-code="blockHighlight.litlenCode" />
-            </details>
+            <HuffmanTree :table="block.tables.litlen" :highlight-code="blockHighlight.litlenCode" />
           </div>
           <div v-if="block.tables.dist" class="space-y-2">
             <HuffmanTableView
@@ -247,12 +271,7 @@ const typeBadgeClass = computed(() => {
               alphabet="dist"
               :highlight-symbol="blockHighlight.distSymbol"
             />
-            <details>
-              <summary class="cursor-pointer text-xs text-slate-500 hover:text-slate-300">
-                show as a tree
-              </summary>
-              <HuffmanTree :table="block.tables.dist" :highlight-code="blockHighlight.distCode" />
-            </details>
+            <HuffmanTree :table="block.tables.dist" :highlight-code="blockHighlight.distCode" />
           </div>
         </div>
       </div>

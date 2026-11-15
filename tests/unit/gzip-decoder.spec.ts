@@ -4,6 +4,7 @@ import { decodeAll, buildOutputMeta, buildModel } from '@/lib/model'
 import { decodeGzipSteps } from '@/lib/gzip/decode-gzip'
 import type { FileModel } from '@/lib/model'
 
+import { CODE_LENGTH_ALPHABET_ORDER } from '@/lib/deflate/constants'
 import { BitWriter, STRATEGIES, gzWrapDeflate, makeGz, randomBytes, repetitiveText } from '../helpers/gz'
 
 function decode(gz: Uint8Array): FileModel {
@@ -205,6 +206,23 @@ describe('DEFLATE block decoding', () => {
     expect(stepTypes.has('deflate:dynamic:cl-lengths')).toBe(true)
     expect(stepTypes.has('deflate:dynamic:cl-table')).toBe(true)
     expect(stepTypes.has('deflate:table')).toBe(true)
+
+    // The HCLEN 3-bit reads are stepped one by one, in permuted order.
+    const reads = model.steps.filter((s) => s.type === 'deflate:dynamic:cl-length')
+    const hclen = model.steps.find((s) => s.type === 'deflate:dynamic:counts')
+    expect(reads.length).toBe(hclen && hclen.type === 'deflate:dynamic:counts' ? hclen.hclen : 0)
+    expect(reads[0]!.bitEnd - reads[0]!.bitStart).toBe(3)
+    // The summary step's arrays agree with the per-read values.
+    const summary = model.steps.find((s) => s.type === 'deflate:dynamic:cl-lengths')
+    expect(summary && summary.type === 'deflate:dynamic:cl-lengths').toBeTruthy()
+    if (summary && summary.type === 'deflate:dynamic:cl-lengths') {
+      reads.forEach((read, i) => {
+        if (read.type !== 'deflate:dynamic:cl-length') return
+        expect(read.symbol).toBe(CODE_LENGTH_ALPHABET_ORDER[i])
+        expect(read.value).toBe(summary.permutedLengths[i])
+        expect(summary.lengthsBySymbol[read.symbol]).toBe(read.value)
+      })
+    }
 
     // Repetitive data reliably produces code-length repeat operators (16/17/18).
     const repeats = model.steps.filter((s) => s.type === 'deflate:dynamic:code-length-repeat')

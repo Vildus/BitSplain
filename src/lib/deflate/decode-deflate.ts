@@ -203,10 +203,24 @@ export function* decodeDeflateStream(
 
         const clStart = reader.bitPosition
         const permuted: number[] = []
-        for (let i = 0; i < hclen; i++) permuted.push(reader.readBits(3))
         const lengthsBySymbol: number[] = new Array(19).fill(0)
         for (let i = 0; i < hclen; i++) {
-          lengthsBySymbol[CODE_LENGTH_ALPHABET_ORDER[i]!] = permuted[i]!
+          const readBitStart = reader.bitPosition
+          const value = reader.readBits(3)
+          permuted.push(value)
+          const symbol = CODE_LENGTH_ALPHABET_ORDER[i]!
+          lengthsBySymbol[symbol] = value
+          yield {
+            type: 'deflate:dynamic:cl-length',
+            category: 'table',
+            bitStart: readBitStart,
+            bitEnd: reader.bitPosition,
+            blockIndex,
+            readIndex: i,
+            symbol,
+            value,
+            description: `CL length read ${i + 1}/${hclen}: 3 bits → symbol ${symbol} gets a ${value}-bit code (permuted position ${i})`,
+          }
         }
         yield {
           type: 'deflate:dynamic:cl-lengths',
@@ -217,7 +231,7 @@ export function* decodeDeflateStream(
           permutedLengths: permuted,
           lengthsBySymbol,
           hclen,
-          description: `Read ${hclen} 3-bit code lengths for the 19-symbol code-length alphabet (in the permuted order 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15)`,
+          description: `All ${hclen} code lengths for the 19-symbol code-length alphabet read (in the permuted order 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15)`,
         }
 
         const clTable = HuffmanTable.fromLengths(lengthsBySymbol)

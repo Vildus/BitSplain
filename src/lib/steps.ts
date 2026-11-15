@@ -130,6 +130,18 @@ export interface DeflateDynamicCountsStep extends StepBase {
   hclen: number
 }
 
+/** One 3-bit code-length read for the code-length alphabet (first tree). */
+export interface DeflateClLengthStep extends StepBase {
+  type: 'deflate:dynamic:cl-length'
+  blockIndex: number
+  /** Index in the permuted read order (0..HCLEN-1). */
+  readIndex: number
+  /** The code-length alphabet symbol this length belongs to. */
+  symbol: number
+  /** The 3-bit code length read. */
+  value: number
+}
+
 export interface DeflateClLengthsStep extends StepBase {
   type: 'deflate:dynamic:cl-lengths'
   blockIndex: number
@@ -577,6 +589,7 @@ export type DecodeStep =
   | DeflateStoredCopyStep
   | DeflateFixedTablesStep
   | DeflateDynamicCountsStep
+  | DeflateClLengthStep
   | DeflateClLengthsStep
   | DeflateClTableStep
   | DeflateCodeLengthStep

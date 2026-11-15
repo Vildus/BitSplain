@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import BlockDetail from '@/components/BlockDetail.vue'
 import type { BlockModel } from '@/lib/model'
+import { useViewStore } from '@/stores/view-store'
 import { makeGz } from '../helpers/gz'
 import { setupStores } from '../helpers/store-helpers'
 
@@ -137,6 +138,77 @@ describe('BlockDetail', () => {
       .findAll('line')
       .filter((line) => line.attributes('stroke') === '#38bdf8')
     expect(litEdges.length).toBeGreaterThan(0)
+  })
+
+  it('fills the code-lengths grid progressively and highlights the current segment', async () => {
+    const { pinia, timeline } = setupStores()
+    // Find a repeat operator step (paints a segment).
+    const repeatIndex = timeline.steps.findIndex(
+      (s) => s.type === 'deflate:dynamic:code-length-repeat',
+    )
+    const view = useViewStore()
+    const wrapper = mount(BlockDetail, {
+      props: { block: view.selectedBlock as BlockModel },
+      global: { plugins: [pinia] },
+    })
+    // Before the table-building steps: the grid is blank.
+    const countsIndex = timeline.steps.findIndex((s) => s.type === 'deflate:dynamic:counts')
+    timeline.goTo(countsIndex)
+    await wrapper.vm.$nextTick()
+    const blank = wrapper.findAll('[data-testid^="cl-lit-"]').filter((c) =>
+      c.classes().includes('border-dashed'),
+    )
+    expect(blank.length).toBeGreaterThan(0)
+
+    // Step onto a code-length write: its cell fills and highlights.
+    const writeIndex = timeline.steps.findIndex((s) => s.type === 'deflate:dynamic:code-length')
+    timeline.goTo(writeIndex)
+    await wrapper.vm.$nextTick()
+    const writeStep = timeline.steps[writeIndex]!
+    if (writeStep.type !== 'deflate:dynamic:code-length') throw new Error('unreachable')
+    const cell = wrapper.find(`[data-testid="cl-lit-${writeStep.position}"]`)
+    expect(cell.exists()).toBe(true)
+    expect(cell.classes()).toContain('bg-sky-500')
+    expect(cell.text()).toBe(String(writeStep.symbol))
+
+    // Step onto a repeat op: the whole segment highlights.
+    timeline.goTo(repeatIndex)
+    await wrapper.vm.$nextTick()
+    const repeatStep = timeline.steps[repeatIndex]!
+    if (repeatStep.type !== 'deflate:dynamic:code-length-repeat') throw new Error('unreachable')
+    const highlighted = wrapper.findAll('[data-testid^="cl-lit-"]').filter((c) =>
+      c.classes().includes('bg-sky-500'),
+    )
+    expect(highlighted.length).toBe(repeatStep.repeat)
+  })
+
+  it('highlights the CL table row while the 3-bit lengths are read', async () => {
+    const { pinia, timeline } = setupStores()
+    const readIndex = timeline.steps.findIndex((s) => s.type === 'deflate:dynamic:cl-length')
+    expect(readIndex).toBeGreaterThan(-1)
+    timeline.goTo(readIndex)
+    const view = useViewStore()
+    const wrapper = mount(BlockDetail, {
+      props: { block: view.selectedBlock as BlockModel },
+      global: { plugins: [pinia] },
+    })
+    await wrapper.vm.$nextTick()
+    const step = timeline.steps[readIndex]!
+    if (step.type !== 'deflate:dynamic:cl-length') throw new Error('unreachable')
+    const row = wrapper.find(`[data-testid="huffman-row-${step.symbol}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.classes()).toContain('bg-sky-900/60')
+  })
+
+  it('renders the litlen and dist trees without expanding anything', () => {
+    const { pinia, view } = setupStores()
+    const wrapper = mount(BlockDetail, {
+      props: { block: view.selectedBlock as BlockModel },
+      global: { plugins: [pinia] },
+    })
+    // No collapsible summaries remain; the trees are simply present.
+    expect(wrapper.find('summary').exists()).toBe(false)
+    expect(wrapper.findAllComponents({ name: 'HuffmanTree' }).length).toBeGreaterThanOrEqual(2)
   })
 
   it('renders the empty state when no block is selected', () => {
