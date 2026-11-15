@@ -59,7 +59,7 @@ describe('stepFields', () => {
       // No error or zip steps exist in a valid gzip fixture.
       // No error, zip/zstd container, or zstd-only literal/sequence steps
       // exist in a valid gzip fixture.
-      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'literal' || id === 'sequence') continue
+      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'pngContainer' || id === 'literal' || id === 'sequence') continue
       expect(present.has(id as never), `category ${id}`).toBe(true)
     }
   })

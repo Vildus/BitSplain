@@ -13,6 +13,7 @@ const categoryColors: Record<StepCategory, string> = {
   gzipTrailer: 'bg-fuchsia-400',
   zipContainer: 'bg-orange-500',
   zstdContainer: 'bg-orange-600',
+  pngContainer: 'bg-cyan-500',
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',

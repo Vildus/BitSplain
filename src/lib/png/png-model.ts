@@ -45,6 +45,7 @@ export function decodePng(bytes: Uint8Array, fileName: string): PngFileModel {
 
   // Scanline steps get their step index recorded on the model.
   const scanlines: (ScanlineInfo & { stepIndex: number })[] = []
+  let chunkCursor = 0
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]!
     if (step.type === 'png:scanline') {
@@ -56,6 +57,12 @@ export function decodePng(bytes: Uint8Array, fileName: string): PngFileModel {
         filteredEnd: step.filteredEnd,
         stepIndex: i,
       })
+    } else if (step.type === 'png:chunk') {
+      // Chunk steps are yielded in the same order chunks are collected.
+      if (chunkCursor < result.chunks.length) {
+        result.chunks[chunkCursor]!.stepIndex = i
+        chunkCursor++
+      }
     }
   }
 

@@ -26,6 +26,40 @@ const completedScanlines = computed(() => {
   return count
 })
 
+/** The chunk containing the current timeline step (null before the first). */
+const currentChunkIndex = computed<number | null>(() => {
+  const chunks = model.value?.chunks ?? []
+  let current: number | null = null
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!
+    if (chunk.stepIndex === undefined) continue
+    if (chunk.stepIndex <= timeline.current) current = i
+    else break
+  }
+  return current
+})
+
+function selectChunk(stepIndex: number | undefined): void {
+  if (stepIndex === undefined) return
+  timeline.pause()
+  timeline.goTo(stepIndex)
+}
+
+function selectBlock(memberIndex: number, blockIndex: number): void {
+  viewStore.selectBlock(memberIndex, blockIndex)
+  viewStore.setTab('blocks')
+}
+
+/** Is the current timeline step inside this block? */
+function isCurrentStepInBlock(memberIndex: number, index: number): boolean {
+  const block = model.value?.blocks.find(
+    (b) => b.memberIndex === memberIndex && b.index === index,
+  )
+  if (!block) return false
+  const current = timeline.current
+  return current >= block.stepStart && current < block.stepEnd
+}
+
 function chunkBadge(critical: boolean): string {
   return critical ? 'bg-red-950 text-red-400 border-red-900' : 'bg-slate-800 text-slate-400 border-slate-700'
 }
@@ -67,11 +101,17 @@ function chunkBadge(critical: boolean): string {
             type="button"
             :data-testid="`png-chunk-${i}`"
             class="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1 text-left transition-colors hover:brightness-125"
-            :class="{ 'opacity-50': !chunk.crcOk }"
-            :title="`bytes ${chunk.byteStart}–${chunk.byteEnd}${chunk.crcOk ? ' · CRC ✓' : ' · CRC ✗'}`"
-            @click="viewStore.setTab('overview')"
+            :class="{
+              'opacity-50': !chunk.crcOk,
+              'ring-1 ring-amber-400': currentChunkIndex === i,
+            }"
+            :title="`bytes ${chunk.byteStart}–${chunk.byteEnd}${chunk.crcOk ? ' · CRC ✓' : ' · CRC ✗'} — click to jump to this chunk's step`"
+            @click="selectChunk(chunk.stepIndex)"
           >
-            <span class="font-mono font-semibold text-slate-300">{{ chunk.type }}</span>
+            <span class="font-mono font-semibold text-slate-300">
+              {{ chunk.type }}
+              <span v-if="currentChunkIndex === i" class="text-amber-400"> ◀ </span>
+            </span>
             <span class="flex items-center gap-1">
               <span
                 v-if="chunk.critical"
@@ -108,11 +148,20 @@ function chunkBadge(critical: boolean): string {
                 ? 'ring-1 ring-amber-400'
                 : 'hover:brightness-125',
             ]"
-            @click="viewStore.selectBlock(block.memberIndex, block.index)"
+            @click="selectBlock(block.memberIndex, block.index)"
           >
             <span class="flex items-center justify-between gap-2">
               <span class="font-semibold"> block #{{ block.index }} </span>
               <span class="text-[10px]">{{ block.type }}</span>
+            </span>
+            <span class="mt-0.5 flex items-center justify-between text-[10px] opacity-80">
+              <span>
+                {{ block.stats.literals }} lit · {{ block.stats.matches }} match ·
+                {{ block.stats.outputBytes }} B
+              </span>
+              <span v-if="isCurrentStepInBlock(block.memberIndex, block.index)" class="text-amber-400">
+                ◀ here
+              </span>
             </span>
           </button>
         </li>

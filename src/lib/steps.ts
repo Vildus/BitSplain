@@ -15,6 +15,7 @@ export type StepCategory =
   | 'gzipTrailer'
   | 'zipContainer'
   | 'zstdContainer'
+  | 'pngContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -692,6 +693,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'gzipTrailer', label: 'gzip trailer' },
   { id: 'zipContainer', label: 'zip container' },
   { id: 'zstdContainer', label: 'zstd container' },
+  { id: 'pngContainer', label: 'png container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -712,6 +714,8 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputStart + step.length]
     case 'zip:stored-entry':
       return [step.outputStart, step.outputStart + step.length]
+    case 'png:scanline':
+      return [step.filteredStart, step.filteredEnd]
     case 'zstd:raw-block':
       return [step.outputStart, step.outputStart + step.length]
     case 'zstd:rle-block':

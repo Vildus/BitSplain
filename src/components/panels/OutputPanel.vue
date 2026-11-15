@@ -89,6 +89,17 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceStart: 0,
         sourceEnd: 0,
       }
+    case 'png:scanline':
+      // PNG output = the filtered scanline stream: highlight the row's bytes.
+      return {
+        start: step.filteredStart,
+        end: step.filteredEnd,
+        isMatch: false,
+        freshStart: step.filteredStart,
+        freshEnd: step.filteredEnd,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'zstd:sequence': {
       const matchStart = step.outputStart + step.literalsLength
       const sourceStart = matchStart - step.offset
@@ -133,6 +144,11 @@ function jump(stepIndex: number): void {
 
 <template>
   <div data-testid="output-panel" class="flex h-full flex-col p-4">
+    <p v-if="fileStore.isPng" class="shrink-0 px-1 pb-2 text-[11px] text-slate-500">
+      For PNG this is the <span class="text-slate-300">filtered scanline stream</span> (the
+      DEFLATE output, before unfiltering) — each scanline's filter byte is byte 0 of its
+      highlighted range. Click a byte to jump to the scanline step that owns it.
+    </p>
     <OutputView
       :output="output"
       :byte-is-match="fileStore.outputMeta?.byteIsMatch ?? null"

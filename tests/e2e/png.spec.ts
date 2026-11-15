@@ -83,6 +83,47 @@ test.describe('PNG images', () => {
     await expect(page.getByTestId('image-panel')).toContainText('Adam7')
   })
 
+  test('the Blocks & Codes tab shows the deflate block and follows clicks', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-png-photo').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Before the fix this showed "No block selected" forever.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('block-detail')).toContainText('Block #0')
+
+    // Clicking the sidebar block jumps the timeline into the stream.
+    await page.getByTestId('block-0-0').click()
+    await expect(page.getByTestId('step-description')).toContainText('Block #0:')
+
+    // The Output tab renders the filtered stream with a PNG caption.
+    await page.getByTestId('tab-output').click()
+    await expect(page.getByTestId('output-view')).toBeVisible()
+    const chars = await page.locator('[data-testid="output-view"] [data-testid^="output-row-"]').count()
+    expect(chars).toBeGreaterThan(0)
+    await expect(page.getByTestId('output-panel')).toContainText('filtered scanline stream')
+  })
+
+  test('chunks highlight and jump from the sidebar', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-png-photo').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // At step 0 the IHDR chunk (step 1) is not yet current; walk onto it.
+    await page.getByTestId('next-step').click()
+    const ringed = await page
+      .locator('[data-testid="png-sidebar"] [data-testid^="png-chunk-"].ring-1')
+      .count()
+    expect(ringed).toBeGreaterThanOrEqual(1)
+
+    // Clicking a chunk jumps the timeline to its step.
+    await page.getByTestId('png-chunk-2').click() // IDAT
+    await expect(page.getByTestId('step-description')).toContainText('IDAT')
+
+    // Chunk steps carry the PNG CHUNK badge, not ZSTD CONTAINER.
+    await expect(page.getByTestId('step-inspector')).toContainText('png chunk')
+  })
+
   test('walking the timeline paints scanlines one by one', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-png-photo').click()

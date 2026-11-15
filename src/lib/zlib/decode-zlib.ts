@@ -35,7 +35,7 @@ export function* decodeZlibSteps(bytes: Uint8Array): Generator<DecodeStep> {
   try {
     yield {
       type: 'zlib:header-field',
-      category: 'gzipHeader',
+      category: 'pngContainer',
       bitStart: 0,
       bitEnd: 16,
       field: 'cmf',
@@ -54,7 +54,7 @@ export function* decodeZlibSteps(bytes: Uint8Array): Generator<DecodeStep> {
     const headerOk = ((cmf * 256 + flg) % 31 === 0)
     yield {
       type: 'zlib:header-field',
-      category: 'gzipHeader',
+      category: 'pngContainer',
       bitStart: 8,
       bitEnd: 16,
       field: 'flg',
@@ -89,7 +89,7 @@ export function* decodeZlibSteps(bytes: Uint8Array): Generator<DecodeStep> {
     const ok = expected === actual
     yield {
       type: 'zlib:adler-check',
-      category: 'gzipTrailer',
+      category: 'pngContainer',
       bitStart: trailerStart * 8,
       bitEnd: bytes.length * 8,
       expected,

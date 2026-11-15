@@ -58,6 +58,7 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd') return m.output
+    if (m.kind === 'png') return m.filtered
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
   })
 
@@ -73,6 +74,7 @@ export const useFileStore = defineStore('file', () => {
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
     if (m.kind === 'zstd') return m.frames.flatMap((frame) => frame.blocks)
+    if (m.kind === 'png') return m.blocks
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 

@@ -40,6 +40,8 @@ export interface ChunkInfo {
   dataStart: number
   crcOk: boolean
   critical: boolean
+  /** Step log index of this chunk's step (assigned by the model builder). */
+  stepIndex?: number
 }
 
 export interface ScanlineInfo {
@@ -94,7 +96,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
 
   yield {
     type: 'png:signature',
-    category: 'zstdContainer',
+    category: 'pngContainer',
     bitStart: 0,
     bitEnd: 64,
     description: 'PNG signature: 89 50 4E 47 0D 0A 1A 0A (the byte sequence that survives text-mode transmission)',
@@ -146,7 +148,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
       if (!crcOk) {
         yield {
           type: 'png:chunk',
-          category: 'zstdContainer',
+          category: 'pngContainer',
           bitStart: chunkStart * 8,
           bitEnd: (dataEnd + 4) * 8,
           chunkType: type,
@@ -164,6 +166,17 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         sawIhdr = true
         if (length !== 13) {
           throw new DecodeError(`IHDR must be 13 bytes, got ${length}`, chunkStart * 8)
+        }
+        yield {
+          type: 'png:chunk',
+          category: 'pngContainer',
+          bitStart: chunkStart * 8,
+          bitEnd: (dataEnd + 4) * 8,
+          chunkType: type,
+          length,
+          crcOk,
+          critical,
+          description: `Chunk IHDR (13 bytes): the image header — width, height, bit depth, color type, interlacing. CRC ✓`,
         }
         yield* yieldIhdrFields(data, chunkStart)
         const width = readBE32(data, 0)
@@ -199,7 +212,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         palette = { rgb: Uint8Array.from(data) }
         yield {
           type: 'png:chunk',
-          category: 'zstdContainer',
+          category: 'pngContainer',
           bitStart: chunkStart * 8,
           bitEnd: (dataEnd + 4) * 8,
           chunkType: type,
@@ -215,7 +228,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           palette = { ...palette, alpha: Uint8Array.from(data) }
           yield {
             type: 'png:chunk',
-            category: 'zstdContainer',
+            category: 'pngContainer',
             bitStart: chunkStart * 8,
             bitEnd: (dataEnd + 4) * 8,
             chunkType: type,
@@ -228,7 +241,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           trns = { gray: (data[0]! << 8) | data[1]! }
           yield {
             type: 'png:chunk',
-            category: 'zstdContainer',
+            category: 'pngContainer',
             bitStart: chunkStart * 8,
             bitEnd: (dataEnd + 4) * 8,
             chunkType: type,
@@ -243,7 +256,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           }
           yield {
             type: 'png:chunk',
-            category: 'zstdContainer',
+            category: 'pngContainer',
             bitStart: chunkStart * 8,
             bitEnd: (dataEnd + 4) * 8,
             chunkType: type,
@@ -255,7 +268,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         } else {
           yield {
             type: 'png:chunk',
-            category: 'zstdContainer',
+            category: 'pngContainer',
             bitStart: chunkStart * 8,
             bitEnd: (dataEnd + 4) * 8,
             chunkType: type,
@@ -270,7 +283,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         idatParts.push(data)
         yield {
           type: 'png:chunk',
-          category: 'zstdContainer',
+          category: 'pngContainer',
           bitStart: chunkStart * 8,
           bitEnd: (dataEnd + 4) * 8,
           chunkType: type,
@@ -283,7 +296,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         sawIend = true
         yield {
           type: 'png:chunk',
-          category: 'zstdContainer',
+          category: 'pngContainer',
           bitStart: chunkStart * 8,
           bitEnd: (dataEnd + 4) * 8,
           chunkType: type,
@@ -299,7 +312,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         if (critical && !CRITICAL_CHUNKS.has(type)) {
           yield {
             type: 'png:chunk',
-            category: 'zstdContainer',
+            category: 'pngContainer',
             bitStart: chunkStart * 8,
             bitEnd: (dataEnd + 4) * 8,
             chunkType: type,
@@ -312,7 +325,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
         }
         yield {
           type: 'png:chunk',
-          category: 'zstdContainer',
+          category: 'pngContainer',
           bitStart: chunkStart * 8,
           bitEnd: (dataEnd + 4) * 8,
           chunkType: type,
@@ -367,7 +380,7 @@ function* yieldIhdrFields(data: Uint8Array, chunkStart: number): Generator<Decod
   for (const field of fields) {
     yield {
       type: 'png:ihdr-field',
-      category: 'zstdContainer',
+      category: 'pngContainer',
       bitStart: (chunkStart + 8 + field.offset) * 8,
       bitEnd: (chunkStart + 8 + field.offset + field.size) * 8,
       field: field.name,
@@ -398,7 +411,7 @@ function* decodeIdatStream(
 
   yield {
     type: 'zlib:header-field',
-    category: 'gzipHeader',
+    category: 'pngContainer',
     bitStart: 0,
     bitEnd: 16,
     field: 'cmf',
@@ -410,7 +423,7 @@ function* decodeIdatStream(
   if (cm !== 8) throw new DecodeError(`unsupported zlib compression method ${cm}`, 8)
   yield {
     type: 'zlib:header-field',
-    category: 'gzipHeader',
+    category: 'pngContainer',
     bitStart: 8,
     bitEnd: 16,
     field: 'flg',
@@ -542,7 +555,7 @@ function* decodeIdatStream(
   const ok = expected === actual
   yield {
     type: 'zlib:adler-check',
-    category: 'gzipTrailer',
+    category: 'pngContainer',
     bitStart: trailerStart * 8,
     bitEnd: zlibBytes.length * 8,
     expected,
