@@ -85,9 +85,17 @@ reality.
   when `length > distance`.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
-- **Image tab (PNG)** — the canvas paints progressively with the timeline,
-  a filter strip (one color-coded cell per scanline), the Adam7 pass map,
-  and a hover pixel inspector showing the filter math.
+- **Image tab (PNG)** — a Photoshop-style zoomable canvas. Wheel zoom steps
+  ×1.25 toward the cursor; drag to pan; `fit`/`1:1` buttons; a pixel grid with
+  8-pixel chunk lines appears at high zoom; a minimap tracks the viewport.
+  The image paints progressively — strictly from completed scanlines, so only
+  decoded pixels ever show — with an amber glow on the just-completed
+  scanline and a live sky-blue byte cursor sweeping the row being written as
+  DEFLATE literals stream in. Hover any pixel for its RGBA value and the
+  filter-math inspector (the a/b/c neighbor swatches and the predictor
+  formula it used); click a pixel to jump to its scanline's step. The filter
+  strip (one color-coded cell per scanline) and the Adam7 pass map jump to
+  their scanline steps on click.
 
 The **member/block tree** on the left navigates the file structure, and the
 **step inspector** at the bottom shows the full details of the current step.

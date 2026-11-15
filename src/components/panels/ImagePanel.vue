@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 
+import PixelCanvas from '@/components/PixelCanvas.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
-import { ADAM7_PASSES, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
+import { pixelCursor } from '@/lib/png/canvas-math'
+import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -31,124 +33,96 @@ const currentScanline = computed(() => {
   return completedCount.value > 0 ? scanlines[completedCount.value - 1]! : null
 })
 
-/** The completed pixel count per scanline, for canvas drawing. */
-const drawProgress = computed(() => {
+/**
+ * The live filtered-stream cursor: when the current step is a DEFLATE
+ * literal/match, the output position within the current block maps to a
+ * filtered-stream byte offset (via the latest output-producing step).
+ */
+const byteOffset = computed<number | null>(() => {
   const m = model.value
-  if (!m) return { count: 0 }
-  return { count: completedCount.value }
-})
-
-// --- Canvas rendering ---
-const canvasRef = ref<HTMLCanvasElement | null>(null)
-
-function paint(): void {
-  const m = model.value
-  const canvas = canvasRef.value
-  if (!m || !canvas || m.pixels.length === 0) return
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return // jsdom: no 2D context; E2E does the real pixel checks.
-  canvas.width = m.info.width
-  canvas.height = m.info.height
-  const imageData = new ImageData(
-    new Uint8ClampedArray(m.pixels),
-    m.info.width,
-    m.info.height,
-  )
-  ctx.putImageData(imageData, 0, 0)
-  // Overwrite not-yet-decoded rows with a checkerboard "unknown" pattern.
-  const completed = drawProgress.value.count
-  const scanlines = m.scanlines
-  if (completed < scanlines.length) {
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.9)'
-    // Determine which pixel rows are done (interlace-aware via scanline steps).
-    const doneRows = new Set<number>()
-    for (let i = 0; i < completed; i++) {
-      const s = scanlines[i]!
-      const geometry = m.info.interlaced ? ADAM7_PASSES[s.pass]! : { yStart: 0, yStep: 1 }
-      doneRows.add(geometry.yStart + s.rowIndex * geometry.yStep)
-    }
-    for (let y = 0; y < m.info.height; y++) {
-      if (!doneRows.has(y)) {
-        ctx.fillRect(0, y, m.info.width, 1)
-      } else {
-        // Dim pixels not yet reached within an interlaced row? Keep simple:
-        // whole rows are atomic in our progress model.
-      }
-    }
+  if (!m) return null
+  const current = timeline.currentStep
+  if (!current) return null
+  if (current.type !== 'deflate:token:literal' && current.type !== 'deflate:token:match') {
+    return null
   }
-}
-
-// Repaint when the timeline moves (progressive reconstruction).
-watch(
-  () => [timeline.current, model.value?.pixels],
-  () => requestAnimationFrame(paint),
-  { immediate: true, flush: 'post' },
-)
+  // The literal/match steps write into the filtered stream; their
+  // outputStart is relative to the whole stream (streamIndex 0).
+  if (current.type === 'deflate:token:literal') return current.outputStart
+  return current.outputStart
+})
 
 // --- Hover filter-math inspector ---
 const hovered = ref<{ x: number; y: number } | null>(null)
 
-/** The pixel's scanline + its neighbors' data from the filtered stream. */
+function onHover(pixel: { x: number; y: number } | null): void {
+  hovered.value = pixel
+}
+
+function onPixelClick(pixel: { x: number; y: number }): void {
+  // Jump to the scanline step that owns this pixel.
+  const m = model.value
+  if (!m) return
+  for (let i = 0; i < m.scanlines.length; i++) {
+    const s = m.scanlines[i]!
+    const geometry = m.info.interlaced
+      ? ADAM7_PASSES[s.pass]!
+      : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
+    const y = geometry.yStart + s.rowIndex * geometry.yStep
+    if (
+      y === pixel.y &&
+      pixel.x >= geometry.xStart &&
+      (pixel.x - geometry.xStart) % geometry.xStep === 0
+    ) {
+      timeline.pause()
+      timeline.goTo(s.stepIndex)
+      return
+    }
+  }
+}
+
+/** The pixel's scanline + its neighbors' data. */
 const hoverInfo = computed(() => {
   const m = model.value
   const h = hovered.value
-  if (!m || !h || m.filtered.length === 0) return null
-  // Find the scanline owning this pixel (interlace-aware: last write wins —
-  // find the scanline whose pass covers (x, y)).
+  if (!m || !h || m.pixels.length === 0) return null
   let owner: (typeof m.scanlines)[number] | null = null
   for (const s of m.scanlines.slice(0, completedCount.value)) {
-    const geometry = m.info.interlaced ? ADAM7_PASSES[s.pass]! : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
+    const geometry = m.info.interlaced
+      ? ADAM7_PASSES[s.pass]!
+      : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
     const y = geometry.yStart + s.rowIndex * geometry.yStep
     if (y === h.y && (h.x - geometry.xStart) % geometry.xStep === 0 && h.x >= geometry.xStart) {
       owner = s
     }
   }
   if (!owner) return null
-  const filtered = m.filtered
-  const rawByte = filtered[owner.filteredEnd - 1] // placeholder; real math below
-  void rawByte
-  // The filtered byte for this pixel + the reconstructed neighbors:
-  // recompute from the pixel data (the reconstruction is already done).
   const pixels = m.pixels
   const rgba = [...pixels.subarray((h.y * m.info.width + h.x) * 4, (h.y * m.info.width + h.x) * 4 + 4)]
   const left =
-    h.x > 0 ? [...pixels.subarray((h.y * m.info.width + h.x - 1) * 4, (h.y * m.info.width + h.x - 1) * 4 + 3)] : null
+    h.x > 0
+      ? [...pixels.subarray((h.y * m.info.width + h.x - 1) * 4, (h.y * m.info.width + h.x - 1) * 4 + 3)]
+      : null
   const up =
-    h.y > 0 ? [...pixels.subarray(((h.y - 1) * m.info.width + h.x) * 4, ((h.y - 1) * m.info.width + h.x) * 4 + 3)] : null
+    h.y > 0
+      ? [...pixels.subarray(((h.y - 1) * m.info.width + h.x) * 4, ((h.y - 1) * m.info.width + h.x) * 4 + 3)]
+      : null
   const ul =
     h.x > 0 && h.y > 0
-      ? [...pixels.subarray(((h.y - 1) * m.info.width + h.x - 1) * 4, ((h.y - 1) * m.info.width + h.x - 1) * 4 + 3)]
+      ? [
+          ...pixels.subarray(
+            ((h.y - 1) * m.info.width + h.x - 1) * 4,
+            ((h.y - 1) * m.info.width + h.x - 1) * 4 + 3,
+          ),
+        ]
       : null
-  return {
-    scanline: owner,
-    filterName: FILTER_NAMES[owner.filterType] ?? '?',
-    rgba,
-    left,
-    up,
-    ul,
-  }
+  return { scanline: owner, filterName: FILTER_NAMES[owner.filterType] ?? '?', rgba, left, up, ul }
 })
-
-function onCanvasMove(event: MouseEvent): void {
-  const canvas = canvasRef.value
-  const m = model.value
-  if (!canvas || !m) return
-  const rect = canvas.getBoundingClientRect()
-  const scaleX = m.info.width / rect.width
-  const scaleY = m.info.height / rect.height
-  const x = Math.floor((event.clientX - rect.left) * scaleX)
-  const y = Math.floor((event.clientY - rect.top) * scaleY)
-  if (x >= 0 && x < m.info.width && y >= 0 && y < m.info.height) {
-    hovered.value = { x, y }
-  } else {
-    hovered.value = null
-  }
-}
 
 // --- Filter strip ---
 const filterColors = ['bg-slate-600', 'bg-sky-600', 'bg-emerald-600', 'bg-violet-600', 'bg-amber-600']
-/** Filter strip cells capped for DOM size, grouped per Adam7 pass (single group when not interlaced). */
 const maxStripCells = 2048
+
 const stripByPass = computed(() => {
   const m = model.value
   if (!m) return []
@@ -157,16 +131,36 @@ const stripByPass = computed(() => {
     rowIndex: s.rowIndex,
     filterType: s.filterType,
     complete: s.stepIndex <= timeline.current,
+    stepIndex: s.stepIndex,
     index,
   }))
   const capped = cells.length > maxStripCells ? cells.slice(0, maxStripCells) : cells
-  const groups: { pass: number; rowIndex: number; filterType: number; complete: boolean; index: number }[][] = []
+  const groups: (typeof capped)[] = []
   for (const cell of capped) {
     const group = groups[cell.pass] ?? (groups[cell.pass] = [])
     group.push(cell)
   }
   return groups
 })
+
+/** The byte-cursor position for display beside the strip. */
+const cursorInfo = computed(() => {
+  const m = model.value
+  const offset = byteOffset.value
+  if (!m || offset === null) return null
+  return pixelCursor(offset, m.scanlines, {
+    width: m.info.width,
+    height: m.info.height,
+    bitDepth: m.info.bitDepth,
+    channels: channelsPerPixel(m.info.colorType),
+    interlaced: m.info.interlaced,
+  })
+})
+
+function jumpToScanline(stepIndex: number): void {
+  timeline.pause()
+  timeline.goTo(stepIndex)
+}
 
 /** Pass-map status: done / current / pending. */
 function passStatus(pass: number): string {
@@ -210,22 +204,17 @@ function passCellClass(pass: number, cell: number): string {
             {{ completedCount }}/{{ model?.scanlines.length ?? 0 }} scanlines
           </span>
         </div>
-        <div class="relative min-h-0 flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-2">
-          <canvas
-            ref="canvasRef"
-            data-testid="image-canvas"
-            class="max-h-full max-w-full"
-            :style="{ imageRendering: 'pixelated' }"
-            @mousemove="onCanvasMove"
-            @mouseleave="hovered = null"
-          />
-          <p
-            v-if="model && model.pixels.length === 0"
-            class="p-4 text-xs text-slate-500"
-          >
-            No image data decoded (decode error).
-          </p>
-        </div>
+        <PixelCanvas
+          v-if="model"
+          :pixels="model.pixels"
+          :info="model.info"
+          :scanlines="model.scanlines"
+          :completed-count="completedCount"
+          :byte-offset="byteOffset"
+          @hover="onHover"
+          @pixel-click="onPixelClick"
+        />
+        <p v-else class="p-4 text-xs text-slate-500">No image data decoded (decode error).</p>
       </div>
 
       <!-- Filter strip: one cell per scanline, color = filter type -->
@@ -234,12 +223,14 @@ function passCellClass(pass: number, cell: number): string {
         <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
           <div v-for="(passCells, passIndex) in stripByPass" :key="passIndex" class="flex flex-col">
             <div class="flex flex-wrap gap-px">
-              <span
-                v-for="(cell, i) in passCells"
-                :key="i"
+              <button
+                v-for="cell in passCells"
+                :key="cell.index"
+                type="button"
                 class="h-2 w-2 rounded-[1px]"
                 :class="[filterColors[cell.filterType], cell.complete ? 'opacity-100' : 'opacity-20']"
-                :title="`pass ${cell.pass + 1}, row ${cell.rowIndex}: ${FILTER_NAMES[cell.filterType]}`"
+                :title="`pass ${cell.pass + 1}, row ${cell.rowIndex}: ${FILTER_NAMES[cell.filterType]} — click to jump`"
+                @click="jumpToScanline(cell.stepIndex)"
               />
             </div>
           </div>
@@ -253,6 +244,16 @@ function passCellClass(pass: number, cell: number): string {
       </div>
     </div>
 
+    <!-- Byte cursor readout -->
+    <div
+      v-if="cursorInfo"
+      class="shrink-0 rounded-lg border border-sky-900/50 bg-sky-950/20 px-3 py-1.5 font-mono text-[11px] text-sky-300"
+      data-testid="byte-cursor-info"
+    >
+      writing filtered byte {{ cursorInfo.byteInRow + 1 }}/{{ cursorInfo.rowBytes }} of image row
+      {{ cursorInfo.y }} (pass {{ cursorInfo.scanline.pass + 1 }}) → pixel x {{ cursorInfo.x }}
+    </div>
+
     <!-- Hover filter-math inspector -->
     <div
       v-if="hoverInfo"
@@ -264,22 +265,44 @@ function passCellClass(pass: number, cell: number): string {
         <span class="font-bold text-sky-300">{{ hoverInfo.filterName }}</span> filter,
         pass {{ hoverInfo.scanline.pass + 1 }}, row {{ hoverInfo.scanline.rowIndex }}
       </p>
-      <div class="flex flex-wrap gap-x-6 gap-y-1">
-        <span class="text-slate-400">
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+        <span class="flex items-center gap-1 text-slate-400">
           RGBA:
           <span
+            class="inline-block size-3 rounded-sm border border-black/30"
             :style="{
-              color: `rgb(${hoverInfo.rgba[0]}, ${hoverInfo.rgba[1]}, ${hoverInfo.rgba[2]})`,
+              backgroundColor: `rgb(${hoverInfo.rgba[0]}, ${hoverInfo.rgba[1]}, ${hoverInfo.rgba[2]})`,
             }"
-            class="font-bold"
-          >
-            ■
-          </span>
+          />
           {{ hoverInfo.rgba.join(', ') }}
         </span>
-        <span class="text-slate-500">left (a): {{ hoverInfo.left?.join(', ') ?? '—' }}</span>
-        <span class="text-slate-500">above (b): {{ hoverInfo.up?.join(', ') ?? '—' }}</span>
-        <span class="text-slate-500">upper-left (c): {{ hoverInfo.ul?.join(', ') ?? '—' }}</span>
+        <span class="flex items-center gap-1 text-slate-500">
+          a (left):
+          <span
+            v-if="hoverInfo.left"
+            class="inline-block size-3 rounded-sm border border-black/30"
+            :style="{ backgroundColor: `rgb(${hoverInfo.left[0]}, ${hoverInfo.left[1]}, ${hoverInfo.left[2]})` }"
+          />
+          {{ hoverInfo.left?.join(', ') ?? '—' }}
+        </span>
+        <span class="flex items-center gap-1 text-slate-500">
+          b (above):
+          <span
+            v-if="hoverInfo.up"
+            class="inline-block size-3 rounded-sm border border-black/30"
+            :style="{ backgroundColor: `rgb(${hoverInfo.up[0]}, ${hoverInfo.up[1]}, ${hoverInfo.up[2]})` }"
+          />
+          {{ hoverInfo.up?.join(', ') ?? '—' }}
+        </span>
+        <span class="flex items-center gap-1 text-slate-500">
+          c (upper-left):
+          <span
+            v-if="hoverInfo.ul"
+            class="inline-block size-3 rounded-sm border border-black/30"
+            :style="{ backgroundColor: `rgb(${hoverInfo.ul[0]}, ${hoverInfo.ul[1]}, ${hoverInfo.ul[2]})` }"
+          />
+          {{ hoverInfo.ul?.join(', ') ?? '—' }}
+        </span>
       </div>
       <p class="mt-1 text-[11px] leading-relaxed text-slate-500">
         The filter reversed this pixel as
@@ -294,7 +317,7 @@ function passCellClass(pass: number, cell: number): string {
                   ? 'Recon(x) = Filt(x) + floor((Recon(a) + Recon(b)) / 2)'
                   : 'Recon(x) = Filt(x) + Paeth(Recon(a), Recon(b), Recon(c))'
         }}
-        — the shown a/b/c are the reconstructed neighbor pixels it used.
+        — the swatches above are the reconstructed neighbor pixels it used.
       </p>
     </div>
 
@@ -322,5 +345,3 @@ function passCellClass(pass: number, cell: number): string {
     </div>
   </div>
 </template>
-
-
