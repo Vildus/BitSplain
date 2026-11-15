@@ -270,12 +270,12 @@ test.describe('PNG images', () => {
     expect(isAmber(other)).toBe(false)
   })
 
-  test('the byte cursor sweeps the in-progress row on literal steps', async ({ page }) => {
+  test('the decode highlight covers the pixels being written', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-png-photo').click()
     await page.getByTestId('tab-image').click()
 
-    // The first literal writes filtered byte 0 of row 0 (the filter byte).
+    // The first literal writes the filter byte of row 0 — no pixels yet.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
@@ -286,34 +286,73 @@ test.describe('PNG images', () => {
     })
     await page.waitForTimeout(200)
     const readout = page.getByTestId('byte-cursor-info')
-    await expect(readout).toContainText('writing filtered byte 1/')
+    await expect(readout).toContainText('filter byte')
     await expect(readout).toContainText('image row 0')
 
-    // The cursor itself is a sky-blue sliver at the row's start.
-    const t = await canvasTransform(page)
-    const cursorColor = await sample(page, 0.5 / t.zoom, 0.5)
-    expect(cursorColor[2]).toBeGreaterThan(160) // sky blue dominant
-    expect(cursorColor[0]).toBeLessThan(140)
+    // A literal writing a data byte lights exactly its pixel: the same
+    // canvas pixel changes color between "no highlight" and the step.
+    const target = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      // RGBA, 64 px wide: pixel = floor((byteInRow - 1) / 4) of the row.
+      const lit = timeline.steps.find(
+        (s: any) => s.type === 'deflate:token:literal' && s.outputStart >= 5,
+      )
+      return { index: timeline.steps.indexOf(lit), pixel: Math.floor((lit.outputStart - 1) / 4) }
+    })
+    const unlit = await sample(page, target.pixel + 0.5, 0.5)
+    await page.evaluate((index: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      pinia._s.get('timeline').goTo(index)
+    }, target.index)
+    await page.waitForTimeout(200)
+    const litColor = await sample(page, target.pixel + 0.5, 0.5)
+    await expect(readout).toContainText('pixels x ')
+    expect(litColor).not.toEqual(unlit)
+    // The sky-blue highlight is blue-dominant over the dark checkerboard.
+    expect(litColor[2]).toBeGreaterThan(litColor[0])
 
-    // A literal further in the stream moves the readout to a later row.
-    await page.evaluate(() => {
+    // A long match lights a strip of pixels — and nothing beyond it.
+    const strip = await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
       }
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
       const file = pinia._s.get('file')
-      const scanline = file.model.scanlines[10]
-      const index = timeline.steps.findIndex(
-        (s: any) =>
-          s.type === 'deflate:token:literal' &&
-          s.outputStart >= scanline.filteredStart &&
-          s.outputStart < scanline.filteredEnd,
+      const match = timeline.steps.find(
+        (s: any) => s.type === 'deflate:token:match' && s.length >= 24,
       )
-      timeline.goTo(index)
+      const index = timeline.steps.indexOf(match)
+      // Which row and pixels does it cover? (RGBA, rows of 257 bytes.)
+      const rowLength = 1 + file.model.info.width * 4
+      const row = Math.floor(match.outputStart / rowLength)
+      const byteInRow = match.outputStart - row * rowLength
+      const x0 = Math.floor((byteInRow - 1) / 4)
+      const x1 = x0 + Math.floor(match.length / 4) // last covered pixel (approx)
+      return { index, row, x0, x1 }
     })
+    const beforeIn = await sample(page, strip.x0 + 0.5 + 2, strip.row + 0.5) // inside the strip
+    const beforeOut = await sample(page, strip.x1 + 3.5, strip.row + 0.5) // beyond it
+    await page.evaluate((index: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      pinia._s.get('timeline').goTo(index)
+    }, strip.index)
     await page.waitForTimeout(200)
-    await expect(page.getByTestId('byte-cursor-info')).toContainText('image row 10')
+    await expect(readout).toContainText('filtered bytes')
+    const afterIn = await sample(page, strip.x0 + 0.5 + 2, strip.row + 0.5)
+    const afterOut = await sample(page, strip.x1 + 3.5, strip.row + 0.5)
+    expect(afterIn).not.toEqual(beforeIn) // inside the strip: highlighted
+    expect(afterOut).toEqual(beforeOut) // beyond the strip: untouched
   })
 
   test('clicking a pixel jumps to its scanline step', async ({ page }) => {

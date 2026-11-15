@@ -180,6 +180,71 @@ export interface PixelCursor {
   rowPixels: number
 }
 
+export interface HighlightRect {
+  /** Image row. */
+  y: number
+  /** First covered pixel x (image space). */
+  x: number
+  /** Number of covered pixels (a contiguous run). */
+  w: number
+}
+
+/**
+ * The pixels a filtered byte range [startByte, endByte) is being decoded
+ * into — what the live decode highlight covers. A literal lights one pixel;
+ * a long match lights a strip, possibly spanning rows (one rect per row).
+ * Interlaced rows get one rect per covered pixel (their positions are
+ * scattered, so a strip would cover undecoded pixels). The filter byte (row
+ * byte 0) covers no pixels.
+ */
+export function highlightRects(
+  startByte: number,
+  endByte: number,
+  scanlines: ScanlineLike[],
+  image: {
+    width: number
+    height: number
+    bitDepth: number
+    channels: number
+    interlaced: boolean
+  },
+): HighlightRect[] {
+  const rects: HighlightRect[] = []
+  if (endByte <= startByte) return rects
+  const bitsPerPixel = Math.max(1, image.channels * image.bitDepth)
+  for (const scanline of scanlines) {
+    if (scanline.filteredEnd <= startByte) continue
+    if (scanline.filteredStart >= endByte) break // scanlines are in stream order
+    const geometry = image.interlaced ? ADAM7_PASSES[scanline.pass]! : NON_INTERLACED_GEOMETRY
+    const y = geometry.yStart + scanline.rowIndex * geometry.yStep
+    if (y < 0 || y >= image.height) continue
+    const rowBytes = scanline.filteredEnd - scanline.filteredStart
+    const rowPixels = passWidth(geometry, image.width)
+    // Overlap of the range with this row's bytes, in row-relative coords.
+    const d0 = Math.max(startByte, scanline.filteredStart) - scanline.filteredStart
+    const d1 = Math.min(endByte, scanline.filteredEnd) - scanline.filteredStart
+    // Data bytes are [1, rowBytes); pixel i covers data bits [i·bpp, (i+1)·bpp).
+    const dataEnd = Math.min(d1, rowBytes)
+    if (dataEnd <= 1) continue // only the filter byte — no pixels yet
+    const b0 = Math.max(d0, 1)
+    if (b0 >= dataEnd) continue
+    const i0 = Math.floor(((b0 - 1) * 8) / bitsPerPixel)
+    const i1 = Math.min(
+      rowPixels - 1,
+      Math.ceil(((dataEnd - 1) * 8) / bitsPerPixel) - 1,
+    )
+    if (i0 > i1) continue
+    if (image.interlaced) {
+      for (let i = i0; i <= i1; i++) {
+        rects.push({ y, x: geometry.xStart + i * geometry.xStep, w: 1 })
+      }
+    } else {
+      rects.push({ y, x: i0, w: i1 - i0 + 1 })
+    }
+  }
+  return rects
+}
+
 /**
  * Exact mapping from a filtered-stream byte offset to the pixel it will
  * become. Searches ALL scanlines — the byte being written belongs to the

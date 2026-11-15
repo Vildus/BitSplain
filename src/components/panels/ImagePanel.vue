@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
-import { pixelCursor } from '@/lib/png/canvas-math'
+import { highlightRects } from '@/lib/png/canvas-math'
 import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -34,22 +34,20 @@ const currentScanline = computed(() => {
 })
 
 /**
- * The live filtered-stream cursor: when the current step is a DEFLATE
- * literal/match, the output position within the current block maps to a
- * filtered-stream byte offset (via the latest output-producing step).
+ * The filtered byte range the current step is decoding: a literal writes
+ * one byte, a match writes its length — the highlight covers the pixels
+ * these bytes become.
  */
-const byteOffset = computed<number | null>(() => {
-  const m = model.value
-  if (!m) return null
+const byteRange = computed<readonly [number, number] | null>(() => {
   const current = timeline.currentStep
   if (!current) return null
-  if (current.type !== 'deflate:token:literal' && current.type !== 'deflate:token:match') {
-    return null
+  if (current.type === 'deflate:token:literal') {
+    return [current.outputStart, current.outputStart + 1]
   }
-  // The literal/match steps write into the filtered stream; their
-  // outputStart is relative to the whole stream (streamIndex 0).
-  if (current.type === 'deflate:token:literal') return current.outputStart
-  return current.outputStart
+  if (current.type === 'deflate:token:match') {
+    return [current.outputStart, current.outputStart + current.length]
+  }
+  return null
 })
 
 // --- Hover filter-math inspector ---
@@ -143,18 +141,41 @@ const stripByPass = computed(() => {
   return groups
 })
 
-/** The byte-cursor position for display beside the strip. */
+/** The decode-highlight readout: which pixels the current step is writing. */
 const cursorInfo = computed(() => {
   const m = model.value
-  const offset = byteOffset.value
-  if (!m || offset === null) return null
-  return pixelCursor(offset, m.scanlines, {
+  const range = byteRange.value
+  if (!m || !range) return null
+  const bytes = range[1] - range[0]
+  const rects = highlightRects(range[0], range[1], m.scanlines, {
     width: m.info.width,
     height: m.info.height,
     bitDepth: m.info.bitDepth,
     channels: channelsPerPixel(m.info.colorType),
     interlaced: m.info.interlaced,
   })
+  if (rects.length === 0) {
+    // Only the filter byte — the first byte of a row, before any pixels.
+    for (const s of m.scanlines) {
+      if (range[0] >= s.filteredStart && range[0] < s.filteredEnd) {
+        const geometry = m.info.interlaced ? ADAM7_PASSES[s.pass]! : null
+        const y = geometry ? geometry.yStart + s.rowIndex * geometry.yStep : s.rowIndex
+        return { text: `writing the filter byte (byte 1/${s.filteredEnd - s.filteredStart}) of image row ${y}` }
+      }
+    }
+    return null
+  }
+  const rows = [...new Set(rects.map((r) => r.y))]
+  const first = rects[0]!
+  const last = rects[rects.length - 1]!
+  if (rows.length === 1) {
+    return {
+      text: `writing ${bytes} filtered byte${bytes === 1 ? '' : 's'} → image row ${rows[0]}: pixels x ${first.x}–${first.x + first.w - 1}`,
+    }
+  }
+  return {
+    text: `writing ${bytes} filtered bytes → a strip across image rows ${rows[0]}–${rows[rows.length - 1]} (${first.x}–${first.x + first.w - 1} … ${last.x}–${last.x + last.w - 1})`,
+  }
 })
 
 function jumpToScanline(stepIndex: number): void {
@@ -210,7 +231,7 @@ function passCellClass(pass: number, cell: number): string {
           :info="model.info"
           :scanlines="model.scanlines"
           :completed-count="completedCount"
-          :byte-offset="byteOffset"
+          :byte-range="byteRange"
           @hover="onHover"
           @pixel-click="onPixelClick"
         />
@@ -244,14 +265,13 @@ function passCellClass(pass: number, cell: number): string {
       </div>
     </div>
 
-    <!-- Byte cursor readout -->
+    <!-- Decode highlight readout -->
     <div
       v-if="cursorInfo"
       class="shrink-0 rounded-lg border border-sky-900/50 bg-sky-950/20 px-3 py-1.5 font-mono text-[11px] text-sky-300"
       data-testid="byte-cursor-info"
     >
-      writing filtered byte {{ cursorInfo.byteInRow + 1 }}/{{ cursorInfo.rowBytes }} of image row
-      {{ cursorInfo.y }} (pass {{ cursorInfo.scanline.pass + 1 }}) → pixel x {{ cursorInfo.x }}
+      {{ cursorInfo.text }}
     </div>
 
     <!-- Hover filter-math inspector -->

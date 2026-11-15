@@ -7,8 +7,8 @@ import {
   clampPan,
   fitViewport,
   gridVisible,
+  highlightRects,
   oneToOneViewport,
-  pixelCursor,
   screenToImage,
   zoomAt,
   zoomStep,
@@ -22,8 +22,11 @@ const props = defineProps<{
   scanlines: (ScanlineLike & { filterType: number })[]
   /** Number of scanlines decoded at the current timeline position. */
   completedCount: number
-  /** Live filtered-stream cursor (byte offset), or null. */
-  byteOffset: number | null
+  /**
+   * The filtered byte range the current step is decoding ([start, end)), or
+   * null — the live highlight covers the pixels these bytes become.
+   */
+  byteRange: readonly [number, number] | null
 }>()
 
 const emit = defineEmits<{
@@ -367,23 +370,19 @@ function paint(): void {
     ctx.strokeRect(offsetX, offsetY + y * px, imgW, px)
   }
 
-  // Live within-row byte cursor.
-  if (props.byteOffset !== null) {
-    const cursor = pixelCursor(props.byteOffset, props.scanlines, {
+  // Live decode highlight: the pixels the current step is writing (a literal
+  // lights one pixel; a long match lights a strip, possibly across rows).
+  if (props.byteRange) {
+    const rects = highlightRects(props.byteRange[0], props.byteRange[1], props.scanlines, {
       width: info.width,
       height: info.height,
       bitDepth: info.bitDepth,
       channels: channelsPerPixel(info.colorType),
       interlaced: info.interlaced,
     })
-    if (cursor) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.9)'
-      ctx.fillRect(
-        offsetX + cursor.x * px,
-        offsetY + cursor.y * px,
-        Math.max(2, px * 0.2),
-        px,
-      )
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.55)'
+    for (const rect of rects) {
+      ctx.fillRect(offsetX + rect.x * px, offsetY + rect.y * px, rect.w * px, px)
     }
   }
 
@@ -442,7 +441,7 @@ function requestPaint(): void {
 // buffer (deep-watching a multi-megabyte Uint8Array was itself a frame cost).
 watch(viewport, requestPaint)
 watch(() => props.completedCount, requestPaint)
-watch(() => props.byteOffset, requestPaint)
+watch(() => props.byteRange, requestPaint)
 watch(hoveredPixel, requestPaint)
 // A new image (pixels or dimensions) invalidates the compose cache.
 watch(

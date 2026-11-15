@@ -26,7 +26,7 @@ function pngProps(fileStore: ReturnType<typeof useFileStore>) {
     info: model.info,
     scanlines: model.scanlines,
     completedCount: model.scanlines.length,
-    byteOffset: null,
+    byteRange: null,
   }
 }
 
@@ -212,7 +212,7 @@ describe('PixelCanvas paint performance (op-count regression)', () => {
     try {
       const { pinia } = setupPng()
       const wrapper = mount(PixelCanvas, {
-        props: { pixels, info: { width: size, height: size, bitDepth: 8, colorType: 6, interlaced: false }, scanlines, completedCount: 0, byteOffset: null },
+        props: { pixels, info: { width: size, height: size, bitDepth: 8, colorType: 6, interlaced: false }, scanlines, completedCount: 0, byteRange: null },
         global: { plugins: [pinia] },
       })
       flushFrames() // initial paint: full compose
@@ -271,27 +271,45 @@ describe('ImagePanel', () => {
     expect(timeline.current).toBe(target.stepIndex)
   })
 
-  it('shows the byte cursor readout on a literal step, on the in-progress row', async () => {
+  it('shows the decode-highlight readout on literal steps, on the in-progress row', async () => {
     const { pinia, fileStore, timeline } = setupPng()
     const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
     const model = fileStore.model
     if (model?.kind !== 'png') throw new Error('expected png')
 
-    // Before the IDAT literals: no cursor readout.
+    // Before the IDAT literals: no readout.
     expect(wrapper.find('[data-testid="byte-cursor-info"]').exists()).toBe(false)
 
-    // Jump to the first literal step (before its row's scanline completes).
+    // Jump to the first literal step (before its row's scanline completes):
+    // it writes the row's filter byte — no pixels yet, but the readout shows.
     const litIdx = model.steps.findIndex((s) => s.type === 'deflate:token:literal')
     expect(litIdx).toBeGreaterThan(0)
     timeline.goTo(litIdx)
     await nextTick()
 
     const readout = wrapper.find('[data-testid="byte-cursor-info"]')
-    // This is the regression the pixelCursor fix addresses: literals write
-    // into the in-progress row, so the readout must appear.
     expect(readout.exists()).toBe(true)
-    expect(readout.text()).toContain('writing filtered byte')
+    expect(readout.text()).toContain('filter byte')
     expect(readout.text()).toContain('image row 0')
+
+    // A literal writing a data byte of a later row highlights that pixel.
+    const target = model.scanlines[10]!
+    const dataLit = model.steps.findIndex(
+      (s) => s.type === 'deflate:token:literal' && s.outputStart > target.filteredStart,
+    )
+    timeline.goTo(dataLit)
+    await nextTick()
+    expect(wrapper.find('[data-testid="byte-cursor-info"]').text()).toContain('image row 10')
+    expect(wrapper.find('[data-testid="byte-cursor-info"]').text()).toContain('pixels x')
+
+    // A match step highlights a strip (multiple pixels).
+    const matchIdx = model.steps.findIndex((s) => s.type === 'deflate:token:match' && s.length >= 8)
+    expect(matchIdx).toBeGreaterThan(0)
+    timeline.goTo(matchIdx)
+    await nextTick()
+    const matchText = wrapper.find('[data-testid="byte-cursor-info"]').text()
+    expect(matchText).toMatch(/writing \d+ filtered bytes/)
+    expect(matchText).toMatch(/pixels x \d+–\d+|strip across image rows/)
   })
 
   it('hover feeds the filter-math inspector with decoded pixels only', async () => {

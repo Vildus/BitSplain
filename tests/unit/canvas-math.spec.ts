@@ -7,6 +7,7 @@ import {
   fitScale,
   fitViewport,
   gridVisible,
+  highlightRects,
   imageToScreen,
   oneToOneViewport,
   pixelCursor,
@@ -175,5 +176,64 @@ describe('canvas-math: pixelCursor', () => {
   it('returns null outside all scanline ranges', () => {
     expect(pixelCursor(99, rows, image)).toBeNull()
     expect(pixelCursor(-1, rows, image)).toBeNull()
+  })
+})
+
+describe('canvas-math: highlightRects (pixels being decoded)', () => {
+  const image = { width: 4, height: 2, bitDepth: 8, channels: 4, interlaced: false }
+  // Two rows of 4 RGBA pixels: 1 filter byte + 16 data bytes = 17 bytes each.
+  const rows = [
+    { pass: 0, rowIndex: 0, filteredStart: 0, filteredEnd: 17, stepIndex: 10 },
+    { pass: 0, rowIndex: 1, filteredStart: 17, filteredEnd: 34, stepIndex: 20 },
+  ]
+
+  it('a literal data byte lights exactly its pixel', () => {
+    // Byte 5 = first byte of pixel 1 (bytes 1–4 are pixel 0).
+    expect(highlightRects(5, 6, rows, image)).toEqual([{ y: 0, x: 1, w: 1 }])
+    // Last byte of row 1 (byte 33) = last byte of pixel 3.
+    expect(highlightRects(33, 34, rows, image)).toEqual([{ y: 1, x: 3, w: 1 }])
+  })
+
+  it('the filter byte covers no pixels', () => {
+    expect(highlightRects(0, 1, rows, image)).toEqual([])
+    expect(highlightRects(17, 18, rows, image)).toEqual([])
+  })
+
+  it('a long match lights a strip, spanning rows with one rect per row', () => {
+    // Bytes 5–28: row 0 from pixel 1 to the end; row 1's data bytes 1–11
+    // cover pixels 0–2 (byte 28 is pixel 2's third byte).
+    const rects = highlightRects(5, 28, rows, image)
+    expect(rects).toEqual([
+      { y: 0, x: 1, w: 3 }, // pixels 1–3
+      { y: 1, x: 0, w: 3 }, // pixels 0–2
+    ])
+  })
+
+  it('a match ending mid-pixel still lights that pixel', () => {
+    // Byte 6 is the second byte of pixel 1 — the pixel is (partly) written.
+    expect(highlightRects(5, 7, rows, image)).toEqual([{ y: 0, x: 1, w: 1 }])
+  })
+
+  it('greyscale 1 byte per pixel maps directly', () => {
+    const grey = { width: 4, height: 1, bitDepth: 8, channels: 1, interlaced: false }
+    const greyRows = [{ pass: 0, rowIndex: 0, filteredStart: 0, filteredEnd: 5, stepIndex: 0 }]
+    expect(highlightRects(2, 5, greyRows, grey)).toEqual([{ y: 0, x: 1, w: 3 }])
+  })
+
+  it('interlaced rows light individual scattered pixels, not a strip', () => {
+    // Pass 6 of Adam7 (index 5): x = 1, 3, 5, … — 4 pixels per 8-wide row.
+    const interlaced = { width: 8, height: 8, bitDepth: 8, channels: 1, interlaced: true }
+    const passRows = [{ pass: 5, rowIndex: 0, filteredStart: 0, filteredEnd: 5, stepIndex: 0 }]
+    // Bytes 2–4 = data pixels 1–3 → image x = 3, 5, 7 (individual rects).
+    expect(highlightRects(2, 5, passRows, interlaced)).toEqual([
+      { y: 0, x: 3, w: 1 },
+      { y: 0, x: 5, w: 1 },
+      { y: 0, x: 7, w: 1 },
+    ])
+  })
+
+  it('an empty or inverted range covers nothing', () => {
+    expect(highlightRects(5, 5, rows, image)).toEqual([])
+    expect(highlightRects(9, 3, rows, image)).toEqual([])
   })
 })

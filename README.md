@@ -90,8 +90,9 @@ reality.
   8-pixel chunk lines appears at high zoom; a minimap tracks the viewport.
   The image paints progressively — strictly from completed scanlines, so only
   decoded pixels ever show — with an amber glow on the just-completed
-  scanline and a live sky-blue byte cursor sweeping the row being written as
-  DEFLATE literals stream in. Hover any pixel for its RGBA value and the
+  scanline and a live sky-blue highlight over the pixels the current
+  DEFLATE step is writing (a literal lights one pixel; a long match lights
+  a strip, across rows when it spans them). Hover any pixel for its RGBA value and the
   filter-math inspector (the a/b/c neighbor swatches and the predictor
   formula it used); click a pixel to jump to its scanline's step. The filter
   strip (one color-coded cell per scanline) and the Adam7 pass map jump to
