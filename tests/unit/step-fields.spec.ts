@@ -56,10 +56,10 @@ describe('stepFields', () => {
     const ids = STEP_CATEGORIES.map((c) => c.id)
     const present = new Set(model.steps.map((s) => s.category))
     for (const id of ids) {
-      // No error or zip steps exist in a valid gzip fixture.
       // No error, zip/zstd container, or zstd-only literal/sequence steps
-      // exist in a valid gzip fixture.
-      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'pngContainer' || id === 'literal' || id === 'sequence') continue
+      // exist in a valid gzip fixture; the lzma/xz categories come with
+      // their own fixtures in lzma-core.spec.ts.
+      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'pngContainer' || id === 'lzmaHeader' || id === 'xzContainer' || id === 'probability' || id === 'literal' || id === 'sequence') continue
       expect(present.has(id as never), `category ${id}`).toBe(true)
     }
   })

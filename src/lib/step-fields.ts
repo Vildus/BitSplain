@@ -345,6 +345,93 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('frame size', step.frameSize)
       push('magic variant', `0x184D2A5${step.magicVariant.toString(16)}`)
       break
+    case 'lzma:header-field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'lzma:bit':
+      push('variable', step.variable)
+      push('index', step.index)
+      push('context', step.context)
+      push('bit', step.bit)
+      push('probability', `${step.probBefore} → ${step.probAfter}`)
+      push('bound', step.bound)
+      push('renormalized', step.renormBytes === 0 ? 'no (range still ≥ 2²⁴)' : `${step.renormBytes} byte${step.renormBytes > 1 ? 's' : ''}`)
+      break
+    case 'lzma:literal': {
+      const ch = step.byte >= 0x20 && step.byte < 0x7f ? `"${String.fromCharCode(step.byte)}"` : '(non-printable)'
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')} ${ch}`)
+      push('output position', `${step.outputStart}`)
+      push('literal state', `${step.litState}`)
+      push('mode', step.matchByteMode ? 'match-byte (after a match)' : 'normal bit tree')
+      if (step.matchByte !== undefined) push('match byte', `0x${step.matchByte.toString(16).padStart(2, '0')}`)
+      break
+    }
+    case 'lzma:match':
+      push('length', step.length)
+      push('distance', `${step.distance + 1} (stored ${step.distance})`)
+      push('kind', step.short ? 'short rep' : step.repIndex >= 0 ? `long rep[${step.repIndex}]` : 'fresh match')
+      push('reps after', step.repsAfter.map((r) => r + 1).join(' / '))
+      push('state', `${step.stateBefore} → ${step.stateAfter}`)
+      push('output range', `${step.outputStart}–${step.outputStart + step.length}`)
+      break
+    case 'lzma:eos':
+      push('marker', 'fresh match with distance 0xFFFFFFFF')
+      break
+    case 'lzma2:chunk-header':
+      push('chunk', `#${step.chunkIndex}`)
+      push('control', `0x${step.control.toString(16).padStart(2, '0')}`)
+      push('kind', step.kind)
+      if (step.kind === 'lzma') {
+        push('reset level', `${step.resetLevel} (${['nothing', 'state', 'state+props', 'state+props+dict'][step.resetLevel]})`)
+        push('uncompressed size', step.uncompressedSize)
+        push('compressed size', step.compressedSize)
+      } else {
+        push('uncompressed size', step.uncompressedSize)
+      }
+      break
+    case 'lzma2:props':
+      push('lc', step.lc)
+      push('lp', step.lp)
+      push('pb', step.pb)
+      break
+    case 'lzma2:uncompressed-chunk':
+      push('chunk', `#${step.chunkIndex}`)
+      push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
+      push('length', step.length)
+      break
+    case 'lzma2:end':
+      break
+    case 'xz:field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'xz:block-start':
+      push('block', `#${step.blockIndex}`)
+      push('header size', step.headerSize)
+      break
+    case 'xz:check':
+      push('block', `#${step.blockIndex}`)
+      push('type', step.checkType)
+      push('stored', typeof step.expected === 'number' ? `0x${step.expected.toString(16)}` : step.expected)
+      push('computed', typeof step.actual === 'number' ? `0x${step.actual.toString(16)}` : step.actual)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'xz:block-end':
+      push('block', `#${step.blockIndex}`)
+      push('unpadded size', step.unpaddedSize)
+      push('output range', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'xz:stream-start':
+      push('stream', `#${step.streamIndex}`)
+      break
+    case 'xz:stream-end':
+      push('stream', `#${step.streamIndex}`)
+      push('file range', `byte ${step.byteEnd}`)
+      push('output end', `${step.outputEnd}`)
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

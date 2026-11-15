@@ -9,6 +9,8 @@ const props = defineProps<{
   bitEnd: number
   /** Bit order within each byte: DEFLATE reads LSB-first, zstd MSB-first. */
   msbFirst?: boolean
+  /** Caption override for range-coded streams (lzma/xz). */
+  rangeCoder?: boolean
 }>()
 
 const CONTEXT_BEFORE = 2
@@ -28,11 +30,15 @@ const windowBytes = computed(() => {
   return result
 })
 
-const caption = computed(() =>
-  props.msbFirst
-    ? 'zstd bitstreams are read MSB-first within each byte, backwards from the end of their section'
-    : 'bits are read LSB-first within each byte — highlighted bits belong to the current step',
-)
+const caption = computed(() => {
+  if (props.rangeCoder) {
+    return 'bytes feed the range coder — individual bits are not addressable; input is consumed only at renormalization'
+  }
+  if (props.msbFirst) {
+    return 'zstd bitstreams are read MSB-first within each byte, backwards from the end of their section'
+  }
+  return 'bits are read LSB-first within each byte — highlighted bits belong to the current step'
+})
 
 function isHighlighted(bitIndex: number): boolean {
   return bitIndex >= props.bitStart && bitIndex < props.bitEnd

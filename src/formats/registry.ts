@@ -9,6 +9,9 @@ import { LOCAL_HEADER_SIG, findEocd } from '@/lib/zip/decode-zip'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { decodePng } from '@/lib/png/png-model'
 import { PNG_SIGNATURE } from '@/lib/png/decode-png'
+import { decodeLzma } from '@/lib/lzma/lzma-model'
+import { decodeXz } from '@/lib/xz/xz-model'
+import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
 
 export interface FormatPlugin {
   id: string
@@ -87,7 +90,43 @@ export const pngFormat: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat]
+export const lzmaFormat: FormatPlugin = {
+  id: 'lzma',
+  name: 'LZMA-alone (.lzma / LZMA SDK)',
+  extensions: ['lzma'],
+  detect(bytes) {
+    // The properties byte must be ≤ 0xE0, and the range coder's ignored
+    // initialization byte (file offset 13) must be zero in any valid stream —
+    // together these reject text and other formats (xz's magic FD 37 7A rules
+    // out .xz confusion, per the xz spec §2.1.1.1).
+    return bytes.length >= 18 && bytes[0]! <= 0xe0 && bytes[13] === 0
+  },
+  decode(bytes, fileName) {
+    return decodeLzma(bytes, fileName)
+  },
+}
+
+export const xzFormat: FormatPlugin = {
+  id: 'xz',
+  name: 'XZ (LZMA2 / xz file format 1.2)',
+  extensions: ['xz'],
+  detect(bytes) {
+    return (
+      bytes.length >= 6 &&
+      bytes[0] === XZ_HEADER_MAGIC[0] &&
+      bytes[1] === XZ_HEADER_MAGIC[1] &&
+      bytes[2] === XZ_HEADER_MAGIC[2] &&
+      bytes[3] === XZ_HEADER_MAGIC[3] &&
+      bytes[4] === XZ_HEADER_MAGIC[4] &&
+      bytes[5] === XZ_HEADER_MAGIC[5]
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeXz(bytes, fileName)
+  },
+}
+
+export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat, lzmaFormat, xzFormat]
 
 /** Find the plugin that recognizes these bytes, or null. */
 export function detectFormat(bytes: Uint8Array): FormatPlugin | null {

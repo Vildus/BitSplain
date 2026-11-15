@@ -100,6 +100,38 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceStart: 0,
         sourceEnd: 0,
       }
+    case 'lzma:literal':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + 1,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + 1,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'lzma:match': {
+      const sourceStart = step.outputStart - (step.distance + 1)
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.length,
+        isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
+        sourceStart,
+        sourceEnd: sourceStart + step.length,
+      }
+    }
+    case 'lzma2:uncompressed-chunk':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.length,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + step.length,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'zstd:sequence': {
       const matchStart = step.outputStart + step.literalsLength
       const sourceStart = matchStart - step.offset

@@ -11,6 +11,7 @@ import { computed, ref } from 'vue'
 import { detectFormat } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
+import type { XzChunkModel } from '@/lib/xz/xz-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 import type { DecodeStep } from '@/lib/steps'
@@ -39,17 +40,25 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is a PNG image. */
   const isPng = computed(() => model.value?.kind === 'png')
 
+  /** True when the loaded file is an .lzma stream. */
+  const isLzma = computed(() => model.value?.kind === 'lzma')
+
+  /** True when the loaded file is an .xz archive. */
+  const isXz = computed(() => model.value?.kind === 'xz')
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
     return m.entries[activeEntry.value] ?? null
   })
 
-  /** Steps of the current scope: the gzip file, the zip container, or one entry. */
+  /** Steps of the current scope: the whole file for single-stream formats. */
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip') return m.steps
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png') {
+      return m.steps
+    }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
 
@@ -57,7 +66,7 @@ export const useFileStore = defineStore('file', () => {
   const scopeOutput = computed<Uint8Array>(() => {
     const m = model.value
     if (!m) return new Uint8Array(0)
-    if (m.kind === 'gzip' || m.kind === 'zstd') return m.output
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz') return m.output
     if (m.kind === 'png') return m.filtered
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
   })
@@ -69,12 +78,14 @@ export const useFileStore = defineStore('file', () => {
   })
 
   /** Blocks of the current scope (empty for the zip container). */
-  const scopeBlocks = computed<(BlockModel | ZstdBlockModel)[]>(() => {
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel)[]>(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
     if (m.kind === 'zstd') return m.frames.flatMap((frame) => frame.blocks)
     if (m.kind === 'png') return m.blocks
+    if (m.kind === 'xz') return m.streams.flatMap((stream) => stream.blocks.flatMap((block) => block.chunks))
+    if (m.kind === 'lzma') return [] // .lzma has no block structure
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -183,6 +194,8 @@ export const useFileStore = defineStore('file', () => {
     isZip,
     isZstd,
     isPng,
+    isLzma,
+    isXz,
     activeZipEntry,
     timelineSteps,
     scopeOutput,

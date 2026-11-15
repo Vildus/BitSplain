@@ -3,30 +3,34 @@ import { computed } from 'vue'
 
 import BlockDetail from '@/components/BlockDetail.vue'
 import ZstdBlockDetail from '@/components/ZstdBlockDetail.vue'
+import LzmaChunkDetail from '@/components/LzmaChunkDetail.vue'
 import type { BlockModel } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
+import type { XzChunkModel } from '@/lib/xz/xz-model'
 import { useViewStore } from '@/stores/view-store'
 
 const viewStore = useViewStore()
 
-/** Zstd blocks carry a frameIndex + literals metadata in their tables. */
-const isZstdBlock = computed(() => {
-  const block = viewStore.selectedBlock
-  return !!block && 'frameIndex' in block && 'literalsType' in block.tables
+const zstdBlock = computed<ZstdBlockModel | null>(() => {
+  const block = viewStore.selectedBlock as unknown as ZstdBlockModel | null
+  return block && block.tables && 'literalsType' in block.tables ? block : null
 })
 
-const zstdBlock = computed<ZstdBlockModel | null>(() =>
-  isZstdBlock.value ? (viewStore.selectedBlock as ZstdBlockModel) : null,
-)
+const xzChunk = computed<XzChunkModel | null>(() => {
+  const block = viewStore.selectedBlock as unknown as XzChunkModel | null
+  return block && 'control' in block ? block : null
+})
 
-const deflateBlock = computed<BlockModel | null>(() =>
-  isZstdBlock.value ? null : (viewStore.selectedBlock as BlockModel | null),
-)
+const deflateBlock = computed<BlockModel | null>(() => {
+  if (zstdBlock.value || xzChunk.value) return null
+  return viewStore.selectedBlock as unknown as BlockModel | null
+})
 </script>
 
 <template>
   <div data-testid="blocks-panel" class="p-4">
     <ZstdBlockDetail v-if="zstdBlock" :block="zstdBlock" />
+    <LzmaChunkDetail v-else-if="xzChunk" :chunk="xzChunk" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

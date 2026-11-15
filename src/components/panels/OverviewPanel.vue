@@ -24,6 +24,16 @@ const pngModel = computed(() => {
   return m?.kind === 'png' ? m : null
 })
 
+const lzmaModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'lzma' ? m : null
+})
+
+const xzModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'xz' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -468,6 +478,80 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
         class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300"
       >
         Container error: {{ fileStore.model.error }}
+      </section>
+    </template>
+
+    <!-- ============ lzma / xz ============ -->
+    <template v-else-if="lzmaModel || xzModel">
+      <section v-if="lzmaModel" class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ lzmaModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            .lzma — one range-coded stream, {{ lzmaModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">properties</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            lc {{ lzmaModel.header.lc }} · lp {{ lzmaModel.header.lp }} · pb {{ lzmaModel.header.pb }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ lzmaModel.header.dictSize.toLocaleString() }} B dictionary ·
+            {{
+              lzmaModel.header.uncompressedSize === null
+                ? 'terminated by the end-of-stream marker'
+                : `${lzmaModel.header.uncompressedSize.toLocaleString()} B promised`
+            }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">output</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ lzmaModel.output.length.toLocaleString() }} bytes
+          </p>
+          <p class="text-xs text-slate-500">{{ lzmaModel.steps.length.toLocaleString() }} steps</p>
+        </div>
+      </section>
+
+      <section v-if="xzModel" class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ xzModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            .xz — {{ xzModel.streams.length }} stream{{ xzModel.streams.length === 1 ? '' : 's' }},
+            {{ xzModel.streams.reduce((n, s) => n + s.blocks.length, 0) }} blocks,
+            {{ xzModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">checks</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ xzModel.streams[0]?.checkType ?? 'crc32' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ xzModel.streams.flatMap((s) => s.blocks).filter((b) => b.check?.ok).length }} verified
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">output</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ xzModel.output.length.toLocaleString() }} bytes
+          </p>
+          <p class="text-xs text-slate-500">{{ xzModel.steps.length.toLocaleString() }} steps</p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          LZMA replaces Huffman coding with an adaptive binary arithmetic coder: every decision is
+          one probability cell (11 bits) updated toward the observed bit, and the input is consumed
+          only when the range narrows. Open the <span class="text-slate-200">Model</span> tab to
+          watch the probability grids adapt as you scrub the timeline, the
+          <span class="text-slate-200">LZ77 window</span> to see matches and the four rep
+          distances, and the <span class="text-slate-200">Output</span> tab for the decoded bytes.
+        </p>
       </section>
     </template>
 

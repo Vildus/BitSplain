@@ -11,9 +11,9 @@ and FSE state machines with repeat offsets — the whole process as a scrubbable
 timeline of decoder steps.
 
 > Supported: **gzip**, **ZIP** (stored + DEFLATE entries), **Zstandard**
-> (Huffman + FSE, checksums) and **PNG** (chunks, zlib, scanline filters,
-> Adam7). The format layer is a plugin registry, built to grow into LZMA
-> and friends.
+> (Huffman + FSE, checksums), **PNG** (chunks, zlib, scanline filters,
+> Adam7), **LZMA** (.lzma) and **XZ** (LZMA2, CRC32/CRC64/SHA-256 checks,
+> multi-block, multi-stream). The format layer is a plugin registry.
 
 ## Quick start
 
@@ -83,6 +83,13 @@ reality.
 - **LZ77 window tab** — the 32 KiB window as a map with the current match's
   source and destination ranges, plus the copied text and the overlap trick
   when `length > distance`.
+- **Model tab (LZMA/xz)** — the adaptive probability model as living grids:
+  `is_match` (12 states × 16 pos_states), the rep decisions, `is_rep0_long`,
+  the literal tree for the active context (0x300 cells), the distance coder
+  (pos_slot, spec_pos, align) and the length coder. Cells are colored red
+  (bit 1 likely) ↔ blue (bit 0 likely), drift as the model learns while you
+  scrub the timeline, and the current decision's cell is outlined. The state
+  machine, rep distances and lc/lp/pb readout sit in the header.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
 - **Image tab (PNG)** — a Photoshop-style zoomable canvas. Wheel zoom steps
@@ -181,8 +188,8 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More formats via the plugin registry: zip (container + per-entry codecs),
-  Zstd, LZMA/xz, Brotli.
+- More formats via the plugin registry: bzip2, 7z, Brotli, FLAC.
+- xz BCJ/delta filters (currently rejected with a clear error — see TODO.md).
 - Per-step documentation cards linking decisions to RFC sections.
 
 ## Limits (v1)

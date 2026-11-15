@@ -105,6 +105,45 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['png', 'Adam7', 'interlaced'],
   },
   {
+    id: 'lzma-text',
+    fileName: 'sample-lzma.txt.lzma',
+    title: 'LZMA stream (.lzma)',
+    description:
+      'One range-coded stream, end-marker terminated. Every binary decision — probability before → after — is a step.',
+    tags: ['lzma', 'range coder'],
+  },
+  {
+    id: 'xz-text',
+    fileName: 'sample-lzma.txt.xz',
+    title: 'XZ with CRC32',
+    description:
+      'The xz container around LZMA2: stream header, one block, index, footer — with a CRC32 check.',
+    tags: ['xz', 'lzma2', 'crc32'],
+  },
+  {
+    id: 'xz-crc64',
+    fileName: 'sample-lzma-crc64.txt.xz',
+    title: 'XZ with CRC64',
+    description:
+      "Same content compressed with xz's default check: CRC64 over each block's uncompressed data.",
+    tags: ['xz', 'crc64'],
+  },
+  {
+    id: 'xz-sha256',
+    fileName: 'sample-lzma-sha256.txt.xz',
+    title: 'XZ with SHA-256',
+    description: 'The strongest check: a 32-byte SHA-256 digest per block.',
+    tags: ['xz', 'sha256'],
+  },
+  {
+    id: 'xz-multiblock',
+    fileName: 'sample-lzma-multiblock.txt.xz',
+    title: 'Multi-block XZ',
+    description:
+      'Compressed with --block-size: several independent LZMA2 blocks, each with its own dictionary and check.',
+    tags: ['xz', 'multi-block'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

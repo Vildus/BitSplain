@@ -16,6 +16,9 @@ export type StepCategory =
   | 'zipContainer'
   | 'zstdContainer'
   | 'pngContainer'
+  | 'lzmaHeader'
+  | 'xzContainer'
+  | 'probability'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -632,6 +635,183 @@ export interface ZstdFrameEndStep extends StepBase {
   byteEnd: number
 }
 
+// ---------------------------------------------------------------------------
+// LZMA / LZMA2 / XZ steps
+// ---------------------------------------------------------------------------
+
+/** Which probability array an LZMA range-coder decision belongs to. */
+export type LzmaProbVariable =
+  | 'isMatch'
+  | 'isRep'
+  | 'isRepG0'
+  | 'isRepG1'
+  | 'isRepG2'
+  | 'isRep0Long'
+  | 'literal'
+  | 'lenChoice'
+  | 'lenChoice2'
+  | 'lenLow'
+  | 'lenMid'
+  | 'lenHigh'
+  | 'repLenChoice'
+  | 'repLenChoice2'
+  | 'repLenLow'
+  | 'repLenMid'
+  | 'repLenHigh'
+  | 'posSlot'
+  | 'specPos'
+  | 'align'
+  | 'direct'
+
+/** .lzma (LZMA-alone) header: properties byte, dictionary size, output size. */
+export interface LzmaHeaderFieldStep extends StepBase {
+  type: 'lzma:header-field'
+  field: 'properties' | 'dict-size' | 'uncompressed-size'
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+/**
+ * One range-coder binary decision. The atom of LZMA: `bound` splits the
+ * range, `code` picks the side, and the probability cell adapts
+ * `probBefore → probAfter`. Input is consumed only by renormalization.
+ */
+export interface LzmaProbStep extends StepBase {
+  type: 'lzma:bit'
+  variable: LzmaProbVariable
+  /** Flattened index into that probability array. */
+  index: number
+  probBefore: number
+  probAfter: number
+  bit: 0 | 1
+  bound: number
+  /** Input bytes consumed by renormalization during this decision. */
+  renormBytes: number
+  /** Human context, e.g. "state 7, posState 3" or "tree node 0b1011". */
+  context: string
+}
+
+export interface LzmaLiteralStep extends StepBase {
+  type: 'lzma:literal'
+  byte: number
+  outputStart: number
+  /** Literal context: (lp bits of position << lc) + top lc bits of prev byte. */
+  litState: number
+  /** Decoded in match-byte mode (a literal right after a match). */
+  matchByteMode: boolean
+  /** The byte the match-byte mode coded against, if any. */
+  matchByte?: number
+}
+
+export interface LzmaMatchStep extends StepBase {
+  type: 'lzma:match'
+  length: number
+  /** 0-based distance as stored in the stream (rep0); back = distance + 1. */
+  distance: number
+  /** Which rep slot the distance came from (0-3), or -1 for a fresh match. */
+  repIndex: number
+  /** Short rep: the implicit one-byte rep0 copy. */
+  short: boolean
+  /** Rep distances after this step (0-based). */
+  repsAfter: [number, number, number, number]
+  stateBefore: number
+  stateAfter: number
+  outputStart: number
+}
+
+/** End-of-stream marker (only in .lzma streams with unknown size). */
+export interface LzmaEosStep extends StepBase {
+  type: 'lzma:eos'
+}
+
+/** LZMA2 chunk header: control byte + sizes (+ optional properties byte). */
+export interface Lzma2ChunkHeaderStep extends StepBase {
+  type: 'lzma2:chunk-header'
+  chunkIndex: number
+  control: number
+  kind: 'uncompressed' | 'lzma'
+  /** 0 nothing, 1 state, 2 state+props, 3 state+props+dictionary. */
+  resetLevel: number
+  uncompressedSize: number
+  compressedSize: number
+}
+
+/** An LZMA2 properties byte (lc/lp/pb), in a chunk or xz filter props. */
+export interface Lzma2PropsStep extends StepBase {
+  type: 'lzma2:props'
+  lc: number
+  lp: number
+  pb: number
+}
+
+/** LZMA2 uncompressed chunk: raw bytes copied to the output. */
+export interface Lzma2UncompressedStep extends StepBase {
+  type: 'lzma2:uncompressed-chunk'
+  chunkIndex: number
+  byteOffset: number
+  length: number
+  outputStart: number
+}
+
+/** LZMA2 end (control byte 0x00). */
+export interface Lzma2EndStep extends StepBase {
+  type: 'lzma2:end'
+}
+
+/** One field of the xz container (stream/block header, index, footer). */
+export interface XzFieldStep extends StepBase {
+  type: 'xz:field'
+  streamIndex: number
+  /** Owning block, or -1 for stream-level fields. */
+  blockIndex: number
+  field: string
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface XzBlockStartStep extends StepBase {
+  type: 'xz:block-start'
+  streamIndex: number
+  blockIndex: number
+  byteOffset: number
+  headerSize: number
+}
+
+export interface XzCheckStep extends StepBase {
+  type: 'xz:check'
+  streamIndex: number
+  blockIndex: number
+  checkType: 'none' | 'crc32' | 'crc64' | 'sha256'
+  /** Hex string for SHA-256, number for CRCs. */
+  expected: number | string
+  actual: number | string
+  ok: boolean
+}
+
+export interface XzBlockEndStep extends StepBase {
+  type: 'xz:block-end'
+  streamIndex: number
+  blockIndex: number
+  unpaddedSize: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface XzStreamStartStep extends StepBase {
+  type: 'xz:stream-start'
+  streamIndex: number
+  byteOffset: number
+}
+
+export interface XzStreamEndStep extends StepBase {
+  type: 'xz:stream-end'
+  streamIndex: number
+  byteEnd: number
+  outputEnd: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -685,6 +865,21 @@ export type DecodeStep =
   | ZstdTrailingLiteralsStep
   | ZstdChecksumStep
   | ZstdFrameEndStep
+  | LzmaHeaderFieldStep
+  | LzmaProbStep
+  | LzmaLiteralStep
+  | LzmaMatchStep
+  | LzmaEosStep
+  | Lzma2ChunkHeaderStep
+  | Lzma2PropsStep
+  | Lzma2UncompressedStep
+  | Lzma2EndStep
+  | XzFieldStep
+  | XzBlockStartStep
+  | XzCheckStep
+  | XzBlockEndStep
+  | XzStreamStartStep
+  | XzStreamEndStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -694,6 +889,9 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'zipContainer', label: 'zip container' },
   { id: 'zstdContainer', label: 'zstd container' },
   { id: 'pngContainer', label: 'png container' },
+  { id: 'lzmaHeader', label: 'lzma header' },
+  { id: 'xzContainer', label: 'xz container' },
+  { id: 'probability', label: 'model bits' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -723,6 +921,12 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
     case 'zstd:sequence':
       return [step.outputStart, step.outputStart + step.literalsLength + step.matchLength]
     case 'zstd:trailing-literals':
+      return [step.outputStart, step.outputStart + step.length]
+    case 'lzma:literal':
+      return [step.outputStart, step.outputStart + 1]
+    case 'lzma:match':
+      return [step.outputStart, step.outputStart + step.length]
+    case 'lzma2:uncompressed-chunk':
       return [step.outputStart, step.outputStart + step.length]
     default:
       return null

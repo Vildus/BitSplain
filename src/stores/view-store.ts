@@ -11,16 +11,27 @@ import { computed, ref } from 'vue'
 
 import type { BlockModel } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
+import type { XzChunkModel } from '@/lib/xz/xz-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
-export type WorkbenchTab = 'overview' | 'files' | 'bitstream' | 'literals' | 'image' | 'blocks' | 'lz77' | 'output'
+export type WorkbenchTab =
+  | 'overview'
+  | 'files'
+  | 'bitstream'
+  | 'literals'
+  | 'model'
+  | 'image'
+  | 'blocks'
+  | 'lz77'
+  | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'files', label: 'Files' },
   { id: 'bitstream', label: 'Bit stream' },
   { id: 'literals', label: 'Literals' },
+  { id: 'model', label: 'Model' },
   { id: 'image', label: 'Image' },
   { id: 'blocks', label: 'Blocks & Codes' },
   { id: 'lz77', label: 'LZ77 window' },
@@ -33,11 +44,11 @@ export const useViewStore = defineStore('view', () => {
 
   const activeTab = ref<WorkbenchTab>('overview')
 
-  /** Blocks of the current scope (gzip members, zstd frames, or the open zip entry). */
-  const scopeBlocks = computed<(BlockModel | ZstdBlockModel)[]>(() => fileStore.scopeBlocks)
+  /** Blocks of the current scope (gzip members, zstd frames, xz chunks). */
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel)[]>(() => fileStore.scopeBlocks)
 
   /** The block containing the current timeline step (null past the last block). */
-  const selectedBlock = computed<BlockModel | ZstdBlockModel | null>(() => {
+  const selectedBlock = computed<BlockModel | ZstdBlockModel | XzChunkModel | null>(() => {
     const blocks = scopeBlocks.value
     if (blocks.length === 0) return null
     const index = timeline.current

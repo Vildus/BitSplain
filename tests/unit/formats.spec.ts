@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { detectFormat, gzipFormat, pngFormat, registry, zipFormat, zstdFormat } from '@/formats/registry'
+import { detectFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
-  it('registers the gzip, zip, zstd and png plugins', () => {
-    expect(registry).toHaveLength(4)
-    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png'])
+  it('registers the gzip, zip, zstd, png, lzma and xz plugins', () => {
+    expect(registry).toHaveLength(6)
+    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png', 'lzma', 'xz'])
   })
 
   it('detects gzip files by magic + CM', () => {
@@ -44,6 +44,28 @@ describe('format registry', () => {
     const bytes = Uint8Array.from(makeGz('x'))
     bytes[2] = 7
     expect(detectFormat(bytes)).toBeNull()
+  })
+
+  it('detects xz files by header magic', () => {
+    expect(
+      detectFormat(Uint8Array.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x00])),
+    ).toBe(xzFormat)
+  })
+
+  it('detects .lzma streams by the properties byte and RC init byte', () => {
+    // props 0x5D, dict size, size, then a zero RC init byte at offset 13.
+    const lzma = new Uint8Array(18)
+    lzma[0] = 0x5d
+    lzma[13] = 0
+    expect(detectFormat(lzma)).toBe(lzmaFormat)
+    // Text files and truncated buffers are rejected.
+    expect(detectFormat(new TextEncoder().encode('not gzip at all'))).toBeNull()
+    expect(detectFormat(new Uint8Array(15))).toBeNull()
+    // A nonzero RC init byte is not a valid .lzma stream.
+    const bad = new Uint8Array(18)
+    bad[0] = 0x5d
+    bad[13] = 0x42
+    expect(detectFormat(bad)).toBeNull()
   })
 
   it('decodes through the plugin', () => {

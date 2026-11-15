@@ -18,6 +18,9 @@ const match = computed(() => {
   if (step?.type === 'zstd:sequence' && step.matchLength > 0) {
     return { distance: step.offset, length: step.matchLength, outputStart: step.outputStart + step.literalsLength }
   }
+  if (step?.type === 'lzma:match') {
+    return { distance: step.distance + 1, length: step.length, outputStart: step.outputStart }
+  }
   return null
 })
 
@@ -35,6 +38,9 @@ const position = computed(() => {
     if (step?.type === 'zstd:raw-block') return step.outputStart + step.length
     if (step?.type === 'zstd:rle-block') return step.outputStart + step.count
     if (step?.type === 'zstd:trailing-literals') return step.outputStart + step.length
+    if (step?.type === 'lzma:literal') return step.outputStart + 1
+    if (step?.type === 'lzma:match') return step.outputStart + step.length
+    if (step?.type === 'lzma2:uncompressed-chunk') return step.outputStart + step.length
   }
   return 0
 })

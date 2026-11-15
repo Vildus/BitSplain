@@ -33,7 +33,8 @@ const highlight = computed<[number, number]>(() => {
         :bytes="bytes"
         :bit-start="currentStep?.bitStart ?? 0"
         :bit-end="currentStep?.bitEnd ?? 0"
-        :msb-first="fileStore.isZstd"
+        :msb-first="fileStore.isZstd || fileStore.isLzma || fileStore.isXz"
+        :range-coder="fileStore.isLzma || fileStore.isXz"
       />
     </section>
     <section>

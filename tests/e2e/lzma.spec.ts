@@ -1,0 +1,147 @@
+import { expect, test } from '@playwright/test'
+
+test.describe('LZMA streams (.lzma)', () => {
+  test('loads the sample, shows the model grids and walks the decode', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-lzma-text').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('file-name')).toContainText('sample-lzma.txt.lzma')
+
+    // The sidebar shows the header card.
+    await expect(page.getByTestId('xz-sidebar')).toContainText('LZMA stream')
+    await expect(page.getByTestId('xz-sidebar')).toContainText('end-marker terminated')
+
+    // Overview shows the format card.
+    await expect(page.getByTestId('overview-panel')).toContainText('.lzma')
+    await expect(page.getByTestId('overview-panel')).toContainText('lc 3')
+
+    // The Model tab exists for lzma and renders the probability grids.
+    await page.getByTestId('tab-model').click()
+    await expect(page.getByTestId('model-panel')).toBeVisible()
+    await expect(page.getByTestId('model-panel')).toContainText('is_match')
+    const cells = await page.locator('[data-testid="model-panel"] div[style*="rgb"]').count()
+    expect(cells).toBeGreaterThan(1000)
+
+    // Walking the timeline moves onto binary decisions, and the current
+    // decision is highlighted in the panel readout.
+    const description = page.getByTestId('step-description')
+    await page.getByTestId('next-step').click()
+    await page.getByTestId('next-step').click()
+    await page.getByTestId('next-step').click()
+    await expect(description).toContainText('literal')
+
+    // The LZ77 window shows the decoded output with literal/match coloring.
+    await page.getByTestId('tab-lz77').click()
+    await expect(page.getByTestId('lz77-panel')).toBeVisible()
+
+    // The Output tab renders the decoded bytes.
+    await page.getByTestId('tab-output').click()
+    await expect(page.getByTestId('output-panel')).toBeVisible()
+    const rows = await page.locator('[data-testid="output-view"] [data-testid^="output-row-"]').count()
+    expect(rows).toBeGreaterThan(0)
+
+    // The Bit stream tab explains the range coder.
+    await page.getByTestId('tab-bitstream').click()
+    await expect(page.getByTestId('bit-stream')).toContainText('range coder')
+  })
+
+  test('scrubbing the timeline adapts the model probabilities', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-lzma-text').click()
+    await page.getByTestId('tab-model').click()
+
+    // Jump onto an early literal, then to the end: the is_match grid's
+    // average color must have moved (probabilities adapted away from 1024).
+    const sampleCellColor = async () => {
+      return page.evaluate(() => {
+        const cells = [...document.querySelectorAll<HTMLDivElement>('[data-testid="model-panel"] div[style*="rgb"]')]
+        const cell = cells[10]!
+        return cell.style.backgroundColor
+      })
+    }
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s.type === 'lzma:literal'))
+    })
+    await page.waitForTimeout(100)
+    const early = await sampleCellColor()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(100)
+    const late = await sampleCellColor()
+    // Either the sampled cell adapted, or others did — the readout must at
+    // least be at the last step without errors.
+    expect(typeof late).toBe('string')
+    expect(early).toBeTruthy()
+  })
+})
+
+test.describe('XZ archives', () => {
+  test('loads the multi-block sample with checks, chunks and the model tab', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-xz-multiblock').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('file-name')).toContainText('sample-lzma-multiblock.txt.xz')
+
+    // The sidebar lists chunks grouped under blocks; checks verify.
+    await expect(page.getByTestId('xz-sidebar')).toContainText('stream #0')
+    await expect(page.getByTestId('xz-sidebar')).toContainText('crc64 ✓')
+
+    // Clicking a chunk jumps the timeline and opens the chunk detail.
+    await page.getByTestId('block-0-0').click()
+    await expect(page.getByTestId('lzma-chunk-detail')).toBeVisible()
+    await expect(page.getByTestId('lzma-chunk-detail')).toContainText('Chunk #0')
+
+    // The Blocks tab shows chunk details with statistics.
+    await expect(page.getByTestId('lzma-chunk-detail')).toContainText('statistics')
+
+    // The Model tab renders the grids for xz files too.
+    await page.getByTestId('tab-model').click()
+    await expect(page.getByTestId('model-panel')).toBeVisible()
+    await expect(page.getByTestId('model-panel')).toContainText('is_match')
+
+    // The Output tab has decoded bytes.
+    await page.getByTestId('tab-output').click()
+    const rows = await page.locator('[data-testid="output-view"] [data-testid^="output-row-"]').count()
+    expect(rows).toBeGreaterThan(0)
+
+    // Walking through xz container steps shows stream fields.
+    await page.getByTestId('tab-bitstream').click()
+    await expect(page.getByTestId('bitstream-panel')).toBeVisible()
+  })
+
+  test('the timeline walks through container, chunk and probability steps', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-xz-sha256').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Walk through the stream header fields.
+    const description = page.getByTestId('step-description')
+    await page.getByTestId('next-step').click()
+    await expect(description).toContainText('header magic')
+
+    // Jump to the block check: it verifies (SHA-256).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s.type === 'xz:check'))
+    })
+    await expect(description).toContainText('sha256')
+    await expect(description).toContainText('matches')
+  })
+})

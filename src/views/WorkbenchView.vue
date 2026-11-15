@@ -11,9 +11,11 @@ import WarningBanner from '@/components/WarningBanner.vue'
 import PngSidebar from '@/components/PngSidebar.vue'
 import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
+import XzSidebar from '@/components/XzSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
+import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
@@ -33,6 +35,7 @@ const panels = {
   files: ZipFilesPanel,
   bitstream: BitStreamPanel,
   literals: LiteralsPanel,
+  model: LzmaModelPanel,
   image: ImagePanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
@@ -41,13 +44,15 @@ const panels = {
 
 const activePanel = computed(() => panels[viewStore.activeTab])
 
-/** The Files tab only exists for zip archives; Literals only for zstd. */
+/** Some tabs exist only for certain formats. */
 const visibleTabs = computed(() =>
   TABS.filter(
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip) &&
       (tab.id !== 'literals' || fileStore.isZstd) &&
-      (tab.id !== 'image' || fileStore.isPng),
+      (tab.id !== 'image' || fileStore.isPng) &&
+      (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
+      (tab.id !== 'blocks' || !fileStore.isLzma),
   ),
 )
 
@@ -123,6 +128,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <ZipSidebar v-if="fileStore.isZip" />
         <ZstdSidebar v-else-if="fileStore.isZstd" />
         <PngSidebar v-else-if="fileStore.isPng" />
+        <XzSidebar v-else-if="fileStore.isXz || fileStore.isLzma" />
         <MemberTree
           v-else
           :members="gzipMembers"

@@ -95,6 +95,8 @@ export type LoadedFileModel =
   | import('./zip/zip-model').ZipFileModel
   | import('./zstd/zstd-model').ZstdFileModel
   | import('./png/png-model').PngFileModel
+  | import('./lzma/lzma-model').LzmaFileModel
+  | import('./xz/xz-model').XzFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -183,6 +185,24 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
           out.set(lit, len)
           len += lit.length
         }
+        break
+      }
+      case 'lzma:literal':
+        pushByte(step.byte)
+        break
+      case 'lzma:match': {
+        const extra = step.length - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - (step.distance + 1)
+        for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
+        len += step.length
+        break
+      }
+      case 'lzma2:uncompressed-chunk': {
+        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
+        grow(src.length)
+        out.set(src, len)
+        len += src.length
         break
       }
     }

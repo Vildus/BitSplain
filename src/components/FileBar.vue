@@ -41,6 +41,18 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'lzma' || model.kind === 'xz') {
+    const members = model.kind === 'lzma' ? 1 : model.streams.length
+    const blocks = model.kind === 'lzma' ? 0 : model.streams.reduce((acc, s) => acc + s.blocks.length, 0)
+    return {
+      compressed: model.fileSize,
+      output: model.output.length,
+      members,
+      membersLabel: members === 1 ? '1 stream' : `${members} streams`,
+      blocks,
+      steps: model.steps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

@@ -41,10 +41,10 @@ describe('BlockDetail', () => {
       global: { plugins: [pinia] },
     })
     expect(wrapper.findAll('[data-testid^="cl-lit-"]').length).toBe(
-      (block.tables as { hlit: number }).hlit,
+      ((block as BlockModel).tables as { hlit: number }).hlit,
     )
     expect(wrapper.findAll('[data-testid^="cl-dist-"]').length).toBe(
-      (block.tables as { hdist: number }).hdist,
+      ((block as BlockModel).tables as { hdist: number }).hdist,
     )
   })
 
