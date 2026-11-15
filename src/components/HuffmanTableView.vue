@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 
 import { DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA } from '@/lib/deflate/constants'
 import type { HuffmanTableInfo } from '@/lib/huffman'
-import { displayChar } from '@/utils/format'
+import { literalMeaning } from '@/utils/format'
 
 const props = defineProps<{
   table: HuffmanTableInfo
@@ -22,7 +22,7 @@ const entries = computed(() => {
 
 function meaning(symbol: number): string {
   if (props.alphabet === 'litlen') {
-    if (symbol < 256) return `literal ${displayChar(symbol)}`
+    if (symbol < 256) return `literal ${literalMeaning(symbol)}`
     if (symbol === 256) return 'end of block'
     const idx = symbol - 257
     if (idx < LENGTH_BASE.length) {

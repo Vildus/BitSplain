@@ -37,6 +37,19 @@ export function displayChar(byte: number): string {
   return '·'
 }
 
+/**
+ * Display token for a literal byte in Huffman tables: printable chars as
+ * themselves, '<space>' for a space (a bare space is invisible), named
+ * escapes for newline/tab, and hex for everything else.
+ */
+export function literalMeaning(byte: number): string {
+  if (byte === 0x20) return '<space>'
+  if (byte === 0x0a) return 'newline'
+  if (byte === 0x09) return 'tab'
+  if (byte > 0x20 && byte < 0x7f) return String.fromCharCode(byte)
+  return `0x${byte.toString(16).padStart(2, '0')}`
+}
+
 /** Group a binary string into nibble-separated quartets for readability. */
 export function groupBinary(code: string): string {
   return code.replace(/(.{4})(?=.)/g, '$1 ')

@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import FseStateGrid from '@/components/FseStateGrid.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import { tableModeName } from '@/lib/zstd/constants'
+import { literalMeaning } from '@/utils/format'
 import type { FseTableInfo } from '@/lib/zstd/fse'
 import type { ZstdBlockModel, ZstdFileModel } from '@/lib/zstd/zstd-model'
 import { useFileStore } from '@/stores/file-store'
@@ -212,15 +213,7 @@ const currentWeightStep = computed(() => {
   return null
 })
 
-/** Literal-symbol meaning for the Huffman table's meaning column. */
-function literalMeaning(symbol: number): string {
-  if (symbol >= 0x20 && symbol < 0x7f) {
-    return `literal ${String.fromCharCode(symbol)}`
-  }
-  if (symbol === 0x0a) return 'newline'
-  if (symbol === 0x09) return 'tab'
-  return 'non-printable'
-}
+// Literal meanings use the shared literalMeaning token (format.ts).
 
 /** The weight-compression FSE table (shown while decoding weights). */
 const weightsFseTable = computed<FseTableInfo | null>(() => {
@@ -410,7 +403,7 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
                 <td class="px-3 py-1 text-slate-500">{{ entry.weight }}</td>
                 <td class="px-3 py-1 font-bold tracking-widest text-sky-300">{{ entry.codeBinary }}</td>
                 <td class="px-3 py-1 text-slate-500">{{ entry.codeLength }}</td>
-                <td class="px-3 py-1 text-slate-400">{{ literalMeaning(entry.symbol) }}</td>
+                <td class="px-3 py-1 text-slate-400">literal {{ literalMeaning(entry.symbol) }}</td>
               </tr>
             </tbody>
           </table>

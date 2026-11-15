@@ -49,6 +49,28 @@ describe('HuffmanTableView', () => {
     expect(row257).toContain('match length 3')
   })
 
+  it('renders readable tokens for spaces and unprintable literals', () => {
+    const litlenTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 0x20, codeBinary: '000', codeLength: 3 },
+        { symbol: 0xff, codeBinary: '001', codeLength: 3 },
+        { symbol: 0x00, codeBinary: '010', codeLength: 3 },
+        { symbol: 0x0a, codeBinary: '011', codeLength: 3 },
+      ],
+      symbolCount: 4,
+      complete: true,
+      empty: false,
+      alphabet: 'litlen',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: litlenTable, alphabet: 'litlen' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-32"]').text()).toContain('literal <space>')
+    expect(wrapper.find('[data-testid="huffman-row-255"]').text()).toContain('literal 0xff')
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('literal 0x00')
+    expect(wrapper.find('[data-testid="huffman-row-10"]').text()).toContain('literal newline')
+  })
+
   it('renders distance meanings with extra bits', () => {
     const distTable: HuffmanTableInfo = {
       entries: [

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { displayChar, formatBitPosition, formatBytes, groupBinary, hex, hexList } from '@/utils/format'
+import {
+  displayChar,
+  formatBitPosition,
+  formatBytes,
+  groupBinary,
+  hex,
+  hexList,
+  literalMeaning,
+} from '@/utils/format'
 
 describe('format utils', () => {
   it('formatBytes scales nicely', () => {
@@ -30,6 +38,17 @@ describe('format utils', () => {
     expect(displayChar(0)).toBe('·')
     expect(displayChar(0x0a)).toBe('⏎')
     expect(displayChar(0x09)).toBe('⇥')
+  })
+
+  it('literalMeaning renders readable tokens for literals', () => {
+    expect(literalMeaning(0x41)).toBe('A')
+    expect(literalMeaning(0x20)).toBe('<space>')
+    expect(literalMeaning(0x0a)).toBe('newline')
+    expect(literalMeaning(0x09)).toBe('tab')
+    expect(literalMeaning(0x00)).toBe('0x00')
+    expect(literalMeaning(0xff)).toBe('0xff')
+    expect(literalMeaning(0x7f)).toBe('0x7f')
+    expect(literalMeaning(0x21)).toBe('!')
   })
 
   it('groupBinary inserts spaces between quartets', () => {
