@@ -13,6 +13,29 @@ const bytes = computed(() => fileStore.bytes ?? new Uint8Array(0))
 
 const currentStep = computed(() => timeline.currentStep)
 
+/**
+ * zstd mixes two bit conventions: headers and FSE table descriptions are
+ * read FORWARD, LSB-first within each byte (like DEFLATE); the Huffman
+ * literal streams, the Huffman weight stream and the sequence bitstream
+ * are read BACKWARDS from their end, MSB-first within each byte. The bit
+ * display must match the convention of the CURRENT step or its highlight
+ * would mirror within each byte.
+ */
+const REVERSE_STREAM_STEPS = new Set([
+  'zstd:literal',
+  'zstd:huffman-weight',
+  'zstd:fse-init',
+  'zstd:sequence',
+])
+
+const msbFirst = computed(() => {
+  if (fileStore.isZstd) {
+    const step = currentStep.value
+    return step ? REVERSE_STREAM_STEPS.has(step.type) : false
+  }
+  return fileStore.isLzma || fileStore.isXz
+})
+
 const highlight = computed<[number, number]>(() => {
   const step = currentStep.value
   if (!step || !bytes.value.length) return [0, 0]
@@ -33,7 +56,7 @@ const highlight = computed<[number, number]>(() => {
         :bytes="bytes"
         :bit-start="currentStep?.bitStart ?? 0"
         :bit-end="currentStep?.bitEnd ?? 0"
-        :msb-first="fileStore.isZstd || fileStore.isLzma || fileStore.isXz"
+        :msb-first="msbFirst"
         :range-coder="fileStore.isLzma || fileStore.isXz"
       />
     </section>

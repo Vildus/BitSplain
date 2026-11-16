@@ -35,10 +35,15 @@ const caption = computed(() => {
     return 'bytes feed the range coder — individual bits are not addressable; input is consumed only at renormalization'
   }
   if (props.msbFirst) {
-    return 'zstd bitstreams are read MSB-first within each byte, backwards from the end of their section'
+    return 'this stream is read BACKWARDS from the end of its section — within each byte, bits are read MSB-first; the highlighted cells are this step\u2019s exact bits'
   }
   return 'bits are read LSB-first within each byte — highlighted bits belong to the current step'
 })
+
+/** The absolute bit a display cell shows (mirrored for MSB-first rendering). */
+function absoluteBit(byteOffset: number, bitInByte: number): number {
+  return byteOffset * 8 + (props.msbFirst ? 7 - bitInByte : bitInByte)
+}
 
 function isHighlighted(bitIndex: number): boolean {
   return bitIndex >= props.bitStart && bitIndex < props.bitEnd
@@ -68,11 +73,11 @@ function bitValue(byteOffset: number, bitInByte: number): number {
             :key="bitInByte"
             class="h-6 w-6 rounded text-center font-bold"
             :class="
-              isHighlighted(entry.offset * 8 + bitInByte)
+              isHighlighted(absoluteBit(entry.offset, bitInByte))
                 ? 'bg-sky-600 text-white ring-1 ring-sky-300'
                 : 'bg-slate-900 text-slate-400'
             "
-            :title="`bit ${entry.offset * 8 + bitInByte} (byte ${entry.offset}, position ${bitInByte})`"
+            :title="`bit ${absoluteBit(entry.offset, bitInByte)} (byte ${entry.offset}, position ${bitInByte})`"
           >
             {{ bitValue(entry.offset, bitInByte) }}
           </td>

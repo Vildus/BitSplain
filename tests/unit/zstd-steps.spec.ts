@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { decodeZstd } from '@/lib/zstd/zstd-model'
+import { getSampleBytes } from '@/samples'
 import { decodeZstdSteps } from '@/lib/zstd/decode-zstd'
 import { ZstdHuffmanTable } from '@/lib/zstd/huffman-zstd'
 import type { ZstdSequenceStep, ZstdLiteralStep, ZstdFseCountStep } from '@/lib/steps'
@@ -300,5 +301,81 @@ describe('zstd: step log ordering invariants with the new steps', () => {
         expect(i).toBeGreaterThan(lastLiteralIndex)
       }
     }
+  })
+})
+
+describe('zstd: literal steps anchor to the exact code bits', () => {
+  // The Bit stream tab highlights [bitStart, bitEnd) and the step shows the
+  // code — the bits at that range, read from the end (MSB first), must BE
+  // the code. Guards the reverse-reader coordinate bookkeeping.
+  for (const sample of ['zstd-dynamic']) {
+    it(`matches every literal step's bit range to its code (${sample})`, () => {
+      const bytes = getSampleBytes(sample)!
+      const model = decodeZstd(bytes, `${sample}.zst`)
+      let checked = 0
+      for (const step of model.steps) {
+        if (step.type !== 'zstd:literal') continue
+        checked++
+        const bits: number[] = []
+        for (let b = step.bitEnd - 1; b >= step.bitStart; b--) {
+          bits.push((bytes[b >> 3]! >>> (b & 7)) & 1)
+        }
+        expect(bits.join(''), `symbol ${step.symbol} at step ${checked}`).toBe(step.codeBinary)
+        expect(step.bitEnd - step.bitStart, `symbol ${step.symbol} code length`).toBe(
+          step.codeBinary.length,
+        )
+      }
+      expect(checked).toBeGreaterThan(50)
+    })
+  }
+
+  it('huffman weight steps anchor to their extra-bits reads', () => {
+    const bytes = getSampleBytes('zstd-dynamic')!
+    const model = decodeZstd(bytes, 's.zst')
+    let checked = 0
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:huffman-weight' || step.nbBits === 0) continue
+      // Reads past the end of the weight stream return zero padding and
+      // leave an empty range — those steps have no real bits to anchor.
+      if (step.bitEnd <= step.bitStart) continue
+      checked++
+      // The range covers the nbBits read; the value (extraBits) was read
+      // MSB-first, so the descending bits reproduce it.
+      let value = 0
+      for (let b = step.bitEnd - 1; b >= step.bitStart; b--) {
+        value = (value << 1) | ((bytes[b >> 3]! >>> (b & 7)) & 1)
+      }
+      expect(value).toBe(step.extraBits)
+      expect(step.bitEnd - step.bitStart).toBe(step.nbBits)
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
+
+  it('reverse-reader steps walk backward within their own stream', () => {
+    const bytes = getSampleBytes('zstd-dynamic')!
+    const model = decodeZstd(bytes, 's.zst')
+    // Literals decode per stream (streams occupy different byte ranges),
+    // sequences from their own bitstream — check each separately.
+    const lastEnd = new Map<string, number>()
+    let checked = 0
+    for (const step of model.steps) {
+      if (step.type === 'zstd:literal') {
+        const key = `literal-${step.streamIndex}`
+        const previous = lastEnd.get(key) ?? Number.POSITIVE_INFINITY
+        expect(step.bitEnd, `${key}`).toBeLessThanOrEqual(previous)
+        lastEnd.set(key, step.bitStart)
+        checked++
+      } else if (step.type === 'zstd:sequence') {
+        const previous = lastEnd.get('sequence') ?? Number.POSITIVE_INFINITY
+        expect(step.bitEnd).toBeLessThanOrEqual(previous)
+        lastEnd.set('sequence', step.bitStart)
+        checked++
+      }
+      if (step.type === 'zstd:literal' || step.type === 'zstd:sequence') {
+        expect(step.bitStart).toBeLessThanOrEqual(step.bitEnd)
+        expect(step.bitEnd).toBeLessThanOrEqual(bytes.length * 8)
+      }
+    }
+    expect(checked).toBeGreaterThan(50)
   })
 })

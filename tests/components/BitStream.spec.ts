@@ -46,4 +46,34 @@ describe('BitStream', () => {
     })
     expect(wrapper.find('[data-testid="bit-row-0"]').exists()).toBe(true)
   })
+
+  it('highlights the MIRRORED cells for MSB-first rendering (zstd reverse streams)', () => {
+    // The highlight bug this guards against: with msbFirst, display cell i
+    // shows absolute bit (7 - i) of the byte, but the old code highlighted
+    // cell i as absolute bit i — mirroring the highlight within every byte,
+    // so the shown bits matched neither the code nor its reverse.
+    const wrapper = mount(BitStream, {
+      props: { bytes, bitStart: 9, bitEnd: 12, msbFirst: true }, // absolute bits 9,10,11 → cells 6,5,4 of byte 1
+    })
+    const highlighted = wrapper.findAll('.bg-sky-600')
+    expect(highlighted.length).toBe(3)
+    // The highlighted cells are display indices 4-6 of byte 1 — and the
+    // values they DISPLAY are the actual absolute bits 9,10,11.
+    const row = wrapper.find('[data-testid="bit-row-1"]')
+    const cells = row.findAll('td').slice(1, 9)
+    const highlightedText = cells
+      .map((cell, i) => (cell.classes().includes('bg-sky-600') ? i : -1))
+      .filter((i) => i >= 0)
+    expect(highlightedText).toEqual([4, 5, 6])
+    // LSB-first rendering (deflate) highlights cells 1,2,3 of the same byte.
+    const lsb = mount(BitStream, {
+      props: { bytes, bitStart: 9, bitEnd: 12, msbFirst: false },
+    })
+    const lsbRow = lsb.find('[data-testid="bit-row-1"]')
+    const lsbCells = lsbRow.findAll('td').slice(1, 9)
+    const lsbHighlighted = lsbCells
+      .map((cell, i) => (cell.classes().includes('bg-sky-600') ? i : -1))
+      .filter((i) => i >= 0)
+    expect(lsbHighlighted).toEqual([1, 2, 3])
+  })
 })
