@@ -34,7 +34,7 @@ export interface ZstdHuffmanTableInfo {
   lengths: number[]
   /** Canonical code per symbol, MSB-first binary ('' for unused symbols). */
   codes: string[]
-  /** Entries sorted by (weight, symbol) — the RFC 8878 §4.2.1.3 order. */
+  /** Entries sorted shortest-code-first (weight desc, then symbol) — like DEFLATE. */
   entries: { symbol: number; weight: number; codeLength: number; codeBinary: string }[]
   symbolCount: number
 }
@@ -142,7 +142,9 @@ export class ZstdHuffmanTable {
         codeBinary: this.codes[symbol] ?? '',
       }))
       .filter((e) => e.weight > 0)
-      .sort((a, b) => a.weight - b.weight || a.symbol - b.symbol)
+      // Shortest codes first (heaviest weight first), like DEFLATE's
+      // (length, symbol) ordering — long codes at the bottom.
+      .sort((a, b) => b.weight - a.weight || a.symbol - b.symbol)
     return {
       maxBits: this.maxBits,
       weights: [...this.weights],

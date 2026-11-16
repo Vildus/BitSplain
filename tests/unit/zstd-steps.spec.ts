@@ -186,8 +186,9 @@ describe('zstd: Huffman table info carries real codes', () => {
     expect(info.codes[2]).toBe('001')
     expect(info.codes[4]).toBe('0000')
     expect(info.codes[5]).toBe('0001')
-    // Entries sorted by weight (RFC Table 25 order, bottom-up).
-    expect(info.entries.map((e) => e.symbol)).toEqual([4, 5, 2, 1, 0])
+    // Entries sorted shortest-code-first (heaviest weight first), like
+    // DEFLATE's (length, symbol) ordering — RFC Table 25 read top-down.
+    expect(info.entries.map((e) => e.symbol)).toEqual([0, 1, 2, 4, 5])
   })
 
   it('codes decode back to their symbols through the stream decoder', async () => {
