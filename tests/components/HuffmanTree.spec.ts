@@ -44,6 +44,28 @@ describe('HuffmanTree', () => {
     expect(wrapper.find('svg').findAll('rect').length).toBe(1)
   })
 
+  it('renders identically regardless of entry order (canonical 0-left layout)', () => {
+    // zstd lists the shortest codes first (those start with '1'); DEFLATE
+    // lists the longest codes first. The tree must not mirror between them:
+    // children are laid out bit 0 = left, bit 1 = right, in order.
+    const forward = mount(HuffmanTree, { props: { table } })
+    const reversed = mount(HuffmanTree, {
+      props: { table: { ...table, entries: [...table.entries].reverse() } },
+    })
+    expect(reversed.html()).toBe(forward.html())
+
+    // And the in-order leaf sequence is ascending code order: the leaf with
+    // the all-zeros code ('110' has bits...) — for this table, symbol 1 has
+    // code '0' and must be the LEFTMOST leaf, symbol 4 ('1111') the rightmost.
+    const leaves = forward
+      .find('svg')
+      .findAll('text')
+      .map((t) => ({ text: t.text(), x: Number(t.attributes('x')) }))
+      .sort((a, b) => a.x - b.x)
+    expect(leaves[0]!.text).toBe('1') // code '0'
+    expect(leaves[leaves.length - 1]!.text).toBe('4') // code '1111'
+  })
+
   it('shows code count and depth in the caption', () => {
     const wrapper = mount(HuffmanTree, { props: { table } })
     expect(wrapper.text()).toContain('5 codes')

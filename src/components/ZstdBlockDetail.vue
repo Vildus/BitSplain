@@ -374,6 +374,12 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
             current: code "{{ currentLiteral.codeBinary }}" (stream {{ currentLiteral.streamIndex + 1 }})
           </span>
         </div>
+        <p class="text-[11px] leading-relaxed text-slate-600">
+          Note: zstd assigns canonical codes from the <span class="text-slate-400">top</span> of
+          the code space — the shortest (heaviest) codes start with 1 ('111', '1001', …) and the
+          longest start with 0s, the mirror image of DEFLATE's assignment. Within each length the
+          codes ascend down the table, and the tree reads 0 = left, 1 = right.
+        </p>
         <div class="max-h-72 overflow-y-auto rounded-lg border border-slate-800">
           <table class="w-full font-mono text-xs">
             <thead class="sticky top-0 bg-slate-900 text-slate-500">

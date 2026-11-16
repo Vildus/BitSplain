@@ -27,7 +27,7 @@ const layout = computed(() => {
     symbol?: number
   }
   const root: RawNode = { children: [] }
-  // Entries arrive sorted by (length, symbol) = canonical code order.
+  // Insert every entry's code path; the layout below is order-independent.
   for (const entry of props.table.entries) {
     let node = root
     for (const bit of entry.codeBinary) {
@@ -40,6 +40,15 @@ const layout = computed(() => {
     }
     node.symbol = entry.symbol
   }
+  // Children are inserted in entry order, which varies by format (zstd
+  // tables list the shortest codes first — those start with '1'). Always
+  // lay out bit 0 on the left and bit 1 on the right so the tree reads in
+  // canonical order no matter how the entries were sorted.
+  const sortChildren = (node: RawNode): void => {
+    node.children.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const [, child] of node.children) sortChildren(child)
+  }
+  sortChildren(root)
 
   // Two-pass layout: leaves get consecutive x positions left→right (in-order),
   // internal nodes sit at the midpoint of their children.
