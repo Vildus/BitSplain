@@ -59,7 +59,7 @@ describe('stepFields', () => {
       // No error, zip/zstd container, or zstd-only literal/sequence steps
       // exist in a valid gzip fixture; the lzma/xz categories come with
       // their own fixtures in lzma-core.spec.ts.
-      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'pngContainer' || id === 'lzmaHeader' || id === 'xzContainer' || id === 'probability' || id === 'literal' || id === 'sequence') continue
+      if (id === 'error' || id === 'zipContainer' || id === 'zstdContainer' || id === 'pngContainer' || id === 'lzmaHeader' || id === 'xzContainer' || id === 'probability' || id === 'flacContainer' || id === 'literal' || id === 'sequence') continue
       expect(present.has(id as never), `category ${id}`).toBe(true)
     }
   })

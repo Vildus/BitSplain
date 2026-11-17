@@ -33,8 +33,12 @@ const msbFirst = computed(() => {
     const step = currentStep.value
     return step ? REVERSE_STREAM_STEPS.has(step.type) : false
   }
+  if (fileStore.isFlac) return true
   return fileStore.isLzma || fileStore.isXz
 })
+
+/** FLAC numbers bits by display cell (forward MSB-first bitstream). */
+const numbering = computed<'lsb' | 'msb'>(() => (fileStore.isFlac ? 'msb' : 'lsb'))
 
 const highlight = computed<[number, number]>(() => {
   const step = currentStep.value
@@ -58,6 +62,7 @@ const highlight = computed<[number, number]>(() => {
         :bit-end="currentStep?.bitEnd ?? 0"
         :msb-first="msbFirst"
         :range-coder="fileStore.isLzma || fileStore.isXz"
+        :numbering="numbering"
       />
     </section>
     <section>

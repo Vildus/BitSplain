@@ -12,10 +12,12 @@ import PngSidebar from '@/components/PngSidebar.vue'
 import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
 import XzSidebar from '@/components/XzSidebar.vue'
+import FlacSidebar from '@/components/FlacSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
+import AudioPanel from '@/components/panels/AudioPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
@@ -37,6 +39,7 @@ const panels = {
   literals: LiteralsPanel,
   model: LzmaModelPanel,
   image: ImagePanel,
+  audio: AudioPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
   output: OutputPanel,
@@ -52,7 +55,9 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
-      (tab.id !== 'blocks' || !fileStore.isLzma),
+      (tab.id !== 'blocks' || !fileStore.isLzma) &&
+      (tab.id !== 'audio' || fileStore.isFlac) &&
+      (tab.id !== 'lz77' || !fileStore.isFlac),
   ),
 )
 
@@ -129,6 +134,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <ZstdSidebar v-else-if="fileStore.isZstd" />
         <PngSidebar v-else-if="fileStore.isPng" />
         <XzSidebar v-else-if="fileStore.isXz || fileStore.isLzma" />
+        <FlacSidebar v-else-if="fileStore.isFlac" />
         <MemberTree
           v-else
           :members="gzipMembers"

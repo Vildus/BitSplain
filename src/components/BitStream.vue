@@ -11,6 +11,13 @@ const props = defineProps<{
   msbFirst?: boolean
   /** Caption override for range-coded streams (lzma/xz). */
   rangeCoder?: boolean
+  /**
+   * How step bit indices map to cells: 'lsb' (default) numbers bits by
+   * value position within each byte; 'msb' numbers them by display cell
+   * (FLAC's forward MSB-first bitstream). Both must pair with msbFirst
+   * rendering of the same orientation.
+   */
+  numbering?: 'lsb' | 'msb'
 }>()
 
 const CONTEXT_BEFORE = 2
@@ -42,6 +49,7 @@ const caption = computed(() => {
 
 /** The absolute bit a display cell shows (mirrored for MSB-first rendering). */
 function absoluteBit(byteOffset: number, bitInByte: number): number {
+  if (props.numbering === 'msb') return byteOffset * 8 + bitInByte
   return byteOffset * 8 + (props.msbFirst ? 7 - bitInByte : bitInByte)
 }
 

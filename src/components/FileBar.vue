@@ -53,6 +53,18 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'flac') {
+    const info = model.container.streamInfo
+    const frames = model.container.frames.length
+    return {
+      compressed: model.fileSize,
+      output: info.totalSamples,
+      members: frames,
+      membersLabel: `${frames.toLocaleString()} frame${frames === 1 ? '' : 's'}`,
+      blocks: fileStore.activeFlacSegment?.frames.length ?? 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

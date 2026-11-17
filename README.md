@@ -188,7 +188,8 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More formats via the plugin registry: bzip2, 7z, Brotli, FLAC.
+- More formats via the plugin registry: bzip2, 7z, Brotli.
+- FLAC follow-ups: whole-file MD5 verification (needs a full decode), Ogg FLAC.
 - xz BCJ/delta filters (currently rejected with a clear error — see TODO.md).
 - Per-step documentation cards linking decisions to RFC sections.
 

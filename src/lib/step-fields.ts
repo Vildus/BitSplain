@@ -432,6 +432,97 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('file range', `byte ${step.byteEnd}`)
       push('output end', `${step.outputEnd}`)
       break
+    case 'flac:signature':
+      break
+    case 'flac:metadata-block':
+      push('type', `${step.blockName} (${step.blockType})`)
+      push('length', `${step.length} bytes`)
+      push('last block', step.isLast ? 'yes' : 'no')
+      break
+    case 'flac:streaminfo-field':
+      push('field', step.field)
+      if (step.raw.length) push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      break
+    case 'flac:seekpoint':
+      push('sample number', step.sampleNumber === null ? 'placeholder' : step.sampleNumber.toLocaleString())
+      push('frame byte offset', step.byteOffset.toLocaleString())
+      push('frame samples', step.frameSamples)
+      break
+    case 'flac:vorbis-comment':
+      push(step.kind, step.name)
+      push('value', step.value)
+      break
+    case 'flac:segment':
+      push('segment', `#${step.segmentIndex + 1}`)
+      push('frames', `${step.frameStart}–${step.frameStart + step.frameCount - 1}`)
+      break
+    case 'flac:frame-field':
+      push('field', step.field)
+      if (step.value !== undefined) push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'flac:subframe-header':
+      push('frame', `#${step.frameIndex}`)
+      push('channel', `${step.channel}`)
+      push('type', step.subframeType)
+      push('order', step.order)
+      push('wasted bits', step.wastedBits)
+      break
+    case 'flac:lpc-coefficient':
+      push('frame', `#${step.frameIndex}`)
+      push('channel', `${step.channel}`)
+      push('coefficient', `${step.index}`)
+      push('value', step.value)
+      push('precision', `${step.precision} bits`)
+      push('shift', step.shift)
+      break
+    case 'flac:sample': {
+      push('frame', `#${step.frameIndex}`)
+      push('channel', `${step.channel}`)
+      push('sample', `${step.index}`)
+      push('kind', step.kind)
+      push('value', step.value)
+      if (step.value !== step.outputValue) push('output value', step.outputValue)
+      if (step.riceParameter !== undefined) {
+        push('Rice parameter', `k=${step.riceParameter}`)
+        push('quotient (unary)', step.quotient!)
+        push('remainder', step.remainder!)
+        push('folded residual', step.folded!)
+        push('residual', step.residual!)
+      }
+      if (step.predicted !== undefined) push('prediction', step.predicted)
+      if (step.partnerValue !== undefined) push('stereo partner', step.partnerValue)
+      push('output bytes', `${step.outputStart}–${step.outputEnd}`)
+      break
+    }
+    case 'flac:constant':
+      push('frame', `#${step.frameIndex}`)
+      push('channel', `${step.channel}`)
+      push('value', step.value)
+      push('samples', step.count)
+      break
+    case 'flac:rice-partition':
+      push('frame', `#${step.frameIndex}`)
+      push('channel', `${step.channel}`)
+      push('partition', `${step.partitionIndex} of 2^${step.partitionOrder}`)
+      if (step.parameter === null) push('mode', `escaped, ${step.escapedBits}-bit raw residuals`)
+      else push('Rice parameter', `k=${step.parameter}`)
+      push('samples', step.sampleCount)
+      break
+    case 'flac:crc':
+      push('frame', `#${step.frameIndex}`)
+      push('check', step.which === 'header-crc8' ? 'CRC-8 (header)' : 'CRC-16 (frame)')
+      push('stored', `0x${step.expected.toString(16)}`)
+      push('computed', `0x${step.actual.toString(16)}`)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'flac:frame-end':
+      push('frame', `#${step.frameIndex}`)
+      push('block size', step.blockSize)
+      push('channel mode', `${step.channelMode}`)
+      push('file bytes', `to ${step.byteEnd}`)
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

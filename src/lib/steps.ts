@@ -19,6 +19,7 @@ export type StepCategory =
   | 'lzmaHeader'
   | 'xzContainer'
   | 'probability'
+  | 'flacContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -812,6 +813,157 @@ export interface XzStreamEndStep extends StepBase {
   outputEnd: number
 }
 
+// ---------------------------------------------------------------------------
+// FLAC steps (RFC 9639)
+// ---------------------------------------------------------------------------
+
+export interface FlacSignatureStep extends StepBase {
+  type: 'flac:signature'
+}
+
+export interface FlacMetadataBlockStep extends StepBase {
+  type: 'flac:metadata-block'
+  blockType: number
+  blockName: string
+  length: number
+  isLast: boolean
+}
+
+export interface FlacStreaminfoFieldStep extends StepBase {
+  type: 'flac:streaminfo-field'
+  field: string
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface FlacSeekpointStep extends StepBase {
+  type: 'flac:seekpoint'
+  /** null = placeholder point. */
+  sampleNumber: number | null
+  byteOffset: number
+  frameSamples: number
+}
+
+export interface FlacVorbisCommentStep extends StepBase {
+  type: 'flac:vorbis-comment'
+  kind: 'vendor' | 'field'
+  name: string
+  value: string
+}
+
+/** Introduces a decoded segment (a run of frames) in the step log. */
+export interface FlacSegmentStep extends StepBase {
+  type: 'flac:segment'
+  segmentIndex: number
+  frameStart: number
+  frameCount: number
+}
+
+export interface FlacFrameFieldStep extends StepBase {
+  type: 'flac:frame-field'
+  frameIndex: number
+  field: string
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface FlacSubframeHeaderStep extends StepBase {
+  type: 'flac:subframe-header'
+  frameIndex: number
+  channel: number
+  subframeType: 'constant' | 'verbatim' | 'fixed' | 'lpc'
+  order: number
+  wastedBits: number
+}
+
+export interface FlacLpcCoefficientStep extends StepBase {
+  type: 'flac:lpc-coefficient'
+  frameIndex: number
+  channel: number
+  index: number
+  value: number
+  precision: number
+  shift: number
+}
+
+/**
+ * One decoded audio sample — the atom of FLAC. For residual-coded samples
+ * the step carries the full story: the Rice code (quotient + remainder +
+ * parameter), the residual, the prediction, and the reconstructed sample.
+ */
+export interface FlacSampleStep extends StepBase {
+  type: 'flac:sample'
+  frameIndex: number
+  channel: number
+  /** Index within the frame's block. */
+  index: number
+  kind: 'warmup' | 'verbatim' | 'residual' | 'constant'
+  /** The value the subframe produced (channel space — mid/side for side channels). */
+  value: number
+  /** The final value written to the interleaved output (L/R space). */
+  outputValue: number
+  /** Interleaved output byte position (MD5 layout: signed little-endian). */
+  outputStart: number
+  outputEnd: number
+  /** Residual-coding detail. */
+  riceParameter?: number
+  quotient?: number
+  remainder?: number
+  folded?: number
+  residual?: number
+  predicted?: number
+  /** The other stereo partner, for side-channel modes. */
+  partnerValue?: number
+}
+
+/** A constant subframe: one step covers its whole run of equal samples. */
+export interface FlacConstantStep extends StepBase {
+  type: 'flac:constant'
+  frameIndex: number
+  channel: number
+  value: number
+  count: number
+  outputStart: number
+  outputEnd: number
+  /** Bytes between consecutive samples of this channel in the interleaved PCM. */
+  stride: number
+  /** Bytes per sample (for the output replay). */
+  bytesPerSample: number
+  /** The final value written to the output (differs for side channels). */
+  outputValue?: number
+}
+
+export interface FlacRicePartitionStep extends StepBase {
+  type: 'flac:rice-partition'
+  frameIndex: number
+  channel: number
+  partitionIndex: number
+  partitionOrder: number
+  /** null = escaped partition (raw residuals). */
+  parameter: number | null
+  escapedBits?: number
+  sampleCount: number
+}
+
+export interface FlacCrcStep extends StepBase {
+  type: 'flac:crc'
+  frameIndex: number
+  which: 'header-crc8' | 'frame-crc16'
+  expected: number
+  actual: number
+  ok: boolean
+}
+
+export interface FlacFrameEndStep extends StepBase {
+  type: 'flac:frame-end'
+  frameIndex: number
+  blockSize: number
+  byteEnd: number
+  channelMode: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -880,6 +1032,20 @@ export type DecodeStep =
   | XzBlockEndStep
   | XzStreamStartStep
   | XzStreamEndStep
+  | FlacSignatureStep
+  | FlacMetadataBlockStep
+  | FlacStreaminfoFieldStep
+  | FlacSeekpointStep
+  | FlacVorbisCommentStep
+  | FlacSegmentStep
+  | FlacFrameFieldStep
+  | FlacSubframeHeaderStep
+  | FlacLpcCoefficientStep
+  | FlacSampleStep
+  | FlacConstantStep
+  | FlacRicePartitionStep
+  | FlacCrcStep
+  | FlacFrameEndStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -892,6 +1058,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'lzmaHeader', label: 'lzma header' },
   { id: 'xzContainer', label: 'xz container' },
   { id: 'probability', label: 'model bits' },
+  { id: 'flacContainer', label: 'flac container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -928,6 +1095,10 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputStart + step.length]
     case 'lzma2:uncompressed-chunk':
       return [step.outputStart, step.outputStart + step.length]
+    case 'flac:sample':
+      return [step.outputStart, step.outputEnd]
+    case 'flac:constant':
+      return [step.outputStart, step.outputEnd]
     default:
       return null
   }

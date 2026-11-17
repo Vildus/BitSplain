@@ -97,6 +97,7 @@ export type LoadedFileModel =
   | import('./png/png-model').PngFileModel
   | import('./lzma/lzma-model').LzmaFileModel
   | import('./xz/xz-model').XzFileModel
+  | import('./flac/flac-model').FlacFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -203,6 +204,26 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         grow(src.length)
         out.set(src, len)
         len += src.length
+        break
+      }
+      case 'flac:sample': {
+        const bpsBytes = step.outputEnd - step.outputStart
+        const value = step.outputValue
+        grow(bpsBytes)
+        for (let b = 0; b < bpsBytes; b++) out[step.outputStart + b] = (value >> (8 * b)) & 0xff
+        len = Math.max(len, step.outputEnd)
+        break
+      }
+      case 'flac:constant': {
+        const bpsBytes = step.bytesPerSample
+        const stride = step.stride
+        const value = step.outputValue ?? step.value
+        grow(step.outputEnd - step.outputStart + bpsBytes)
+        for (let i = 0; i < step.count; i++) {
+          const at = step.outputStart + i * stride
+          for (let b = 0; b < bpsBytes; b++) out[at + b] = (value >> (8 * b)) & 0xff
+        }
+        len = Math.max(len, step.outputEnd)
         break
       }
     }

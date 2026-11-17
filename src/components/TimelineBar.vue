@@ -17,6 +17,7 @@ const categoryColors: Record<StepCategory, string> = {
   lzmaHeader: 'bg-teal-500',
   xzContainer: 'bg-teal-300',
   probability: 'bg-indigo-500',
+  flacContainer: 'bg-pink-500',
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',

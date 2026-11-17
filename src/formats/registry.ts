@@ -12,6 +12,8 @@ import { PNG_SIGNATURE } from '@/lib/png/decode-png'
 import { decodeLzma } from '@/lib/lzma/lzma-model'
 import { decodeXz } from '@/lib/xz/xz-model'
 import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
+import { decodeFlac } from '@/lib/flac/flac-model'
+import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
 
 export interface FormatPlugin {
   id: string
@@ -126,7 +128,25 @@ export const xzFormat: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat, lzmaFormat, xzFormat]
+export const flacFormat: FormatPlugin = {
+  id: 'flac',
+  name: 'FLAC (RFC 9639)',
+  extensions: ['flac'],
+  detect(bytes) {
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === FLAC_SIGNATURE[0] &&
+      bytes[1] === FLAC_SIGNATURE[1] &&
+      bytes[2] === FLAC_SIGNATURE[2] &&
+      bytes[3] === FLAC_SIGNATURE[3]
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeFlac(bytes, fileName)
+  },
+}
+
+export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat, lzmaFormat, xzFormat, flacFormat]
 
 /** Find the plugin that recognizes these bytes, or null. */
 export function detectFormat(bytes: Uint8Array): FormatPlugin | null {

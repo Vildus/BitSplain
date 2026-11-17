@@ -109,7 +109,9 @@ describe('fileStore', () => {
                 ? 1
                 : model?.kind === 'xz'
                   ? model.streams.length
-                  : gzipModel(store).members.length
+                  : model?.kind === 'flac'
+                    ? model.container.frames.length
+                    : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

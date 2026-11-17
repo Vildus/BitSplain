@@ -144,6 +144,38 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['xz', 'multi-block'],
   },
   {
+    id: 'flac-chords',
+    fileName: 'sample-chords.flac',
+    title: 'FLAC: a chord progression',
+    description:
+      'Stereo 44.1 kHz/16-bit music-like clip. LPC prediction + Rice-coded residuals; every decoded sample is a timeline step.',
+    tags: ['flac', 'lpc', 'stereo'],
+  },
+  {
+    id: 'flac-sweep',
+    fileName: 'sample-sweep.flac',
+    title: 'FLAC: a frequency sweep',
+    description:
+      'A mono sine sweep — smooth curves are what the fixed and linear predictors are built for.',
+    tags: ['flac', 'prediction'],
+  },
+  {
+    id: 'flac-silence',
+    fileName: 'sample-silence.flac',
+    title: 'FLAC: digital silence',
+    description:
+      'Constant subframes: one value codes a whole block of samples. See the Audio tab stay flat and the step count collapse.',
+    tags: ['flac', 'constant'],
+  },
+  {
+    id: 'flac-noise',
+    fileName: 'sample-noise.flac',
+    title: 'FLAC: noise',
+    description:
+      'Incompressible noise — verbatim subframes store the raw samples, and the Audio tab fills in fast.',
+    tags: ['flac', 'verbatim'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { detectFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
+import { detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
-  it('registers the gzip, zip, zstd, png, lzma and xz plugins', () => {
-    expect(registry).toHaveLength(6)
-    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png', 'lzma', 'xz'])
+  it('registers the gzip, zip, zstd, png, lzma, xz and flac plugins', () => {
+    expect(registry).toHaveLength(7)
+    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png', 'lzma', 'xz', 'flac'])
   })
 
   it('detects gzip files by magic + CM', () => {
@@ -50,6 +50,11 @@ describe('format registry', () => {
     expect(
       detectFormat(Uint8Array.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x00])),
     ).toBe(xzFormat)
+  })
+
+  it('detects FLAC files by the fLaC marker', () => {
+    expect(detectFormat(Uint8Array.from([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00]))).toBe(flacFormat)
+    expect(detectFormat(new TextEncoder().encode('not a flac'))).toBeNull()
   })
 
   it('detects .lzma streams by the properties byte and RC init byte', () => {
