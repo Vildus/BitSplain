@@ -612,6 +612,17 @@ export function* decodeFlacSegment(
       description: `Frame CRC-16 ${storedCrc === actualCrc ? 'matches ✓' : `MISMATCHES (stored 0x${storedCrc.toString(16)}, computed 0x${actualCrc.toString(16)})`}`,
     })
 
+    frameSteps.push({
+      type: 'flac:frame-end',
+      category: 'structure',
+      bitStart: frameStart * 8,
+      bitEnd: (frameBodyEnd + 2) * 8,
+      frameIndex,
+      blockSize: frameBlockSize,
+      byteEnd: frameBodyEnd + 2,
+      channelMode,
+      description: `Frame #${frameIndex} complete: ${frameBlockSize.toLocaleString()} samples × ${header.channels} channels, CRC-16 ✓`,
+    })
     const frameModel: FlacFrameModel = {
       index: frameIndex,
       memberIndex: 0,
@@ -630,17 +641,6 @@ export function* decodeFlacSegment(
       stepStart: steps.length,
       stepEnd: steps.length + frameSteps.length,
     }
-    frameSteps.push({
-      type: 'flac:frame-end',
-      category: 'structure',
-      bitStart: frameStart * 8,
-      bitEnd: (frameBodyEnd + 2) * 8,
-      frameIndex,
-      blockSize: frameBlockSize,
-      byteEnd: frameBodyEnd + 2,
-      channelMode,
-      description: `Frame #${frameIndex} complete: ${frameBlockSize.toLocaleString()} samples × ${header.channels} channels, CRC-16 ✓`,
-    })
     steps.push(...frameSteps)
     frameModels.push(frameModel)
     outputLen = frameModel.outputEnd

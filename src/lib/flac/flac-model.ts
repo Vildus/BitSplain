@@ -121,6 +121,15 @@ export function openFlacSegment(
   }
   const result = next.value
 
+  // The frame models' step ranges are segment-local; shift them into
+  // timeline coordinates (container steps + the segment intro step precede
+  // them) so block selection follows the timeline.
+  const stepOffset = model.steps.length + 1
+  for (const frame of result.frames) {
+    frame.stepStart += stepOffset
+    frame.stepEnd += stepOffset
+  }
+
   const segmentSteps: DecodeStep[] = [
     {
       type: 'flac:segment',

@@ -21,7 +21,8 @@ test.describe('FLAC audio', () => {
     await expect(page.getByTestId('waveform-canvas')).toBeVisible()
 
     // Progressive painting: at the start almost nothing is drawn; jumping
-    // deep into the segment paints most of the lanes.
+    // deep into the segment paints the FULL segment — including frames
+    // beyond the first (the old first-frame-only bug).
     const paintedAt = async () => {
       return page.evaluate(() => {
         const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
@@ -47,12 +48,30 @@ test.describe('FLAC audio', () => {
     await page.waitForTimeout(300)
     const late = await paintedAt()
     expect(late).toBeGreaterThan(early)
+    // The whole waveform width is painted: the dim undecoded area is gone —
+    // the lit pixels reach the right edge in every lane.
+    const coverage = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      // Check the rightmost 10% of both lanes for any waveform ink.
+      const xStart = Math.floor(width * 0.9)
+      let lit = 0
+      for (let y = 0; y < height; y++) {
+        for (let x = xStart; x < width; x++) {
+          const i = (y * width + x) * 4
+          if (data[i + 3]! > 0 && (data[i]! !== 11 || data[i + 1]! !== 18 || data[i + 2]! !== 32)) lit++
+        }
+      }
+      return lit
+    })
+    expect(coverage).toBeGreaterThan(100)
 
     // The Blocks tab shows the frame detail with Rice partitions.
     await page.getByTestId('tab-blocks').click()
     await expect(page.getByTestId('flac-frame-detail')).toBeVisible()
     await expect(page.getByTestId('flac-frame-detail')).toContainText('Frame #')
-    await expect(page.getByTestId('rice-partition-grid')).toBeVisible()
+    await expect(page.getByTestId('rice-partition-grid').first()).toBeVisible()
 
     // The Bit stream tab renders MSB-first.
     await page.getByTestId('tab-bitstream').click()
@@ -65,7 +84,7 @@ test.describe('FLAC audio', () => {
     await expect(page.getByTestId('workbench')).toBeVisible()
 
     // Clicking deep into the scrubber decodes that segment.
-    await page.getByTestId('segment-scrubber').click({ position: { x: 400, y: 40 } })
+    await page.getByTestId('segment-scrubber').click({ position: { x: 200, y: 32 } })
     await page.waitForTimeout(200)
     const segmentLabel = await page.getByTestId('flac-sidebar').textContent()
     expect(segmentLabel).toContain('segment ')
@@ -97,16 +116,100 @@ test.describe('FLAC audio', () => {
     await expect(button).toContainText('play segment')
   })
 
+  test('zoom modes, pan and the overview strip', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+    await expect(page.getByTestId('audio-panel')).toBeVisible()
+
+    // Jump to the end so the whole segment is decoded (rendering is stable
+    // while we test the view modes).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(300)
+
+    // Zoom in with the button until the sample view (dots) appears.
+    const canvasBox = await page.getByTestId('waveform-canvas').boundingBox()
+    expect(canvasBox).not.toBeNull()
+    const countDots = async () => {
+      return page.evaluate(() => {
+        const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        // Sample dots are the saturated sky blue #38bdf8.
+        let dots = 0
+        for (let i = 0; i < data.length; i += 4) {
+          if (Math.abs(data[i]! - 56) < 6 && Math.abs(data[i + 1]! - 189) < 6 && Math.abs(data[i + 2]! - 248) < 6) dots++
+        }
+        return dots
+      })
+    }
+    // Zoomed out (fit): envelope mode, few exact-color pixels.
+    const fitDots = await countDots()
+    // Zoom in until the minimum window (16 samples) — the sample view.
+    for (let i = 0; i < 40; i++) {
+      const label = await page.getByTestId('wave-zoom-label').textContent()
+      if (label?.includes('16 samples')) break
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    await expect(page.getByTestId('wave-zoom-label')).toContainText('16 samples')
+    await page.waitForTimeout(300)
+    const zoomedDots = await countDots()
+    // The sample view draws solid 3×3 dots — hundreds of exact-color pixels.
+    expect(zoomedDots).toBeGreaterThan(200)
+    expect(fitDots).toBeGreaterThan(0)
+
+    // Fit restores the whole segment view.
+    await page.getByTestId('wave-zoom-fit').click()
+    await page.waitForTimeout(200)
+    expect(await page.getByTestId('wave-zoom-label').textContent()).not.toContain('16 samples')
+
+    // Wheel zoom toward the left edge keeps the view anchored there.
+    await page.getByTestId('waveform-canvas').hover({ position: { x: 10, y: 100 } })
+    for (let i = 0; i < 5; i++) {
+      await page.mouse.wheel(0, -100)
+    }
+    await page.waitForTimeout(300)
+    // Drag pans (view start changes → the zoom label keeps a small window).
+    await page.mouse.down()
+    await page.mouse.move(canvasBox!.x + 300, canvasBox!.y + 100, { steps: 4 })
+    await page.mouse.up()
+    await page.waitForTimeout(200)
+    expect(await page.getByTestId('wave-zoom-label').textContent()).toMatch(/samples/)
+
+    // The overview strip is present and carries the viewport rectangle.
+    await expect(page.getByTestId('waveform-overview')).toBeVisible()
+    const overviewStroke = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-overview"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! > 0) lit++
+      }
+      return lit
+    })
+    expect(overviewStroke).toBeGreaterThan(0)
+  })
+
   test('silence and noise samples decode (constant + verbatim subframes)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-flac-silence').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('flac-sidebar')).toContainText('segment 1 of 1')
 
+    await page.goto('/')
     await page.getByTestId('sample-flac-noise').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
     // Noise = many steps; the step counter shows a large number.
     const counter = await page.getByTestId('step-counter').textContent()
-    expect(counter).toMatch(/\d{4,}/)
+    expect(counter?.replace(/,/g, '')).toMatch(/\d{4,}/)
   })
 })

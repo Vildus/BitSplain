@@ -97,10 +97,20 @@ export const lzmaFormat: FormatPlugin = {
   name: 'LZMA-alone (.lzma / LZMA SDK)',
   extensions: ['lzma'],
   detect(bytes) {
-    // The properties byte must be ≤ 0xE0, and the range coder's ignored
-    // initialization byte (file offset 13) must be zero in any valid stream —
-    // together these reject text and other formats (xz's magic FD 37 7A rules
-    // out .xz confusion, per the xz spec §2.1.1.1).
+    // The properties byte must be <= 0xE0, and the range coder's ignored
+    // initialization byte (file offset 13) must be zero in any valid stream.
+    // FLAC files must be excluded explicitly: 'f' (0x66) is a valid
+    // properties byte and their STREAMINFO frame-size fields routinely
+    // zero byte 13.
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x66 &&
+      bytes[1] === 0x4c &&
+      bytes[2] === 0x61 &&
+      bytes[3] === 0x43
+    ) {
+      return false
+    }
     return bytes.length >= 18 && bytes[0]! <= 0xe0 && bytes[13] === 0
   },
   decode(bytes, fileName) {

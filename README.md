@@ -90,6 +90,16 @@ reality.
   (bit 1 likely) ↔ blue (bit 0 likely), drift as the model learns while you
   scrub the timeline, and the current decision's cell is outlined. The state
   machine, rep distances and lc/lp/pb readout sit in the header.
+- **Audio tab (FLAC)** — the decoded segment as a per-channel waveform,
+  painted progressively as the timeline walks the sample steps (every
+  frame, not just the first). Scroll or the +/− buttons zoom toward the
+  cursor; drag pans; a slim overview strip shows the whole segment with
+  the viewport rectangle. Zoomed out the lanes draw a solid min/max
+  envelope, medium zoom a connected polyline, and zoomed in an
+  Audacity-style sample view — center-line stems with one dot per sample.
+  Hover a sample for its exact value plus the prediction math of the step
+  that produced it; click to jump to that step. A ▶ play button plays the
+  segment through Web Audio with a playhead over the lanes.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
 - **Image tab (PNG)** — a Photoshop-style zoomable canvas. Wheel zoom steps
