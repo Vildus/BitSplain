@@ -156,7 +156,7 @@ test.describe('FLAC audio', () => {
     // Zoom in until the minimum window (16 samples) — the sample view.
     for (let i = 0; i < 40; i++) {
       const label = await page.getByTestId('wave-zoom-label').textContent()
-      if (label?.includes('16 samples')) break
+      if (/^16 samples/.test(label ?? '')) break
       await page.getByTestId('wave-zoom-in').click()
     }
     await expect(page.getByTestId('wave-zoom-label')).toContainText('16 samples')
@@ -336,6 +336,180 @@ test.describe('FLAC audio', () => {
       (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
     )
     expect(Number(startPanned)).not.toBe(Number(startAfter))
+  })
+
+  test('sample view draws exactly the decoded samples (no extra dot)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    // Frame 1 (independent channels): jump to ch0's 104th sample step —
+    // done(ch0)=104, done(ch1)=0 — and view [4096, 4112] (16 samples, all
+    // decoded, current step outside the view so nothing overlays the dots).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      let ch0Count = 0
+      for (let i = 0; i < timeline.steps.length; i++) {
+        const s = timeline.steps[i]
+        if (s?.type === 'flac:sample' && s.frameIndex === 1 && s.channel === 0) {
+          ch0Count++
+          if (ch0Count === 104) {
+            timeline.goTo(i)
+            return
+          }
+        }
+      }
+    })
+    for (let i = 0; i < 40; i++) {
+      const label = await page.getByTestId('wave-zoom-label').textContent()
+      if (/^16 samples/.test(label ?? '')) break
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const overview = await page.getByTestId('waveform-overview').boundingBox()
+    await page.mouse.click(
+      overview!.x + overview!.width * ((4096 + 8) / 16384),
+      overview!.y + overview!.height / 2,
+    )
+    await page.waitForTimeout(400)
+    const dots = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lane0 = 0
+      for (let y = 0; y < Math.floor(height / 2); y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4
+          if (data[i] === 56 && data[i + 1] === 189 && data[i + 2] === 248) lane0++
+        }
+      }
+      return lane0 / 9
+    })
+    // 16 visible samples, all decoded — the old off-by-one drew a 17th
+    // (undecoded) dot; allow one dot of edge clipping.
+    expect(dots).toBeGreaterThanOrEqual(15)
+    expect(dots).toBeLessThanOrEqual(16)
+  })
+
+  test('future samples can be hovered and clicked to jump to their step', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    // Stay near the START of the decode (few samples decoded), pan the
+    // view deep into the segment, hover and click an undecoded sample.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(50) // early: only a handful of samples decoded
+    })
+    for (let i = 0; i < 14; i++) {
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const overview = await page.getByTestId('waveform-overview').boundingBox()
+    await page.mouse.click(overview!.x + overview!.width * 0.9, overview!.y + overview!.height / 2)
+    await page.waitForTimeout(300)
+
+    const canvas = await page.getByTestId('waveform-canvas').boundingBox()
+    await page.mouse.move(canvas!.x + canvas!.width * 0.5, canvas!.y + canvas!.height * 0.25)
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('audio-hover-info')).toContainText('ahead of the decode position')
+
+    const before = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      return app.__vue_app__.config.globalProperties.$pinia._s.get('timeline').current
+    })
+    await page.mouse.click(canvas!.x + canvas!.width * 0.5, canvas!.y + canvas!.height * 0.25)
+    await page.waitForTimeout(200)
+    const after = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      return app.__vue_app__.config.globalProperties.$pinia._s.get('timeline').current
+    })
+    expect(after).not.toBe(before)
+  })
+
+  test('the view follows manual timeline shifts while paused', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    // Zoom in near the start, paused, then jump far: the view follows.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'flac:sample'))
+    })
+    for (let i = 0; i < 14; i++) {
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const before = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    // Manual shift: the Next step button walks the timeline.
+    for (let i = 0; i < 30; i++) {
+      await page.getByTestId('next-step').click()
+    }
+    await page.waitForTimeout(300)
+    const after = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    expect(Number(after)).not.toBe(Number(before))
+  })
+
+  test('the follow checkbox gates audio-playback autoscroll', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    const checkbox = page.getByTestId('follow-audio-checkbox')
+    await expect(checkbox).toBeVisible()
+    await expect(checkbox).toBeChecked()
+
+    // Zoom into the start; with follow ON, audio playback scrolls the view.
+    for (let i = 0; i < 14; i++) {
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const before = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    await page.getByTestId('play-button').click()
+    await page.waitForTimeout(700)
+    await page.getByTestId('play-button').click() // pause
+    const followed = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    expect(Number(followed)).not.toBe(Number(before))
+
+    // Unchecked: playback no longer scrolls the view.
+    await checkbox.uncheck()
+    await expect(checkbox).not.toBeChecked()
+    const before2 = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    await page.getByTestId('play-button').click()
+    await page.waitForTimeout(700)
+    await page.getByTestId('play-button').click()
+    const unfollowed = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    expect(Number(unfollowed)).toBe(Number(before2))
   })
 
   test('silence and noise samples decode (constant + verbatim subframes)', async ({ page }) => {

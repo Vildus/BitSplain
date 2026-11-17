@@ -178,7 +178,7 @@ function onPointerMove(event: PointerEvent): void {
   const y = event.clientY - rect.top
   const channel = Math.min(ch - 1, Math.max(0, Math.floor((y * ch) / rect.height)))
   const sample = Math.floor(sampleAtPixel(view.value, x, rect.width))
-  if (sample < 0 || sample >= sampleCount.value || (decodedPerChannel.value[channel] ?? 0) <= sample) {
+  if (sample < 0 || sample >= sampleCount.value) {
     hovered.value = null
     return
   }
@@ -188,6 +188,13 @@ function onPointerMove(event: PointerEvent): void {
     value: readSample((sample * ch + channel) * bpsBytes.value),
   }
 }
+
+/** True when the hovered sample is ahead of the current decode position. */
+const hoveredIsFuture = computed(() => {
+  const h = hovered.value
+  if (!h) return false
+  return (decodedPerChannel.value[h.channel] ?? 0) <= h.sample
+})
 
 function onPointerUp(): void {
   dragStart = null
@@ -402,7 +409,7 @@ function drawPolyline(
   let started = false
   const first = Math.max(0, Math.floor(v.start))
   const last = Math.min(done, Math.ceil(v.start + v.visible))
-  for (let i = first; i <= last; i++) {
+  for (let i = first; i < last; i++) {
     const x = pixelOfSample(v, i, cssW)
     const y = mid(c) - readSample((i * ch + c) * bpsBytes.value) * scale
     if (!started) {
@@ -431,7 +438,7 @@ function drawSampleView(
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)'
   ctx.lineWidth = 1
   ctx.beginPath()
-  for (let i = first; i <= last; i++) {
+  for (let i = first; i < last; i++) {
     const x = pixelOfSample(v, i, cssW)
     const y = mid(c) - readSample((i * ch + c) * bpsBytes.value) * scale
     ctx.moveTo(x, mid(c))
@@ -440,10 +447,11 @@ function drawSampleView(
   ctx.stroke()
   ctx.fillStyle = '#38bdf8'
   const dot = 3
-  for (let i = first; i <= last; i++) {
+  for (let i = first; i < last; i++) {
     const x = pixelOfSample(v, i, cssW)
     const y = mid(c) - readSample((i * ch + c) * bpsBytes.value) * scale
-    ctx.fillRect(x - dot / 2, y - dot / 2, dot, dot)
+    // Integer coordinates keep the dots crisp (no antialiasing).
+    ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, dot, dot)
   }
 }
 
@@ -556,10 +564,20 @@ const decodePosition = computed<number | null>(() => {
  * playback) or the playhead (Web Audio playback) near the leading edge.
  * A paused view is never moved — only playback drives this.
  */
+// The view follows the decode position whenever it moves — during
+// playback AND on manual timeline shifts (step buttons, scrubbing, sample
+// clicks). A manual waveform pan never fights this: panning does not move
+// the timeline, and the follow only acts when the position left the view.
+// The view follows the decode position whenever it moves — during playback
+// AND on manual timeline shifts (step buttons, scrubbing, sample clicks) —
+// and once more when playback starts, so pressing play recenters even from
+// the segment's last steps. A manual waveform pan never fights this: panning
+// does not move the timeline, and the follow only acts when the position
+// left the view.
 watch(
   () => [timeline.playing, decodePosition.value] as const,
-  ([isPlaying, position]) => {
-    if (!isPlaying || position === null) return
+  ([, position]) => {
+    if (position === null) return
     followPosition(position)
   },
 )
@@ -578,6 +596,9 @@ function followPosition(position: number): void {
 }
 
 // ---- playback (Web Audio) ----
+/** Whether Web Audio playback scrolls the zoomed view to the playhead. */
+const followAudio = ref(true)
+
 let audioContext: AudioContext | null = null
 let source: AudioBufferSourceNode | null = null
 let playStartedAt = 0
@@ -668,8 +689,8 @@ function drawPlayhead(): void {
   ctx.clearRect(0, 0, cssW, cssH)
   if (playing.value) {
     playheadSample.value = currentPlayheadSample()
-    // Follow the playhead when zoomed in.
-    followPosition(playheadSample.value)
+    // Follow the playhead when zoomed in (if enabled).
+    if (followAudio.value) followPosition(playheadSample.value)
   }
   const v = clampView(view.value, sampleCount.value)
   const x = pixelOfSample(v, playheadSample.value, cssW)
@@ -779,6 +800,19 @@ const hoverStepText = computed(() => {
       >
         {{ playing ? '⏸ pause' : '▶ play segment' }}
       </button>
+      <label
+        class="flex cursor-pointer select-none items-center gap-1 text-[11px] text-slate-500"
+        title="Scroll the zoomed view to the playhead during audio playback"
+      >
+        <input
+          type="checkbox"
+          class="accent-sky-500"
+          data-testid="follow-audio-checkbox"
+          :checked="followAudio"
+          @change="followAudio = ($event.target as HTMLInputElement).checked"
+        />
+        follow
+      </label>
       <div class="flex items-center gap-1 text-[11px] text-slate-500">
         <button
           type="button"
@@ -819,6 +853,9 @@ const hoverStepText = computed(() => {
       >
         sample {{ hovered.sample.toLocaleString() }} · channel {{ hovered.channel }} · value
         {{ hovered.value }}
+        <span v-if="hoveredIsFuture" class="text-slate-500">
+          (ahead of the decode position — click to jump to its step)
+        </span>
       </span>
       <span v-else class="text-[11px] text-slate-600">
         hover for exact values · click a sample to jump · scroll = zoom · drag = pan

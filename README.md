@@ -101,10 +101,12 @@ reality.
   on the lane: a violet trail marks the history samples the predictor read
   (tap-weighted), a hollow marker shows the predicted value, and an amber
   connector spans the prediction error — with a numeric readout
-  (predicted → actual, residual) beneath. While playing (timeline steps or
-  Web Audio) the zoomed-in view autopans to follow the decode position.
-  Hover a sample for its exact value plus the prediction math of the step
-  that produced it; click to jump to that step. A ▶ play button plays the
+  (predicted → actual, residual) beneath. The zoomed-in view follows the
+  decode position on timeline shifts and playback (a follow checkbox
+  toggles the Web Audio playhead scroll). Hover a sample — decoded or not,
+  the whole segment is decoded and the timeline just hasn't reached it —
+  for its exact value plus the prediction math of the step that produced
+  it; click to jump to that step. A ▶ play button plays the
   segment through Web Audio with a playhead over the lanes.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
