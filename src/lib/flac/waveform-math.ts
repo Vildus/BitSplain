@@ -79,3 +79,108 @@ export function decodedPerChannel(
   }
   return result
 }
+
+// ---------------------------------------------------------------------------
+// Prediction overlay (RFC 9639 4.3): what the predictor guessed vs. what
+// the sample turned out to be, and the history it guessed from.
+// ---------------------------------------------------------------------------
+
+/** Fixed-predictor tap weights per order (RFC 9639 9.2.5). */
+export function fixedTaps(order: number): number[] {
+  switch (order) {
+    case 0:
+      return []
+    case 1:
+      return [1]
+    case 2:
+      return [2, -1]
+    case 3:
+      return [3, -3, 1]
+    default:
+      return [4, -6, 4, -1]
+  }
+}
+
+export interface PredictionHistoryItem {
+  /** Interchannel position of the history sample. */
+  interchannel: number
+  /** |tap weight|, normalized to the strongest tap (0..1). */
+  weight: number
+}
+
+export interface PredictionOverlay {
+  /** The owning subframe's channel (lane). */
+  channel: number
+  /** Interchannel position of the predicted sample. */
+  interchannel: number
+  /** The prediction, converted into the lane's (output) space. */
+  predictedOutput: number
+  /** The actual value in output space. */
+  actualOutput: number
+  /** The history positions the predictor read, with tap weights. */
+  history: PredictionHistoryItem[]
+}
+
+/**
+ * Convert a channel-space prediction into the lane's output space. For
+ * independent channels they coincide; side-channel modes reconstruct
+ * L/R from the channel pair, so the partner's ACTUAL value at the same
+ * position (available - segments decode fully before display) is used:
+ *   left/side: R = L - side      right/side: L = R + side
+ *   mid/side:  m2 = 2*mid + (side & 1); L = (m2 + side) >> 1; R = (m2 - side) >> 1
+ */
+export function predictedOutputValue(
+  step: { channel: number; predicted: number },
+  partnerValue: number | null,
+  channelMode: number,
+): number {
+  if (channelMode <= 7 || partnerValue === null) return step.predicted
+  if (channelMode === 0b1000 && step.channel === 1) {
+    return partnerValue - step.predicted
+  }
+  if (channelMode === 0b1001 && step.channel === 0) {
+    return partnerValue + step.predicted
+  }
+  if (channelMode === 0b1010 && step.channel === 0) {
+    const side = partnerValue
+    return (step.predicted * 2 + (side & 1) + side) >> 1
+  }
+  if (channelMode === 0b1010 && step.channel === 1) {
+    const mid = partnerValue
+    return (mid * 2 + (step.predicted & 1) - step.predicted) >> 1
+  }
+  return step.predicted
+}
+
+/**
+ * Build the overlay data for a residual sample step. `frameOffset` is the
+ * frame's first interchannel position; `order` and `taps` come from the
+ * subframe model (fixed taps or |LPC coefficients|).
+ */
+export function buildPredictionOverlay(
+  step: { channel: number; index: number; predicted?: number; outputValue: number; kind: string },
+  frameOffset: number,
+  order: number,
+  taps: number[],
+  partnerValue: number | null,
+  channelMode: number,
+): PredictionOverlay | null {
+  if (step.kind !== 'residual' || step.predicted === undefined) return null
+  const maxTap = Math.max(1, ...taps.map((t) => Math.abs(t)))
+  const history: PredictionHistoryItem[] = []
+  for (let k = 1; k <= order; k++) {
+    const position = frameOffset + step.index - k
+    if (position < frameOffset) continue // before the block start
+    history.push({
+      interchannel: position,
+      weight: Math.abs(taps[k - 1] ?? 1) / maxTap,
+    })
+  }
+  return {
+    channel: step.channel,
+    interchannel: frameOffset + step.index,
+    predictedOutput: predictedOutputValue({ channel: step.channel, predicted: step.predicted }, partnerValue, channelMode),
+    actualOutput: step.outputValue,
+    history,
+  }
+}

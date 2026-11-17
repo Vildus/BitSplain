@@ -97,6 +97,12 @@ reality.
   the viewport rectangle. Zoomed out the lanes draw a solid min/max
   envelope, medium zoom a connected polyline, and zoomed in an
   Audacity-style sample view — center-line stems with one dot per sample.
+  When the current step is a residual sample, the prediction story is drawn
+  on the lane: a violet trail marks the history samples the predictor read
+  (tap-weighted), a hollow marker shows the predicted value, and an amber
+  connector spans the prediction error — with a numeric readout
+  (predicted → actual, residual) beneath. While playing (timeline steps or
+  Web Audio) the zoomed-in view autopans to follow the decode position.
   Hover a sample for its exact value plus the prediction math of the step
   that produced it; click to jump to that step. A ▶ play button plays the
   segment through Web Audio with a playhead over the lanes.

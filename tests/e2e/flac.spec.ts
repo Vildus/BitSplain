@@ -199,6 +199,145 @@ test.describe('FLAC audio', () => {
     expect(overviewStroke).toBeGreaterThan(0)
   })
 
+  test('the prediction overlay shows predicted vs actual with history', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    // Jump to a residual sample step.
+    const fraction = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      let index = -1
+      for (let i = 0; i < timeline.steps.length; i++) {
+        const s = timeline.steps[i]
+        if (s?.type === 'flac:sample' && s.kind === 'residual' && s.residual !== 0) {
+          index = i
+          break
+        }
+      }
+      timeline.goTo(index)
+      const step = timeline.steps[index]
+      const frameStart = step.frameIndex === 0 ? 0 : 4096
+      return (frameStart + step.index) / 16384
+    })
+
+    // The numeric readout appears for residual steps.
+    await expect(page.getByTestId('prediction-readout')).toBeVisible()
+    await expect(page.getByTestId('prediction-readout')).toContainText('predicted')
+
+    // Non-residual steps (e.g. the frame header) have no overlay.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'flac:frame-end'))
+    })
+    await expect(page.getByTestId('prediction-readout')).toHaveCount(0)
+
+    // Back on the residual step, zoomed in: the amber residual connector
+    // and the violet history trail are drawn on the canvas.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'flac:sample' && s.kind === 'residual' && s.residual !== 0))
+    })
+    for (let i = 0; i < 14; i++) {
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const overview = await page.getByTestId('waveform-overview').boundingBox()
+    await page.mouse.click(overview!.x + overview!.width * fraction, overview!.y + overview!.height / 2)
+    await page.waitForTimeout(400)
+    const colors = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let amber = 0
+      let violet = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.abs(data[i]! - 245) < 25 && Math.abs(data[i + 1]! - 158) < 25) amber++
+        if (Math.abs(data[i]! - 139) < 25 && Math.abs(data[i + 1]! - 92) < 25) violet++
+      }
+      return { amber, violet }
+    })
+    expect(colors.amber).toBeGreaterThan(0)
+    expect(colors.violet).toBeGreaterThan(0)
+  })
+
+  test('autopan follows the timeline while playing, zoomed in', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-flac-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+
+    // Jump to a LATE residual step (frame 3) and zoom in, so the follow
+    // position is mid-segment — autopan and the later manual pan have room.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      for (let i = timeline.steps.length - 1; i >= 0; i--) {
+        const s = timeline.steps[i]
+        if (s?.type === 'flac:sample' && s.kind === 'residual' && s.frameIndex === 3 && s.index > 200) {
+          timeline.goTo(i)
+          return
+        }
+      }
+    })
+    for (let i = 0; i < 14; i++) {
+      await page.getByTestId('wave-zoom-in').click()
+    }
+    const startBefore = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+
+    // Playing at high speed advances the decode position; the view follows.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.setSpeed(16)
+      timeline.play()
+    })
+    await page.waitForTimeout(1500)
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      pinia._s.get('timeline').pause()
+    })
+    const startAfter = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    expect(Number(startAfter)).not.toBe(Number(startBefore))
+
+    // Paused: manual pan still works and is not overridden.
+    const canvas = await page.getByTestId('waveform-canvas').boundingBox()
+    await page.mouse.move(canvas!.x + 100, canvas!.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(canvas!.x + 400, canvas!.y + 100, { steps: 4 })
+    await page.mouse.up()
+    await page.waitForTimeout(200)
+    const startPanned = await page.evaluate(() =>
+      (document.querySelector('[data-testid="waveform-canvas"]') as HTMLElement).dataset.viewStart,
+    )
+    expect(Number(startPanned)).not.toBe(Number(startAfter))
+  })
+
   test('silence and noise samples decode (constant + verbatim subframes)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-flac-silence').click()

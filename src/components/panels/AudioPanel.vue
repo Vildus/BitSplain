@@ -2,14 +2,17 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import {
+  buildPredictionOverlay,
   clampView,
   decodedPerChannel as decodedPerChannelOf,
   fitView,
+  fixedTaps,
   pan,
   pixelOfSample,
   sampleAtPixel,
   samplesPerPixel,
   zoomAt,
+  type PredictionOverlay,
   type WaveView,
 } from '@/lib/flac/waveform-math'
 import { useFileStore } from '@/stores/file-store'
@@ -61,6 +64,64 @@ const decodedPerChannel = computed(() =>
 )
 
 const duration = computed(() => (sampleRate.value ? sampleCount.value / sampleRate.value : 0))
+
+// ---- prediction overlay for the current sample step ----
+
+/** Per (frame, channel) table of channel-space values, for side-mode partners. */
+interface ChannelValues {
+  constant?: number
+  samples?: Map<number, number>
+}
+let channelValues: Map<string, ChannelValues> | null = null
+let channelValuesSegment: unknown = null
+
+function partnerValueAt(frameIndex: number, channel: number, index: number): number | null {
+  const seg = segment.value
+  if (!seg) return null
+  if (channelValuesSegment !== seg) {
+    const map = new Map<string, ChannelValues>()
+    for (const step of seg.steps) {
+      if (step.type === 'flac:sample') {
+        const key = `${step.frameIndex}:${step.channel}`
+        const entry = map.get(key) ?? {}
+        ;(entry.samples ??= new Map()).set(step.index, step.value)
+        map.set(key, entry)
+      } else if (step.type === 'flac:constant') {
+        map.set(`${step.frameIndex}:${step.channel}`, { constant: step.value })
+      }
+    }
+    channelValues = map
+    channelValuesSegment = seg
+  }
+  const values = channelValues!.get(`${frameIndex}:${channel}`)
+  if (!values) return null
+  return values.samples?.get(index) ?? values.constant ?? null
+}
+
+const overlay = computed<PredictionOverlay | null>(() => {
+  const step = timeline.currentStep
+  if (!step || step.type !== 'flac:sample' || step.kind !== 'residual') return null
+  const seg = segment.value
+  const frame = seg?.frames.find((f) => f.index === step.frameIndex)
+  if (!seg || !frame) return null
+  const sub = frame.subframes[step.channel]
+  if (!sub) return null
+  const taps = sub.type === 'lpc' && sub.coefficients ? sub.coefficients : fixedTaps(sub.order)
+  const frameOffset = frame.outputStart / (channels.value * bpsBytes.value)
+  const partner = partnerValueAt(step.frameIndex, step.channel === 0 ? 1 : 0, step.index)
+  return buildPredictionOverlay(step, frameOffset, sub.order, taps, partner, frame.channelAssignment)
+})
+
+const overlayReadout = computed(() => {
+  const o = overlay.value
+  if (!o) return null
+  return {
+    channel: o.channel,
+    predicted: o.predictedOutput,
+    actual: o.actualOutput,
+    residual: o.actualOutput - o.predictedOutput,
+  }
+})
 
 // ---- view state: zoom + pan ----
 const view = ref<WaveView>({ start: 0, visible: 1 })
@@ -221,8 +282,74 @@ function paint(): void {
     }
   }
 
+  drawPredictionOverlay(ctx, v, cssW, mid, scale, laneTop, laneHeight)
   paintOverview()
   drawPlayhead()
+}
+
+/**
+ * The prediction story of the current sample step, in the lane's output
+ * space: violet history trail (tap-weighted), a hollow marker at the
+ * predicted value, and an amber segment between predicted and actual —
+ * the prediction error, literally visible as a gap.
+ */
+function drawPredictionOverlay(
+  ctx: CanvasRenderingContext2D,
+  v: WaveView,
+  cssW: number,
+  mid: (c: number) => number,
+  scale: number,
+  laneTop: (c: number) => number,
+  laneHeight: number,
+): void {
+  const o = overlay.value
+  if (!o) return
+  const c = o.channel
+  const x = pixelOfSample(v, o.interchannel, cssW)
+
+  // History trail: violet bands at the predictor's input positions.
+  for (const item of o.history) {
+    const hx = pixelOfSample(v, item.interchannel, cssW)
+    if (hx < -2 || hx > cssW + 2) continue
+    ctx.fillStyle = `rgba(139, 92, 246, ${0.12 + 0.25 * item.weight})`
+    const width = Math.max(2, cssW / v.visible)
+    ctx.fillRect(hx - width / 2, laneTop(c), width, laneHeight)
+    // A tick at the history sample's own value.
+    const value = readSample((item.interchannel * channels.value + c) * bpsBytes.value)
+    const y = mid(c) - value * scale
+    ctx.fillStyle = `rgba(139, 92, 246, ${0.45 + 0.5 * item.weight})`
+    ctx.fillRect(hx - 1.5, y - 1.5, 3, 3)
+  }
+
+  // The predicted value: hollow marker + dashed stem.
+  const yPred = mid(c) - o.predictedOutput * scale
+  const yActual = mid(c) - o.actualOutput * scale
+  ctx.strokeStyle = '#a78bfa'
+  ctx.lineWidth = 1
+  ctx.setLineDash([3, 3])
+  ctx.beginPath()
+  ctx.moveTo(x, mid(c))
+  ctx.lineTo(x, yPred)
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.strokeRect(x - 3, yPred - 3, 6, 6)
+
+  // The residual: an amber segment from predicted to actual. Real residuals
+  // are often sub-pixel, so the connector keeps a small minimum visible
+  // length (sign-preserving) — the marker positions themselves stay exact.
+  const residual = o.actualOutput - o.predictedOutput
+  let yFrom = yPred
+  let yTo = yActual
+  if (residual !== 0 && Math.abs(yTo - yFrom) < 4) {
+    const direction = yTo > yFrom || (yTo === yFrom && residual > 0) ? 1 : -1
+    yTo = yFrom + 4 * direction
+  }
+  ctx.strokeStyle = '#f59e0b'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.moveTo(x, yFrom)
+  ctx.lineTo(x, yTo)
+  ctx.stroke()
 }
 
 /** Zoomed out: min/max envelope as solid 1px filled columns. */
@@ -407,6 +534,49 @@ watch(
   },
 )
 
+/** The interchannel decode position of the current step, for autopan. */
+const decodePosition = computed<number | null>(() => {
+  const step = timeline.currentStep
+  if (!step || !segment.value) return null
+  if (step.type === 'flac:sample') {
+    const frame = segment.value.frames.find((f) => f.index === step.frameIndex)
+    if (!frame) return null
+    return frame.outputStart / (channels.value * bpsBytes.value) + step.index
+  }
+  if (step.type === 'flac:constant') {
+    const frame = segment.value.frames.find((f) => f.index === step.frameIndex)
+    if (!frame) return null
+    return frame.outputStart / (channels.value * bpsBytes.value) + step.count
+  }
+  return null
+})
+
+/**
+ * Autopan while playing, zoomed in: keep the decode position (timeline
+ * playback) or the playhead (Web Audio playback) near the leading edge.
+ * A paused view is never moved — only playback drives this.
+ */
+watch(
+  () => [timeline.playing, decodePosition.value] as const,
+  ([isPlaying, position]) => {
+    if (!isPlaying || position === null) return
+    followPosition(position)
+  },
+)
+
+function followPosition(position: number): void {
+  const total = sampleCount.value
+  if (view.value.visible >= total) return // fit — nothing to follow
+  const v = clampView(view.value, total)
+  const margin = v.visible * 0.1
+  if (position >= v.start + v.visible - margin || position < v.start + margin) {
+    view.value = clampView(
+      { start: position - v.visible * 0.25, visible: v.visible },
+      total,
+    )
+  }
+}
+
 // ---- playback (Web Audio) ----
 let audioContext: AudioContext | null = null
 let source: AudioBufferSourceNode | null = null
@@ -496,7 +666,11 @@ function drawPlayhead(): void {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cssW, cssH)
-  if (playing.value) playheadSample.value = currentPlayheadSample()
+  if (playing.value) {
+    playheadSample.value = currentPlayheadSample()
+    // Follow the playhead when zoomed in.
+    followPosition(playheadSample.value)
+  }
   const v = clampView(view.value, sampleCount.value)
   const x = pixelOfSample(v, playheadSample.value, cssW)
   if (x >= 0 && x <= cssW) {
@@ -566,6 +740,8 @@ const hoverStepText = computed(() => {
         ref="canvasRef"
         data-testid="waveform-canvas"
         class="absolute inset-0 h-full w-full cursor-crosshair rounded-xl border border-slate-800"
+        :data-view-start="view.start.toFixed(0)"
+        :data-view-visible="view.visible.toFixed(0)"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
@@ -655,6 +831,18 @@ const hoverStepText = computed(() => {
       data-testid="audio-hover-step"
     >
       {{ hoverStepText }}
+    </p>
+
+    <p
+      v-if="overlayReadout"
+      class="shrink-0 rounded-lg border border-violet-900/50 bg-violet-950/20 px-3 py-1.5 font-mono text-[11px] text-violet-300"
+      data-testid="prediction-readout"
+    >
+      prediction on channel {{ overlayReadout.channel }}: predicted
+      <span class="text-violet-200">{{ overlayReadout.predicted }}</span> → actual
+      <span class="text-sky-300">{{ overlayReadout.actual }}</span> (residual
+      <span class="text-amber-400">{{ overlayReadout.residual >= 0 ? '+' : '' }}{{ overlayReadout.residual }}</span>)
+      — violet marks show where the prediction was calculated from
     </p>
   </div>
 </template>
