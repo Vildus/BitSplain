@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
   buildPredictionOverlay,
@@ -709,7 +709,20 @@ watch(playing, (isPlaying) => {
   if (isPlaying) requestPlayhead()
 })
 
+// Paint on mount (the tab switch) — the canvas is blank until something
+// changes otherwise — and on container resizes.
+let resizeObserver: ResizeObserver | null = null
+
+onMounted(() => {
+  requestPaint()
+  if (canvasRef.value && 'ResizeObserver' in window) {
+    resizeObserver = new ResizeObserver(() => requestPaint())
+    resizeObserver.observe(canvasRef.value)
+  }
+})
+
 onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
   stop()
   if (paintFrame !== null) cancelAnimationFrame(paintFrame)
   if (playheadFrame !== null) cancelAnimationFrame(playheadFrame)

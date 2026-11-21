@@ -46,24 +46,38 @@ test.describe('FLAC audio', () => {
     expect(scrubberColors.sky).toBeGreaterThan(100) // active segment
     expect(scrubberColors.amber).toBeGreaterThan(0) // current frame marker
 
-    // The Audio tab renders the waveform canvas.
+    // The Audio tab renders the waveform canvas — and paints IMMEDIATELY
+    // on the tab switch (no timeline movement needed).
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('audio-panel')).toBeVisible()
     await expect(page.getByTestId('waveform-canvas')).toBeVisible()
+    await page.waitForTimeout(300)
+    const paintedOnMount = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 0) lit++
+      }
+      return lit
+    })
+    expect(paintedOnMount).toBeGreaterThan(1000) // waveform + lanes, no timeline jump
 
-    // Progressive painting: at the start almost nothing is drawn; jumping
-    // deep into the segment paints the FULL segment — including frames
-    // beyond the first (the old first-frame-only bug).
+    // Progressive painting: waveform ink (blue-family pixels — the
+    // undecoded hatch that paints on mount is gray and must not count)
+    // grows as the timeline advances into the FULL segment, including
+    // frames beyond the first (the old first-frame-only bug).
     const paintedAt = async () => {
       return page.evaluate(() => {
         const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
         const ctx = canvas.getContext('2d')!
         const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
-        let lit = 0
-        for (let i = 3; i < data.length; i += 4) {
-          if (data[i]! > 0 && (data[i - 3]! !== 11 || data[i - 2]! !== 18 || data[i - 1]! !== 32)) lit++
+        let ink = 0
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 2]! - data[i]! > 60) ink++
         }
-        return lit
+        return ink
       })
     }
     await page.waitForTimeout(300)

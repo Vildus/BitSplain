@@ -75,18 +75,24 @@ const BIT_DEPTHS: Record<number, number | 'streaminfo'> = {
   0b111: 32,
 }
 
-/** UTF-8-like coded number (frame or sample number, up to 36 bits). */
+/** UTF-8-like coded number (frame or sample number, up to 36 bits).
+ *  The lead byte's leading one bits give the total byte count, so a
+ *  110xxxxx lead reads ONE continuation. (The earlier version read one too
+ *  many, eating the CRC-8 byte and rejecting every frame whose number
+ *  needs two or more bytes — i.e., every file longer than 128 frames.)
+ */
 export function readCodedNumber(reader: MsbBitReader): number {
   const first = reader.readBits(8)
   if (first < 0x80) return first
-  let extra = 0
+  let leadingOnes = 0
   let mask = 0x80
   while (first & mask) {
-    extra++
+    leadingOnes++
     mask >>= 1
   }
-  let value = first & (0xff >> (extra + 1))
-  for (let i = 0; i < extra; i++) {
+  if (leadingOnes === 1) throw new Error('invalid coded number lead byte')
+  let value = first & (0xff >> (leadingOnes + 1))
+  for (let i = 0; i < leadingOnes - 1; i++) {
     const cont = reader.readBits(8)
     if ((cont & 0xc0) !== 0x80) throw new Error('invalid coded number continuation byte')
     value = value * 64 + (cont & 0x3f)
