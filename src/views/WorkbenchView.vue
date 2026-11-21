@@ -21,6 +21,8 @@ import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
+import BwtPanel from '@/components/panels/BwtPanel.vue'
+import MtfPanel from '@/components/panels/MtfPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import ZipFilesPanel from '@/components/panels/ZipFilesPanel.vue'
@@ -43,6 +45,8 @@ const panels = {
   audio: AudioPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
+  bwt: BwtPanel,
+  mtf: MtfPanel,
   output: OutputPanel,
 } as const
 
@@ -56,9 +60,11 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
-      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isBzip2)) &&
+      (tab.id !== 'blocks' || !fileStore.isLzma) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
-      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2)),
+      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2)) &&
+      (tab.id !== 'bwt' || fileStore.isBzip2) &&
+      (tab.id !== 'mtf' || fileStore.isBzip2),
   ),
 )
 

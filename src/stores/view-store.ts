@@ -27,6 +27,8 @@ export type WorkbenchTab =
   | 'audio'
   | 'blocks'
   | 'lz77'
+  | 'bwt'
+  | 'mtf'
   | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
@@ -39,6 +41,8 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'audio', label: 'Audio' },
   { id: 'blocks', label: 'Blocks & Codes' },
   { id: 'lz77', label: 'LZ77 window' },
+  { id: 'bwt', label: 'BWT' },
+  { id: 'mtf', label: 'MTF & Runs' },
   { id: 'output', label: 'Output' },
 ]
 

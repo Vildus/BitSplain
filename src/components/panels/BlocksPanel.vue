@@ -5,10 +5,12 @@ import BlockDetail from '@/components/BlockDetail.vue'
 import ZstdBlockDetail from '@/components/ZstdBlockDetail.vue'
 import LzmaChunkDetail from '@/components/LzmaChunkDetail.vue'
 import FlacFrameDetail from '@/components/FlacFrameDetail.vue'
+import BzBlockDetail from '@/components/BzBlockDetail.vue'
 import type { BlockModel } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
+import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import { useViewStore } from '@/stores/view-store'
 
 const viewStore = useViewStore()
@@ -28,8 +30,13 @@ const flacFrame = computed<FlacFrameModel | null>(() => {
   return block && 'subframes' in block ? block : null
 })
 
+const bzBlock = computed<BzBlockModel | null>(() => {
+  const block = viewStore.selectedBlock as unknown as BzBlockModel | null
+  return block && 'selectors' in block ? block : null
+})
+
 const deflateBlock = computed<BlockModel | null>(() => {
-  if (zstdBlock.value || xzChunk.value || flacFrame.value) return null
+  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value) return null
   return viewStore.selectedBlock as unknown as BlockModel | null
 })
 </script>
@@ -39,6 +46,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <ZstdBlockDetail v-if="zstdBlock" :block="zstdBlock" />
     <LzmaChunkDetail v-else-if="xzChunk" :chunk="xzChunk" />
     <FlacFrameDetail v-else-if="flacFrame" :frame="flacFrame" />
+    <BzBlockDetail v-else-if="bzBlock" :block="bzBlock" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

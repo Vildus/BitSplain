@@ -22,10 +22,11 @@ test.describe('bzip2', () => {
     // The overview describes the format.
     await expect(page.getByTestId('overview-panel')).toContainText('RLE1')
 
-    // Tabs: bzip2 hides blocks & LZ77 but keeps bit stream + output.
-    await expect(page.getByTestId('tab-blocks')).toHaveCount(0)
+    // Tabs: bzip2 hides LZ77 but keeps blocks, bit stream, BWT and MTF.
     await expect(page.getByTestId('tab-lz77')).toHaveCount(0)
     await expect(page.getByTestId('tab-bitstream')).toBeVisible()
+    await expect(page.getByTestId('tab-bwt')).toBeVisible()
+    await expect(page.getByTestId('tab-mtf')).toBeVisible()
 
     // The step log contains every stage of the pipeline. (bz:rle-run only
     // appears when the input has 4+ byte runs — the runs sample covers it.)
@@ -57,6 +58,51 @@ test.describe('bzip2', () => {
     // The Bit stream tab shows MSB numbering (bzip2 reads MSB-first).
     await page.getByTestId('tab-bitstream').click()
     await expect(page.getByTestId('bitstream-panel')).toContainText('MSB first')
+
+    // The BWT tab: jump to a bwt-row step → matrix painted with the amber
+    // walk marker, F/L strips and the walk readout.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'bz:bwt-row'))
+    })
+    await page.getByTestId('tab-bwt').click()
+    await expect(page.getByTestId('bwt-panel')).toBeVisible()
+    await expect(page.getByTestId('bwt-matrix')).toBeVisible()
+    await expect(page.getByTestId('bwt-fl-strips')).toBeVisible()
+    await expect(page.getByTestId('bwt-walk-readout')).toContainText(/output row \d+/)
+    await page.waitForTimeout(300)
+    const matrixPainted = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="bwt-matrix"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let amber = 0
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! > 0) lit++
+        if (data[i]! > 200 && data[i + 1]! > 140 && data[i + 2]! < 100) amber++
+      }
+      return { amber, lit }
+    })
+    expect(matrixPainted.lit).toBeGreaterThan(1000) // heat map painted
+    expect(matrixPainted.amber).toBeGreaterThan(0) // current walk row marker
+
+    // The MTF tab: the list renders with the front highlighted and the
+    // readout names the position under the cursor.
+    await page.getByTestId('tab-mtf').click()
+    await expect(page.getByTestId('mtf-panel')).toBeVisible()
+    await expect(page.getByTestId('mtf-list')).toBeVisible()
+    await expect(page.getByTestId('mtf-plot')).toBeVisible()
+
+    // The Blocks & Codes tab: selector strip + huffman tables.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('bz-block-detail')).toBeVisible()
+    await expect(page.getByTestId('bz-selector-strip')).toBeVisible()
+    await expect(page.getByTestId('bz-table-0')).toBeVisible()
+    await expect(page.getByTestId('bz-symbol-map')).toBeVisible()
   })
 
   test('runs sample shows RLE1 run expansion in the step log', async ({ page }) => {
