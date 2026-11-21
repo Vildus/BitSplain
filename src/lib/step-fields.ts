@@ -606,6 +606,72 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('combined CRC computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
       push('status', step.crcOk ? 'OK' : 'MISMATCH')
       break
+    case 'gif:signature':
+      push('version', `GIF${step.version}`)
+      break
+    case 'gif:screen-field':
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'gif:color-table':
+      push('table', `${step.which} (frame ${step.frameIndex < 0 ? '—' : `#${step.frameIndex}`})`)
+      push('colors', step.colorCount)
+      break
+    case 'gif:extension':
+      push('extension', step.name)
+      if (step.text !== null) push('text', step.text)
+      break
+    case 'gif:gce-field':
+      push('frame', `#${step.frameIndex}`)
+      push('field', step.field)
+      push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'gif:image-field':
+      push('frame', `#${step.frameIndex}`)
+      push('field', step.field)
+      push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'gif:sub-blocks':
+      push('frame', `#${step.frameIndex}`)
+      push('sub-blocks', step.count)
+      push('LZW payload', `${step.byteCount.toLocaleString()} B`)
+      break
+    case 'gif:trailer':
+      break
+    case 'gif:frame-start':
+      push('frame', `#${step.frameIndex}`)
+      push('size', `${step.width}×${step.height}`)
+      push('pixel order', step.interlaced ? 'interlaced (4 passes)' : 'sequential')
+      push('min code size', `${step.minCodeSize} bits`)
+      break
+    case 'gif:code-size':
+      push('frame', `#${step.frameIndex}`)
+      push('new width', `${step.width} bits`)
+      push('reason', step.reason === 'grow' ? 'dictionary filled' : 'dictionary reset')
+      break
+    case 'gif:clear':
+      push('frame', `#${step.frameIndex}`)
+      push('next free code', step.nextCode)
+      break
+    case 'gif:code': {
+      push('frame', `#${step.frameIndex}`)
+      push('code', `${step.code} (${step.width} bits)`)
+      push('pixels', step.pixels.length)
+      push('decode position', `${step.decodeStart}–${step.decodeStart + step.pixels.length}`)
+      if (step.entry) {
+        push('new entry', `${step.entry.code} = ${step.entry.prefix} + 0x${step.entry.suffix.toString(16).padStart(2, '0')}`)
+      }
+      break
+    }
+    case 'gif:eod':
+      push('frame', `#${step.frameIndex}`)
+      push('codes', step.codeCount)
+      push('pixels', step.pixelCount)
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

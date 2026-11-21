@@ -69,6 +69,7 @@ describe('stepFields', () => {
         'probability',
         'flacContainer',
         'bzContainer',
+        'gifContainer',
         'literal',
         'sequence',
       ]

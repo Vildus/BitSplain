@@ -21,6 +21,7 @@ export type StepCategory =
   | 'probability'
   | 'flacContainer'
   | 'bzContainer'
+  | 'gifContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -1107,6 +1108,111 @@ export interface BzFooterStep extends StepBase {
   crcOk: boolean
 }
 
+// ---------------------------------------------------------------------------
+// GIF steps
+// ---------------------------------------------------------------------------
+
+export interface GifSignatureStep extends StepBase {
+  type: 'gif:signature'
+  /** '87a' or '89a'. */
+  version: string
+}
+
+export interface GifScreenFieldStep extends StepBase {
+  type: 'gif:screen-field'
+  field: string
+  raw: number[]
+  value: number | string
+  meaning: string
+}
+
+export interface GifColorTableStep extends StepBase {
+  type: 'gif:color-table'
+  which: 'global' | 'local'
+  /** -1 for the global table, else the frame it belongs to. */
+  frameIndex: number
+  colorCount: number
+}
+
+export interface GifExtensionStep extends StepBase {
+  type: 'gif:extension'
+  name: string
+  label: number
+  /** Comment text, when present. */
+  text: string | null
+}
+
+export interface GifGceFieldStep extends StepBase {
+  type: 'gif:gce-field'
+  frameIndex: number
+  field: string
+  value: number | null
+  meaning: string
+}
+
+export interface GifImageFieldStep extends StepBase {
+  type: 'gif:image-field'
+  frameIndex: number
+  field: string
+  value: number | string
+  meaning: string
+}
+
+export interface GifSubBlocksStep extends StepBase {
+  type: 'gif:sub-blocks'
+  frameIndex: number
+  count: number
+  byteCount: number
+}
+
+export interface GifTrailerStep extends StepBase {
+  type: 'gif:trailer'
+}
+
+export interface GifFrameStartStep extends StepBase {
+  type: 'gif:frame-start'
+  frameIndex: number
+  width: number
+  height: number
+  interlaced: boolean
+  minCodeSize: number
+}
+
+export interface GifCodeSizeStep extends StepBase {
+  type: 'gif:code-size'
+  frameIndex: number
+  width: number
+  reason: 'grow' | 'reset'
+}
+
+export interface GifClearStep extends StepBase {
+  type: 'gif:clear'
+  frameIndex: number
+  /** Dictionary size after the reset (first free code). */
+  nextCode: number
+}
+
+export interface GifCodeStep extends StepBase {
+  type: 'gif:code'
+  frameIndex: number
+  code: number
+  /** Width in bits this code was read with. */
+  width: number
+  /** Palette indices this code expands to (decode order). */
+  pixels: Uint8Array
+  /** Position in the frame's decode-order stream. */
+  decodeStart: number
+  /** The dictionary entry this code's processing added. */
+  entry: { code: number; prefix: number; suffix: number } | null
+}
+
+export interface GifEodStep extends StepBase {
+  type: 'gif:eod'
+  frameIndex: number
+  codeCount: number
+  pixelCount: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -1203,6 +1309,19 @@ export type DecodeStep =
   | BzRleCopyStep
   | BzBlockEndStep
   | BzFooterStep
+  | GifSignatureStep
+  | GifScreenFieldStep
+  | GifColorTableStep
+  | GifExtensionStep
+  | GifGceFieldStep
+  | GifImageFieldStep
+  | GifSubBlocksStep
+  | GifTrailerStep
+  | GifFrameStartStep
+  | GifCodeSizeStep
+  | GifClearStep
+  | GifCodeStep
+  | GifEodStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1217,6 +1336,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'probability', label: 'model bits' },
   { id: 'flacContainer', label: 'flac container' },
   { id: 'bzContainer', label: 'bzip2 container' },
+  { id: 'gifContainer', label: 'gif container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1267,6 +1387,10 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputEnd]
     case 'bz:block-end':
       return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null
+    case 'gif:code':
+      return [step.decodeStart, step.decodeStart + step.pixels.length]
+    case 'gif:eod':
+      return step.pixelCount > 0 ? [0, step.pixelCount] : null
     default:
       return null
   }

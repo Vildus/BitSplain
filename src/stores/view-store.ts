@@ -14,6 +14,7 @@ import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
+import type { GifFrameModel } from '@/lib/gif/gif-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -54,12 +55,18 @@ export const useViewStore = defineStore('view', () => {
 
   /** Blocks of the current scope (gzip members, zstd frames, xz chunks). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel)[]
   >(() => fileStore.scopeBlocks)
 
   /** The block containing the current timeline step (null past the last block). */
   const selectedBlock = computed<
-    BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | null
+    | BlockModel
+    | ZstdBlockModel
+    | XzChunkModel
+    | FlacFrameModel
+    | BzBlockModel
+    | GifFrameModel
+    | null
   >(() => {
     const blocks = scopeBlocks.value
     if (blocks.length === 0) return null

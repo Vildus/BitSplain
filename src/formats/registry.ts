@@ -15,6 +15,8 @@ import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
 import { decodeFlac } from '@/lib/flac/flac-model'
 import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
 import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
+import { decodeGif } from '@/lib/gif/gif-model'
+import { GIF_SIGNATURE } from '@/lib/gif/decode-gif'
 
 export interface FormatPlugin {
   id: string
@@ -176,6 +178,23 @@ export const bzip2Format: FormatPlugin = {
   },
 }
 
+export const gifFormat: FormatPlugin = {
+  id: 'gif',
+  name: 'GIF (CompuServe GIF87a/89a — LZW + animation)',
+  extensions: ['gif'],
+  detect(bytes) {
+    return (
+      bytes.length >= 6 &&
+      bytes[0] === GIF_SIGNATURE[0] &&
+      bytes[1] === GIF_SIGNATURE[1] &&
+      bytes[2] === GIF_SIGNATURE[2]
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeGif(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -185,6 +204,7 @@ export const registry: FormatPlugin[] = [
   xzFormat,
   flacFormat,
   bzip2Format,
+  gifFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

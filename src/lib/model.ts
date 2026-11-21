@@ -11,6 +11,7 @@ import { decodeGzipSteps } from './gzip/decode-gzip'
 import type { BlockStats, DecodeStep } from './steps'
 import { stepOutputRange } from './steps'
 import { BYTE_INDEX_MAX_OUTPUT } from './limits'
+import { interlaceDest } from './gif/interlace'
 
 export interface BlockTables {
   hlit?: number
@@ -99,6 +100,7 @@ export type LoadedFileModel =
   | import('./xz/xz-model').XzFileModel
   | import('./flac/flac-model').FlacFileModel
   | import('./bzip2/bzip2-model').BzFileModel
+  | import('./gif/gif-model').GifFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -112,6 +114,8 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
   let out = new Uint8Array(estimateOutputLength(steps))
   let len = 0
   let currentLiterals: Uint8Array | null = null
+  /** GIF: interlace map of the frame whose code steps are being replayed. */
+  let gifInterlace: Int32Array | null = null
   const pushByte = (b: number) => {
     if (len >= out.length) grow(1)
     out[len++] = b
@@ -225,6 +229,24 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
           for (let b = 0; b < bpsBytes; b++) out[at + b] = (value >> (8 * b)) & 0xff
         }
         len = Math.max(len, step.outputEnd)
+        break
+      }
+      case 'gif:frame-start':
+        // Track the interlace mapping for the frame's code steps.
+        gifInterlace = step.interlaced ? interlaceDest(step.width, step.height) : null
+        break
+      case 'gif:code': {
+        const extra = step.pixels.length
+        grow(extra)
+        if (gifInterlace) {
+          for (let i = 0; i < step.pixels.length; i++) {
+            const raster = gifInterlace[step.decodeStart + i]!
+            out[raster] = step.pixels[i]!
+          }
+        } else {
+          out.set(step.pixels, step.decodeStart)
+        }
+        len = Math.max(len, step.decodeStart + step.pixels.length)
         break
       }
       case 'bz:rle-run':

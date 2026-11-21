@@ -15,11 +15,13 @@ import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
+import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 
-/** FLAC decodes lazily per segment, so files up to 64 MiB fit. */
+/** FLAC & GIF decode lazily per segment/frame — same generous limit. */
 const FLAC_MAX_BYTES = 64 * 1024 * 1024
+const GIF_MAX_BYTES = FLAC_MAX_BYTES
 import type { DecodeStep } from '@/lib/steps'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
@@ -44,6 +46,9 @@ export const useFileStore = defineStore('file', () => {
   /** FLAC only: the currently decoded segment (null = none yet). */
   const activeFlacSegment = ref<FlacSegmentModel | null>(null)
 
+  /** GIF only: the currently decoded frame (null = none yet). */
+  const activeGifFrame = ref<GifFrameModel | null>(null)
+
   const isZip = computed(() => model.value?.kind === 'zip')
 
   /** True when the loaded file is a zstd archive. */
@@ -64,6 +69,9 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is a bzip2 stream. */
   const isBzip2 = computed(() => model.value?.kind === 'bzip2')
 
+  /** True when the loaded file is a GIF. */
+  const isGif = computed(() => model.value?.kind === 'gif')
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
@@ -80,6 +88,9 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'flac') {
       return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
     }
+    if (m.kind === 'gif') {
+      return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
+    }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
 
@@ -90,6 +101,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2') return m.output
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
+    if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
   })
 
@@ -100,7 +112,7 @@ export const useFileStore = defineStore('file', () => {
   })
 
   /** Blocks of the current scope (empty for the zip container). */
-  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel)[]>(() => {
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel)[]>(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
@@ -110,6 +122,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     if (m.kind === 'bzip2') return m.blocks
+    if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -131,9 +144,9 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     const format = detectFormat(input)
-    // FLAC decodes lazily per segment, so a much larger file fits — the
-    // eager parts (metadata + frame index scan) are cheap and step-free.
-    const limit = format?.id === 'flac' ? FLAC_MAX_BYTES : MAX_COMPRESSED_BYTES
+    // FLAC decodes lazily per segment and GIF per frame, so much larger
+    // files fit — the eager parts (metadata + index scan) are cheap.
+    const limit = format?.id === 'flac' || format?.id === 'gif' ? GIF_MAX_BYTES : MAX_COMPRESSED_BYTES
     if (input.length > limit) {
       status.value = 'error'
       error.value = `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). The current limit is ${limit / (1024 * 1024)} MiB — streaming decode is planned.`
@@ -152,6 +165,15 @@ export const useFileStore = defineStore('file', () => {
     // FLAC: eagerly show the first segment (the rest decode on demand).
     if (decoded.kind === 'flac') {
       activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
+    }
+
+    // GIF: eagerly decode frame 0 (the rest decode on demand).
+    if (decoded.kind === 'gif' && decoded.container.frames.length > 0) {
+      try {
+        activeGifFrame.value = openGifFrame(decoded, 0)
+      } catch (error) {
+        decoded.error = error instanceof Error ? error.message : String(error)
+      }
     }
 
     if (decoded.kind === 'gzip' && decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
@@ -214,6 +236,20 @@ export const useFileStore = defineStore('file', () => {
     activeFlacSegment.value = openFlacSegment(bytes.value!, m, frameIndex, flacSegmentSize.value)
   }
 
+  /**
+   * GIF only: decode (or fetch from cache) the given frame and make it
+   * the timeline scope.
+   */
+  function openGifFrameAt(frameIndex: number): void {
+    const m = model.value
+    if (m?.kind !== 'gif') return
+    try {
+      activeGifFrame.value = openGifFrame(m, frameIndex)
+    } catch (error) {
+      m.error = error instanceof Error ? error.message : String(error)
+    }
+  }
+
   /** FLAC only: change the segment size and re-open the current position. */
   function setFlacSegmentSize(size: number): void {
     const m = model.value
@@ -232,6 +268,8 @@ export const useFileStore = defineStore('file', () => {
     error.value = null
     warning.value = null
     activeEntry.value = null
+    activeFlacSegment.value = null
+    activeGifFrame.value = null
   }
 
   return {
@@ -249,10 +287,13 @@ export const useFileStore = defineStore('file', () => {
     isXz,
     isFlac,
     isBzip2,
+    isGif,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,
     setFlacSegmentSize,
+    activeGifFrame,
+    openGifFrameAt,
     activeZipEntry,
     timelineSteps,
     scopeOutput,

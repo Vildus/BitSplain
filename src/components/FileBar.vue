@@ -76,6 +76,19 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'gif') {
+    return {
+      compressed: model.fileSize,
+      output: model.container.width * model.container.height,
+      members: model.container.frames.length,
+      membersLabel:
+        model.container.frames.length === 1
+          ? '1 frame'
+          : `${model.container.frames.length} frames`,
+      blocks: fileStore.activeGifFrame ? 1 : 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,
