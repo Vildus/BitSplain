@@ -39,6 +39,11 @@ const bzModel = computed(() => {
   return m?.kind === 'bzip2' ? m : null
 })
 
+const gifModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'gif' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -598,6 +603,63 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           turns the sorted result into small numbers, and a final run-length pass (RUNA/RUNB)
           feeds 2-6 rotating Huffman tables. Scrub the timeline to watch each stage — the sidebar
           lists every block with its CRC.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ gif ============ -->
+    <template v-else-if="gifModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼 {{ gifModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            GIF{{ gifModel.container.version }} — {{ gifModel.container.width }}×{{
+              gifModel.container.height
+            }}
+            screen,
+            {{ gifModel.container.frames.length }} frame{{
+              gifModel.container.frames.length === 1 ? '' : 's'
+            }},
+            {{ gifModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">animation</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ gifModel.container.frames.reduce((n, f) => n + (f.gce?.delayCs ?? 0), 0) / 100 }}s
+          </p>
+          <p class="text-xs text-slate-500">
+            loop:
+            {{
+              gifModel.container.loopCount === null
+                ? 'none'
+                : gifModel.container.loopCount === 0
+                  ? 'forever'
+                  : `${gifModel.container.loopCount}×`
+            }}
+            · frames decode on demand
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ gifModel.frames.size }} / {{ gifModel.container.frames.length }} frames
+          </p>
+          <p class="text-xs text-slate-500">{{ gifModel.steps.length.toLocaleString() }} container steps</p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          GIF compresses palette indices with LZW and animates by compositing frames onto the
+          logical screen, honouring per-frame delays, transparency and disposal methods.
+          Only the container parses on load — frames decode when you open them. The
+          <span class="text-slate-200">Image</span> tab paints the composited screen
+          progressively (interlace passes fill in visibly) and plays the animation with its
+          real delays; the <span class="text-slate-200">LZW</span> tab walks the dictionary
+          filling in and the code widths growing.
         </p>
       </section>
     </template>

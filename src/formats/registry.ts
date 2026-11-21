@@ -104,13 +104,22 @@ export const lzmaFormat: FormatPlugin = {
     // initialization byte (file offset 13) must be zero in any valid stream.
     // FLAC files must be excluded explicitly: 'f' (0x66) is a valid
     // properties byte and their STREAMINFO frame-size fields routinely
-    // zero byte 13.
+    // zero byte 13. GIF files too: 'G' (0x47) is valid and the first
+    // global-color-table byte is routinely zero.
     if (
       bytes.length >= 4 &&
       bytes[0] === 0x66 &&
       bytes[1] === 0x4c &&
       bytes[2] === 0x61 &&
       bytes[3] === 0x43
+    ) {
+      return false
+    }
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46
     ) {
       return false
     }

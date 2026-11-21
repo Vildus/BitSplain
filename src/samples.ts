@@ -200,6 +200,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['bzip2', 'multi-block'],
   },
   {
+    id: 'gif-static',
+    fileName: 'sample-static.gif',
+    title: 'GIF: static image',
+    description:
+      'A PIL-encoded still GIF: global palette, one frame of LZW codes. Watch the Image tab paint as codes decode and the LZW tab build the dictionary.',
+    tags: ['gif', 'lzw'],
+  },
+  {
+    id: 'gif-interlaced',
+    fileName: 'sample-interlaced.gif',
+    title: 'GIF: interlaced',
+    description:
+      'Interlace: the LZW stream delivers rows in four passes (0,8,16… / 4,12… / 2,6… / 1,3,5…) — the Image tab shows the passes filling in.',
+    tags: ['gif', 'interlace'],
+  },
+  {
+    id: 'gif-animated',
+    fileName: 'sample-animated.gif',
+    title: 'GIF: animation',
+    description:
+      'Six frames with delays, transparency and disposal — a bouncing ball over banded background. ▶ plays it with the real frame delays.',
+    tags: ['gif', 'animation', 'disposal'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

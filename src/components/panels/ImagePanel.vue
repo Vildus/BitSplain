@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
+import GifImagePanel from '@/components/panels/GifImagePanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
 import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
@@ -210,7 +211,9 @@ function passCellClass(pass: number, cell: number): string {
 </script>
 
 <template>
-  <div data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
+  <!-- GIF files get their own image panel (animation, per-frame decode). -->
+  <GifImagePanel v-if="fileStore.isGif" />
+  <div v-else data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
     <!-- Image + filter strip -->
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">

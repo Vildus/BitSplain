@@ -14,6 +14,7 @@ import ZipSidebar from '@/components/ZipSidebar.vue'
 import XzSidebar from '@/components/XzSidebar.vue'
 import FlacSidebar from '@/components/FlacSidebar.vue'
 import BzSidebar from '@/components/BzSidebar.vue'
+import GifSidebar from '@/components/GifSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -23,6 +24,7 @@ import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import BwtPanel from '@/components/panels/BwtPanel.vue'
 import MtfPanel from '@/components/panels/MtfPanel.vue'
+import LzwPanel from '@/components/panels/LzwPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import ZipFilesPanel from '@/components/panels/ZipFilesPanel.vue'
@@ -47,6 +49,7 @@ const panels = {
   lz77: Lz77Panel,
   bwt: BwtPanel,
   mtf: MtfPanel,
+  lzw: LzwPanel,
   output: OutputPanel,
 } as const
 
@@ -58,13 +61,14 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip) &&
       (tab.id !== 'literals' || fileStore.isZstd) &&
-      (tab.id !== 'image' || fileStore.isPng) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
       (tab.id !== 'blocks' || !fileStore.isLzma) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
-      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2)) &&
+      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif)) &&
       (tab.id !== 'bwt' || fileStore.isBzip2) &&
-      (tab.id !== 'mtf' || fileStore.isBzip2),
+      (tab.id !== 'mtf' || fileStore.isBzip2) &&
+      (tab.id !== 'lzw' || fileStore.isGif),
   ),
 )
 
@@ -143,6 +147,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <XzSidebar v-else-if="fileStore.isXz || fileStore.isLzma" />
         <FlacSidebar v-else-if="fileStore.isFlac" />
         <BzSidebar v-else-if="fileStore.isBzip2" />
+        <GifSidebar v-else-if="fileStore.isGif" />
         <MemberTree
           v-else
           :members="gzipMembers"
