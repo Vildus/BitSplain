@@ -3,8 +3,8 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac` or `.bz2` file and watch it decode
-in front of you:
+Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2` or `.gif` file and
+watch it decode in front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
@@ -15,9 +15,11 @@ timeline of decoder steps.
 > (Huffman + FSE, checksums), **PNG** (chunks, zlib, scanline filters,
 > Adam7), **LZMA** (.lzma), **XZ** (LZMA2, CRC32/CRC64/SHA-256 checks,
 > multi-block, multi-stream), **FLAC** (RFC 9639: metadata, LPC + Rice
-> residuals, an audio waveform tab) and **bzip2** (RLE1 + BWT + MTF +
-> RUNA/RUNB + rotating Huffman tables, with dedicated BWT and MTF tabs).
-> The format layer is a plugin registry.
+> residuals, an audio waveform tab), **bzip2** (RLE1 + BWT + MTF +
+> RUNA/RUNB + rotating Huffman tables, with dedicated BWT and MTF tabs)
+> and **GIF** (GIF87a/89a: LZW, interlacing, animation with disposal —
+> decoded lazily frame by frame, pixel-exact against PIL). The format
+> layer is a plugin registry.
 
 ## Quick start
 
@@ -112,6 +114,17 @@ reality.
   for its exact value plus the prediction math of the step that produced
   it; click to jump to that step. A ▶ play button plays the
   segment through Web Audio with a playhead over the lanes.
+- **Image tab (GIF)** — the composited logical screen, painted
+  progressively: undecoded pixels stay dimmed while the LZW codes decode
+  (interlaced frames visibly fill in their four row passes), the current
+  code's pixels glow amber. A frame scrubber navigates the animation and
+  a ▶ button plays it with the real per-frame delays, honouring
+  transparency and disposal methods.
+- **LZW tab (GIF)** — the dictionary filling in as codes decode
+  (literals, Clear/EOI and the growing entries, hover for each entry's
+  string), the code under the cursor in binary with its pixel expansion,
+  and a code-width-over-time plot where the dictionary resets stand out
+  in red.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
 - **BWT tab (bzip2)** — the Burrows-Wheeler Transform as the classic diagram:
@@ -173,6 +186,13 @@ src/
 │   │   ├── mtf.ts          #   move-to-front + RUNA/RUNB run digits
 │   │   ├── rle1.ts         #   the pre-BWT run-length pass
 │   │   └── replay.ts       #   cursor replay of MTF/selector state (UI)
+│   ├── gif/                # GIF: eager container + frame index, lazy frames
+│   │   ├── lzw.ts          #   LZW decode + encode (the width-growth asymmetry)
+│   │   ├── decode-gif.ts   #   container parse + per-frame step generator
+│   │   ├── interlace.ts    #   the four-pass row order
+│   │   ├── composite.ts    #   disposal/transparency compositing (PIL-exact)
+│   │   ├── gif-model.ts    #   GifFileModel: LRU frame cache + compositing chain
+│   │   └── gif-writer.ts   #   deterministic writer (tests/samples, PIL-verified)
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
@@ -201,10 +221,14 @@ Key design decisions:
   color types × bit depths × interlace, every filter, palette+tRNS) with
   pixel-exact RGBA comparison — plus a byte-precise `ZipWriter` test helper
   for edge cases real tools won't emit, the `flac` CLI for a generated WAV
-  corpus, and the `bzip2` CLI for a 29-fixture corpus (all levels, long
+  corpus, the `bzip2` CLI for a 29-fixture corpus (all levels, long
   runs, random data, multi-block, multi-stream, corruption/truncation
-  rejection — every one byte-exact). No third-party decompression library
-  ships to production.
+  rejection — every one byte-exact), and **PIL for a 14-fixture GIF
+  corpus** (static, animated, transparency, disposal mix, interlaced,
+  local color tables, forced mid-stream LZW clears) with per-frame
+  pixel-exact RGBA comparison — PIL also reads our hand-crafted
+  writer's output, a mutual oracle. No third-party decompression
+  library ships to production.
 
 ## Testing
 
@@ -238,6 +262,8 @@ The suite covers:
   API is already shaped for it).
 - More formats via the plugin registry: 7z, Brotli.
 - bzip2 follow-ups: multi-stream input files with mixed levels.
+- GIF follow-ups: zoom/pan + hover inspector on the image canvas (the PNG
+  PixelCanvas treatment), plain-text extensions.
 - FLAC follow-ups: whole-file MD5 verification (needs a full decode), Ogg FLAC.
 - xz BCJ/delta filters (currently rejected with a clear error — see TODO.md).
 - Per-step documentation cards linking decisions to RFC sections.

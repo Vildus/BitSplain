@@ -50,3 +50,19 @@ generate fixtures for every variant (`xz --x86`, `xz --delta=dist=4`, …).
   linear compares) — a one-time ~100 ms per 2 KB block selection; a proper
   suffix-array Doubling construction would remove it if bigger matrices are
   ever wanted.
+- **GIF compositing matches PIL, not browsers** — the two disagree on the
+  spec's ambiguous corners. We follow PIL (the test oracle): the canvas
+  initializes to palette[0] opaque (or the transparency color at alpha 0
+  for transparent first frames), disposal-2 fills prefer the transparency
+  index over the background color, and only the FIRST frame writes
+  transparent pixels (later frames skip them, keeping what is below).
+  Browsers start fully transparent and always skip. The Image tab may
+  therefore show a different background than a browser for GIFs that lean
+  on those corners.
+- **GIF out-of-bounds frames are clipped** to the logical screen
+  (malformed per the spec); PIL grows its canvas instead. Frames beyond
+  the screen edge simply don't paint outside it.
+- **GIF compositing ancestors decode transiently without caching** —
+  opening frame N walks back to the nearest cached frame and re-decodes
+  the gap via the lightweight indices-only path (no step logs), so the
+  LRU holds only frames you actually opened plus frame 0.
