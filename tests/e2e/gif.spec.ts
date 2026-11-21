@@ -70,6 +70,20 @@ test.describe('GIF', () => {
     }
     expect(differing).toBeGreaterThan(revealed.w * revealed.h * 0.5)
 
+    // The Bit stream tab works at a code step (the NaN bug: the frame
+    // decoder's dead reader produced NaN bit ranges and an empty view).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'gif:code') + 10)
+    })
+    await page.getByTestId('tab-bitstream').click()
+    await expect(page.getByTestId('bitstream-panel')).toBeVisible()
+    await expect(page.getByTestId('bitstream-panel')).not.toContainText('NaN')
+
     // The LZW tab: code readout, width plot and the dictionary.
     await page.getByTestId('tab-lzw').click()
     await expect(page.getByTestId('lzw-panel')).toBeVisible()

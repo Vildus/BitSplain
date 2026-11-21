@@ -79,6 +79,25 @@ describe('file store wiring for GIF', () => {
     expect(model.container.frames).toHaveLength(1)
     expect(model.container.loopCount).toBeNull()
   })
+
+  it('every code step anchors to a finite, ordered bit range in the file', () => {
+    const { fileStore } = setup('gif-animated')
+    const frame = fileStore.activeGifFrame!
+    let codes = 0
+    for (const step of frame.steps) {
+      if (step.type !== 'gif:code' && step.type !== 'gif:clear' && step.type !== 'gif:eod') continue
+      codes++
+      // Finite, inside the file, non-empty and ordered (the NaN bug: the
+      // frame decoder read a bit position from a reader that never
+      // advanced, producing NaN ranges and an empty bit view).
+      expect(Number.isFinite(step.bitStart), `${step.type} bitStart`).toBe(true)
+      expect(Number.isFinite(step.bitEnd), `${step.type} bitEnd`).toBe(true)
+      expect(step.bitStart).toBeGreaterThanOrEqual(0)
+      expect(step.bitEnd).toBeGreaterThan(step.bitStart)
+      expect(step.bitEnd).toBeLessThanOrEqual(fileStore.bytes!.length * 8)
+    }
+    expect(codes).toBeGreaterThan(10)
+  })
 })
 
 describe('GifSidebar', () => {
@@ -154,6 +173,61 @@ describe('GifFrameDetail (Blocks & Codes tab)', () => {
 })
 
 describe('LzwPanel', () => {
+  it('resets the dictionary when a Clear code decodes', async () => {
+    // A hand-crafted GIF with forced mid-stream clears (the samples have
+    // none — they only clear at the dictionary ceiling).
+    const { writeGif } = await import('@/lib/gif/gif-writer')
+    const palette = new Uint8Array(4 * 3)
+    for (let i = 0; i < 4; i++) {
+      palette[i * 3] = i * 60
+      palette[i * 3 + 1] = (i * 90 + 30) % 256
+      palette[i * 3 + 2] = (i * 45 + 15) % 256
+    }
+    const pixels = new Uint8Array(600)
+    let state = 7
+    for (let i = 0; i < pixels.length; i++) {
+      state = (state * 48271) % 2147483647
+      pixels[i] = state % 4
+    }
+    const gif = writeGif([{ pixels, width: 30, height: 20, clearEvery: 5 }], palette)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(gif, 'clears.gif')
+    const timeline = useTimelineStore()
+    expect(fileStore.isGif).toBe(true)
+
+    const wrapper = mount(LzwPanel, { global: { plugins: [pinia] } })
+    const entryCount = () => {
+      const m = /dictionary holds (\d+) entries/.exec(wrapper.text())
+      return m ? Number(m[1]) : -1
+    }
+
+    // Find the first MID-STREAM clear (the stream opens with an initial
+    // clear before any codes — that one has nothing to reset).
+    const firstCode = timeline.steps.findIndex((s) => s.type === 'gif:code')
+    const clearIndex = timeline.steps.findIndex((s, i) => s.type === 'gif:clear' && i > firstCode)
+    expect(clearIndex).toBeGreaterThan(firstCode)
+    timeline.goTo(clearIndex - 1)
+    await nextTick()
+    const before = entryCount()
+    expect(before).toBeGreaterThan(0)
+
+    // Jump past the clear → the dictionary reset (the display used to
+    // keep the stale entries and their codes collided after the reset).
+    timeline.goTo(clearIndex + 1)
+    await nextTick()
+    const afterClear = entryCount()
+    expect(afterClear).toBeLessThan(before)
+
+    // Codes keep flowing after the reset; entries rebuild from scratch.
+    const codeIndex = timeline.steps.findIndex((s, i) => i > clearIndex && s.type === 'gif:code')
+    timeline.goTo(codeIndex)
+    await nextTick()
+    expect(entryCount()).toBeGreaterThanOrEqual(afterClear)
+  })
+
   it('shows the current code, the width plot and a filling dictionary', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(LzwPanel, { global: { plugins: [pinia] } })

@@ -13,7 +13,6 @@
  * the payload→file bit map built during the sub-block walk.
  */
 import type { DecodeStep } from '../steps'
-import { BitReader } from '../bit-reader'
 import { decodeGifLzw } from './lzw'
 import { interlaceDest } from './interlace'
 
@@ -499,7 +498,6 @@ export function* decodeGifFrameSteps(
     description: `Frame ${frameIndex}: ${entry.width}×${entry.height} at (${entry.left},${entry.top})${entry.interlaced ? ', interlaced (four passes)' : ''} — ${n.toLocaleString()} pixels`,
   }
 
-  const reader = new BitReader(entry.payload)
   const fileBitOf = (payloadBit: number): number =>
     entry.payloadFileBit[payloadBit >>> 3]! + (payloadBit & 7)
 
@@ -510,14 +508,14 @@ export function* decodeGifFrameSteps(
   let lastWidth = entry.minCodeSize + 1
 
   for (const code of decodeGifLzw(entry.payload, entry.minCodeSize, n)) {
-    const bitStart = fileBitOf(reader.bitPosition - code.width)
-    const bitEnd = fileBitOf(reader.bitPosition - 1) + 1
+    const bitStart = fileBitOf(code.payloadBitStart)
+    const bitEnd = fileBitOf(code.payloadBitEnd - 1) + 1
     if (code.width !== lastWidth) {
       yield {
         type: 'gif:code-size',
         category: 'table',
         bitStart,
-        bitEnd: bitStart,
+        bitEnd,
         frameIndex,
         width: code.width,
         reason: code.width > lastWidth ? 'grow' : 'reset',

@@ -34,6 +34,9 @@ export interface GifLzwCode {
   pixels: Uint8Array
   /** The dictionary entry this code's processing added (null after clear/eod). */
   entry: GifLzwEntryInfo | null
+  /** Bit range within the payload this code was read from. */
+  payloadBitStart: number
+  payloadBitEnd: number
 }
 
 /**
@@ -88,19 +91,37 @@ export function* decodeGifLzw(
   }
 
   while (true) {
+    const payloadBitStart = reader.bitPosition
     const code = reader.readBits(width)
     const readWidth = width
+    const payloadBitEnd = reader.bitPosition
 
     if (code === clearCode) {
       width = minCodeSize + 1
       nextCode = firstEntry
       prev = null
       prevCode = -1
-      yield { kind: 'clear', code, width: readWidth, pixels: new Uint8Array(0), entry: null }
+      yield {
+        kind: 'clear',
+        code,
+        width: readWidth,
+        pixels: new Uint8Array(0),
+        entry: null,
+        payloadBitStart,
+        payloadBitEnd,
+      }
       continue
     }
     if (code === eodCode) {
-      yield { kind: 'eod', code, width: readWidth, pixels: new Uint8Array(0), entry: null }
+      yield {
+        kind: 'eod',
+        code,
+        width: readWidth,
+        pixels: new Uint8Array(0),
+        entry: null,
+        payloadBitStart,
+        payloadBitEnd,
+      }
       return
     }
     if (code > nextCode) {
@@ -134,7 +155,7 @@ export function* decodeGifLzw(
     prev = pixels
     prevCode = code
     pixelsOut += pixels.length
-    yield { kind: 'code', code, width: readWidth, pixels, entry }
+    yield { kind: 'code', code, width: readWidth, pixels, entry, payloadBitStart, payloadBitEnd }
 
     if (pixelsOut >= maxPixels) return
   }

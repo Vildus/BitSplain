@@ -72,8 +72,11 @@ const dictionary = computed<{ entries: DictEntry[]; nextCode: number }>(() => {
       }
       prev = step
     } else if (step.type === 'gif:clear') {
+      // The dictionary resets: entries are gone and codes get redefined
+      // from firstEntry — the display must start over too.
       nextCode = firstEntry
       prev = null
+      entries.length = 0
     }
   }
   return { entries, nextCode }
