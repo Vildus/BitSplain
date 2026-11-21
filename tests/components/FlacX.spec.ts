@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 
@@ -98,6 +99,21 @@ describe('FlacSidebar', () => {
     expect(wrapper.text()).toContain('frames/segment:')
     // Frame buttons exist for the active segment.
     expect(wrapper.findAll('[data-testid^="block-0-"]').length).toBe(4)
+  })
+
+  it('frame buttons jump the timeline on EVERY segment (the local-index bug)', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    const wrapper = mount(FlacSidebar, { global: { plugins: [pinia] } })
+    // Open a later segment (frames 4-7; global indices differ from local).
+    fileStore.openFlacSegmentAt(5)
+    await nextTick()
+    const seg = fileStore.activeFlacSegment!
+    expect(seg.frames.length).toBeGreaterThan(0)
+    const target = seg.frames[seg.frames.length - 1]!
+    await wrapper.find(`[data-testid="block-0-${target.index}"]`).trigger('click')
+    // The timeline jumps to that frame's first step (the old code silently
+    // failed: it looked up the segment-LOCAL index in a global-keyed list).
+    expect(timeline.current).toBe(target.stepStart)
   })
 })
 

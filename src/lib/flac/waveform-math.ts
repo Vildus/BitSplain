@@ -14,8 +14,8 @@ export interface WaveView {
   visible: number
 }
 
-export function clampView(view: WaveView, sampleCount: number): WaveView {
-  const visible = Math.max(MIN_SAMPLES_VISIBLE, Math.min(sampleCount, view.visible))
+export function clampView(view: WaveView, sampleCount: number, minVisible = MIN_SAMPLES_VISIBLE): WaveView {
+  const visible = Math.max(minVisible, Math.min(sampleCount, view.visible))
   const maxStart = Math.max(0, sampleCount - visible)
   return { start: Math.max(0, Math.min(maxStart, view.start)), visible }
 }
@@ -27,11 +27,17 @@ export function fitView(sampleCount: number): WaveView {
 
 /** Zoom by one step around a screen fraction of the canvas (0..1).
  *  direction > 0 zooms IN (fewer samples visible), < 0 zooms out. */
-export function zoomAt(view: WaveView, fraction: number, direction: number, sampleCount: number): WaveView {
+export function zoomAt(
+  view: WaveView,
+  fraction: number,
+  direction: number,
+  sampleCount: number,
+  minVisible = MIN_SAMPLES_VISIBLE,
+): WaveView {
   const anchor = view.start + fraction * view.visible
   const factor = direction >= 0 ? 1 / ZOOM_STEP : ZOOM_STEP
-  const visible = Math.max(MIN_SAMPLES_VISIBLE, Math.min(sampleCount, view.visible * factor))
-  return clampView({ start: anchor - fraction * visible, visible }, sampleCount)
+  const visible = Math.max(minVisible, Math.min(sampleCount, view.visible * factor))
+  return clampView({ start: anchor - fraction * visible, visible }, sampleCount, minVisible)
 }
 
 /** Pan by a delta in samples. */

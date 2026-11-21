@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import {
+  clampView,
+  fitView,
+  sampleAtPixel,
+  zoomAt,
+  type WaveView,
+} from '@/lib/flac/waveform-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -17,6 +24,7 @@ const model = computed(() => {
 
 const duration = computed(() => (model.value ? flacDuration(model.value) : 0))
 const segment = computed(() => fileStore.activeFlacSegment)
+const frameCount = computed(() => model.value?.container.frames.length ?? 0)
 const segmentCount = computed(() =>
   model.value && fileStore.flacSegmentSize > 0
     ? Math.ceil(model.value.container.frames.length / fileStore.flacSegmentSize)
@@ -42,13 +50,56 @@ const currentFrameIndex = computed<number | null>(() => {
   return null
 })
 
+// ---- scrubber view state (frames are the axis unit) ----
+const MIN_VISIBLE_FRAMES = 4
+const scrubView = ref<WaveView>({ start: 0, visible: 1 })
+let viewInitialized = false
+
+watch(
+  frameCount,
+  (count) => {
+    if (!viewInitialized || count === 0) {
+      scrubView.value = fitView(count)
+      viewInitialized = count > 0
+    }
+  },
+  { immediate: true },
+)
+
+const scrubZoomed = computed(() => scrubView.value.visible < frameCount.value - 1)
+
+/** The frame under the cursor (for the hover highlight + readout). */
+const hoveredFrame = ref<number | null>(null)
+
+const hoveredInfo = computed(() => {
+  const m = model.value
+  const index = hoveredFrame.value
+  if (!m || index === null || index >= m.container.frames.length) return null
+  const frame = m.container.frames[index]!
+  const rate = m.container.streamInfo.sampleRate || 44100
+  // The time of this frame's first sample (from the frame index's running
+  // sample position — frame numbers are not sample numbers).
+  let samples = 0
+  for (let i = 0; i < index; i++) samples += m.container.frames[i]!.blockSize
+  const segmentIndex = Math.floor(index / Math.max(1, fileStore.flacSegmentSize))
+  return {
+    frame: index,
+    time: samples / rate,
+    blockSize: frame.blockSize,
+    bytes: frame.byteLength,
+    segment: segmentIndex + 1,
+  }
+})
+
 let scrubberFrame: number | null = null
 
 /**
  * The whole-file navigator: one bar per frame, height = the frame's
  * compressed size (a size profile of the file). The active segment's bars
  * are sky blue, the frame containing the current timeline step is amber,
- * the rest slate. Clicking decodes the segment under the cursor.
+ * the hovered frame is outlined bright, the rest slate. Wheel zooms toward
+ * the cursor, drag pans, clicking decodes the segment under the cursor,
+ * double-click fits.
  */
 function paintScrubber(): void {
   scrubberFrame = null
@@ -72,20 +123,48 @@ function paintScrubber(): void {
 
   const frames = m.container.frames
   if (frames.length === 0) return
+  const v = clampView(scrubView.value, frames.length, MIN_VISIBLE_FRAMES)
   const seg = segment.value
   const activeFirst = seg?.frameStart ?? -1
   const activeLast = seg ? seg.frameStart + seg.frameCount - 1 : -1
   const current = currentFrameIndex.value
+  const hovered = hoveredFrame.value
   const maxLen = frames.reduce((max, f) => Math.max(max, f.byteLength), 1)
 
-  const barWidth = cssW / frames.length
-  for (let i = 0; i < frames.length; i++) {
+  const first = Math.max(0, Math.floor(v.start))
+  const last = Math.min(frames.length, Math.ceil(v.start + v.visible))
+  const barWidth = cssW / v.visible
+  for (let i = first; i < last; i++) {
     const frame = frames[i]!
-    const x = (i / frames.length) * cssW
+    const x = ((i - v.start) / v.visible) * cssW
     const height = Math.max(2, (frame.byteLength / maxLen) * (cssH - 4))
     ctx.fillStyle =
-      i === current ? '#fbbf24' : i >= activeFirst && i <= activeLast ? '#0ea5e9' : '#334155'
+      i === current
+        ? '#fbbf24'
+        : i >= activeFirst && i <= activeLast
+          ? i === hovered
+            ? '#7dd3fc'
+            : '#0ea5e9'
+          : i === hovered
+            ? '#64748b'
+            : '#334155'
     ctx.fillRect(x, cssH - 2 - height, Math.max(barWidth - 0.5, 0.75), height)
+    // Hover outline.
+    if (i === hovered) {
+      ctx.strokeStyle = '#e2e8f0'
+      ctx.lineWidth = 1
+      ctx.strokeRect(x + 0.5, 1.5, Math.max(barWidth - 1, 2), cssH - 3)
+    }
+  }
+
+  // When zoomed in, show the zoomed-out extent as a bottom marker strip.
+  if (v.visible < frames.length) {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.25)'
+    ctx.fillRect(0, cssH - 2, cssW, 2)
+    ctx.fillStyle = '#38bdf8'
+    const x0 = (v.start / frames.length) * cssW
+    const x1 = ((v.start + v.visible) / frames.length) * cssW
+    ctx.fillRect(x0, cssH - 2, Math.max(2, x1 - x0), 2)
   }
 }
 
@@ -94,22 +173,84 @@ function requestScrubberPaint(): void {
   scrubberFrame = requestAnimationFrame(paintScrubber)
 }
 
-watch([segment, currentFrameIndex, duration], requestScrubberPaint)
-watch(() => model.value?.container.frames.length, requestScrubberPaint)
+watch(
+  [segment, currentFrameIndex, duration, hoveredFrame, scrubView],
+  requestScrubberPaint,
+)
+watch(frameCount, requestScrubberPaint)
 
 onMounted(requestScrubberPaint)
 onBeforeUnmount(() => {
   if (scrubberFrame !== null) cancelAnimationFrame(scrubberFrame)
 })
 
-function scrubberClick(event: MouseEvent): void {
+function frameAtEvent(event: MouseEvent): number | null {
   const canvas = scrubberRef.value
   const frames = model.value?.container.frames ?? []
-  if (!canvas || frames.length === 0) return
+  if (!canvas || frames.length === 0) return null
+  const rect = canvas.getBoundingClientRect()
+  const v = scrubView.value
+  const frame = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
+  return Math.max(0, Math.min(frames.length - 1, frame))
+}
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault()
+  const canvas = scrubberRef.value
+  if (!canvas || frameCount.value === 0) return
   const rect = canvas.getBoundingClientRect()
   const fraction = (event.clientX - rect.left) / rect.width
-  const frame = Math.max(0, Math.min(frames.length - 1, Math.floor(fraction * frames.length)))
-  fileStore.openFlacSegmentAt(frame)
+  scrubView.value = zoomAt(scrubView.value, fraction, event.deltaY < 0 ? 1 : -1, frameCount.value, MIN_VISIBLE_FRAMES)
+}
+
+let dragStart: { x: number; start: number } | null = null
+let didDrag = false
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const canvas = scrubberRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  dragStart = {
+    x: event.clientX,
+    start: sampleAtPixel(scrubView.value, event.clientX - rect.left, rect.width),
+  }
+  didDrag = false
+  ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  const canvas = scrubberRef.value
+  if (!canvas || frameCount.value === 0) return
+  if (dragStart) {
+    const rect = canvas.getBoundingClientRect()
+    const deltaFrames = -((event.clientX - dragStart.x) / rect.width) * scrubView.value.visible
+    if (Math.abs(deltaFrames) > 0.5) didDrag = true
+    scrubView.value = clampView(
+      { start: dragStart.start + deltaFrames, visible: scrubView.value.visible },
+      frameCount.value,
+      MIN_VISIBLE_FRAMES,
+    )
+    return
+  }
+  hoveredFrame.value = frameAtEvent(event)
+}
+
+function onPointerUp(): void {
+  dragStart = null
+}
+
+function onClick(event: MouseEvent): void {
+  if (didDrag) {
+    didDrag = false
+    return
+  }
+  const frame = frameAtEvent(event)
+  if (frame !== null) fileStore.openFlacSegmentAt(frame)
+}
+
+function onDoubleClick(): void {
+  scrubView.value = fitView(frameCount.value)
 }
 
 function setSegmentSize(size: number): void {
@@ -122,10 +263,9 @@ function isCurrentFrame(frameIndex: number): boolean {
 }
 
 function selectBlock(frameIndex: number): void {
-  const seg = segment.value
-  if (!seg) return
-  const local = seg.frames.findIndex((f) => f.index === frameIndex)
-  if (local >= 0) viewStore.selectBlock(0, local)
+  // The frame models are keyed by their GLOBAL index — the local index
+  // only matched segment 0, silently failing everywhere else.
+  viewStore.selectBlock(0, frameIndex)
 }
 </script>
 
@@ -144,20 +284,40 @@ function selectBlock(frameIndex: number): void {
       </p>
 
       <!-- Segment scrubber: the whole file, one bar per frame (its compressed
-           size); the active segment is blue, the current frame amber. -->
+           size); the active segment is blue, the current frame amber. Wheel
+           zooms toward the cursor, drag pans, click decodes, double-click
+           fits. -->
       <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-        segments — click to decode
+        segments — click to decode · scroll = zoom · drag = pan
       </h4>
       <canvas
         ref="scrubberRef"
         data-testid="segment-scrubber"
         class="mb-1 h-16 w-full cursor-pointer rounded-lg border border-slate-800 bg-slate-950"
-        :title="`${model.container.frames.length.toLocaleString()} frames, bar height = compressed size — click anywhere to decode that segment`"
-        @click="scrubberClick"
+        :data-view-start="scrubView.start.toFixed(0)"
+        :data-view-visible="Math.max(MIN_VISIBLE_FRAMES, scrubView.visible).toFixed(0)"
+        :title="`${model.container.frames.length.toLocaleString()} frames, bar height = compressed size`"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointerleave="onPointerUp"
+        @click="onClick"
+        @dblclick="onDoubleClick"
       />
-      <p class="mt-0.5 text-[10px] text-slate-500">
+      <p
+        v-if="hoveredInfo"
+        class="mt-0.5 font-mono text-[10px] text-sky-300"
+        data-testid="scrubber-hover-info"
+      >
+        frame #{{ hoveredInfo.frame }} · t={{ hoveredInfo.time.toFixed(2) }} s ·
+        {{ hoveredInfo.blockSize.toLocaleString() }} samples · {{ hoveredInfo.bytes }} B ·
+        segment {{ hoveredInfo.segment }}
+      </p>
+      <p v-else class="mt-0.5 text-[10px] text-slate-500">
         segment {{ (segment?.index ?? 0) + 1 }} of {{ segmentCount }} · frames
         {{ segment?.frameStart ?? 0 }}–{{ (segment?.frameStart ?? 0) + (segment?.frameCount ?? 0) - 1 }}
+        <span v-if="scrubZoomed" class="text-slate-600">(zoomed: {{ Math.max(MIN_VISIBLE_FRAMES, scrubView.visible).toFixed(0) }} frames visible — double-click to fit)</span>
       </p>
 
       <!-- Segment size selector. -->
@@ -184,9 +344,10 @@ function selectBlock(frameIndex: number): void {
         <li v-for="frame in segment?.frames ?? []" :key="frame.index">
           <button
             type="button"
-            :data-testid="`block-0-${frame.index - (segment?.frameStart ?? 0)}`"
+            :data-testid="`block-0-${frame.index}`"
             class="w-full rounded-lg border bg-sky-950 px-2 py-1 text-left text-sky-300 transition-colors hover:brightness-125"
             :class="{ 'ring-1 ring-amber-400': isCurrentFrame(frame.index) }"
+            :title="`frame #${frame.index}: ${frame.blockSize.toLocaleString()} samples — click to jump the timeline to its first step`"
             @click="selectBlock(frame.index)"
           >
             <span class="flex items-center justify-between gap-2">

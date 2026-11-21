@@ -139,12 +139,72 @@ test.describe('FLAC audio', () => {
     await page.waitForTimeout(200)
     await expect(page.getByTestId('flac-sidebar')).toContainText('segment ')
 
+    // The scrubber is interactive: wheel zoom narrows the frame window
+    // (exposed as data attributes), hover shows the frame readout.
+    const before = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="segment-scrubber"]') as HTMLElement
+      return { start: canvas.dataset.viewStart, visible: canvas.dataset.viewVisible }
+    })
+    await page.getByTestId('segment-scrubber').hover({ position: { x: 130, y: 30 } })
+    for (let i = 0; i < 6; i++) {
+      await page.mouse.wheel(0, -100)
+    }
+    await page.waitForTimeout(300)
+    const after = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="segment-scrubber"]') as HTMLElement
+      return { start: canvas.dataset.viewStart, visible: canvas.dataset.viewVisible }
+    })
+    expect(Number(after.visible)).toBeLessThan(Number(before.visible))
+    // Hovering shows the frame readout with time and size.
+    await page.getByTestId('segment-scrubber').hover({ position: { x: 100, y: 30 } })
+    await page.waitForTimeout(300)
+    await expect(page.getByTestId('scrubber-hover-info')).toContainText('frame #')
+    await expect(page.getByTestId('scrubber-hover-info')).toContainText('samples')
+    // Double-click fits again.
+    await page.getByTestId('segment-scrubber').dblclick({ position: { x: 100, y: 30 } })
+    await page.waitForTimeout(300)
+    const fitted = await page.evaluate(() =>
+      (document.querySelector('[data-testid="segment-scrubber"]') as HTMLElement).dataset.viewVisible,
+    )
+    expect(Number(fitted)).toBeGreaterThanOrEqual(Number(before.visible))
+
+    // Frame buttons jump the timeline from a LATER segment too (the old
+    // local-index bug failed silently outside segment 0).
+    await page.getByTestId('segment-size-4').click()
+    await page.waitForTimeout(200)
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      pinia._s.get('file').openFlacSegmentAt(5)
+    })
+    await page.waitForTimeout(200)
+    const targetStep = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      const seg = file.activeFlacSegment
+      return { index: seg.frames[seg.frames.length - 1].index, stepStart: seg.frames[seg.frames.length - 1].stepStart }
+    })
+    await page.getByTestId(`block-0-${targetStep.index}`).click()
+    await page.waitForTimeout(200)
+    const current = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      return app.__vue_app__.config.globalProperties.$pinia._s.get('timeline').current
+    })
+    expect(current).toBe(targetStep.stepStart)
+
     // The metadata block list jumps the timeline.
     const counter = page.getByTestId('step-counter')
-    const before = await counter.textContent()
+    const counterBefore = await counter.textContent()
     await page.getByTestId('flac-sidebar').getByText('STREAMINFO').click()
     await page.waitForTimeout(100)
-    expect(await counter.textContent()).not.toBe(before)
+    expect(await counter.textContent()).not.toBe(counterBefore)
   })
 
   test('the play button toggles playback state', async ({ page }) => {
