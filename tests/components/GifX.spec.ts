@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest'
 import GifSidebar from '@/components/GifSidebar.vue'
 import GifImagePanel from '@/components/panels/GifImagePanel.vue'
 import LzwPanel from '@/components/panels/LzwPanel.vue'
+import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import { getSampleBytes } from '@/samples'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
 
 function setup(sampleId = 'gif-animated') {
   const pinia = createPinia()
@@ -127,6 +129,27 @@ describe('GifImagePanel', () => {
     await nextTick()
     const match = /(\d+)\/(\d+) codes/.exec(wrapper.get('[data-testid="gif-frame-readout"]').text())
     expect(Number(match![1])).toBeLessThan(Number(match![2]))
+  })
+})
+
+describe('GifFrameDetail (Blocks & Codes tab)', () => {
+  it('renders for the active GIF frame instead of crashing the panel', async () => {
+    const { pinia } = setup()
+    const view = useViewStore()
+    const wrapper = mount(BlocksPanel, { global: { plugins: [pinia] } })
+    expect(wrapper.find('[data-testid="gif-frame-detail"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Frame #0')
+    expect(wrapper.text()).toContain('do not dispose')
+    expect(wrapper.find('[data-testid="gif-frame-palette"]').exists()).toBe(true)
+    void view
+  })
+
+  it('switching frames updates the detail', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(BlocksPanel, { global: { plugins: [pinia] } })
+    fileStore.openGifFrameAt(4)
+    await nextTick()
+    expect(wrapper.text()).toContain('Frame #4')
   })
 })
 

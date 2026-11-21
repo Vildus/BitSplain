@@ -102,6 +102,28 @@ test.describe('GIF', () => {
     await expect(page.getByTestId('gif-frame-readout')).toContainText('interlaced')
   })
 
+  test('the Blocks & Codes tab shows the frame detail and the app keeps working', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-gif-animated').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The blocks tab renders the GIF frame detail (it used to crash the
+    // whole view — the panel fell through to the DEFLATE BlockDetail).
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('gif-frame-detail')).toBeVisible()
+    await expect(page.getByTestId('gif-frame-detail')).toContainText('Frame #0')
+
+    // Tab switching after visiting the blocks tab still works.
+    await page.getByTestId('tab-lzw').click()
+    await expect(page.getByTestId('lzw-panel')).toBeVisible()
+    await page.getByTestId('tab-overview').click()
+    await expect(page.getByTestId('overview-panel')).toBeVisible()
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('gif-frame-detail')).toBeVisible()
+  })
+
   test('a corrupted GIF upload surfaces its error', async ({ page }) => {
     const dir = mkdtempSync(join(tmpdir(), 'gif-e2e-'))
     const base = join(dir, 'corrupt.gif')
