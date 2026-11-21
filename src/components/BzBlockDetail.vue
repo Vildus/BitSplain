@@ -78,15 +78,16 @@ const tableUseCounts = computed(() => {
 })
 
 function lengthColor(length: number): string {
-  // Longer codes fade toward deep blue.
+  // Bigger code lengths get the lighter, more visible blue; small
+  // lengths fade into gray (they are the unremarkable short codes).
   const shades = [
-    'bg-sky-400 text-slate-950',
-    'bg-sky-500 text-slate-950',
-    'bg-sky-600 text-white',
-    'bg-sky-700 text-white',
-    'bg-sky-800 text-sky-100',
+    'bg-slate-800 text-slate-400',
     'bg-sky-900 text-sky-200',
-    'bg-slate-800 text-slate-300',
+    'bg-sky-800 text-sky-100',
+    'bg-sky-700 text-white',
+    'bg-sky-600 text-white',
+    'bg-sky-500 text-slate-950',
+    'bg-sky-400 text-slate-950',
   ]
   return shades[Math.min(length - 1, shades.length - 1)]!
 }
@@ -168,7 +169,7 @@ function lengthColor(length: number): string {
           :key="i"
           class="h-full min-w-[3px] flex-1"
           :style="{ backgroundColor: TABLE_COLORS[table % TABLE_COLORS.length] }"
-          :class="activeTable === table && Math.floor(schedule.symbolReads / 50) === i ? 'ring-2 ring-amber-400' : ''"
+          :class="activeTable === table && Math.floor(schedule.symbolReads / 50) === i ? 'ring-2 ring-slate-950 z-10' : ''"
           :title="`group ${i}: table ${table}`"
         />
       </div>
