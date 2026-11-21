@@ -41,7 +41,9 @@ const fColumn = computed<number[]>(() => {
 
 interface WalkState {
   /** Steps of this block (index into the log), in order. */
-  rowSteps: { stepIndex: number; rowIndex: number; fromRow: number; byte: number }[] | null
+  rowSteps:
+    | { stepIndex: number; rowIndex: number; fromRow: number; byte: number; rleStart: number }[]
+    | null
   /** Rows visited so far (up to the cursor). */
   visited: number
   /** The bwt-row step at (or last before) the cursor. */
@@ -52,31 +54,24 @@ const walk = computed<WalkState>(() => {
   const b = block.value
   if (!b) return { rowSteps: null, visited: 0, current: null }
   const steps = timeline.steps
-  const rows: { stepIndex: number; rowIndex: number; fromRow: number; byte: number }[] = []
-  let visited = 0
+  const rows: NonNullable<WalkState['rowSteps']> = []
   const end = Math.min(timeline.current, b.stepEnd - 1)
   for (let i = b.stepStart; i <= end; i++) {
     const step = steps[i]
     if (step?.type === 'bz:bwt-row' && step.blockIndex === b.blockIndex) {
-      rows.push({ stepIndex: i, rowIndex: step.rowIndex, fromRow: step.fromRow, byte: step.byte })
-      visited++
-    }
-  }
-  // The current row step: the one at the cursor, or the last before it.
-  let current: WalkState['current'] = null
-  for (let i = end; i >= b.stepStart; i--) {
-    const step = steps[i]
-    if (step?.type === 'bz:bwt-row' && step.blockIndex === b.blockIndex) {
-      current = {
+      rows.push({
+        stepIndex: i,
         rowIndex: step.rowIndex,
         fromRow: step.fromRow,
         byte: step.byte,
         rleStart: step.rleStart,
-      }
-      break
+      })
     }
   }
-  return { rowSteps: rows.length > 0 ? rows : null, visited, current }
+  // The current row step is the last one at/before the cursor — the same
+  // set the forward scan just collected (no second, backward scan).
+  const current = rows[rows.length - 1] ?? null
+  return { rowSteps: rows.length > 0 ? rows : null, visited: rows.length, current }
 })
 
 /** The RLE1 stream recovered so far, as display characters. */
@@ -111,13 +106,41 @@ const hoveredRow = ref<number | null>(null)
 const matrixRef = ref<HTMLCanvasElement | null>(null)
 let matrixFrame: number | null = null
 
-function byteColor(b: number): [number, number, number] {
-  // Map the byte value to a heat ramp: dark slate → amber.
-  const t = b / 255
-  const r = Math.round(15 + t * 241)
-  const g = Math.round(23 + t * 148)
-  const bl = Math.round(42 - t * 32)
-  return [r, g, bl]
+/**
+ * The heat map is expensive (n² cells) but only changes when the BLOCK
+ * changes — so it renders once into an offscreen canvas (one ImageData
+ * pixel per matrix cell) and every frame is just a stretched drawImage
+ * plus the overlay strokes. This mirrors the ImagePanel's layered
+ * canvas architecture; without it each timeline tick repainted millions
+ * of fillRects and stalled the UI.
+ */
+let heatCanvas: HTMLCanvasElement | null = null
+let heatCanvasFor: unknown = null
+
+function buildHeatCanvas(m: number[][]): HTMLCanvasElement | null {
+  const n = m.length
+  const canvas = document.createElement('canvas')
+  canvas.width = n
+  canvas.height = n
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null // jsdom: no 2D context
+  const img = ctx.createImageData(n, n)
+  const data = img.data
+  for (let r = 0; r < n; r++) {
+    const row = m[r]!
+    let at = r * n * 4
+    for (let c = 0; c < n; c++) {
+      // Heat ramp: dark slate → amber (byteColor, inlined).
+      const t = row[c]! / 255
+      data[at] = 15 + t * 241
+      data[at + 1] = 23 + t * 148
+      data[at + 2] = 42 - t * 32
+      data[at + 3] = 255
+      at += 4
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return canvas
 }
 
 function paintMatrix(): void {
@@ -136,21 +159,22 @@ function paintMatrix(): void {
     canvas.height = Math.round(cssH * dpr)
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#0b1220'
-  ctx.fillRect(0, 0, cssW, cssH)
 
   const n = m.length
   const rows = n
   const rowH = cssH / rows
   const colW = cssW / n
-  for (let r = 0; r < rows; r++) {
-    const y = r * rowH
-    for (let c = 0; c < n; c++) {
-      const [pr, pg, pb] = byteColor(m[r]![c]!)
-      ctx.fillStyle = `rgb(${pr},${pg},${pb})`
-      ctx.fillRect(c * colW, y, Math.max(colW, 0.5), Math.max(rowH, 0.5))
-    }
+
+  // The heat map: built once per block, blitted every frame.
+  if (heatCanvasFor !== block.value) {
+    heatCanvas = buildHeatCanvas(m)
+    heatCanvasFor = block.value
+  }
+  ctx.fillStyle = '#0b1220'
+  ctx.fillRect(0, 0, cssW, cssH)
+  if (heatCanvas) {
+    ctx.imageSmoothingEnabled = false // crisp cells when stretched
+    ctx.drawImage(heatCanvas, 0, 0, cssW, cssH)
   }
 
   // The original rotation (origPtr) outlined in sky.

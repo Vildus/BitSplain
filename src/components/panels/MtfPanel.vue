@@ -91,15 +91,35 @@ function paintPlot(): void {
     ctx.stroke()
   }
 
-  // One bar per decoded value: runs sit at the bottom (position 0).
+  // Bars, aggregated into pixel columns: the x-axis spans all `total`
+  // values, so a column can hold many — draw its tallest position (blue)
+  // and mark it amber when it contains a run (position 0). One fillRect
+  // per column instead of per value keeps big blocks (100k+ values)
+  // cheap to repaint on every timeline tick.
   const cursorX = positions.length * xStep
+  const columns = Math.max(1, Math.ceil(cssW))
+  const colMax = new Float64Array(columns)
+  const colRun = new Uint8Array(columns)
   for (let i = 0; i < positions.length; i++) {
     const p = positions[i]!
-    const x = i * xStep
-    const y = yFor(Math.max(p, 0.15))
-    const h = cssH - 6 - y
-    ctx.fillStyle = p === 0 ? 'rgba(251, 191, 36, 0.65)' : '#38bdf8'
-    ctx.fillRect(x, y, Math.max(xStep - 0.5, 0.75), Math.max(h, 1.5))
+    const col = Math.min(columns - 1, Math.floor(i * xStep))
+    if (p === 0) colRun[col] = 1
+    else if (p > colMax[col]!) colMax[col] = p
+  }
+  const colWidth = cssW / columns
+  for (let col = 0; col < columns; col++) {
+    const x = col * colWidth
+    const max = colMax[col]!
+    if (max > 0) {
+      const y = yFor(max)
+      ctx.fillStyle = '#38bdf8'
+      ctx.fillRect(x, y, Math.max(colWidth, 0.75), Math.max(cssH - 6 - y, 1.5))
+    }
+    if (colRun[col]) {
+      const y = yFor(0.15)
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.65)'
+      ctx.fillRect(x, y, Math.max(colWidth, 0.75), Math.max(cssH - 6 - y, 1.5))
+    }
   }
 
   // The cursor line.

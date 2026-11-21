@@ -218,8 +218,81 @@ describe('BwtPanel', () => {
   })
 })
 
-describe('MtfPanel', () => {
-  it('renders the list, run readout and the position plot', async () => {
+describe('BwtPanel paint performance (op-count regression)', () => {
+  /**
+   * The matrix heat map used to repaint per cell on EVERY timeline tick
+   * (586² ≈ 343k fillRects for the text sample — the UI froze while
+   * scrubbing). The layered architecture must build the heat map once
+   * per block (one putImageData into an offscreen canvas) and keep every
+   * later paint at one drawImage blit + a few overlay strokes. This test
+   * fails if anyone reintroduces per-cell painting.
+   */
+  it('a timeline tick does not repaint the heat map', async () => {
+    // Mock 2D context (jsdom has none) that counts the expensive ops.
+    const calls = { fillRect: 0, drawImage: 0, putImageData: 0 }
+    const mockCtx = {
+      setTransform: () => {},
+      clearRect: () => {},
+      drawImage: () => {
+        calls.drawImage++
+      },
+      putImageData: () => {
+        calls.putImageData++
+      },
+      fillRect: () => {
+        calls.fillRect++
+      },
+      strokeRect: () => {},
+      createImageData: (w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      imageSmoothingEnabled: true,
+    }
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = (() =>
+      mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext
+
+    // Deterministic rAF: collect callbacks, flush manually.
+    const rafQueue: FrameRequestCallback[] = []
+    const origRaf = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    }) as typeof window.requestAnimationFrame
+    const flushFrames = () => {
+      const queue = [...rafQueue]
+      rafQueue.length = 0
+      for (const cb of queue) cb(performance.now())
+    }
+
+    try {
+      const { pinia, timeline } = setup()
+      const wrapper = mount(BwtPanel, { global: { plugins: [pinia] } })
+      flushFrames() // initial paint: heat map built + blitted
+
+      const afterFirst = { ...calls }
+      expect(afterFirst.putImageData).toBe(1) // the heat map, once
+      expect(afterFirst.drawImage).toBe(1) // the blit
+      expect(afterFirst.fillRect).toBeLessThanOrEqual(3) // bg + L marker (old code: ~343,000)
+
+      // Scrub deep into the walk — same block, so no rebuild.
+      goToType(timeline, 'bz:bwt-row', 100)
+      await nextTick()
+      flushFrames()
+      expect(calls.putImageData).toBe(1) // NOT rebuilt
+      expect(calls.drawImage).toBe(2) // one more blit
+      expect(calls.fillRect).toBeLessThanOrEqual(6)
+      void wrapper
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      window.requestAnimationFrame = origRaf
+    }
+  })
+})
+
+describe('MtfPanel', () => {  it('renders the list, run readout and the position plot', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(MtfPanel, { global: { plugins: [pinia] } })
     expect(wrapper.find('[data-testid="mtf-panel"]').exists()).toBe(true)
