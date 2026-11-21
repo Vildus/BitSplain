@@ -3,7 +3,8 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz`, `.zip`, `.zst` or `.png` file and watch it decode in front of you:
+Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac` or `.bz2` file and watch it decode
+in front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
@@ -12,8 +13,11 @@ timeline of decoder steps.
 
 > Supported: **gzip**, **ZIP** (stored + DEFLATE entries), **Zstandard**
 > (Huffman + FSE, checksums), **PNG** (chunks, zlib, scanline filters,
-> Adam7), **LZMA** (.lzma) and **XZ** (LZMA2, CRC32/CRC64/SHA-256 checks,
-> multi-block, multi-stream). The format layer is a plugin registry.
+> Adam7), **LZMA** (.lzma), **XZ** (LZMA2, CRC32/CRC64/SHA-256 checks,
+> multi-block, multi-stream), **FLAC** (RFC 9639: metadata, LPC + Rice
+> residuals, an audio waveform tab) and **bzip2** (RLE1 + BWT + MTF +
+> RUNA/RUNB + rotating Huffman tables, with dedicated BWT and MTF tabs).
+> The format layer is a plugin registry.
 
 ## Quick start
 
@@ -110,6 +114,22 @@ reality.
   segment through Web Audio with a playhead over the lanes.
 - **Output tab** — the decoded bytes with literals vs match-written bytes
   color-coded; click any byte to jump to the step that produced it.
+- **BWT tab (bzip2)** — the Burrows-Wheeler Transform as the classic diagram:
+  a heat map of the whole sorted rotation matrix (blocks up to 2 KB — the
+  original rotation outlined in sky at `origPtr`, the current walk row in
+  amber, hover for a row preview), F/L column strips around the current row,
+  and the inverse walk readout building the run-length-coded stream byte by
+  byte as you scrub.
+- **MTF & Runs tab (bzip2)** — the move-to-front list replayed live at the
+  cursor (front byte highlighted — that's what runs repeat), the RUNA/RUNB
+  run coder's bijective base-2 math spelled out (`1·2^0 + 2·2^1 + …`), and a
+  position-over-time plot showing why bzip2 works: after the BWT the bars hug
+  the floor, and the active Huffman table is badged per 50-symbol group.
+- **Blocks & Codes tab (bzip2)** — the symbol map (which of the 256 byte
+  values the block uses), the MTF-coded selector schedule as a colored strip
+  (one cell per 50 symbols, the current group ringed), and each Huffman
+  table's code lengths filling in as the delta-coded `"10"=+1 / "11"=−1`
+  steps decode.
 - **Image tab (PNG)** — a Photoshop-style zoomable canvas. Wheel zoom steps
   ×1.25 toward the cursor; drag to pan; `fit`/`1:1` buttons; a pixel grid with
   8-pixel chunk lines appears at high zoom; a minimap tracks the viewport.
@@ -146,6 +166,13 @@ src/
 │   ├── png/filters.ts        # None/Sub/Up/Average/Paeth reversal
 │   ├── png/pixels.ts         # sample unpacking, color types, Adam7 geometry
 │   ├── zlib/decode-zlib.ts   # RFC 1950 wrapper (CMF/FLG + Adler-32)
+│   ├── flac/               # FLAC: eager container + frame index, lazy segments
+│   ├── bzip2/              # bzip2: RLE1 + BWT + MTF + RLE2 + Huffman
+│   │   ├── decode-bzip2.ts #   the stream/block decoder (step generator)
+│   │   ├── bwt.ts          #   BWT inverse (the tt-vector walk)
+│   │   ├── mtf.ts          #   move-to-front + RUNA/RUNB run digits
+│   │   ├── rle1.ts         #   the pre-BWT run-length pass
+│   │   └── replay.ts       #   cursor replay of MTF/selector state (UI)
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
@@ -173,7 +200,10 @@ Key design decisions:
   CLI for a 48-file zstd corpus, and **PIL for a 39-file PNG corpus** (all
   color types × bit depths × interlace, every filter, palette+tRNS) with
   pixel-exact RGBA comparison — plus a byte-precise `ZipWriter` test helper
-  for edge cases real tools won't emit. No third-party decompression library
+  for edge cases real tools won't emit, the `flac` CLI for a generated WAV
+  corpus, and the `bzip2` CLI for a 29-fixture corpus (all levels, long
+  runs, random data, multi-block, multi-stream, corruption/truncation
+  rejection — every one byte-exact). No third-party decompression library
   ships to production.
 
 ## Testing
@@ -206,7 +236,8 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More formats via the plugin registry: bzip2, 7z, Brotli.
+- More formats via the plugin registry: 7z, Brotli.
+- bzip2 follow-ups: multi-stream input files with mixed levels.
 - FLAC follow-ups: whole-file MD5 verification (needs a full decode), Ogg FLAC.
 - xz BCJ/delta filters (currently rejected with a clear error — see TODO.md).
 - Per-step documentation cards linking decisions to RFC sections.

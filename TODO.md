@@ -41,3 +41,12 @@ generate fixtures for every variant (`xz --x86`, `xz --delta=dist=4`, …).
   composed snapshots by `completedCount`.
 - **The filter strip** caps at 2048 cells; taller images don't show every
   scanline in the strip (the canvas remains exact).
+- **bzip2 BWT tab** caps the rotation matrix at 2 KB blocks (the matrix is
+  O(n²) to build and render; F/L strips and the walk stay exact for any
+  size), and blocks beyond 100k BWT rows collapse their walk into a single
+  `bz:bwt-inverse` step (the RLE1 expansion steps still produce the output
+  byte by byte).
+- **bzip2 rotation-matrix sort** is O(n² log n) (`sortedRotations` with
+  linear compares) — a one-time ~100 ms per 2 KB block selection; a proper
+  suffix-array Doubling construction would remove it if bigger matrices are
+  ever wanted.
