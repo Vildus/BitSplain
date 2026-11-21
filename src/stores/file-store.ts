@@ -14,6 +14,7 @@ import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
+import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 
@@ -60,6 +61,9 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is a FLAC stream. */
   const isFlac = computed(() => model.value?.kind === 'flac')
 
+  /** True when the loaded file is a bzip2 stream. */
+  const isBzip2 = computed(() => model.value?.kind === 'bzip2')
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
@@ -70,7 +74,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -83,7 +87,7 @@ export const useFileStore = defineStore('file', () => {
   const scopeOutput = computed<Uint8Array>(() => {
     const m = model.value
     if (!m) return new Uint8Array(0)
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz') return m.output
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2') return m.output
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
@@ -96,7 +100,7 @@ export const useFileStore = defineStore('file', () => {
   })
 
   /** Blocks of the current scope (empty for the zip container). */
-  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel)[]>(() => {
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel)[]>(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
@@ -105,6 +109,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'xz') return m.streams.flatMap((stream) => stream.blocks.flatMap((block) => block.chunks))
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
+    if (m.kind === 'bzip2') return m.blocks
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -243,6 +248,7 @@ export const useFileStore = defineStore('file', () => {
     isLzma,
     isXz,
     isFlac,
+    isBzip2,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,

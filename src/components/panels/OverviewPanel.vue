@@ -34,6 +34,11 @@ const xzModel = computed(() => {
   return m?.kind === 'xz' ? m : null
 })
 
+const bzModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'bzip2' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -551,6 +556,48 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           watch the probability grids adapt as you scrub the timeline, the
           <span class="text-slate-200">LZ77 window</span> to see matches and the four rep
           distances, and the <span class="text-slate-200">Output</span> tab for the decoded bytes.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ bzip2 ============ -->
+    <template v-else-if="bzModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ bzModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            .bz2 — {{ bzModel.streams.length }} stream{{ bzModel.streams.length === 1 ? '' : 's' }},
+            {{ bzModel.blocks.length }} block{{ bzModel.blocks.length === 1 ? '' : 's' }},
+            {{ bzModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">integrity</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ bzModel.blocks.filter((b) => b.crcOk).length }} / {{ bzModel.blocks.length }} blocks ✓
+          </p>
+          <p class="text-xs text-slate-500">
+            non-reflected CRC-32 per block, rotate+xor combined per stream
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">output</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ bzModel.output.length.toLocaleString() }} bytes
+          </p>
+          <p class="text-xs text-slate-500">{{ bzModel.steps.length.toLocaleString() }} steps</p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          bzip2 stacks four transforms: an initial run-length pass (RLE1) caps runs at 4 bytes + a
+          count, the Burrows-Wheeler Transform sorts whole-block rotations, move-to-front coding
+          turns the sorted result into small numbers, and a final run-length pass (RUNA/RUNB)
+          feeds 2-6 rotating Huffman tables. Scrub the timeline to watch each stage — the sidebar
+          lists every block with its CRC.
         </p>
       </section>
     </template>

@@ -20,6 +20,7 @@ export type StepCategory =
   | 'xzContainer'
   | 'probability'
   | 'flacContainer'
+  | 'bzContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -964,6 +965,148 @@ export interface FlacFrameEndStep extends StepBase {
   channelMode: number
 }
 
+// ---------------------------------------------------------------------------
+// bzip2 steps
+// ---------------------------------------------------------------------------
+
+export interface BzSignatureStep extends StepBase {
+  type: 'bz:signature'
+  /** blockSize100k level digit (1-9). */
+  level: number
+}
+
+export interface BzFieldStep extends StepBase {
+  type: 'bz:field'
+  blockIndex: number
+  field: string
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+export interface BzSelectorStep extends StepBase {
+  type: 'bz:selector'
+  blockIndex: number
+  selectorIndex: number
+  /** The MTF position read (count of 1 bits). */
+  mtfPosition: number
+  /** The table index after undoing the selector MTF. */
+  tableIndex: number
+}
+
+export interface BzCodeLengthStep extends StepBase {
+  type: 'bz:code-length'
+  blockIndex: number
+  tableIndex: number
+  symbolIndex: number
+  lengthBefore: number
+  lengthAfter: number
+}
+
+export interface BzTableStep extends StepBase {
+  type: 'bz:table'
+  blockIndex: number
+  tableIndex: number
+  /** Code length per symbol (sparse alphabet; unused = 0). */
+  lengths: number[]
+  /** Canonical codes per symbol, MSB first (display). */
+  codes: string[]
+  minLen: number
+  maxLen: number
+  symbolCount: number
+}
+
+export interface BzRunStep extends StepBase {
+  type: 'bz:run'
+  blockIndex: number
+  /** RUNA(1)/RUNB(2) digits, LSB first. */
+  digits: number[]
+  /** The decoded run count (copies of the front byte). */
+  runCount: number
+  /** The byte emitted (the MTF front). */
+  byte: number
+  /** Position in the BWT string this run starts at. */
+  bwtStart: number
+  bwtEnd: number
+}
+
+export interface BzMtfStep extends StepBase {
+  type: 'bz:mtf'
+  blockIndex: number
+  /** The MTF position addressed (symbol − 1). */
+  position: number
+  /** The byte moved to the front and emitted. */
+  byte: number
+  bwtStart: number
+  bwtEnd: number
+}
+
+export interface BzEobStep extends StepBase {
+  type: 'bz:eob'
+  blockIndex: number
+  /** Count of MTF-value reads before EOB (for the group schedule). */
+  symbolReads: number
+}
+
+export interface BzBwtRowStep extends StepBase {
+  type: 'bz:bwt-row'
+  blockIndex: number
+  rowIndex: number
+  byte: number
+  /** The BWT row the byte was read from. */
+  fromRow: number
+  /** Position in the intermediate (RLE1-encoded) stream this byte lands at. */
+  rleStart: number
+}
+
+export interface BzBwtInverseStep extends StepBase {
+  type: 'bz:bwt-inverse'
+  blockIndex: number
+  rowCount: number
+}
+
+export interface BzRleRunStep extends StepBase {
+  type: 'bz:rle-run'
+  blockIndex: number
+  byte: number
+  /** The count byte that followed the 4 identical bytes (0-255 extra copies). */
+  extra: number
+  /** Total copies emitted: 4 + extra. */
+  runCount: number
+  /** Where the run header starts in the intermediate stream. */
+  rleStart: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface BzRleCopyStep extends StepBase {
+  type: 'bz:rle-copy'
+  blockIndex: number
+  /** Literal bytes that pass through untouched (chunked between runs). */
+  bytes: Uint8Array
+  rleStart: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface BzBlockEndStep extends StepBase {
+  type: 'bz:block-end'
+  blockIndex: number
+  crcExpected: number
+  crcActual: number
+  crcOk: boolean
+  outputStart: number
+  outputEnd: number
+}
+
+export interface BzFooterStep extends StepBase {
+  type: 'bz:footer'
+  streamIndex: number
+  crcExpected: number
+  crcActual: number
+  crcOk: boolean
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -1046,6 +1189,20 @@ export type DecodeStep =
   | FlacRicePartitionStep
   | FlacCrcStep
   | FlacFrameEndStep
+  | BzSignatureStep
+  | BzFieldStep
+  | BzSelectorStep
+  | BzCodeLengthStep
+  | BzTableStep
+  | BzRunStep
+  | BzMtfStep
+  | BzEobStep
+  | BzBwtRowStep
+  | BzBwtInverseStep
+  | BzRleRunStep
+  | BzRleCopyStep
+  | BzBlockEndStep
+  | BzFooterStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1059,6 +1216,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'xzContainer', label: 'xz container' },
   { id: 'probability', label: 'model bits' },
   { id: 'flacContainer', label: 'flac container' },
+  { id: 'bzContainer', label: 'bzip2 container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1099,6 +1257,16 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputEnd]
     case 'flac:constant':
       return [step.outputStart, step.outputEnd]
+    case 'bz:bwt-row':
+    case 'bz:bwt-inverse':
+      // Intermediate (RLE1-encoded) stream — final output comes from the
+      // bz:rle-* steps that follow.
+      return null
+    case 'bz:rle-run':
+    case 'bz:rle-copy':
+      return [step.outputStart, step.outputEnd]
+    case 'bz:block-end':
+      return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null
     default:
       return null
   }

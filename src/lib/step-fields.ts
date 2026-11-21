@@ -523,6 +523,89 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('channel mode', `${step.channelMode}`)
       push('file bytes', `to ${step.byteEnd}`)
       break
+    case 'bz:signature':
+      push('level', `${step.level} (blocks up to ${step.level * 100} KB)`)
+      break
+    case 'bz:field':
+      push('block', `#${step.blockIndex}`)
+      push('field', step.field)
+      if (step.raw.length) push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'bz:selector':
+      push('block', `#${step.blockIndex}`)
+      push('selector', `#${step.selectorIndex}`)
+      push('MTF position', step.mtfPosition)
+      push('table', `#${step.tableIndex}`)
+      break
+    case 'bz:code-length':
+      push('block', `#${step.blockIndex}`)
+      push('table', `#${step.tableIndex}`)
+      push('symbol', `#${step.symbolIndex}`)
+      push('length', `${step.lengthBefore} → ${step.lengthAfter} bits`)
+      break
+    case 'bz:table':
+      push('block', `#${step.blockIndex}`)
+      push('table', `#${step.tableIndex}`)
+      push('symbols', step.symbolCount)
+      push('code lengths', `${step.minLen}–${step.maxLen} bits`)
+      break
+    case 'bz:run':
+      push('block', `#${step.blockIndex}`)
+      push('digits', step.digits.map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join('+'))
+      push('run count', step.runCount)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')} (the MTF front)`)
+      push('BWT range', `${step.bwtStart}–${step.bwtEnd}`)
+      break
+    case 'bz:mtf':
+      push('block', `#${step.blockIndex}`)
+      push('position', step.position)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')}`)
+      push('BWT position', `${step.bwtStart}`)
+      break
+    case 'bz:eob':
+      push('block', `#${step.blockIndex}`)
+      push('symbol reads', step.symbolReads)
+      break
+    case 'bz:bwt-row':
+      push('block', `#${step.blockIndex}`)
+      push('output row', `#${step.rowIndex}`)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')}`)
+      push('from BWT row', `#${step.fromRow}`)
+      push('RLE1 position', step.rleStart)
+      break
+    case 'bz:bwt-inverse':
+      push('block', `#${step.blockIndex}`)
+      push('rows', step.rowCount)
+      break
+    case 'bz:rle-run':
+      push('block', `#${step.blockIndex}`)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')}`)
+      push('count byte', `+${step.extra}`)
+      push('copies', step.runCount)
+      push('RLE1 position', step.rleStart)
+      push('output range', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'bz:rle-copy':
+      push('block', `#${step.blockIndex}`)
+      push('bytes', step.bytes.length)
+      push('RLE1 range', `${step.rleStart}–${step.rleStart + step.bytes.length}`)
+      push('output range', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'bz:block-end':
+      push('block', `#${step.blockIndex}`)
+      push('CRC-32 stored', `0x${step.crcExpected.toString(16).padStart(8, '0')}`)
+      push('CRC-32 computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
+      push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
+      push('output range', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'bz:footer':
+      push('stream', `#${step.streamIndex}`)
+      push('combined CRC stored', `0x${step.crcExpected.toString(16).padStart(8, '0')}`)
+      push('combined CRC computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
+      push('status', step.crcOk ? 'OK' : 'MISMATCH')
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

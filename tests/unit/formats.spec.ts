@@ -5,9 +5,9 @@ import { detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, 
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
-  it('registers the gzip, zip, zstd, png, lzma, xz and flac plugins', () => {
-    expect(registry).toHaveLength(7)
-    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png', 'lzma', 'xz', 'flac'])
+  it('registers the gzip, zip, zstd, png, lzma, xz, flac and bzip2 plugins', () => {
+    expect(registry).toHaveLength(8)
+    expect(registry.map((p) => p.id)).toEqual(['gzip', 'zip', 'zstd', 'png', 'lzma', 'xz', 'flac', 'bzip2'])
   })
 
   it('detects gzip files by magic + CM', () => {

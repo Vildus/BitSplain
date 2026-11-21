@@ -13,6 +13,7 @@ import ZstdSidebar from '@/components/ZstdSidebar.vue'
 import ZipSidebar from '@/components/ZipSidebar.vue'
 import XzSidebar from '@/components/XzSidebar.vue'
 import FlacSidebar from '@/components/FlacSidebar.vue'
+import BzSidebar from '@/components/BzSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -55,9 +56,9 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
-      (tab.id !== 'blocks' || !fileStore.isLzma) &&
+      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isBzip2)) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
-      (tab.id !== 'lz77' || !fileStore.isFlac),
+      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2)),
   ),
 )
 
@@ -135,6 +136,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <PngSidebar v-else-if="fileStore.isPng" />
         <XzSidebar v-else-if="fileStore.isXz || fileStore.isLzma" />
         <FlacSidebar v-else-if="fileStore.isFlac" />
+        <BzSidebar v-else-if="fileStore.isBzip2" />
         <MemberTree
           v-else
           :members="gzipMembers"

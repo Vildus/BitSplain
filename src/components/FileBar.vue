@@ -65,6 +65,17 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'bzip2') {
+    return {
+      compressed: model.fileSize,
+      output: model.output.length,
+      members: model.streams.length,
+      membersLabel:
+        model.streams.length === 1 ? '1 stream' : `${model.streams.length} streams`,
+      blocks: model.blocks.length,
+      steps: model.steps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,
@@ -74,6 +85,9 @@ const stats = computed(() => {
     steps: model.steps.length,
   }
 })
+
+/** The format badge next to the file name. */
+const kindLabel = computed(() => fileStore.model?.kind ?? 'file')
 
 function loadAnother(): void {
   fileStore.reset()
@@ -88,7 +102,7 @@ function loadAnother(): void {
     class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-slate-800 bg-slate-900/80 px-4 py-2"
   >
     <div class="flex min-w-0 items-center gap-3">
-      <span class="text-xl text-sky-400"> gzip</span>
+      <span class="text-xl text-sky-400"> {{ kindLabel }}</span>
       <div class="min-w-0">
         <p class="truncate text-sm font-bold text-slate-200" data-testid="file-name">
           {{ fileStore.fileName }}

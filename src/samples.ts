@@ -176,6 +176,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['flac', 'verbatim'],
   },
   {
+    id: 'bzip2-text',
+    fileName: 'sample-bzip2.txt.bz2',
+    title: 'bzip2 (BWT + MTF)',
+    description:
+      'Made by the reference bzip2 CLI: one block through all four stages — RLE1, Burrows-Wheeler, move-to-front, RUNA/RUNB runs and rotating Huffman tables.',
+    tags: ['bzip2', 'bwt', 'mtf'],
+  },
+  {
+    id: 'bzip2-runs',
+    fileName: 'sample-bzip2-runs.txt.bz2',
+    title: 'bzip2 (long runs)',
+    description:
+      'Runs of identical bytes: watch RLE1 collapse them to 4+count headers before the BWT, then RUNA/RUNB digits fold them again after move-to-front.',
+    tags: ['bzip2', 'runs', 'rle'],
+  },
+  {
+    id: 'bzip2-multiblock',
+    fileName: 'sample-bzip2-multiblock.txt.bz2',
+    title: 'Multi-block bzip2',
+    description:
+      'Compressed with -1: the 100 KB block limit splits the input into several independent blocks, each with its own BWT and tables.',
+    tags: ['bzip2', 'multi-block'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

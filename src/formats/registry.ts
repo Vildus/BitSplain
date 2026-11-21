@@ -14,6 +14,7 @@ import { decodeXz } from '@/lib/xz/xz-model'
 import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
 import { decodeFlac } from '@/lib/flac/flac-model'
 import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
+import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
 
 export interface FormatPlugin {
   id: string
@@ -156,7 +157,35 @@ export const flacFormat: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [gzipFormat, zipFormat, zstdFormat, pngFormat, lzmaFormat, xzFormat, flacFormat]
+export const bzip2Format: FormatPlugin = {
+  id: 'bzip2',
+  name: 'bzip2 (RLE1 + BWT + MTF + RLE2 + Huffman)',
+  extensions: ['bz2', 'bz'],
+  detect(bytes) {
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === 0x42 &&
+      bytes[1] === 0x5a &&
+      bytes[2] === 0x68 &&
+      bytes[3]! >= 0x31 &&
+      bytes[3]! <= 0x39
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeBzip2(bytes, fileName)
+  },
+}
+
+export const registry: FormatPlugin[] = [
+  gzipFormat,
+  zipFormat,
+  zstdFormat,
+  pngFormat,
+  lzmaFormat,
+  xzFormat,
+  flacFormat,
+  bzip2Format,
+]
 
 /** Find the plugin that recognizes these bytes, or null. */
 export function detectFormat(bytes: Uint8Array): FormatPlugin | null {

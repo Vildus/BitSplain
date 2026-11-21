@@ -98,6 +98,7 @@ export type LoadedFileModel =
   | import('./lzma/lzma-model').LzmaFileModel
   | import('./xz/xz-model').XzFileModel
   | import('./flac/flac-model').FlacFileModel
+  | import('./bzip2/bzip2-model').BzFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -223,6 +224,17 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
           const at = step.outputStart + i * stride
           for (let b = 0; b < bpsBytes; b++) out[at + b] = (value >> (8 * b)) & 0xff
         }
+        len = Math.max(len, step.outputEnd)
+        break
+      }
+      case 'bz:rle-run':
+        grow(step.outputEnd)
+        out.fill(step.byte, step.outputStart, step.outputEnd)
+        len = Math.max(len, step.outputEnd)
+        break
+      case 'bz:rle-copy': {
+        grow(step.outputEnd)
+        out.set(step.bytes, step.outputStart)
         len = Math.max(len, step.outputEnd)
         break
       }
