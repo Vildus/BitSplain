@@ -116,4 +116,27 @@ describe('LzmaModelPanel (the probability grids)', () => {
       1000,
     )
   })
+
+  it('cells above probability 1/2 render blue, below render red (the clamp bug)', async () => {
+    // The color ramp used Math.min(1, p/1024), pinning every probability
+    // ≥ 1/2 at neutral gray — the blue half of the scale never showed.
+    const { pinia, timeline } = setup('lzma-text')
+    const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
+    // Let the model adapt: jump deep into the stream.
+    timeline.goTo(Math.floor(timeline.steps.length * 0.9))
+    await nextTick()
+
+    const parsed = wrapper
+      .findAll('[data-testid="model-panel"] div[style*="rgb"]')
+      .map((c) => /rgb\((\d+), (\d+), (\d+)\)/.exec(c.attributes('style') ?? ''))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const)
+    expect(parsed.length).toBeGreaterThan(1000)
+    // Cells leaned toward bit 0 render clearly blue — the half of the
+    // scale the clamp used to hide (this text sample is ASCII-heavy, so
+    // the literal coder's high bits dominate in that direction; a few
+    // cells lean the other way and render redder than the neutral gray).
+    expect(parsed.some(([r, g, b]) => b > r + 40 && b > g)).toBe(true)
+    expect(parsed.some(([r, , b]) => r > b)).toBe(true)
+  })
 })

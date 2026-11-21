@@ -184,7 +184,10 @@ function probColor(p: number): string {
     [51, 65, 85], // #334155 at p = 1024 (neutral)
     [59, 130, 246], // #3b82f6 at p = 2048
   ]
-  const t = Math.max(0, Math.min(1, p / 1024))
+  // p is P(bit 0) in [0, 2048]: t spans two halves — red→gray, gray→blue.
+  // (The old Math.min(1, …) clamp pinned t at 1, so the blue half —
+  // probabilities above 1/2 — never rendered, only gray.)
+  const t = Math.max(0, Math.min(2, p / 1024))
   const [a, b] = t <= 1 ? [stops[0]!, stops[1]!] : [stops[1]!, stops[2]!]
   const local = t <= 1 ? t : t - 1
   const r = Math.round(a[0] + (b[0] - a[0]) * local)
