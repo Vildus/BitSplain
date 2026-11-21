@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -27,19 +27,88 @@ const SEGMENT_SIZES = [1, 4, 8, 32, 128]
 
 const scrubberRef = ref<HTMLCanvasElement | null>(null)
 
-/** One bar per frame, height = compressed size; click to decode a segment. */
-const bars = computed(() => {
-  const frames = model.value?.container.frames ?? []
-  const max = frames.reduce((m, f) => Math.max(m, f.byteLength), 1)
-  return frames.map((f) => ({ ...f, height: Math.max(2, (f.byteLength / max) * 100) }))
+/**
+ * The global frame index the timeline currently sits in (for the amber
+ * marker), computed so the scrubber repaints only when it CHANGES — not on
+ * every timeline step (files can have tens of thousands of frames).
+ */
+const currentFrameIndex = computed<number | null>(() => {
+  const seg = segment.value
+  if (!seg) return null
+  const current = timeline.current
+  for (const frame of seg.frames) {
+    if (current >= frame.stepStart && current < frame.stepEnd) return frame.index
+  }
+  return null
+})
+
+let scrubberFrame: number | null = null
+
+/**
+ * The whole-file navigator: one bar per frame, height = the frame's
+ * compressed size (a size profile of the file). The active segment's bars
+ * are sky blue, the frame containing the current timeline step is amber,
+ * the rest slate. Clicking decodes the segment under the cursor.
+ */
+function paintScrubber(): void {
+  scrubberFrame = null
+  const canvas = scrubberRef.value
+  const m = model.value
+  if (!canvas || !m) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return // jsdom: no 2D context — E2E does the real pixel checks.
+
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 264
+  const cssH = canvas.clientHeight || 64
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+  ctx.fillStyle = '#0b1220'
+  ctx.fillRect(0, 0, cssW, cssH)
+
+  const frames = m.container.frames
+  if (frames.length === 0) return
+  const seg = segment.value
+  const activeFirst = seg?.frameStart ?? -1
+  const activeLast = seg ? seg.frameStart + seg.frameCount - 1 : -1
+  const current = currentFrameIndex.value
+  const maxLen = frames.reduce((max, f) => Math.max(max, f.byteLength), 1)
+
+  const barWidth = cssW / frames.length
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i]!
+    const x = (i / frames.length) * cssW
+    const height = Math.max(2, (frame.byteLength / maxLen) * (cssH - 4))
+    ctx.fillStyle =
+      i === current ? '#fbbf24' : i >= activeFirst && i <= activeLast ? '#0ea5e9' : '#334155'
+    ctx.fillRect(x, cssH - 2 - height, Math.max(barWidth - 0.5, 0.75), height)
+  }
+}
+
+function requestScrubberPaint(): void {
+  if (scrubberFrame !== null) return
+  scrubberFrame = requestAnimationFrame(paintScrubber)
+}
+
+watch([segment, currentFrameIndex, duration], requestScrubberPaint)
+watch(() => model.value?.container.frames.length, requestScrubberPaint)
+
+onMounted(requestScrubberPaint)
+onBeforeUnmount(() => {
+  if (scrubberFrame !== null) cancelAnimationFrame(scrubberFrame)
 })
 
 function scrubberClick(event: MouseEvent): void {
   const canvas = scrubberRef.value
-  if (!canvas || bars.value.length === 0) return
+  const frames = model.value?.container.frames ?? []
+  if (!canvas || frames.length === 0) return
   const rect = canvas.getBoundingClientRect()
   const fraction = (event.clientX - rect.left) / rect.width
-  const frame = Math.floor(fraction * bars.value.length)
+  const frame = Math.max(0, Math.min(frames.length - 1, Math.floor(fraction * frames.length)))
   fileStore.openFlacSegmentAt(frame)
 }
 
@@ -49,10 +118,7 @@ function setSegmentSize(size: number): void {
 
 /** Is the current timeline step inside this frame? */
 function isCurrentFrame(frameIndex: number): boolean {
-  const seg = segment.value
-  if (!seg) return false
-  const frame = seg.frames.find((f) => f.index === frameIndex)
-  return !!frame && timeline.current >= frame.stepStart && timeline.current < frame.stepEnd
+  return currentFrameIndex.value === frameIndex
 }
 
 function selectBlock(frameIndex: number): void {
@@ -77,7 +143,8 @@ function selectBlock(frameIndex: number): void {
         {{ duration.toFixed(1) }} s
       </p>
 
-      <!-- Segment scrubber: the whole file, one bar per frame. -->
+      <!-- Segment scrubber: the whole file, one bar per frame (its compressed
+           size); the active segment is blue, the current frame amber. -->
       <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
         segments — click to decode
       </h4>
@@ -85,30 +152,9 @@ function selectBlock(frameIndex: number): void {
         ref="scrubberRef"
         data-testid="segment-scrubber"
         class="mb-1 h-16 w-full cursor-pointer rounded-lg border border-slate-800 bg-slate-950"
-        :title="`${bars.length.toLocaleString()} frames — click anywhere to decode that segment`"
+        :title="`${model.container.frames.length.toLocaleString()} frames, bar height = compressed size — click anywhere to decode that segment`"
         @click="scrubberClick"
       />
-      <div
-        class="pointer-events-none overflow-hidden rounded-lg border border-slate-800"
-        :style="{ height: bars.length ? '48px' : '0' }"
-      >
-        <div class="flex h-full w-full items-end">
-          <div
-            v-for="bar in bars"
-            :key="bar.byteOffset"
-            class="min-w-[1px] flex-1"
-            :class="[
-              segment && bar.byteOffset >= (model?.container.frames[segment.frameStart]?.byteOffset ?? 0) && bar.byteOffset <= (model?.container.frames[Math.min(segment.frameStart + segment.frameCount - 1, (model?.container.frames.length ?? 1) - 1)]?.byteOffset ?? 0)
-                ? 'bg-sky-500'
-                : isCurrentFrame(model.container.frames.indexOf(bar))
-                  ? 'bg-amber-400'
-                  : 'bg-slate-700',
-            ]"
-            :style="{ height: `${bar.height}%` }"
-            :title="`frame ${model.container.frames.indexOf(bar)}: ${bar.blockSize} samples, ${bar.byteLength} B`"
-          />
-        </div>
-      </div>
       <p class="mt-0.5 text-[10px] text-slate-500">
         segment {{ (segment?.index ?? 0) + 1 }} of {{ segmentCount }} · frames
         {{ segment?.frameStart ?? 0 }}–{{ (segment?.frameStart ?? 0) + (segment?.frameCount ?? 0) - 1 }}

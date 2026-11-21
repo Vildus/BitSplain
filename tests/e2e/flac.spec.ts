@@ -15,6 +15,37 @@ test.describe('FLAC audio', () => {
     // Segment 1 is decoded automatically.
     await expect(page.getByTestId('flac-sidebar')).toContainText('segment 1 of')
 
+    // The scrubber renders the whole file: one bar per frame (height =
+    // compressed size), the active segment blue, the current frame amber.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'flac:sample'))
+    })
+    await page.waitForTimeout(300)
+    const scrubberColors = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="segment-scrubber"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let slate = 0
+      let sky = 0
+      let amber = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        if (r === 11 && g === 18 && b === 32) continue // background
+        if (Math.abs(r - 51) < 10 && Math.abs(g - 65) < 10 && Math.abs(b - 85) < 10) slate++
+        else if (Math.abs(r - 14) < 12 && Math.abs(g - 165) < 20 && Math.abs(b - 233) < 20) sky++
+        else if (r > 200 && g > 140 && b < 100) amber++
+      }
+      return { slate, sky, amber }
+    })
+    expect(scrubberColors.slate).toBeGreaterThan(100) // undecoded frames
+    expect(scrubberColors.sky).toBeGreaterThan(100) // active segment
+    expect(scrubberColors.amber).toBeGreaterThan(0) // current frame marker
+
     // The Audio tab renders the waveform canvas.
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('audio-panel')).toBeVisible()
