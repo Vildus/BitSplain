@@ -78,16 +78,16 @@ const tableUseCounts = computed(() => {
 })
 
 function lengthColor(length: number): string {
-  // Bigger code lengths get the lighter, more visible blue; small
-  // lengths fade into gray (they are the unremarkable short codes).
+  // Shorter codes get the lighter, more visible blue; long codes fade
+  // toward gray.
   const shades = [
-    'bg-slate-800 text-slate-400',
-    'bg-sky-900 text-sky-200',
-    'bg-sky-800 text-sky-100',
-    'bg-sky-700 text-white',
-    'bg-sky-600 text-white',
-    'bg-sky-500 text-slate-950',
     'bg-sky-400 text-slate-950',
+    'bg-sky-500 text-slate-950',
+    'bg-sky-600 text-white',
+    'bg-sky-700 text-white',
+    'bg-sky-800 text-sky-100',
+    'bg-sky-900 text-sky-200',
+    'bg-slate-800 text-slate-300',
   ]
   return shades[Math.min(length - 1, shades.length - 1)]!
 }
