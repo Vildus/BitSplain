@@ -200,58 +200,113 @@ export function* parseJpegContainer(
         description: `Comment: "${text}"`,
       }
     } else if (marker === 0xdb) {
-      // DQT — one or more tables per segment.
+      // DQT — one or more tables per segment, values in zigzag read
+      // order, one step per value (the tables fill in on the timeline).
       let p = start
       while (p < end) {
         const pqTq = bytes[p]!
         const precision8 = (pqTq >> 4) === 0
         const id = pqTq & 0x0f
         const values = new Uint16Array(64)
+        const tableHeaderAt = at
         p++
         for (let i = 0; i < 64; i++) {
           const zigIndex = ZIGZAG[i]!
-          values[zigIndex] = precision8 ? bytes[p + i]! : readU16(bytes, p + i * 2)
+          const valueStart = p
+          values[zigIndex] = precision8 ? bytes[p]! : readU16(bytes, p)
+          p += precision8 ? 1 : 2
+          yield {
+            type: 'jpeg:quant-value',
+            category: 'table',
+            bitStart: valueStart * 8,
+            bitEnd: p * 8,
+            tableId: id,
+            zigzagIndex: i,
+            naturalIndex: zigIndex,
+            value: values[zigIndex]!,
+            description: `DQT ${id}, zigzag ${i} → natural ${zigIndex}: quantizer ${values[zigIndex]!}${values[zigIndex]! > 32 ? ' (heavy)' : ''}`,
+          }
         }
-        p += precision8 ? 64 : 128
         quantTables.set(id, { id, values, precision8 })
         const avg = Math.round(values.reduce((n, v) => n + v, 0) / 64)
         yield {
           type: 'jpeg:quant-table',
           category: 'table',
-          bitStart: at * 8,
+          bitStart: tableHeaderAt * 8,
           bitEnd: end * 8,
           tableId: id,
           precision8,
           values,
-          description: `DQT table ${id}: 64 quantization values (avg ${avg}${avg > 100 ? ' — heavy' : avg > 40 ? ' — moderate' : ' — light'} quantization)`,
+          description: `DQT table ${id} complete: 64 quantization values (avg ${avg}${avg > 100 ? ' — heavy' : avg > 40 ? ' — moderate' : ' — light'} quantization)`,
         }
       }
     } else if (marker === 0xc4) {
-      // DHT — one or more tables per segment.
+      // DHT — one or more tables per segment: 16 length counts, then
+      // the symbol list in code order. One step per count and per
+      // symbol, carrying the canonical code it receives.
       let p = start
       while (p < end) {
         const tcTh = bytes[p]!
         const tc = tcTh >> 4
         const th = tcTh & 0x0f
+        const tableHeaderAt = at
         p++
         const counts: number[] = []
-        for (let i = 0; i < 16; i++) counts.push(bytes[p + i]!)
+        for (let length = 1; length <= 16; length++) {
+          const count = bytes[p + length - 1]!
+          counts.push(count)
+          yield {
+            type: 'jpeg:huffman-count',
+            category: 'table',
+            bitStart: (p + length - 1) * 8,
+            bitEnd: (p + length) * 8,
+            tc,
+            th,
+            length,
+            count,
+            description: `DHT ${tc === 0 ? 'DC' : 'AC'}${th}: ${count} code${count === 1 ? '' : 's'} of length ${length} bit${length === 1 ? '' : 's'}`,
+          }
+        }
         p += 16
         const total = counts.reduce((n, c) => n + c, 0)
         const symbols = [...bytes.subarray(p, p + total)]
         p += total
+        // Canonical codes: assigned in order, MSB-first.
+        let code = 0
+        let symbolIndex = 0
+        for (let length = 1; length <= 16; length++) {
+          for (let i = 0; i < counts[length - 1]!; i++) {
+            const symbol = symbols[symbolIndex]!
+            yield {
+              type: 'jpeg:huffman-symbol',
+              category: 'table',
+              bitStart: (p - total + symbolIndex) * 8,
+              bitEnd: (p - total + symbolIndex + 1) * 8,
+              tc,
+              th,
+              symbolIndex,
+              length,
+              code,
+              symbol,
+              description: `DHT ${tc === 0 ? 'DC' : 'AC'}${th}: symbol 0x${symbol.toString(16).padStart(2, '0')} gets the ${length}-bit code ${code.toString(2).padStart(length, '0')}`,
+            }
+            code++
+            symbolIndex++
+          }
+          code <<= 1
+        }
         const table = buildJpegHuffman(tc, th, counts, symbols)
         huffmanTables.set(`${tc}/${th}`, table)
         yield {
           type: 'jpeg:huffman-table',
           category: 'table',
-          bitStart: at * 8,
+          bitStart: tableHeaderAt * 8,
           bitEnd: end * 8,
           tc,
           th,
           counts,
           symbols,
-          description: `DHT ${tc === 0 ? 'DC' : 'AC'} table ${th}: ${total} symbols, codes of 1-${16} bits`,
+          description: `DHT ${tc === 0 ? 'DC' : 'AC'} table ${th} complete: ${total} symbols, codes of 1-16 bits`,
         }
       }
     } else if (marker === 0xc0 || marker === 0xc1) {

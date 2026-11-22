@@ -1368,6 +1368,8 @@ export interface JpegAcStep extends StepBase {
   bits: number
   value: number
   coefficientAt: number
+  /** Natural (row-major) coefficient index this step wrote; -1 for ZRL. */
+  natural: number
 }
 
 export interface JpegEobStep extends StepBase {
@@ -1383,6 +1385,37 @@ export interface JpegRestartStep extends StepBase {
   scanIndex: number
   number: number
   mcuIndex: number
+}
+
+export interface JpegQuantValueStep extends StepBase {
+  type: 'jpeg:quant-value'
+  tableId: number
+  /** Position in the zigzag read order (0-63). */
+  zigzagIndex: number
+  /** Natural (row-major) position the value lands at. */
+  naturalIndex: number
+  value: number
+}
+
+export interface JpegHuffmanCountStep extends StepBase {
+  type: 'jpeg:huffman-count'
+  tc: number
+  th: number
+  /** Code length (1-16). */
+  length: number
+  count: number
+}
+
+export interface JpegHuffmanSymbolStep extends StepBase {
+  type: 'jpeg:huffman-symbol'
+  tc: number
+  th: number
+  symbolIndex: number
+  /** Code length in bits. */
+  length: number
+  /** The canonical code, MSB-first. */
+  code: number
+  symbol: number
 }
 
 export type DecodeStep =
@@ -1513,6 +1546,9 @@ export type DecodeStep =
   | JpegAcStep
   | JpegEobStep
   | JpegRestartStep
+  | JpegQuantValueStep
+  | JpegHuffmanCountStep
+  | JpegHuffmanSymbolStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */

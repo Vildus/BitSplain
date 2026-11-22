@@ -121,6 +121,7 @@ export function* decodeJpegScanSteps(
           bits: 0,
           value: 0,
           coefficientAt: -1,
+          natural: -1,
           description: 'ZRL: sixteen zero coefficients in a row',
         }
         continue
@@ -149,6 +150,7 @@ export function* decodeJpegScanSteps(
         bits: amplitudeBits,
         value,
         coefficientAt: coeffAt(compIndex, block, natural),
+        natural,
         description: `AC: ${run} zero${run === 1 ? '' : 's'}, category ${size}, bits ${amplitudeBits.toString(2).padStart(size, '0')} → ${value} (zigzag ${k})`,
       }
       k++

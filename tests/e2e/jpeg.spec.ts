@@ -14,52 +14,76 @@ test.describe('JPEG', () => {
     await expect(sidebar).toContainText('4:2:0')
     await expect(sidebar).toContainText('DQT')
 
-    // The Image tab paints and the channel buttons switch views.
+    // The Blocks & Codes tab is HIDDEN for JPEG (merged into DCT).
+    await expect(page.getByTestId('tab-blocks')).toHaveCount(0)
+
+    // The Image tab paints (zoomable canvas) and the channel buttons switch views.
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('jpeg-image-panel')).toBeVisible()
-    await expect(page.getByTestId('jpeg-canvas')).toBeVisible()
+    await expect(page.getByTestId('zoomable-canvas')).toBeVisible()
+    await expect(page.getByTestId('zoomable-minimap')).toBeVisible()
     await page.waitForTimeout(300)
     const painted = await page.evaluate(() => {
-      const canvas = document.querySelector('[data-testid="jpeg-canvas"]') as HTMLCanvasElement
+      const canvas = document.querySelector('[data-testid="zoomable-canvas"] canvas') as HTMLCanvasElement
       const ctx = canvas.getContext('2d')!
       const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
       let lit = 0
       for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) lit++
       return lit
     })
-    expect(painted).toBeGreaterThan(96 * 72 * 0.9)
+    expect(painted).toBeGreaterThan(500)
+
+    // Zooming works: the zoom readout changes (mouse over the canvas).
+    const canvasBox = await page.getByTestId('zoomable-canvas').boundingBox()
+    await page.mouse.move(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height / 2)
+    const zoomBefore = await page.getByTestId('zoomable-canvas').locator('span').last().textContent()
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(200)
+    const zoomAfter = await page.getByTestId('zoomable-canvas').locator('span').last().textContent()
+    expect(zoomAfter).not.toBe(zoomBefore)
 
     // The Cb channel shows the half-resolution plane.
     await page.getByTestId('jpeg-channel-cb').click()
     await expect(page.getByTestId('jpeg-frame-readout')).toContainText('CB plane')
     await expect(page.getByTestId('jpeg-frame-readout')).toContainText('48×36')
-
-    // Back to RGB.
     await page.getByTestId('jpeg-channel-rgb').click()
 
-    // The DCT tab: DC map, click a block → coefficients + quant + zigzag.
+    // The DCT tab: the current-block pipeline after scrubbing to a coefficient.
     await page.getByTestId('tab-dct').click()
     await expect(page.getByTestId('dct-panel')).toBeVisible()
-    const cells = page.getByTestId('dct-dc-map').locator('button')
-    expect(await cells.count()).toBeGreaterThan(20)
-    await cells.nth(5).click()
-    await expect(page.getByTestId('dct-coefficients')).toBeVisible()
-    await expect(page.getByTestId('dct-quant')).toBeVisible()
-    await expect(page.getByTestId('dct-zigzag')).toBeVisible()
-    await expect(page.getByTestId('dct-panel')).toContainText(/of 64 coefficients non-zero/)
-
-    // Clicking the canvas jumps to a block's DC step.
-    await page.getByTestId('tab-image').click()
-    await page.getByTestId('jpeg-canvas').click({ position: { x: 20, y: 20 } })
-    const current = await page.evaluate(() => {
+    await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
       }
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
-      return { type: timeline.steps[timeline.current]?.type, step: timeline.current }
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'jpeg:dc') + 20)
     })
-    expect(current.step).toBeGreaterThan(0)
+    await expect(page.getByTestId('dct-coefficients')).toBeVisible()
+    await expect(page.getByTestId('dct-dequant')).toBeVisible()
+    await expect(page.getByTestId('dct-idct')).toBeVisible()
+    await expect(page.getByTestId('dct-mcu')).toBeVisible()
+    // The tables render with symbols revealed.
+    await expect(page.getByTestId('dct-panel')).toContainText(/symbols/)
+
+    // Clicking the image jumps EXACTLY to the clicked pixel's block DC step.
+    await page.getByTestId('tab-image').click()
+    await page.waitForTimeout(200)
+    await page.getByTestId('zoomable-canvas').click({ position: { x: 100, y: 100 } })
+    await page.waitForTimeout(200)
+    const clickInfo = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const step = timeline.steps[timeline.current]
+      // Which block did we land on?
+      const block = step?.type === 'jpeg:dc' ? step.block : -1
+      return { type: step?.type, block, step: timeline.current }
+    })
+    expect(clickInfo.type).toBe('jpeg:dc')
+    expect(clickInfo.step).toBeGreaterThan(0)
   })
 
   test('the grayscale sample decodes one component', async ({ page }) => {

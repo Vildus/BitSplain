@@ -8,7 +8,6 @@ import FlacFrameDetail from '@/components/FlacFrameDetail.vue'
 import BzBlockDetail from '@/components/BzBlockDetail.vue'
 import GifFrameDetail from '@/components/GifFrameDetail.vue'
 import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
-import DctPanel from '@/components/panels/DctPanel.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { BlockModel } from '@/lib/model'
@@ -50,13 +49,8 @@ const sevenzFolder = computed<SevenzFolderModel | null>(() => {
   return block && block.kind === '7zFolder' ? block : null
 })
 
-const jpegScan = computed(() => {
-  const block = viewStore.selectedBlock as unknown as { kind?: string } | null
-  return block && block.kind === 'jpegScan' ? block : null
-})
-
 const deflateBlock = computed<BlockModel | null>(() => {
-  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || jpegScan.value) {
+  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value) {
     return null
   }
   return viewStore.selectedBlock as unknown as BlockModel | null
@@ -71,7 +65,6 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <BzBlockDetail v-else-if="bzBlock" :block="bzBlock" />
     <GifFrameDetail v-else-if="gifFrame" :frame="gifFrame" />
     <SevenzFolderDetail v-else-if="sevenzFolder" :folder="sevenzFolder" />
-    <DctPanel v-else-if="jpegScan" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

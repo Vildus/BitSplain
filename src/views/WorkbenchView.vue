@@ -67,7 +67,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz || fileStore.is7z) &&
-      (tab.id !== 'blocks' || !fileStore.isLzma) &&
+      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isJpeg)) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
       (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif && !fileStore.isJpeg)) &&
       (tab.id !== 'bwt' || fileStore.isBzip2) &&

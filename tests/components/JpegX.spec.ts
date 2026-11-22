@@ -72,7 +72,9 @@ describe('JpegImagePanel', () => {
     const { pinia } = setup()
     const wrapper = mount(JpegImagePanel, { global: { plugins: [pinia] } })
     expect(wrapper.find('[data-testid="jpeg-image-panel"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="jpeg-canvas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="zoomable-canvas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="zoomable-minimap"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="zoom-fit"]').exists()).toBe(true)
     for (const id of ['rgb', 'y', 'cb', 'cr'] as const) {
       expect(wrapper.find(`[data-testid="jpeg-channel-${id}"]`).exists()).toBe(true)
     }
@@ -98,27 +100,103 @@ describe('JpegImagePanel', () => {
 })
 
 describe('DctPanel', () => {
-  it('renders the DC map, quant tables and the zigzag grid', async () => {
-    const { pinia } = setup()
+  it('shows the current block pipeline when scrubbed to a coefficient step', async () => {
+    const { pinia, timeline } = setup()
     const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
     expect(wrapper.find('[data-testid="dct-panel"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="dct-dc-map"]').exists()).toBe(true)
-    // The zigzag grid appears in the block inspector (second test covers it).
-    // Quant tables render (photo has 2).
-    const quantSections = wrapper.findAll('[data-testid="dct-panel"] .grid-cols-8')
-    expect(quantSections.length).toBeGreaterThanOrEqual(2)
-  })
 
-  it('clicking a DC-map block opens the inspector with its coefficients', async () => {
-    const { pinia } = setup()
-    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
-    const cells = wrapper.findAll('[data-testid="dct-dc-map"] > button')
-    expect(cells.length).toBeGreaterThan(10)
-    await cells[3]!.trigger('click')
+    // Jump past the first DC step: the block pipeline appears.
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    timeline.goTo(dcIndex + 20)
     await nextTick()
     expect(wrapper.find('[data-testid="dct-coefficients"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="dct-quant"]').exists()).toBe(true)
-    const text = wrapper.get('[data-testid="dct-panel"]').text()
-    expect(text).toMatch(/of 64 coefficients non-zero/)
+    expect(wrapper.find('[data-testid="dct-dequant"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dct-idct"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dct-mcu"]').exists()).toBe(true)
+    expect(wrapper.text()).toMatch(/coefficients read/)
+    expect(wrapper.text()).toMatch(/non-zero/)
+  })
+
+  it('the coefficient grid fills in with the timeline (partial decode)', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    // Just the DC step: only the corner cell is decoded.
+    timeline.goTo(dcIndex)
+    await nextTick()
+    const decodedCells = () =>
+      wrapper
+        .findAll('[data-testid="dct-coefficients"] > div')
+        .filter((c) => !c.classes().some((cl) => cl.includes('border-dashed'))).length
+    const atDc = decodedCells()
+    expect(atDc).toBe(1)
+
+    // Deep into THE SAME block's ACs (before the next block's DC).
+    const nextDc = timeline.steps.findIndex((s, i) => i > dcIndex && s.type === 'jpeg:dc')
+    timeline.goTo(Math.floor((dcIndex + nextDc) / 2))
+    await nextTick()
+    expect(decodedCells()).toBeGreaterThan(atDc)
+  })
+
+  it('the quantization tables fill in progressively from the DQT steps', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    // Before any DQT value: every cell dashed (hidden).
+    timeline.goTo(0)
+    await nextTick()
+    const hidden = () =>
+      wrapper
+        .findAll('[data-testid="dct-quant"] > div')
+        .filter((c) => c.classes().some((cl) => cl.includes('border-dashed'))).length
+    expect(hidden()).toBeGreaterThan(100)
+
+    // After the DQTs: no hidden cells remain.
+    const afterDqt = timeline.steps.findIndex((s) => s.type === 'jpeg:scan')
+    timeline.goTo(afterDqt - 1)
+    await nextTick()
+    expect(hidden()).toBe(0)
+  })
+
+  it('the Huffman tables reveal symbols progressively', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    // Before the DHT: every table at zero revealed.
+    timeline.goTo(0)
+    await nextTick()
+    expect(wrapper.text()).toMatch(/DC table \d+ — 0\/\d+ symbols/)
+
+    // After the DHT: some table has symbols revealed.
+    const afterDht = timeline.steps.findIndex((s) => s.type === 'jpeg:scan')
+    timeline.goTo(afterDht - 1)
+    await nextTick()
+    expect(wrapper.text()).toMatch(/DC table \d+ — [1-9]\d*\/\d+ symbols/)
+
+    // On a DC step: its category symbol is highlighted in the DC table.
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    timeline.goTo(dcIndex)
+    await nextTick()
+    const highlighted = wrapper.findAll('tr').filter((row) => row.classes().some((cl) => cl.includes('bg-amber-950')))
+    expect(highlighted.length).toBeGreaterThanOrEqual(1)
+    // The block pipeline also appears on this step.
+    expect(wrapper.find('[data-testid="dct-coefficients"]').exists()).toBe(true)
+  })
+
+  it('the live IDCT sharpens as coefficients arrive', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    // Sample the IDCT output at the DC step and deep in the ACs.
+    const idctColors = () =>
+      wrapper
+        .findAll('[data-testid="dct-idct"] > div')
+        .map((c) => c.attributes('style') ?? '')
+        .join(',')
+    timeline.goTo(dcIndex)
+    await nextTick()
+    const atDc = idctColors()
+    timeline.goTo(dcIndex + 20)
+    await nextTick()
+    const afterAcs = idctColors()
+    expect(afterAcs).not.toEqual(atDc)
   })
 })

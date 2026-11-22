@@ -1,0 +1,277 @@
+<script setup lang="ts">
+/**
+ * The shared zoomable image canvas: PixelCanvas's viewport conventions
+ * (wheel ×1.25 toward the cursor, drag pan, fit / 1:1 buttons, minimap
+ * with the viewport rect, pixel grid at high zoom), with the content
+ * painted by a callback prop in IMAGE coordinates (the transform is
+ * pre-applied).
+ */
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+import {
+  GRID_THRESHOLD,
+  fitScale,
+  screenToImage,
+  zoomAt,
+  zoomStep,
+  type Viewport,
+} from '@/lib/png/canvas-math'
+
+const props = defineProps<{
+  imageWidth: number
+  imageHeight: number
+  /** Content painter: image-space coordinates, transform pre-applied. */
+  paint: (ctx: CanvasRenderingContext2D, viewport: Viewport) => void
+  /** Minimap content painter: whole image, no transform. */
+  paintMinimap?: (ctx: CanvasRenderingContext2D) => void
+}>()
+
+const emit = defineEmits<{
+  /** A click (not a drag) at image coordinates. */
+  imageClick: [{ x: number; y: number }]
+}>()
+
+const containerRef = ref<HTMLDivElement | null>(null)
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const minimapRef = ref<HTMLCanvasElement | null>(null)
+const viewport = ref<Viewport>({ offsetX: 0, offsetY: 0, zoom: 1 })
+/** The minimap size (the image aspect, capped). */
+const minimapSize = ref({ w: 96, h: 96 })
+
+let paintFrame: number | null = null
+
+function containerSize(): { w: number; h: number } {
+  const el = containerRef.value
+  return { w: el?.clientWidth ?? 300, h: el?.clientHeight ?? 200 }
+}
+
+function applyFit(): void {
+  const { w, h } = containerSize()
+  const zoom = fitScale(w, h, props.imageWidth, props.imageHeight)
+  viewport.value = {
+    zoom,
+    offsetX: (w - props.imageWidth * zoom) / 2,
+    offsetY: (h - props.imageHeight * zoom) / 2,
+  }
+}
+
+function applyOneToOne(): void {
+  const { w, h } = containerSize()
+  viewport.value = {
+    zoom: 1,
+    offsetX: (w - props.imageWidth) / 2,
+    offsetY: (h - props.imageHeight) / 2,
+  }
+}
+
+function zoomIn(): void {
+  const { w, h } = containerSize()
+  const next = zoomStep(viewport.value.zoom, 1)
+  viewport.value = zoomAt(viewport.value, w / 2, h / 2, next)
+}
+
+function zoomOut(): void {
+  const { w, h } = containerSize()
+  const next = zoomStep(viewport.value.zoom, -1)
+  viewport.value = zoomAt(viewport.value, w / 2, h / 2, next)
+}
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault()
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const screenX = event.clientX - rect.left
+  const screenY = event.clientY - rect.top
+  const next = zoomStep(viewport.value.zoom, event.deltaY < 0 ? 1 : -1)
+  viewport.value = zoomAt(viewport.value, screenX, screenY, next)
+}
+
+// ---- drag pan ----
+let dragging = false
+let dragMoved = false
+let dragStart = { x: 0, y: 0 }
+let dragOrigin = { x: 0, y: 0 }
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  dragging = true
+  dragMoved = false
+  dragStart = { x: event.clientX, y: event.clientY }
+  dragOrigin = { x: viewport.value.offsetX, y: viewport.value.offsetY }
+  ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging) return
+  const dx = event.clientX - dragStart.x
+  const dy = event.clientY - dragStart.y
+  if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true
+  viewport.value = { ...viewport.value, offsetX: dragOrigin.x + dx, offsetY: dragOrigin.y + dy }
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!dragging) return
+  dragging = false
+  if (!dragMoved) {
+    // A click: report image coordinates.
+    const canvas = canvasRef.value
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect()
+      const { x, y } = screenToImage(
+        viewport.value,
+        event.clientX - rect.left,
+        event.clientY - rect.top,
+      )
+      if (x >= 0 && y >= 0 && x < props.imageWidth && y < props.imageHeight) {
+        emit('imageClick', { x: Math.floor(x), y: Math.floor(y) })
+      }
+    }
+  }
+}
+
+// ---- painting ----
+function repaint(): void {
+  paintFrame = null
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return // jsdom
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 300
+  const cssH = canvas.clientHeight || 200
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  const { zoom, offsetX, offsetY } = viewport.value
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0b1220'
+  ctx.fillRect(0, 0, cssW, cssH)
+  ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * offsetX, dpr * offsetY)
+  ctx.imageSmoothingEnabled = zoom < 1
+
+  props.paint(ctx, viewport.value)
+
+  // The pixel grid at high zoom.
+  if (zoom >= GRID_THRESHOLD) {
+    ctx.save()
+    ctx.imageSmoothingEnabled = false
+    ctx.lineWidth = 1 / zoom
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
+    for (let x = 0; x <= props.imageWidth; x++) {
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, props.imageHeight)
+      ctx.stroke()
+    }
+    for (let y = 0; y <= props.imageHeight; y++) {
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.lineTo(props.imageWidth, y)
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  // The minimap.
+  const mini = minimapRef.value
+  if (mini) {
+    const mctx = mini.getContext('2d')
+    if (mctx) {
+      mctx.setTransform(1, 0, 0, 1, 0, 0)
+      mctx.fillStyle = '#0b1220'
+      mctx.fillRect(0, 0, minimapSize.value.w, minimapSize.value.h)
+      const scale = Math.min(
+        minimapSize.value.w / props.imageWidth,
+        minimapSize.value.h / props.imageHeight,
+      )
+      mctx.save()
+      mctx.scale(scale, scale)
+      props.paintMinimap?.(mctx)
+      mctx.restore()
+      // The viewport rectangle.
+      const vw = (cssW / zoom) * scale
+      const vh = (cssH / zoom) * scale
+      const vx = (-offsetX / zoom) * scale
+      const vy = (-offsetY / zoom) * scale
+      mctx.strokeStyle = '#38bdf8'
+      mctx.lineWidth = 1
+      mctx.strokeRect(vx, vy, vw, vh)
+    }
+  }
+}
+
+function requestRepaint(): void {
+  if (paintFrame !== null) return
+  paintFrame = requestAnimationFrame(repaint)
+}
+
+watch([viewport, () => props.imageWidth, () => props.imageHeight], () => {
+  // Size the minimap to the image aspect.
+  const aspect = props.imageWidth / Math.max(1, props.imageHeight)
+  minimapSize.value =
+    aspect >= 1 ? { w: 96, h: Math.max(24, Math.round(96 / aspect)) } : { w: Math.max(24, Math.round(96 * aspect)), h: 96 }
+  requestRepaint()
+})
+
+let resizeObserver: ResizeObserver | null = null
+onMounted(() => {
+  applyFit()
+  if (containerRef.value && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(requestRepaint)
+    resizeObserver.observe(containerRef.value)
+  }
+  requestRepaint()
+})
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  if (paintFrame !== null) cancelAnimationFrame(paintFrame)
+})
+
+defineExpose({ applyFit, repaint: requestRepaint })
+</script>
+
+<template>
+  <div ref="containerRef" class="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-800 bg-slate-950" data-testid="zoomable-canvas">
+    <canvas
+      ref="canvasRef"
+      class="absolute inset-0 h-full w-full touch-none"
+      :style="{ cursor: 'grab' }"
+      @wheel="onWheel"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+    />
+    <!-- Controls. -->
+    <div class="absolute left-2 top-2 flex gap-1">
+      <button
+        v-for="action of [
+          { id: 'fit', label: 'fit', fn: applyFit },
+          { id: '1-1', label: '1:1', fn: applyOneToOne },
+          { id: 'in', label: '+', fn: zoomIn },
+          { id: 'out', label: '−', fn: zoomOut },
+        ]"
+        :key="action.id"
+        type="button"
+        class="rounded bg-slate-800/90 px-2 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700"
+        :data-testid="`zoom-${action.id}`"
+        @click="action.fn()"
+      >
+        {{ action.label }}
+      </button>
+    </div>
+    <!-- The zoom readout. -->
+    <span class="absolute right-2 top-2 rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+      {{ viewport.zoom >= 1 ? `${viewport.zoom.toFixed(1)}×` : `${viewport.zoom.toFixed(2)}×` }}
+    </span>
+    <!-- The minimap. -->
+    <canvas
+      ref="minimapRef"
+      class="absolute bottom-2 right-2 rounded border border-slate-700 bg-slate-950"
+      :width="minimapSize.w"
+      :height="minimapSize.h"
+      data-testid="zoomable-minimap"
+    />
+  </div>
+</template>
