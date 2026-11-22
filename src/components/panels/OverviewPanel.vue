@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 import GzipHeaderCard from '@/components/GzipHeaderCard.vue'
 import { formatDosTime, methodName } from '@/lib/zip/decode-zip'
+import { methodName as sevenzMethodName } from '@/lib/7z/header'
 import type { ZipEntryVerifyStep } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -42,6 +43,11 @@ const bzModel = computed(() => {
 const gifModel = computed(() => {
   const m = fileStore.model
   return m?.kind === 'gif' ? m : null
+})
+
+const sevenzModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === '7z' ? m : null
 })
 
 function colorTypeName(colorType: number): string {
@@ -660,6 +666,60 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           progressively (interlace passes fill in visibly) and plays the animation with its
           real delays; the <span class="text-slate-200">LZW</span> tab walks the dictionary
           filling in and the code widths growing.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ 7z ============ -->
+    <template v-else-if="sevenzModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📦 {{ sevenzModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            7z {{ sevenzModel.info.versionMajor }}.{{
+              sevenzModel.info.versionMinor
+            }}
+            — {{ sevenzModel.info.streams?.folders.length ?? 0 }} folder{{
+              (sevenzModel.info.streams?.folders.length ?? 0) === 1 ? '' : 's'
+            }}, {{ sevenzModel.info.files.length }} entr{{ sevenzModel.info.files.length === 1 ? 'y' : 'ies' }},
+            {{ sevenzModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">compression</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ sevenzModel.info.streams?.folders.map((f) => f.coders.map((c) => sevenzMethodName(c.methodId)).join(' → ')).join(', ') ?? '—' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{
+              (
+                (sevenzModel.info.streams?.folders.reduce((n, f) => n + f.unpackSize, 0) ?? 0) /
+                Math.max(1, sevenzModel.fileSize)
+              ).toFixed(2)
+            }}× — the end header is itself an LZMA stream
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ sevenzModel.folders.size }} / {{ sevenzModel.info.streams?.folders.length ?? 0 }} folders
+          </p>
+          <p class="text-xs text-slate-500">{{ sevenzModel.steps.length.toLocaleString() }} container steps</p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          7z compresses folders — whole concatenations of files — with a chain of coders
+          (LZMA, LZMA2, Copy here), then slices the output back into files by size. The archive's
+          file list lives in an end header that is itself compressed: its decode is the first
+          thing on the timeline. Only the header parses on load; folders decode when opened.
+          The <span class="text-slate-200">Model</span> tab shows the LZMA probability grids for
+          the open folder, the <span class="text-slate-200">Files</span> tab lists the archive,
+          and the <span class="text-slate-200">Blocks &amp; Codes</span> tab shows the coder
+          chain sandwich.
         </p>
       </section>
     </template>

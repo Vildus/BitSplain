@@ -15,6 +15,7 @@ import XzSidebar from '@/components/XzSidebar.vue'
 import FlacSidebar from '@/components/FlacSidebar.vue'
 import BzSidebar from '@/components/BzSidebar.vue'
 import GifSidebar from '@/components/GifSidebar.vue'
+import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -27,7 +28,7 @@ import MtfPanel from '@/components/panels/MtfPanel.vue'
 import LzwPanel from '@/components/panels/LzwPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
-import ZipFilesPanel from '@/components/panels/ZipFilesPanel.vue'
+import FilesPanel from '@/components/panels/FilesPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { TABS, useViewStore } from '@/stores/view-store'
@@ -39,7 +40,7 @@ const viewStore = useViewStore()
 
 const panels = {
   overview: OverviewPanel,
-  files: ZipFilesPanel,
+  files: FilesPanel,
   bitstream: BitStreamPanel,
   literals: LiteralsPanel,
   model: LzmaModelPanel,
@@ -59,10 +60,10 @@ const activePanel = computed(() => panels[viewStore.activeTab])
 const visibleTabs = computed(() =>
   TABS.filter(
     (tab) =>
-      (tab.id !== 'files' || fileStore.isZip) &&
+      (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif) &&
-      (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz) &&
+      (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz || fileStore.is7z) &&
       (tab.id !== 'blocks' || !fileStore.isLzma) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
       (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif)) &&
@@ -148,6 +149,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <FlacSidebar v-else-if="fileStore.isFlac" />
         <BzSidebar v-else-if="fileStore.isBzip2" />
         <GifSidebar v-else-if="fileStore.isGif" />
+        <SevenzSidebar v-else-if="fileStore.is7z" />
         <MemberTree
           v-else
           :members="gzipMembers"

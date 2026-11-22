@@ -134,6 +134,13 @@ function buildSnapshot(steps: DecodeStep[], upto: number): ModelSnapshot {
         snap.literal = new Uint16Array(0x300 << (step.lc + step.lp)).fill(1024)
         arrays.literal = snap.literal
         break
+      case '7z:coder-props':
+        snap.lc = step.lc
+        snap.lp = step.lp
+        snap.pb = step.pb
+        snap.literal = new Uint16Array(0x300 << (step.lc + step.lp)).fill(1024)
+        arrays.literal = snap.literal
+        break
       case 'lzma2:chunk-header':
         if (step.resetLevel >= 1) {
           snap.state = 0

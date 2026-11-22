@@ -224,6 +224,22 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['gif', 'animation', 'disposal'],
   },
   {
+    id: '7z-solid',
+    fileName: 'sample-solid.7z',
+    title: '7z: solid LZMA archive',
+    description:
+      'A solid archive: all files concatenated into ONE folder compressed with LZMA, then sliced back into files by size. Watch the end header decode first — it is itself an LZMA stream.',
+    tags: ['7z', 'lzma', 'solid'],
+  },
+  {
+    id: '7z-nonsolid',
+    fileName: 'sample-nonsolid.7z',
+    title: '7z: non-solid LZMA2 archive',
+    description:
+      'Non-solid: one folder per file, LZMA2-coded. Open each file to decode its folder; the Model tab shows the probability grids adapting.',
+    tags: ['7z', 'lzma2', 'folders'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

@@ -125,6 +125,17 @@ export const lzmaFormat: FormatPlugin = {
     ) {
       return false
     }
+    // 7z files too: '7' (0x37) is a valid properties byte and the
+    // NextHeaderOffset routinely zeros byte 13.
+    if (
+      bytes.length >= 6 &&
+      bytes[0] === 0x37 &&
+      bytes[1] === 0x7a &&
+      bytes[2] === 0xbc &&
+      bytes[3] === 0xaf
+    ) {
+      return false
+    }
     return bytes.length >= 18 && bytes[0]! <= 0xe0 && bytes[13] === 0
   },
   decode(bytes, fileName) {

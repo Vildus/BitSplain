@@ -7,7 +7,9 @@ import LzmaChunkDetail from '@/components/LzmaChunkDetail.vue'
 import FlacFrameDetail from '@/components/FlacFrameDetail.vue'
 import BzBlockDetail from '@/components/BzBlockDetail.vue'
 import GifFrameDetail from '@/components/GifFrameDetail.vue'
+import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
+import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { BlockModel } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import type { XzChunkModel } from '@/lib/xz/xz-model'
@@ -42,8 +44,13 @@ const gifFrame = computed<GifFrameModel | null>(() => {
   return block && block.kind === 'gifFrame' ? block : null
 })
 
+const sevenzFolder = computed<SevenzFolderModel | null>(() => {
+  const block = viewStore.selectedBlock as unknown as SevenzFolderModel | null
+  return block && block.kind === '7zFolder' ? block : null
+})
+
 const deflateBlock = computed<BlockModel | null>(() => {
-  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value) {
+  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value) {
     return null
   }
   return viewStore.selectedBlock as unknown as BlockModel | null
@@ -57,6 +64,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <FlacFrameDetail v-else-if="flacFrame" :frame="flacFrame" />
     <BzBlockDetail v-else-if="bzBlock" :block="bzBlock" />
     <GifFrameDetail v-else-if="gifFrame" :frame="gifFrame" />
+    <SevenzFolderDetail v-else-if="sevenzFolder" :folder="sevenzFolder" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>
