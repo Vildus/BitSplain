@@ -9,7 +9,7 @@
  * `.gz` responses and keeps the app fully offline.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { crc32, deflateRawSync, gzipSync, constants as zlibConstants } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -256,7 +256,14 @@ const gifSamples = makeGifSamples()
 function make7zSamples() {
   const tmp = '/tmp/opencode/7z-samples'
   mkdirSync(join(tmp, 'src'), { recursive: true })
-  const write = (name, data) => writeFileSync(join(tmp, 'src', name), data)
+  // The 7z CLI stores file modification times in the archive — pin them
+  // to a fixed date so the generated samples are byte-stable.
+  const fixedTime = new Date('2024-01-01T00:00:00Z')
+  const write = (name, data) => {
+    const path = join(tmp, 'src', name)
+    writeFileSync(path, data)
+    utimesSync(path, fixedTime, fixedTime)
+  }
   write(
     'notes.txt',
     Buffer.from(
