@@ -672,6 +672,55 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('codes', step.codeCount)
       push('pixels', step.pixelCount)
       break
+    case '7z:signature':
+      push('version', `${step.versionMajor}.${step.versionMinor}`)
+      break
+    case '7z:header-field':
+      push('scope', step.scope)
+      push('field', step.field)
+      push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case '7z:coder':
+      push('folder', `#${step.folderIndex}`)
+      push('method', step.methodId.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      push('streams', `${step.numInStreams} in / ${step.numOutStreams} out`)
+      if (step.properties) push('properties', `${step.properties.length} B`)
+      break
+    case '7z:folder-start':
+      push('folder', `#${step.folderIndex}`)
+      push('pack stream', `${step.packStreamStart}–${step.packStreamStart + step.packStreamLength} (${step.packStreamLength} B)`)
+      push('unpack size', `${step.unpackSize.toLocaleString()} B`)
+      break
+    case '7z:coder-props':
+      push('folder', `#${step.folderIndex}`)
+      push('method', step.method)
+      push('lc / lp / pb', `${step.lc} / ${step.lp} / ${step.pb}`)
+      push('dictionary', `${step.dictSize.toLocaleString()} B`)
+      break
+    case '7z:copy-chunk':
+      push('folder', `#${step.folderIndex}`)
+      push('bytes', step.bytes.length)
+      push('output', `${step.outputStart}–${step.outputStart + step.bytes.length}`)
+      break
+    case '7z:folder-end':
+      push('folder', `#${step.folderIndex}`)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      if (step.crcExpected !== null) {
+        push('CRC-32 stored', `0x${step.crcExpected.toString(16).padStart(8, '0')}`)
+        push('CRC-32 computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
+        push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
+      }
+      break
+    case '7z:file':
+      push('file', `#${step.fileIndex} (${step.name})`)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      if (step.crcExpected !== null) {
+        push('CRC-32 stored', `0x${step.crcExpected.toString(16).padStart(8, '0')}`)
+        push('CRC-32 computed', `0x${step.crcActual.toString(16).padStart(8, '0')}`)
+        push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
+      }
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

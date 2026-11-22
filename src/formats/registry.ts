@@ -17,6 +17,8 @@ import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
 import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
 import { decodeGif } from '@/lib/gif/gif-model'
 import { GIF_SIGNATURE } from '@/lib/gif/decode-gif'
+import { decodeSevenz } from '@/lib/7z/7z-model'
+import { SEVENZ_MAGIC } from '@/lib/7z/header'
 
 export interface FormatPlugin {
   id: string
@@ -204,6 +206,26 @@ export const gifFormat: FormatPlugin = {
   },
 }
 
+export const sevenzFormat: FormatPlugin = {
+  id: '7z',
+  name: '7z (7-Zip: LZMA/LZMA2 folders, substream files)',
+  extensions: ['7z'],
+  detect(bytes) {
+    return (
+      bytes.length >= 6 &&
+      bytes[0] === SEVENZ_MAGIC[0] &&
+      bytes[1] === SEVENZ_MAGIC[1] &&
+      bytes[2] === SEVENZ_MAGIC[2] &&
+      bytes[3] === SEVENZ_MAGIC[3] &&
+      bytes[4] === SEVENZ_MAGIC[4] &&
+      bytes[5] === SEVENZ_MAGIC[5]
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeSevenz(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -214,6 +236,7 @@ export const registry: FormatPlugin[] = [
   flacFormat,
   bzip2Format,
   gifFormat,
+  sevenzFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

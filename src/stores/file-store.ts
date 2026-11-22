@@ -16,6 +16,7 @@ import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
+import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 
@@ -49,6 +50,9 @@ export const useFileStore = defineStore('file', () => {
   /** GIF only: the currently decoded frame (null = none yet). */
   const activeGifFrame = ref<GifFrameModel | null>(null)
 
+  /** 7z only: the currently decoded folder (null = none yet). */
+  const activeSevenzFolder = ref<SevenzFolderModel | null>(null)
+
   const isZip = computed(() => model.value?.kind === 'zip')
 
   /** True when the loaded file is a zstd archive. */
@@ -72,6 +76,9 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is a GIF. */
   const isGif = computed(() => model.value?.kind === 'gif')
 
+  /** True when the loaded file is a 7z archive. */
+  const is7z = computed(() => model.value?.kind === '7z')
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
@@ -91,6 +98,9 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'gif') {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
+    if (m.kind === '7z') {
+      return activeSevenzFolder.value ? [...m.steps, ...activeSevenzFolder.value.steps] : m.steps
+    }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
 
@@ -102,6 +112,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
+    if (m.kind === '7z') return activeSevenzFolder.value?.output ?? new Uint8Array(0)
     return activeZipEntry.value?.decoded?.output ?? new Uint8Array(0)
   })
 
@@ -112,7 +123,7 @@ export const useFileStore = defineStore('file', () => {
   })
 
   /** Blocks of the current scope (empty for the zip container). */
-  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel)[]>(() => {
+  const scopeBlocks = computed<(BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel)[]>(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
@@ -123,6 +134,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     if (m.kind === 'bzip2') return m.blocks
     if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
+    if (m.kind === '7z') return activeSevenzFolder.value ? [activeSevenzFolder.value] : []
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -146,7 +158,8 @@ export const useFileStore = defineStore('file', () => {
     const format = detectFormat(input)
     // FLAC decodes lazily per segment and GIF per frame, so much larger
     // files fit — the eager parts (metadata + index scan) are cheap.
-    const limit = format?.id === 'flac' || format?.id === 'gif' ? GIF_MAX_BYTES : MAX_COMPRESSED_BYTES
+    const lazy = format?.id === 'flac' || format?.id === 'gif' || format?.id === '7z'
+    const limit = lazy ? GIF_MAX_BYTES : MAX_COMPRESSED_BYTES
     if (input.length > limit) {
       status.value = 'error'
       error.value = `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). The current limit is ${limit / (1024 * 1024)} MiB — streaming decode is planned.`
@@ -171,6 +184,15 @@ export const useFileStore = defineStore('file', () => {
     if (decoded.kind === 'gif' && decoded.container.frames.length > 0) {
       try {
         activeGifFrame.value = openGifFrame(decoded, 0)
+      } catch (error) {
+        decoded.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    // 7z: eagerly decode folder 0 (the rest decode on demand).
+    if (decoded.kind === '7z' && decoded.info.streams?.folders.length) {
+      try {
+        activeSevenzFolder.value = openSevenzFolder(input, decoded, 0)
       } catch (error) {
         decoded.error = error instanceof Error ? error.message : String(error)
       }
@@ -250,6 +272,21 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /**
+   * 7z only: decode (or fetch from cache) the given folder and make it
+   * the timeline scope.
+   */
+  function openSevenzFolderAt(folderIndex: number): void {
+    const m = model.value
+    const raw = bytes.value
+    if (m?.kind !== '7z' || !raw) return
+    try {
+      activeSevenzFolder.value = openSevenzFolder(raw, m, folderIndex)
+    } catch (error) {
+      m.error = error instanceof Error ? error.message : String(error)
+    }
+  }
+
   /** FLAC only: change the segment size and re-open the current position. */
   function setFlacSegmentSize(size: number): void {
     const m = model.value
@@ -270,6 +307,7 @@ export const useFileStore = defineStore('file', () => {
     activeEntry.value = null
     activeFlacSegment.value = null
     activeGifFrame.value = null
+    activeSevenzFolder.value = null
   }
 
   return {
@@ -288,12 +326,15 @@ export const useFileStore = defineStore('file', () => {
     isFlac,
     isBzip2,
     isGif,
+    is7z,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,
     setFlacSegmentSize,
     activeGifFrame,
     openGifFrameAt,
+    activeSevenzFolder,
+    openSevenzFolderAt,
     activeZipEntry,
     timelineSteps,
     scopeOutput,

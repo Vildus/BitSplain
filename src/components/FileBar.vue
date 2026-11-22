@@ -76,6 +76,19 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === '7z') {
+    return {
+      compressed: model.fileSize,
+      output: model.info.streams?.folders.reduce((n, f) => n + f.unpackSize, 0) ?? 0,
+      members: model.info.streams?.folders.length ?? 0,
+      membersLabel:
+        (model.info.streams?.folders.length ?? 0) === 1
+          ? '1 folder'
+          : `${model.info.streams?.folders.length ?? 0} folders`,
+      blocks: fileStore.activeSevenzFolder ? 1 : 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   if (model.kind === 'gif') {
     return {
       compressed: model.fileSize,

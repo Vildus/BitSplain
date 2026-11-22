@@ -22,6 +22,7 @@ export type StepCategory =
   | 'flacContainer'
   | 'bzContainer'
   | 'gifContainer'
+  | '7zContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -1213,6 +1214,83 @@ export interface GifEodStep extends StepBase {
   pixelCount: number
 }
 
+// ---------------------------------------------------------------------------
+// 7z steps
+// ---------------------------------------------------------------------------
+
+export interface SevenzSignatureStep extends StepBase {
+  type: '7z:signature'
+  versionMajor: number
+  versionMinor: number
+}
+
+export interface SevenzHeaderFieldStep extends StepBase {
+  type: '7z:header-field'
+  /** Where the field lives: the start header, the encoded streams info, or the decoded header. */
+  scope: 'start' | 'encoded' | 'decoded'
+  field: string
+  value: number | string
+  meaning: string
+}
+
+export interface SevenzCoderStep extends StepBase {
+  type: '7z:coder'
+  scope: 'encoded' | 'decoded'
+  folderIndex: number
+  methodId: number[]
+  numInStreams: number
+  numOutStreams: number
+  properties: Uint8Array | null
+}
+
+export interface SevenzFolderStartStep extends StepBase {
+  type: '7z:folder-start'
+  folderIndex: number
+  unpackSize: number
+  packStreamStart: number
+  packStreamLength: number
+}
+
+export interface SevenzCoderPropsStep extends StepBase {
+  type: '7z:coder-props'
+  folderIndex: number
+  method: string
+  lc: number
+  lp: number
+  pb: number
+  dictSize: number
+}
+
+export interface SevenzCopyChunkStep extends StepBase {
+  type: '7z:copy-chunk'
+  folderIndex: number
+  bytes: Uint8Array
+  outputStart: number
+}
+
+export interface SevenzFolderEndStep extends StepBase {
+  type: '7z:folder-end'
+  folderIndex: number
+  unpackSize: number
+  crcExpected: number | null
+  crcActual: number
+  crcOk: boolean
+  outputStart: number
+  outputEnd: number
+}
+
+export interface SevenzFileStep extends StepBase {
+  type: '7z:file'
+  folderIndex: number
+  fileIndex: number
+  name: string
+  outputStart: number
+  outputEnd: number
+  crcExpected: number | null
+  crcActual: number
+  crcOk: boolean
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -1322,6 +1400,14 @@ export type DecodeStep =
   | GifClearStep
   | GifCodeStep
   | GifEodStep
+  | SevenzSignatureStep
+  | SevenzHeaderFieldStep
+  | SevenzCoderStep
+  | SevenzFolderStartStep
+  | SevenzCoderPropsStep
+  | SevenzCopyChunkStep
+  | SevenzFolderEndStep
+  | SevenzFileStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1337,6 +1423,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'flacContainer', label: 'flac container' },
   { id: 'bzContainer', label: 'bzip2 container' },
   { id: 'gifContainer', label: 'gif container' },
+  { id: '7zContainer', label: '7z container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1391,6 +1478,10 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.decodeStart, step.decodeStart + step.pixels.length]
     case 'gif:eod':
       return step.pixelCount > 0 ? [0, step.pixelCount] : null
+    case '7z:copy-chunk':
+      return [step.outputStart, step.outputStart + step.bytes.length]
+    case '7z:folder-end':
+      return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null
     default:
       return null
   }

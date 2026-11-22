@@ -101,6 +101,7 @@ export type LoadedFileModel =
   | import('./flac/flac-model').FlacFileModel
   | import('./bzip2/bzip2-model').BzFileModel
   | import('./gif/gif-model').GifFileModel
+  | import('./7z/7z-model').SevenzFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -204,8 +205,12 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         len += step.length
         break
       }
-      case 'lzma2:uncompressed-chunk': {
-        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
+      case '7z:copy-chunk':
+        grow(step.outputStart + step.bytes.length)
+        out.set(step.bytes, step.outputStart)
+        len = Math.max(len, step.outputStart + step.bytes.length)
+        break
+      case 'lzma2:uncompressed-chunk': {        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
         grow(src.length)
         out.set(src, len)
         len += src.length
