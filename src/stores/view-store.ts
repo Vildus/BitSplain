@@ -33,6 +33,7 @@ export type WorkbenchTab =
   | 'bwt'
   | 'mtf'
   | 'lzw'
+  | 'dct'
   | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
@@ -48,6 +49,7 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'bwt', label: 'BWT' },
   { id: 'mtf', label: 'MTF & Runs' },
   { id: 'lzw', label: 'LZW' },
+  { id: 'dct', label: 'DCT' },
   { id: 'output', label: 'Output' },
 ]
 

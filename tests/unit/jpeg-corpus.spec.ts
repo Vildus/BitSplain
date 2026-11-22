@@ -134,7 +134,13 @@ describe('JPEG PIL oracle', () => {
   it('a truncated file decodes the top portion (the classic half-image)', () => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, 'big.jpg')))
     // Cut the entropy stream roughly in half (after the SOS).
-    const sos = bytes.indexOf(Buffer.from([0xff, 0xda]))
+    let sos = -1
+    for (let i = 0; i < bytes.length - 1; i++) {
+      if (bytes[i] === 0xff && bytes[i + 1] === 0xda) {
+        sos = i
+        break
+      }
+    }
     const cut = Math.floor((sos + bytes.length) / 2)
     const truncated = bytes.subarray(0, cut)
     const model = decodeJpeg(truncated, 'truncated.jpg')

@@ -42,6 +42,10 @@ export interface JpegFileModel {
   scans: Map<number, JpegScanModel>
   /** RGBA pixels — computed once every scan is decoded. */
   pixels: Uint8Array | null
+  /** Post-IDCT sample planes per component (native resolution). */
+  componentPlanes: Uint8Array[]
+  /** Upsampled full-resolution planes (channel views use componentPlanes). */
+  fullPlanes: Uint8Array[]
   error?: string
 }
 
@@ -92,6 +96,8 @@ export function decodeJpeg(bytes: Uint8Array, fileName: string): JpegFileModel {
       },
     scans: new Map(),
     pixels: null,
+    componentPlanes: [],
+    fullPlanes: [],
     error: globalError,
   }
 }
@@ -169,7 +175,10 @@ export function openJpegScan(
   }
   if (allDecoded) {
     try {
-      model.pixels = buildPixels(model)
+      const built = buildPixels(model)
+      model.pixels = built.rgba
+      model.componentPlanes = built.planes
+      model.fullPlanes = built.fullPlanes
     } catch (error) {
       model.error = error instanceof Error ? error.message : String(error)
     }
@@ -188,11 +197,15 @@ function serializePlaneOffsets(container: JpegContainer): Map<number, { base: nu
   return offsets
 }
 
-/**
- * The pixel pipeline: IDCT every block, upsample chroma, convert to
+/** The pixel pipeline: IDCT every block, upsample chroma, convert to
  * RGBA — byte-exact with libjpeg (islow IDCT, fancy upsampling).
- */
-function buildPixels(model: JpegFileModel): Uint8Array {
+ * Returns the RGBA pixels and the per-component post-IDCT sample
+ * planes (for the channel views). */
+function buildPixels(model: JpegFileModel): {
+  rgba: Uint8Array
+  planes: Uint8Array[]
+  fullPlanes: Uint8Array[]
+} {
   const container = model.container
   const W = container.width
   const H = container.height
@@ -216,7 +229,9 @@ function buildPixels(model: JpegFileModel): Uint8Array {
   const maxV = Math.max(...container.components.map((c) => c.v))
 
   // Per component: IDCT → sample plane → upsample to full resolution.
-  const fullPlanes: Uint8Array[] = []
+  const samplePlanes: Uint8Array[] = [] // post-IDCT, native resolution
+  const fullPlanes: Uint8Array[] = // post-upsampling, full resolution
+    []
   for (const comp of container.components) {
     const plane = merged.get(comp.index)
     const quant = container.quantTables.get(comp.tq)
@@ -241,6 +256,7 @@ function buildPixels(model: JpegFileModel): Uint8Array {
 
     const hExpand = Math.max(1, Math.round(maxH / comp.h))
     const vExpand = Math.max(1, Math.round(maxV / comp.v))
+    samplePlanes.push(samplePlane)
     fullPlanes.push(
       upsamplePlane(
         samplePlane,
@@ -266,5 +282,5 @@ function buildPixels(model: JpegFileModel): Uint8Array {
   } else {
     yccToRgba(fullPlanes[0]!, fullPlanes[1]!, fullPlanes[2]!, W, pixelCount, rgba)
   }
-  return rgba
+  return { rgba, planes: samplePlanes, fullPlanes }
 }

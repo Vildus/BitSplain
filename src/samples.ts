@@ -240,6 +240,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['7z', 'lzma2', 'folders'],
   },
   {
+    id: 'jpeg-photo',
+    fileName: 'sample-photo.jpg',
+    title: 'JPEG: gradient photo',
+    description:
+      'A baseline JPEG at quality 85: DCT coefficients, Huffman tables, quantization — decoded byte-exact against libjpeg. The Image tab reconstructs it block by block with Y/Cb/Cr channel views.',
+    tags: ['jpeg', 'dct', 'ycbcr'],
+  },
+  {
+    id: 'jpeg-edges',
+    fileName: 'sample-edges.jpg',
+    title: 'JPEG: hard edges, 4:2:0',
+    description:
+      'Sharp color edges at 4:2:0 subsampling — watch the chroma smear in the Cb/Cr views and the ringing in the DCT coefficients.',
+    tags: ['jpeg', 'subsampling'],
+  },
+  {
+    id: 'jpeg-gray',
+    fileName: 'sample-gray.jpg',
+    title: 'JPEG: grayscale',
+    description:
+      'A single-component JPEG: one Y plane, one quantization table, the purest DCT pipeline.',
+    tags: ['jpeg', 'grayscale'],
+  },
+  {
     id: 'zip-streamed',
     fileName: 'sample-streamed.zip',
     title: 'Streamed ZIP (data descriptor)',

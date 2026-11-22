@@ -16,6 +16,7 @@ import FlacSidebar from '@/components/FlacSidebar.vue'
 import BzSidebar from '@/components/BzSidebar.vue'
 import GifSidebar from '@/components/GifSidebar.vue'
 import SevenzSidebar from '@/components/SevenzSidebar.vue'
+import JpegSidebar from '@/components/JpegSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -26,6 +27,7 @@ import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import BwtPanel from '@/components/panels/BwtPanel.vue'
 import MtfPanel from '@/components/panels/MtfPanel.vue'
 import LzwPanel from '@/components/panels/LzwPanel.vue'
+import DctPanel from '@/components/panels/DctPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import FilesPanel from '@/components/panels/FilesPanel.vue'
@@ -51,6 +53,7 @@ const panels = {
   bwt: BwtPanel,
   mtf: MtfPanel,
   lzw: LzwPanel,
+  dct: DctPanel,
   output: OutputPanel,
 } as const
 
@@ -62,14 +65,15 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || fileStore.isZstd) &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz || fileStore.is7z) &&
       (tab.id !== 'blocks' || !fileStore.isLzma) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
-      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif)) &&
+      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif && !fileStore.isJpeg)) &&
       (tab.id !== 'bwt' || fileStore.isBzip2) &&
       (tab.id !== 'mtf' || fileStore.isBzip2) &&
-      (tab.id !== 'lzw' || fileStore.isGif),
+      (tab.id !== 'lzw' || fileStore.isGif) &&
+      (tab.id !== 'dct' || fileStore.isJpeg),
   ),
 )
 
@@ -150,6 +154,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <BzSidebar v-else-if="fileStore.isBzip2" />
         <GifSidebar v-else-if="fileStore.isGif" />
         <SevenzSidebar v-else-if="fileStore.is7z" />
+        <JpegSidebar v-else-if="fileStore.isJpeg" />
         <MemberTree
           v-else
           :members="gzipMembers"

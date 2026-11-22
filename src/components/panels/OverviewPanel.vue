@@ -50,6 +50,11 @@ const sevenzModel = computed(() => {
   return m?.kind === '7z' ? m : null
 })
 
+const jpegModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'jpeg' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -720,6 +725,57 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           the open folder, the <span class="text-slate-200">Files</span> tab lists the archive,
           and the <span class="text-slate-200">Blocks &amp; Codes</span> tab shows the coder
           chain sandwich.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ jpeg ============ -->
+    <template v-else-if="jpegModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼 {{ jpegModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            JPEG baseline · {{ jpegModel.container.width }}×{{
+              jpegModel.container.height
+            }}
+            · {{ jpegModel.container.components.length === 1 ? 'grayscale' : 'YCbCr' }}
+            · {{ jpegModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ jpegModel.scans.size }} / {{ jpegModel.container.scans.length }} scans
+          </p>
+          <p class="text-xs text-slate-500">{{ jpegModel.steps.length.toLocaleString() }} container steps</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">compression</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{
+              (
+                (jpegModel.pixels ? jpegModel.pixels.length / 4 : 0) /
+                Math.max(1, jpegModel.fileSize)
+              ).toFixed(1)
+            }}×
+          </p>
+          <p class="text-xs text-slate-500">
+            lossy: DCT + quantization + Huffman — byte-exact reconstruction
+          </p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          JPEG cuts image data three ways: chroma subsampling, quantized DCT coefficients and
+          Huffman coding of what remains. The decode shown here is byte-exact with
+          libjpeg/PIL — every IDCT rounding bit matches. The <span class="text-slate-200">Image</span> tab
+          reconstructs the picture block by block with Y/Cb/Cr channel views (the chroma
+          planes' true resolution shows the subsampling); the
+          <span class="text-slate-200">DCT</span> tab walks the coefficients, the quantization
+          tables and the zigzag order — where exactly the loss happens.
         </p>
       </section>
     </template>
