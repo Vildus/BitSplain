@@ -781,6 +781,113 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('stage', step.stage)
       push('message', step.message)
       break
+    case 'br:wbits':
+      push('window bits', step.windowBits)
+      push('window size', `${(1 << step.windowBits).toLocaleString()} B`)
+      push('max backward distance', `${((1 << step.windowBits) - 16).toLocaleString()} B`)
+      break
+    case 'br:metablock':
+      push('meta-block', `#${step.blockIndex}`)
+      push('ISLAST', step.isLast ? '1 (last)' : '0')
+      if (step.isEmpty) push('ISLASTEMPTY', '1 (empty)')
+      if (step.isMetadata) push('type', 'metadata')
+      if (step.isUncompressed) push('type', 'uncompressed')
+      push('MLEN', `${step.dataLength.toLocaleString()} B`)
+      break
+    case 'br:uncompressed':
+      push('meta-block', `#${step.blockIndex}`)
+      push('raw bytes', `${step.outputEnd - step.outputStart}`)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'br:block-types':
+      push('meta-block', `#${step.blockIndex}`)
+      push('category', ['literal', 'insert-copy', 'distance'][step.blockCategory] ?? '?')
+      push('NBLTYPES', step.count)
+      break
+    case 'br:context-map': {
+      const mapKind = step.mapKind === 0 ? 'literal' : 'distance'
+      push('meta-block', `#${step.blockIndex}`)
+      push('map', mapKind)
+      push('entries', step.size)
+      push('trees', step.numTrees)
+      if (step.imtf) push('inverse MTF', 'applied')
+      break
+    }
+    case 'br:tree': {
+      push('meta-block', `#${step.blockIndex}`)
+      push('group', step.group)
+      push('tree', `#${step.treeIndex}`)
+      push('kind', step.kind)
+      if (step.simpleSymbols) {
+        push('symbols', step.simpleSymbols.join(', '))
+        if (step.treeSelect !== undefined) push('tree select', `${step.treeSelect} → lengths ${step.treeSelect === 0 ? '2,2,2,2' : '1,2,3,3'}`)
+      }
+      if (step.hskip !== undefined) push('HSKIP', step.hskip)
+      if (step.lengths) {
+        let symbols = 0
+        for (const l of step.lengths) if (l > 0) symbols++
+        push('symbols', symbols)
+        let minLen = 15
+        let maxLen = 0
+        for (const l of step.lengths) {
+          if (l > 0) {
+            minLen = Math.min(minLen, l)
+            maxLen = Math.max(maxLen, l)
+          }
+        }
+        if (symbols > 0) push('code lengths', `${minLen}–${maxLen} bits`)
+      }
+      if (step.metaLengths) {
+        push('meta-code lengths', step.metaLengths.join(' '))
+      }
+      break
+    }
+    case 'br:header-end':
+      push('meta-block', `#${step.blockIndex}`)
+      break
+    case 'br:block-switch':
+      push('meta-block', `#${step.blockIndex}`)
+      push('category', ['literal', 'insert-copy', 'distance'][step.blockCategory] ?? '?')
+      push('new type', step.blockType)
+      push('block length', step.blockLength)
+      break
+    case 'br:command':
+      push('meta-block', `#${step.blockIndex}`)
+      push('output', `${step.outputStart}`)
+      push('command symbol', step.cmdCode)
+      push('code length', `${step.codeLength} bits`)
+      push('insert length', step.insertLength)
+      push('copy length', step.copyLength)
+      push('distance', step.distance === 0x7fffffff ? 'invalid' : step.distance)
+      break
+    case 'br:literal':
+      push('meta-block', `#${step.blockIndex}`)
+      push('byte', `0x${step.byte.toString(16).padStart(2, '0')} (${step.byte < 32 || step.byte > 126 ? '·' : String.fromCharCode(step.byte)})`)
+      push('context', step.context)
+      push('tree', `#${step.htreeIndex}`)
+      push('output', `${step.outputStart}`)
+      break
+    case 'br:distance':
+      push('meta-block', `#${step.blockIndex}`)
+      push('distance symbol', step.code)
+      push('distance', step.distance === 0x7fffffff ? 'invalid' : step.distance)
+      push('source', step.code < 16 ? 'ring buffer' : 'explicit code + extra bits')
+      break
+    case 'br:copy':
+      push('meta-block', `#${step.blockIndex}`)
+      push('distance', step.distance)
+      push('length', step.length)
+      push('source', `${step.outputStart - step.distance}–${step.outputStart - step.distance + step.length}`)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'br:dictionary':
+      push('meta-block', `#${step.blockIndex}`)
+      push('word length', step.wordLength)
+      push('word index', step.wordIndex)
+      push('transform', `#${step.transformIndex}`)
+      push('dictionary offset', step.wordOffset)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
   }
   return rows
 }

@@ -55,6 +55,11 @@ const jpegModel = computed(() => {
   return m?.kind === 'jpeg' ? m : null
 })
 
+const brotliModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'brotli' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -776,6 +781,60 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           planes' true resolution shows the subsampling); the
           <span class="text-slate-200">DCT</span> tab walks the coefficients, the quantization
           tables and the zigzag order — where exactly the loss happens.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ brotli ============ -->
+    <template v-else-if="brotliModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ brotliModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            Brotli (RFC 7932) · {{ brotliModel.fileSize.toLocaleString() }} bytes ·
+            WBITS {{ brotliModel.result.windowBits }} ({{ (1 << brotliModel.result.windowBits).toLocaleString() }} B window)
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">meta-blocks</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ brotliModel.result.metablocks.length.toLocaleString() }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{
+              brotliModel.result.metablocks.filter((mb) => mb.isUncompressed).length
+            }} uncompressed ·
+            {{ brotliModel.result.metablocks.filter((mb) => mb.isMetadata).length }} metadata
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">output</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ brotliModel.output.length.toLocaleString() }} bytes
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ brotliModel.steps.length.toLocaleString() }} steps ·
+            {{
+              (
+                brotliModel.output.length / Math.max(1, brotliModel.fileSize)
+              ).toFixed(1)
+            }}× ratio
+          </p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          Brotli is DEFLATE's modern sibling with three big additions: the window carries a
+          static 122&nbsp;KB dictionary of common words (with 121 prefix/omit/case transforms),
+          every stream is cut into meta-blocks that each rebuild their Huffman trees, and the
+          literal trees are context-modeled — the previous two output bytes pick which tree
+          decodes the next literal. The decode shown here is byte-exact with the reference
+          implementation. Watch the <span class="text-slate-200">LZ77 window</span> tab for
+          matches and dictionary words, and the bit stream (LSB-first, like DEFLATE) for the
+          insert-and-copy commands.
         </p>
       </section>
     </template>

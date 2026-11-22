@@ -12,6 +12,7 @@ import type { BlockStats, DecodeStep } from './steps'
 import { stepOutputRange } from './steps'
 import { BYTE_INDEX_MAX_OUTPUT } from './limits'
 import { interlaceDest } from './gif/interlace'
+import { brotliDictionary, transformDictionaryWord } from './brotli/dictionary'
 
 export interface BlockTables {
   hlit?: number
@@ -103,6 +104,7 @@ export type LoadedFileModel =
   | import('./gif/gif-model').GifFileModel
   | import('./7z/7z-model').SevenzFileModel
   | import('./jpeg/jpeg-model').JpegFileModel
+  | import('./brotli/brotli-model').BrotliFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -204,6 +206,34 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         const src = len - (step.distance + 1)
         for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
         len += step.length
+        break
+      }
+      case 'br:literal':
+        pushByte(step.byte)
+        break
+      case 'br:copy': {
+        const extra = step.length - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - step.distance
+        for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
+        len += step.length
+        break
+      }
+      case 'br:uncompressed': {
+        const src = bytes.subarray(step.bitStart / 8, step.bitEnd / 8)
+        grow(src.length)
+        out.set(src, len)
+        len += src.length
+        break
+      }
+      case 'br:dictionary': {
+        const dict = brotliDictionary()
+        const word = dict.subarray(step.wordOffset, step.wordOffset + step.wordLength)
+        const produced =
+          step.transformIndex === 0 ? word : transformDictionaryWord(word, step.transformIndex)
+        grow(produced.length)
+        out.set(produced, len)
+        len += produced.length
         break
       }
       case 'jpeg:dc':

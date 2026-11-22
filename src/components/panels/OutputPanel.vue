@@ -191,6 +191,39 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceStart: 0,
         sourceEnd: 0,
       }
+    case 'br:literal':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + 1,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + 1,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'br:copy': {
+      const sourceStart = step.outputStart - step.distance
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
+        sourceStart,
+        sourceEnd: sourceStart + step.length,
+      }
+    }
+    case 'br:dictionary':
+    case 'br:uncompressed':
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputEnd,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     default:
       return NONE
   }

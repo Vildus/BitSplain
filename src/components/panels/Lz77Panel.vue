@@ -21,6 +21,9 @@ const match = computed(() => {
   if (step?.type === 'lzma:match') {
     return { distance: step.distance + 1, length: step.length, outputStart: step.outputStart }
   }
+  if (step?.type === 'br:copy') {
+    return { distance: step.distance, length: step.length, outputStart: step.outputStart }
+  }
   return null
 })
 
@@ -41,6 +44,10 @@ const position = computed(() => {
     if (step?.type === 'lzma:literal') return step.outputStart + 1
     if (step?.type === 'lzma:match') return step.outputStart + step.length
     if (step?.type === 'lzma2:uncompressed-chunk') return step.outputStart + step.length
+    if (step?.type === 'br:literal') return step.outputStart + 1
+    if (step?.type === 'br:copy') return step.outputEnd
+    if (step?.type === 'br:dictionary') return step.outputEnd
+    if (step?.type === 'br:uncompressed') return step.outputEnd
   }
   return 0
 })

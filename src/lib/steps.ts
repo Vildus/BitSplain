@@ -24,6 +24,7 @@ export type StepCategory =
   | 'gifContainer'
   | '7zContainer'
   | 'jpegContainer'
+  | 'brContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -1418,6 +1419,143 @@ export interface JpegHuffmanSymbolStep extends StepBase {
   symbol: number
 }
 
+// ---------------------------------------------------------------------------
+// Brotli steps (RFC 7932)
+// ---------------------------------------------------------------------------
+
+/** Block-switch category: 0 = literal, 1 = insert-copy, 2 = distance. */
+export type BrBlockCategory = 0 | 1 | 2
+
+export interface BrWbitsStep extends StepBase {
+  type: 'br:wbits'
+  windowBits: number
+}
+
+export interface BrMetablockStep extends StepBase {
+  type: 'br:metablock'
+  blockIndex: number
+  isLast: boolean
+  isEmpty: boolean
+  isUncompressed: boolean
+  isMetadata: boolean
+  /** MLEN — the meta-block's uncompressed length in bytes. */
+  dataLength: number
+}
+
+export interface BrUncompressedStep extends StepBase {
+  type: 'br:uncompressed'
+  blockIndex: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface BrBlockTypesStep extends StepBase {
+  type: 'br:block-types'
+  blockIndex: number
+  blockCategory: BrBlockCategory
+  /** NBLTYPES — the number of block types in this category. */
+  count: number
+}
+
+export interface BrContextMapStep extends StepBase {
+  type: 'br:context-map'
+  blockIndex: number
+  /** 0 = literal context map, 1 = distance context map. */
+  mapKind: 0 | 1
+  size: number
+  numTrees: number
+  map: Uint8Array
+  imtf: boolean
+}
+
+export interface BrTreeStep extends StepBase {
+  type: 'br:tree'
+  blockIndex: number
+  /** Which tree group this tree belongs to. */
+  group: string
+  treeIndex: number
+  kind: 'simple' | 'complex'
+  /** For simple codes: the symbols read (in read order). */
+  simpleSymbols?: number[]
+  /** For 4-symbol simple codes: the tree-select bit. */
+  treeSelect?: 0 | 1
+  /** For complex codes: the HSKIP value. */
+  hskip?: number
+  /** For complex codes: per-symbol code lengths. */
+  lengths?: Uint8Array
+  /** For complex codes: the code-length meta-code's 18 lengths. */
+  metaLengths?: Uint8Array
+  /** For complex codes: symbols in code-assignment (appearance) order. */
+  order?: number[]
+}
+
+export interface BrHeaderEndStep extends StepBase {
+  type: 'br:header-end'
+  blockIndex: number
+}
+
+export interface BrBlockSwitchStep extends StepBase {
+  type: 'br:block-switch'
+  blockIndex: number
+  blockCategory: BrBlockCategory
+  blockType: number
+  blockLength: number
+}
+
+export interface BrCommandStep extends StepBase {
+  type: 'br:command'
+  blockIndex: number
+  outputStart: number
+  /** The insert-and-copy command symbol (0..703). */
+  cmdCode: number
+  codeLength: number
+  insertLength: number
+  copyLength: number
+  distance: number
+}
+
+export interface BrLiteralStep extends StepBase {
+  type: 'br:literal'
+  blockIndex: number
+  byte: number
+  context: number
+  htreeIndex: number
+  outputStart: number
+}
+
+export interface BrDistanceStep extends StepBase {
+  type: 'br:distance'
+  blockIndex: number
+  /** The distance symbol: 0-15 ring codes, 16+ explicit. */
+  code: number
+  distance: number
+}
+
+export interface BrCopyStep extends StepBase {
+  type: 'br:copy'
+  blockIndex: number
+  distance: number
+  length: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface BrDictionaryStep extends StepBase {
+  type: 'br:dictionary'
+  blockIndex: number
+  distance: number
+  /** The base word length (4..24). */
+  wordLength: number
+  /** Word index within its length bucket. */
+  wordIndex: number
+  /** Transform index (0..120). */
+  transformIndex: number
+  /** Byte offset of the word inside the static dictionary. */
+  wordOffset: number
+  outputStart: number
+  outputEnd: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -1549,6 +1687,19 @@ export type DecodeStep =
   | JpegQuantValueStep
   | JpegHuffmanCountStep
   | JpegHuffmanSymbolStep
+  | BrWbitsStep
+  | BrMetablockStep
+  | BrUncompressedStep
+  | BrBlockTypesStep
+  | BrContextMapStep
+  | BrTreeStep
+  | BrHeaderEndStep
+  | BrBlockSwitchStep
+  | BrCommandStep
+  | BrLiteralStep
+  | BrDistanceStep
+  | BrCopyStep
+  | BrDictionaryStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1566,6 +1717,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'gifContainer', label: 'gif container' },
   { id: '7zContainer', label: '7z container' },
   { id: 'jpegContainer', label: 'jpeg container' },
+  { id: 'brContainer', label: 'brotli container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1622,6 +1774,12 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return step.pixelCount > 0 ? [0, step.pixelCount] : null
     case '7z:copy-chunk':
       return [step.outputStart, step.outputStart + step.bytes.length]
+    case 'br:literal':
+      return [step.outputStart, step.outputStart + 1]
+    case 'br:copy':
+    case 'br:dictionary':
+    case 'br:uncompressed':
+      return [step.outputStart, step.outputEnd]
     case 'jpeg:dc':
     case 'jpeg:ac':
       return step.coefficientAt >= 0 ? [step.coefficientAt, step.coefficientAt + 2] : null

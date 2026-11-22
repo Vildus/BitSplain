@@ -20,6 +20,7 @@ import { GIF_SIGNATURE } from '@/lib/gif/decode-gif'
 import { decodeSevenz } from '@/lib/7z/7z-model'
 import { SEVENZ_MAGIC } from '@/lib/7z/header'
 import { decodeJpeg } from '@/lib/jpeg/jpeg-model'
+import { decodeBrotli, type BrotliFileModel } from '@/lib/brotli/brotli-model'
 
 export interface FormatPlugin {
   id: string
@@ -250,6 +251,39 @@ export const jpegFormat: FormatPlugin = {
   },
 }
 
+/**
+ * Brotli has no magic bytes — the only reliable detection is to
+ * actually decode the stream. The result is cached so the subsequent
+ * decode() call does not repeat the work. Lives at the END of the
+ * registry so every magic-based format gets its chance first.
+ */
+const brotliDetectCache = new WeakMap<Uint8Array, BrotliFileModel>()
+
+export const brotliFormat: FormatPlugin = {
+  id: 'brotli',
+  name: 'Brotli (RFC 7932)',
+  extensions: ['br'],
+  detect(bytes) {
+    const model = decodeBrotli(bytes, 'detect.br')
+    if (model.error) return false
+    // A stream that decodes cleanly all the way to an ISLAST
+    // meta-block is almost certainly brotli. One caveat: any file
+    // whose first three bits are 0,1,1 decodes as a VALID but empty
+    // brotli stream — require non-empty output to reject that huge
+    // false-positive class (a truly empty .br is indistinguishable
+    // anyway; load it via the sample library).
+    if (model.output.length === 0) return false
+    if (!model.result.metablocks.some((mb) => mb.isLast)) return false
+    brotliDetectCache.set(bytes, model)
+    return true
+  },
+  decode(bytes, fileName) {
+    const cached = brotliDetectCache.get(bytes)
+    if (cached) return { ...cached, fileName }
+    return decodeBrotli(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -262,6 +296,7 @@ export const registry: FormatPlugin[] = [
   gifFormat,
   sevenzFormat,
   jpegFormat,
+  brotliFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

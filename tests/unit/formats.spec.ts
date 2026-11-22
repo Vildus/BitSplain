@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
+import { brotliFormat, detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
   it('registers every format plugin', () => {
-    expect(registry).toHaveLength(11)
+    expect(registry).toHaveLength(12)
     expect(registry.map((p) => p.id)).toEqual([
       'gzip',
       'zip',
@@ -19,6 +19,7 @@ describe('format registry', () => {
       'gif',
       '7z',
       'jpeg',
+      'brotli',
     ])
   })
 
