@@ -19,6 +19,7 @@ import { decodeGif } from '@/lib/gif/gif-model'
 import { GIF_SIGNATURE } from '@/lib/gif/decode-gif'
 import { decodeSevenz } from '@/lib/7z/7z-model'
 import { SEVENZ_MAGIC } from '@/lib/7z/header'
+import { decodeJpeg } from '@/lib/jpeg/jpeg-model'
 
 export interface FormatPlugin {
   id: string
@@ -237,6 +238,18 @@ export const sevenzFormat: FormatPlugin = {
   },
 }
 
+export const jpegFormat: FormatPlugin = {
+  id: 'jpeg',
+  name: 'JPEG (T.81 baseline — DCT, Huffman, YCbCr)',
+  extensions: ['jpg', 'jpeg'],
+  detect(bytes) {
+    return bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8
+  },
+  decode(bytes, fileName) {
+    return decodeJpeg(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -248,6 +261,7 @@ export const registry: FormatPlugin[] = [
   bzip2Format,
   gifFormat,
   sevenzFormat,
+  jpegFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

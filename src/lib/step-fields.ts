@@ -721,6 +721,62 @@ export function stepFields(step: DecodeStep): StepField[] {
         push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
       }
       break
+    case 'jpeg:signature':
+      break
+    case 'jpeg:segment':
+      push('marker', step.marker)
+      push('payload', step.summary)
+      break
+    case 'jpeg:quant-table':
+      push('table', `${step.tableId} (${step.precision8 ? '8' : '16'}-bit)`)
+      push('values', 'natural order (see the DCT tab)')
+      push('average', Math.round(step.values.reduce((n, v) => n + v, 0) / 64))
+      break
+    case 'jpeg:huffman-table':
+      push('class', step.tc === 0 ? 'DC' : 'AC')
+      push('table', `${step.th}`)
+      push('symbols', step.symbols.length)
+      break
+    case 'jpeg:frame':
+      push('size', `${step.width}×${step.height}`)
+      push('precision', `${step.precision} bits`)
+      push('components', step.components.map((c) => `#${c.id} ${c.h}×${c.v} (DQT ${c.tq})`).join(', '))
+      break
+    case 'jpeg:scan':
+      push('scan', `#${step.scanIndex}`)
+      push('components', step.componentCount)
+      push('MCUs', step.mcuCount.toLocaleString())
+      push('restart interval', step.restartInterval || 'none')
+      break
+    case 'jpeg:eoi':
+      break
+    case 'jpeg:dc':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('category', `${step.magnitudeCategory} bits`)
+      push('bits', step.magnitudeCategory ? step.bits.toString(2).padStart(step.magnitudeCategory, '0') : '—')
+      push('diff', `${step.diff} → level ${step.value}`)
+      break
+    case 'jpeg:ac':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('run / size', `${step.run} / ${step.size}`)
+      if (step.size) push('bits', step.bits.toString(2).padStart(step.size, '0'))
+      push('value', `${step.value}`)
+      break
+    case 'jpeg:eob':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('coefficients', step.coefficientCount)
+      break
+    case 'jpeg:restart':
+      push('scan', `#${step.scanIndex}`)
+      push('RST number', step.number)
+      push('after MCU', step.mcuIndex.toLocaleString())
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

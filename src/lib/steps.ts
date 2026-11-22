@@ -23,6 +23,7 @@ export type StepCategory =
   | 'bzContainer'
   | 'gifContainer'
   | '7zContainer'
+  | 'jpegContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -1291,6 +1292,99 @@ export interface SevenzFileStep extends StepBase {
   crcOk: boolean
 }
 
+// ---------------------------------------------------------------------------
+// JPEG steps
+// ---------------------------------------------------------------------------
+
+export interface JpegSignatureStep extends StepBase {
+  type: 'jpeg:signature'
+}
+
+export interface JpegSegmentStep extends StepBase {
+  type: 'jpeg:segment'
+  /** APP0-15, COM, DRI or a raw hex id. */
+  marker: string
+  summary: string
+}
+
+export interface JpegQuantTableStep extends StepBase {
+  type: 'jpeg:quant-table'
+  tableId: number
+  precision8: boolean
+  /** Natural (row-major) order, 64 values. */
+  values: Uint16Array
+}
+
+export interface JpegHuffmanTableStep extends StepBase {
+  type: 'jpeg:huffman-table'
+  /** 0 = DC, 1 = AC. */
+  tc: number
+  th: number
+  counts: number[]
+  symbols: number[]
+}
+
+export interface JpegFrameStep extends StepBase {
+  type: 'jpeg:frame'
+  width: number
+  height: number
+  precision: number
+  components: { id: number; h: number; v: number; tq: number }[]
+}
+
+export interface JpegScanStep extends StepBase {
+  type: 'jpeg:scan'
+  scanIndex: number
+  componentCount: number
+  restartInterval: number
+  mcuCount: number
+  interleaved: boolean
+}
+
+export interface JpegEoiStep extends StepBase {
+  type: 'jpeg:eoi'
+}
+
+export interface JpegDcStep extends StepBase {
+  type: 'jpeg:dc'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  magnitudeCategory: number
+  bits: number
+  diff: number
+  value: number
+  /** Byte offset in the serialized coefficient planes (Int16 LE). */
+  coefficientAt: number
+}
+
+export interface JpegAcStep extends StepBase {
+  type: 'jpeg:ac'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  run: number
+  size: number
+  bits: number
+  value: number
+  coefficientAt: number
+}
+
+export interface JpegEobStep extends StepBase {
+  type: 'jpeg:eob'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  coefficientCount: number
+}
+
+export interface JpegRestartStep extends StepBase {
+  type: 'jpeg:restart'
+  scanIndex: number
+  number: number
+  mcuIndex: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -1408,6 +1502,17 @@ export type DecodeStep =
   | SevenzCopyChunkStep
   | SevenzFolderEndStep
   | SevenzFileStep
+  | JpegSignatureStep
+  | JpegSegmentStep
+  | JpegQuantTableStep
+  | JpegHuffmanTableStep
+  | JpegFrameStep
+  | JpegScanStep
+  | JpegEoiStep
+  | JpegDcStep
+  | JpegAcStep
+  | JpegEobStep
+  | JpegRestartStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1424,6 +1529,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'bzContainer', label: 'bzip2 container' },
   { id: 'gifContainer', label: 'gif container' },
   { id: '7zContainer', label: '7z container' },
+  { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1480,6 +1586,9 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return step.pixelCount > 0 ? [0, step.pixelCount] : null
     case '7z:copy-chunk':
       return [step.outputStart, step.outputStart + step.bytes.length]
+    case 'jpeg:dc':
+    case 'jpeg:ac':
+      return step.coefficientAt >= 0 ? [step.coefficientAt, step.coefficientAt + 2] : null
     case '7z:folder-end':
       return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null
     default:

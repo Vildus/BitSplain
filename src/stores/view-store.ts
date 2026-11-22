@@ -16,6 +16,7 @@ import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
+import type { JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -66,6 +67,7 @@ export const useViewStore = defineStore('view', () => {
       | BzBlockModel
       | GifFrameModel
       | SevenzFolderModel
+      | JpegScanModel
     )[]
   >(() => fileStore.scopeBlocks)
 
@@ -78,6 +80,7 @@ export const useViewStore = defineStore('view', () => {
     | BzBlockModel
     | GifFrameModel
     | SevenzFolderModel
+    | JpegScanModel
     | null
   >(() => {
     const blocks = scopeBlocks.value

@@ -76,6 +76,16 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'jpeg') {
+    return {
+      compressed: model.fileSize,
+      output: model.pixels ? model.pixels.length / 4 : 0,
+      members: model.container.scans.length,
+      membersLabel: model.container.scans.length === 1 ? '1 scan' : `${model.container.scans.length} scans`,
+      blocks: fileStore.activeJpegScan ? 1 : 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   if (model.kind === '7z') {
     return {
       compressed: model.fileSize,

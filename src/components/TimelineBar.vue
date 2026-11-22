@@ -21,6 +21,7 @@ const categoryColors: Record<StepCategory, string> = {
   bzContainer: 'bg-yellow-400',
   gifContainer: 'bg-lime-500',
   '7zContainer': 'bg-indigo-500',
+  jpegContainer: 'bg-orange-500',
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',

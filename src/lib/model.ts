@@ -102,6 +102,7 @@ export type LoadedFileModel =
   | import('./bzip2/bzip2-model').BzFileModel
   | import('./gif/gif-model').GifFileModel
   | import('./7z/7z-model').SevenzFileModel
+  | import('./jpeg/jpeg-model').JpegFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -205,6 +206,15 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         len += step.length
         break
       }
+      case 'jpeg:dc':
+      case 'jpeg:ac':
+        if (step.coefficientAt >= 0) {
+          grow(step.coefficientAt + 2)
+          out[step.coefficientAt] = step.value & 0xff
+          out[step.coefficientAt + 1] = (step.value >> 8) & 0xff
+          len = Math.max(len, step.coefficientAt + 2)
+        }
+        break
       case '7z:copy-chunk':
         grow(step.outputStart + step.bytes.length)
         out.set(step.bytes, step.outputStart)
