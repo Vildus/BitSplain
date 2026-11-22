@@ -101,9 +101,13 @@ function applyRange(steps: DecodeStep[], from: number, upto: number, state: Jpeg
         state.currentBlock.coeffs[0] = step.value
         state.currentBlock.decodedNaturals.add(0)
         state.currentBlock.written = Math.max(state.currentBlock.written, 1)
+        // A COUNT of decoded blocks — NOT max-index+1: interleaved scans
+        // decode blocks in MCU order (0, 1, W, W+1, …), so a raster
+        // prefix assumption would report the whole first row decoded
+        // after the second MCU block.
         state.decodedBlocks.set(
           step.componentIndex,
-          Math.max(state.decodedBlocks.get(step.componentIndex) ?? 0, step.block + 1),
+          (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
         )
         break
       }
@@ -171,6 +175,45 @@ export function replayJpegCursor(steps: DecodeStep[], upto: number): JpegCursorS
     engines.set(steps, engine)
   }
   return engine.at(upto)
+}
+
+/**
+ * The per-component block DECODE order — MCU order for interleaved
+ * scans (for each MCU, row-major: every component's h×v blocks in
+ * row-major within the MCU), raster order otherwise. The image mask
+ * unhides blocks following this sequence: with chroma subsampling, Y
+ * blocks decode as 0, 1, W, W+1 within each MCU, so un-hiding by a
+ * raster prefix would light the whole first row after the second
+ * block.
+ */
+export function jpegDecodeOrder(
+  components: { index: number; h: number; v: number; blocksWide: number; blocksHigh: number }[],
+  interleaved: boolean,
+  mcusPerRow: number,
+  mcuCount: number,
+): Map<number, number[]> {
+  const orders = new Map<number, number[]>()
+  if (interleaved) {
+    const mcuRows = Math.ceil(mcuCount / mcusPerRow)
+    for (const comp of components) {
+      const order: number[] = []
+      for (let mr = 0; mr < mcuRows; mr++) {
+        for (let mc = 0; mc < mcusPerRow; mc++) {
+          for (let by = 0; by < comp.v; by++) {
+            for (let bx = 0; bx < comp.h; bx++) {
+              order.push((mr * comp.v + by) * comp.blocksWide + mc * comp.h + bx)
+            }
+          }
+        }
+      }
+      orders.set(comp.index, order)
+    }
+  } else {
+    for (const comp of components) {
+      orders.set(comp.index, Array.from({ length: comp.blocksWide * comp.blocksHigh }, (_, b) => b))
+    }
+  }
+  return orders
 }
 
 /** The naive replay — the correctness oracle for the checkpointed engine. */

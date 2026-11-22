@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
+import { jpegDecodeOrder, replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
 import type { DecodeStep } from '@/lib/steps'
 import { getSampleBytes } from '@/samples'
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
@@ -84,6 +84,57 @@ function syntheticSteps(): DecodeStep[] {
   }
   return steps
 }
+
+describe('jpegDecodeOrder (the mask unhide order)', () => {
+  it('matches the actual DC-step decode sequence of the interleaved scan', () => {
+    // 4:2:0 photo: Y blocks decode 0, 1, W, W+1 per MCU, then chroma.
+    const bytes = getSampleBytes('jpeg-photo')!
+    const model = decodeJpeg(bytes, 'photo.jpg')
+    const scan = openJpegScan(bytes, model, 0)!
+    const scanInfo = model.container.scans[0]!
+    const orders = jpegDecodeOrder(
+      model.container.components,
+      scanInfo.interleaved,
+      scanInfo.mcusPerRow,
+      scanInfo.mcuCount,
+    )
+    // The true sequence of (component, block) from the scan's steps:
+    const actual = scan.steps
+      .filter((s) => s.type === 'jpeg:dc')
+      .map((s) => (s.type === 'jpeg:dc' ? { componentIndex: s.componentIndex, block: s.block } : null))
+      .filter((x): x is { componentIndex: number; block: number } => x !== null)
+    const cursors = new Map<number, number>()
+    for (const step of actual) {
+      const at = cursors.get(step.componentIndex) ?? 0
+      const expected = orders.get(step.componentIndex)![at]!
+      expect(step.block, `component ${step.componentIndex} #${at} decoded`).toBe(expected)
+      cursors.set(step.componentIndex, at + 1)
+    }
+    // Every block covered exactly once.
+    for (const [comp, order] of orders) {
+      expect(cursors.get(comp)).toBe(order.length)
+    }
+  })
+
+  it('the first MCU decodes TL, TR, BL, BR — not the raster first row', () => {
+    const bytes = getSampleBytes('jpeg-photo')!
+    const model = decodeJpeg(bytes, 'photo.jpg')
+    const scanInfo = model.container.scans[0]!
+    const y = model.container.components[0]!
+    const orders = jpegDecodeOrder(
+      model.container.components,
+      scanInfo.interleaved,
+      scanInfo.mcusPerRow,
+      scanInfo.mcuCount,
+    )
+    const order = orders.get(0)!
+    const w = y.blocksWide
+    // MCU 0: Y blocks (0,0), (0,1), (1,0), (1,1) = 0, 1, W, W+1.
+    expect(order.slice(0, 4)).toEqual([0, 1, w, w + 1])
+    // MCU 1 continues after the chroma blocks, in the same row.
+    expect(order.slice(4, 8)).toEqual([2, 3, w + 2, w + 3])
+  })
+})
 
 describe('JpegCursorReplay (checkpointed)', () => {
   it('matches the naive replay at every position (forward, backward, jumps)', () => {

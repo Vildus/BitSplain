@@ -10,7 +10,7 @@
 import { computed, ref, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
-import { replayJpegCursor } from '@/lib/jpeg/replay'
+import { replayJpegCursor, jpegDecodeOrder } from '@/lib/jpeg/replay'
 import type { Viewport } from '@/lib/png/canvas-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -43,6 +43,29 @@ const cursor = computed(() =>
 
 /** Decoded blocks per component (from the shared replay). */
 const decodedBlocks = computed(() => cursor.value?.decodedBlocks ?? new Map<number, number>())
+
+/**
+ * The per-component block DECODE order (MCU order for interleaved
+ * scans) — see jpegDecodeOrder in replay.ts.
+ */
+const decodeOrder = computed<Map<number, number[]> | null>(() => {
+  const m = model.value
+  const s = scan.value
+  if (!m || !s) return null
+  const scanInfo = m.container.scans[s.index]!
+  return jpegDecodeOrder(
+    m.container.components,
+    scanInfo.interleaved,
+    scanInfo.mcusPerRow,
+    scanInfo.mcuCount,
+  )
+})
+
+/** The first N blocks of a component's decode order. */
+function decodedBlockList(componentIndex: number, count: number): number[] {
+  const order = decodeOrder.value?.get(componentIndex) ?? []
+  return order.slice(0, count)
+}
 
 /** The current block (for the outline), full-resolution rect. */
 const currentBlockRect = computed(() => {
@@ -149,22 +172,19 @@ function syncMask(): void {
   if (!m || !mask) return
   const ctx = mask.getContext('2d')
   if (!ctx) return
-  const comp = m.container.components[0]!
   const decoded = decodedBlocks.value.get(0) ?? 0
-  const total = comp.blocksWide * comp.blocksHigh
   if (maskSyncedTo < 0 || decoded < maskSyncedTo) {
-    // Rebuild: fill, then clear every decoded block.
+    // Rebuild: fill, then clear every decoded block (in decode order).
     ctx.clearRect(0, 0, mask.width, mask.height)
     ctx.fillStyle = 'rgba(11, 18, 32, 0.75)'
     ctx.fillRect(0, 0, mask.width, mask.height)
-    for (let b = 0; b < decoded; b++) clearBlock(ctx, 0, b)
+    for (const b of decodedBlockList(0, decoded)) clearBlock(ctx, 0, b)
     maskSyncedTo = decoded
     return
   }
-  while (maskSyncedTo < decoded && maskSyncedTo < total) {
-    clearBlock(ctx, 0, maskSyncedTo)
-    maskSyncedTo++
-  }
+  // Incremental forward: clear the newly decoded blocks.
+  for (const b of decodedBlockList(0, decoded).slice(maskSyncedTo)) clearBlock(ctx, 0, b)
+  maskSyncedTo = decoded
 }
 
 function clearBlock(ctx: CanvasRenderingContext2D, componentIndex: number, block: number): void {
