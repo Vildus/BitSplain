@@ -3,8 +3,8 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2` or `.gif` file and
-watch it decode in front of you:
+Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2`, `.gif` or `.7z` file
+and watch it decode in front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
@@ -89,7 +89,7 @@ reality.
 - **LZ77 window tab** — the 32 KiB window as a map with the current match's
   source and destination ranges, plus the copied text and the overlap trick
   when `length > distance`.
-- **Model tab (LZMA/xz)** — the adaptive probability model as living grids:
+- **Model tab (LZMA/xz/7z)** — the adaptive probability model as living grids:
   `is_match` (12 states × 16 pos_states), the rep decisions, `is_rep0_long`,
   the literal tree for the active context (0x300 cells), the distance coder
   (pos_slot, spec_pos, align) and the length coder. Cells are colored red
@@ -125,8 +125,13 @@ reality.
   string), the code under the cursor in binary with its pixel expansion,
   and a code-width-over-time plot where the dictionary resets stand out
   in red.
-- **Output tab** — the decoded bytes with literals vs match-written bytes
-  color-coded; click any byte to jump to the step that produced it.
+- **Files tab (7z)** — the archive listing: name, size, the folder each
+  file lives in, its coder method and CRC-32; opening a file decodes
+  that folder (if needed) and jumps to its slice.
+- **Blocks & Codes tab (7z)** — the folder as a sandwich diagram: pack
+  stream → coder chain → substream slices, with the proportional
+  substream strip showing how the folder's output is cut back into files.
+- **Model tab (LZMA/xz/7z)**
 - **BWT tab (bzip2)** — the Burrows-Wheeler Transform as the classic diagram:
   a heat map of the whole sorted rotation matrix (blocks up to 2 KB — the
   original rotation outlined in sky at `origPtr`, the current walk row in
@@ -186,6 +191,11 @@ src/
 │   │   ├── mtf.ts          #   move-to-front + RUNA/RUNB run digits
 │   │   ├── rle1.ts         #   the pre-BWT run-length pass
 │   │   └── replay.ts       #   cursor replay of MTF/selector state (UI)
+│   ├── 7z/                # 7z: eager container (encoded-header decode), lazy folders
+│   │   ├── header.ts       #   the header tree (property IDs, folders, substreams)
+│   │   ├── decode-folder.ts#   folder coder chains over pack streams (LZMA/LZMA2/Copy)
+│   │   ├── cursor.ts       #   the UINT64 varint + bit-vector reader
+│   │   └── 7z-model.ts     #   SevenzFileModel: LRU folder cache
 │   ├── gif/                # GIF: eager container + frame index, lazy frames
 │   │   ├── lzw.ts          #   LZW decode + encode (the width-growth asymmetry)
 │   │   ├── decode-gif.ts   #   container parse + per-frame step generator
@@ -260,7 +270,9 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More formats via the plugin registry: 7z, Brotli.
+- More formats via the plugin registry: Brotli.
+- 7z follow-ups: multi-coder chains (BCJ+LZMA), delta/BCJ filters
+  (shared with the xz TODO).
 - bzip2 follow-ups: multi-stream input files with mixed levels.
 - GIF follow-ups: zoom/pan + hover inspector on the image canvas (the PNG
   PixelCanvas treatment), plain-text extensions.
