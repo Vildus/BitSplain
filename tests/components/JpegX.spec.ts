@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import JpegSidebar from '@/components/JpegSidebar.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
 import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
+import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import { getSampleBytes } from '@/samples'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -99,6 +100,23 @@ describe('JpegImagePanel', () => {
   })
 })
 
+describe('BitStreamPanel bit order for JPEG', () => {
+  it('renders MSB-first with msb numbering (the entropy codes must read forward)', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(BitStreamPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.find('[data-testid="bitstream-panel"]').exists()).toBe(true)
+    // The panel copy names the MSB-first entropy stream.
+    expect(wrapper.text()).toContain('MSB first')
+    // Scrub to a DC step: its Huffman code bits are the range start.
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    timeline.goTo(dcIndex)
+    await nextTick()
+    // The panel still renders (no throw) with the step highlighted.
+    expect(wrapper.text()).toContain('MSB first')
+  })
+})
+
 describe('DctPanel', () => {
   it('shows the current block pipeline when scrubbed to a coefficient step', async () => {
     const { pinia, timeline } = setup()
@@ -179,6 +197,29 @@ describe('DctPanel', () => {
     expect(highlighted.length).toBeGreaterThanOrEqual(1)
     // The block pipeline also appears on this step.
     expect(wrapper.find('[data-testid="dct-coefficients"]').exists()).toBe(true)
+  })
+
+  it('the IDCT grid is a fixed square and the MCU matches its size', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
+    timeline.goTo(dcIndex + 5)
+    await nextTick()
+
+    // The IDCT grid: explicit 8×16px columns AND rows (the old grid-cols
+    // stretched 1fr columns past the fixed cells, leaving gaps).
+    const idctStyle = wrapper.get('[data-testid="dct-idct"]').attributes('style') ?? ''
+    expect(idctStyle).toContain('grid-template-columns: repeat(8, 16px)')
+    expect(idctStyle).toContain('grid-template-rows: repeat(8, 16px)')
+
+    // The MCU composite: the same 128px box.
+    const mcuStyle = wrapper.get('[data-testid="dct-mcu"]').attributes('style') ?? ''
+    expect(mcuStyle).toContain('width: 128px')
+    expect(mcuStyle).toContain('height: 128px')
+
+    // The coefficient/dequant grids are explicit too.
+    const coeffStyle = wrapper.get('[data-testid="dct-coefficients"]').attributes('style') ?? ''
+    expect(coeffStyle).toContain('grid-template-columns: repeat(8, 32px)')
   })
 
   it('the live IDCT sharpens as coefficients arrive', async () => {

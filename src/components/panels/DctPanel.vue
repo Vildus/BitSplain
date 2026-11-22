@@ -117,9 +117,12 @@ const mcu = computed(() => {
   const scaleY = H / b.comp.downsampledHeight
   const bx = b.blockCol * 8 * scaleX - mcuX
   const by = b.blockRow * 8 * scaleY - mcuY
+  // Scale the MCU to the same 128px box the IDCT view uses.
+  const px = 128 / Math.max(mcuW, mcuH)
   return {
     w: mcuW,
     h: mcuH,
+    px,
     pixels,
     blockRect: { x: bx, y: by, w: 8 * scaleX, h: 8 * scaleY },
   }
@@ -243,11 +246,15 @@ function dequantClass(v: number, q: number): string {
               <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                 quantized coefficients (decode order)
               </p>
-              <div class="grid grid-cols-8 gap-[1px] font-mono text-[9px]" data-testid="dct-coefficients">
+              <div
+                class="gap-[1px] font-mono text-[9px]"
+                style="display: grid; grid-template-columns: repeat(8, 32px); grid-template-rows: repeat(8, 28px)"
+                data-testid="dct-coefficients"
+              >
                 <div
                   v-for="(v, i) in block.coeffs"
                   :key="i"
-                  class="flex h-7 w-8 items-center justify-center rounded-[1px]"
+                  class="flex items-center justify-center rounded-[1px]"
                   :class="coeffClass(v, decodedNaturals?.has(i) ?? false)"
                   :title="`natural (${i % 8}, ${Math.floor(i / 8)}): ${v}${quant ? ` × ${quant[i]} = ${v * quant[i]!}` : ''}`"
                 >
@@ -261,11 +268,15 @@ function dequantClass(v: number, q: number): string {
               <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                 × quantization table → dequantized
               </p>
-              <div class="grid grid-cols-8 gap-[1px] font-mono text-[9px]" data-testid="dct-dequant">
+              <div
+                class="gap-[1px] font-mono text-[9px]"
+                style="display: grid; grid-template-columns: repeat(8, 32px); grid-template-rows: repeat(8, 28px)"
+                data-testid="dct-dequant"
+              >
                 <div
                   v-for="(v, i) in block.coeffs"
                   :key="i"
-                  class="flex h-7 w-8 items-center justify-center rounded-[1px]"
+                  class="flex items-center justify-center rounded-[1px]"
                   :class="dequantClass(v, quant[i]!)"
                   :title="`${v} × ${quant[i]!} = ${v * quant[i]!}`"
                 >
@@ -274,40 +285,42 @@ function dequantClass(v: number, q: number): string {
               </div>
             </div>
 
-            <!-- 3. Live IDCT of the partial coefficients. -->
+            <!-- 3. Live IDCT of the partial coefficients: a fixed square. -->
             <div v-if="idctOut">
               <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                 inverse DCT (live — sharpens as ACs arrive)
               </p>
-              <div class="grid grid-cols-8 gap-0" data-testid="dct-idct">
+              <div
+                style="display: grid; grid-template-columns: repeat(8, 16px); grid-template-rows: repeat(8, 16px)"
+                data-testid="dct-idct"
+              >
                 <div
                   v-for="(v, i) in idctOut"
                   :key="i"
-                  class="h-4 w-4"
                   :style="{ backgroundColor: `rgb(${v}, ${v}, ${v})` }"
                   :title="`sample (${i % 8}, ${Math.floor(i / 8)}): ${v}`"
                 />
               </div>
             </div>
 
-            <!-- 4. The MCU in final color: chroma upsampled and mixed. -->
+            <!-- 4. The MCU in final color: chroma upsampled and mixed.
+                 Scaled to the same 128px box as the IDCT view. -->
             <div v-if="mcu">
               <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                 the MCU back in color (final RGB)
               </p>
-              <div class="relative" data-testid="dct-mcu">
+              <div class="relative" :style="{ width: '128px', height: '128px' }" data-testid="dct-mcu">
                 <div
-                  class="grid"
                   :style="{
-                    gridTemplateColumns: `repeat(${mcu.w}, 4px)`,
-                    gridTemplateRows: `repeat(${mcu.h}, 4px)`,
+                    display: 'grid',
+                    gridTemplateColumns: `repeat(${mcu.w}, ${mcu.px}px)`,
+                    gridTemplateRows: `repeat(${mcu.h}, ${mcu.px}px)`,
                   }"
                 >
                   <div
                     v-for="(color, i) in mcu.pixels"
                     :key="i"
-                    class="h-1 w-1"
-                    :style="{ backgroundColor: color }"
+                    :style="{ backgroundColor: color, width: `${mcu.px}px`, height: `${mcu.px}px` }"
                     :title="`pixel (${i % mcu.w}, ${Math.floor(i / mcu.w)})`"
                   />
                 </div>
@@ -315,10 +328,10 @@ function dequantClass(v: number, q: number): string {
                 <div
                   class="pointer-events-none absolute rounded-sm border border-amber-400"
                   :style="{
-                    left: `${mcu.blockRect.x * 4}px`,
-                    top: `${mcu.blockRect.y * 4}px`,
-                    width: `${mcu.blockRect.w * 4}px`,
-                    height: `${mcu.blockRect.h * 4}px`,
+                    left: `${mcu.blockRect.x * mcu.px}px`,
+                    top: `${mcu.blockRect.y * mcu.px}px`,
+                    width: `${mcu.blockRect.w * mcu.px}px`,
+                    height: `${mcu.blockRect.h * mcu.px}px`,
                   }"
                 />
               </div>
@@ -341,7 +354,11 @@ function dequantClass(v: number, q: number): string {
               <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                 DQT {{ id }} (avg {{ Math.round(table.values.reduce((n, v) => n + v, 0) / 64) }})
               </p>
-              <div class="grid grid-cols-8 gap-[1px] font-mono text-[9px]" data-testid="dct-quant">
+              <div
+                class="gap-[1px] font-mono text-[9px]"
+                style="display: grid; grid-template-columns: repeat(8, 24px); grid-template-rows: repeat(8, 20px)"
+                data-testid="dct-quant"
+              >
                 <div
                   v-for="(q, i) in table.values"
                   :key="i"

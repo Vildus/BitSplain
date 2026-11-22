@@ -33,13 +33,13 @@ const msbFirst = computed(() => {
     const step = currentStep.value
     return step ? REVERSE_STREAM_STEPS.has(step.type) : false
   }
-  if (fileStore.isFlac || fileStore.isBzip2) return true
+  if (fileStore.isFlac || fileStore.isBzip2 || fileStore.isJpeg) return true
   return fileStore.isLzma || fileStore.isXz
 })
 
-/** FLAC & bzip2 number bits by display cell (forward MSB-first bitstream). */
+/** FLAC, bzip2 & JPEG number bits by display cell (forward MSB-first bitstream). */
 const numbering = computed<'lsb' | 'msb'>(() =>
-  fileStore.isFlac || fileStore.isBzip2 ? 'msb' : 'lsb',
+  fileStore.isFlac || fileStore.isBzip2 || fileStore.isJpeg ? 'msb' : 'lsb',
 )
 
 const highlight = computed<[number, number]>(() => {
@@ -56,7 +56,7 @@ const highlight = computed<[number, number]>(() => {
         Bit-level view
         <span class="ml-2 text-[11px] font-normal text-slate-500">
           the exact bits the current step consumes, in
-          {{ fileStore.isBzip2 ? "bzip2's read order (MSB first)" : "DEFLATE's read order" }}
+          {{ fileStore.isBzip2 || fileStore.isJpeg ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
         </span>
       </h3>
       <BitStream
