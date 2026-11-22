@@ -74,3 +74,13 @@ generate fixtures for every variant (`xz --x86`, `xz --delta=dist=4`, …).
 - **7z decoded-header steps anchor to the pack stream** — fields parsed
   out of the encoded end header have no literal bytes in the file, so
   their bit ranges point at the compressed bytes that produced them.
+- **JPEG is baseline-only** — progressive (SOF2), arithmetic coding,
+  lossless JPEG, 12-bit precision, RGB/YCCK colorspaces and
+  restart-marker desync recovery are rejected or out of scope; the
+  decode is byte-exact with libjpeg-turbo's islow IDCT + fancy
+  upsampling + fixed-point color conversion (verified against PIL on
+  21 fixtures). Truncated files zero-fill (the half-image) — flagged
+  in the UI, not an error.
+- **JPEG channel views show pre-upsampling planes** — the honest
+  resolution of each component; the fancy-upsampling smoothing is only
+  visible in the RGB view.

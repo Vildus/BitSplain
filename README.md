@@ -3,8 +3,8 @@
 A web app for visualizing **lossless decompression step by step** — every bit,
 every decision, every table.
 
-Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2`, `.gif` or `.7z` file
-and watch it decode in front of you:
+Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2`, `.gif`, `.7z` or
+`.jpg` file and watch it decode in front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams
@@ -191,6 +191,13 @@ src/
 │   │   ├── mtf.ts          #   move-to-front + RUNA/RUNB run digits
 │   │   ├── rle1.ts         #   the pre-BWT run-length pass
 │   │   └── replay.ts       #   cursor replay of MTF/selector state (UI)
+│   ├── jpeg/              # JPEG: eager markers, lazy scans (byte-exact libjpeg port)
+│   │   ├── markers.ts     #   the marker tree (DQT/DHT/SOF0/SOS) + scan walker
+│   │   ├── scan.ts        #   the MCU loop (DC/AC coefficients as steps)
+│   │   ├── bit-reader.ts  #   MSB-first with the FF00 stuffing rule
+│   │   ├── idct.ts        #   libjpeg's jpeg_idct_islow, ported faithfully
+│   │   ├── upsample.ts    #   fancy upsampling + YCbCr→RGB (jdcolor.c)
+│   │   └── jpeg-model.ts  #   JpegFileModel: LRU scan cache + pixel pipeline
 │   ├── 7z/                # 7z: eager container (encoded-header decode), lazy folders
 │   │   ├── header.ts       #   the header tree (property IDs, folders, substreams)
 │   │   ├── decode-folder.ts#   folder coder chains over pack streams (LZMA/LZMA2/Copy)
@@ -271,6 +278,8 @@ The suite covers:
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
 - More formats via the plugin registry: Brotli.
+- JPEG follow-ups: progressive (SOF2) scans, 16-bit DQT fixtures,
+  restart-marker desync recovery display.
 - 7z follow-ups: multi-coder chains (BCJ+LZMA), delta/BCJ filters
   (shared with the xz TODO).
 - bzip2 follow-ups: multi-stream input files with mixed levels.
