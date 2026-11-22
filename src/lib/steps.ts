@@ -1492,6 +1492,12 @@ export interface BrTreeStep extends StepBase {
 export interface BrHeaderEndStep extends StepBase {
   type: 'br:header-end'
   blockIndex: number
+  /** NPOSTFIX: extra bits refined onto explicit distances. */
+  npostfix: number
+  /** NDIRECT: distances coded directly without extra bits. */
+  ndirect: number
+  /** Context mode (0-3) for each literal block type. */
+  contextModes: number[]
 }
 
 export interface BrBlockSwitchStep extends StepBase {
@@ -1552,6 +1558,8 @@ export interface BrDictionaryStep extends StepBase {
   transformIndex: number
   /** Byte offset of the word inside the static dictionary. */
   wordOffset: number
+  /** Ring-buffer compensation applied for this reference (0 or 1). */
+  distanceContext: number
   outputStart: number
   outputEnd: number
 }

@@ -28,6 +28,7 @@ import BwtPanel from '@/components/panels/BwtPanel.vue'
 import MtfPanel from '@/components/panels/MtfPanel.vue'
 import LzwPanel from '@/components/panels/LzwPanel.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
+import BrotliPanel from '@/components/panels/BrotliPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import FilesPanel from '@/components/panels/FilesPanel.vue'
@@ -54,6 +55,7 @@ const panels = {
   mtf: MtfPanel,
   lzw: LzwPanel,
   dct: DctPanel,
+  contexts: BrotliPanel,
   output: OutputPanel,
 } as const
 
@@ -73,7 +75,8 @@ const visibleTabs = computed(() =>
       (tab.id !== 'bwt' || fileStore.isBzip2) &&
       (tab.id !== 'mtf' || fileStore.isBzip2) &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
-      (tab.id !== 'dct' || fileStore.isJpeg),
+      (tab.id !== 'dct' || fileStore.isJpeg) &&
+      (tab.id !== 'contexts' || fileStore.isBrotli),
   ),
 )
 

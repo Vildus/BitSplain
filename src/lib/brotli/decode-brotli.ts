@@ -259,6 +259,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
     // ---- block switching (RFC 7932 6) ----
     // The hoisted numBlockTypes/blockTypeCodes/... are re-initialized
     // per meta-block; blockTypeRb (outside the loop) persists.
+    const headerBodyStart = bit()
     numBlockTypes = [1, 1, 1]
     blockTypeCodes = [null, null, null]
     blockLenCodes = [null, null, null]
@@ -372,9 +373,12 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
     yield {
       type: 'br:header-end',
       category: 'table',
-      bitStart: bit(),
+      bitStart: headerBodyStart,
       bitEnd: bit(),
       blockIndex,
+      npostfix,
+      ndirect,
+      contextModes: [...contextModes],
       description: `Meta-block ${blockIndex} header complete: ${numLiteralHtrees.value} literal trees (${numBlockTypes[0]!} block types), ${numBlockTypes[1]!} command trees, ${numDistHtrees.value} distance trees, NPOSTFIX ${npostfix}, NDIRECT ${ndirect}`,
     }
 
@@ -587,6 +591,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           wordIndex: wordIdx,
           transformIndex: transformIdx,
           wordOffset,
+          distanceContext,
           outputStart: copyStart,
           outputEnd: out.length,
           description: `Dictionary word (len ${copyLength}, #${wordIdx}, transform ${transformIdx}) → ${produced.length} B`,

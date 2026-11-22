@@ -86,6 +86,13 @@ describe('format registry', () => {
     expect(detectFormat(bad)).toBeNull()
   })
 
+  it('detects brotli streams (no magic bytes) and rejects empty-output decoys', () => {
+    // Any 0,1,1-prefixed file decodes as a valid but EMPTY brotli stream;
+    // detection must reject those.
+    expect(brotliFormat.detect(new TextEncoder().encode('not a flac'))).toBe(false)
+    expect(brotliFormat.detect(new TextEncoder().encode('not gzip at all'))).toBe(false)
+  })
+
   it('decodes through the plugin', () => {
     const model = gzipFormat.decode(makeGz('via plugin'), 'p.gz')
     expect(model.kind === 'gzip' && new TextDecoder().decode(model.output)).toBe('via plugin')
