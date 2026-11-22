@@ -4,6 +4,14 @@
  * partial coefficient state — the DCT tab's live pipeline and the
  * Image tab's block overlay both derive from this, so they can never
  * disagree.
+ *
+ * PERFORMANCE: a naive replay walks every step up to the cursor —
+ * O(cursor) per timeline tick, which on a large JPEG (hundreds of
+ * thousands of steps) made scrubbing grind to a halt deep into the
+ * image. This engine checkpoints the (small) state every STRIDE steps
+ * and replays only from the newest checkpoint at-or-below the cursor —
+ * O(STRIDE) per tick in EITHER direction. Engines are cached per step
+ * array (WeakMap), so both panels share one.
  */
 import type { DecodeStep } from '../steps'
 
@@ -16,6 +24,8 @@ export interface JpegCurrentBlock {
   eobSeen: boolean
   /** Coefficients written so far (1 + ACs). */
   written: number
+  /** Natural indices decoded so far in this block. */
+  decodedNaturals: Set<number>
 }
 
 export interface JpegCursorState {
@@ -29,58 +39,143 @@ export interface JpegCursorState {
   huffmanRevealed: Map<string, number>
 }
 
-export function replayJpegCursor(steps: DecodeStep[], upto: number): JpegCursorState {
-  const decodedBlocks = new Map<number, number>()
-  const quantRevealed = new Map<number, number>()
-  const huffmanRevealed = new Map<string, number>()
-  let currentBlock: JpegCurrentBlock | null = null
+/** Steps between checkpoints — the per-tick replay bound. */
+const STRIDE = 2048
 
-  for (let i = 0; i <= upto && i < steps.length; i++) {
+function emptyState(): JpegCursorState {
+  return {
+    decodedBlocks: new Map(),
+    currentBlock: null,
+    quantRevealed: new Map(),
+    huffmanRevealed: new Map(),
+  }
+}
+
+function cloneState(state: JpegCursorState): JpegCursorState {
+  return {
+    decodedBlocks: new Map(state.decodedBlocks),
+    currentBlock: state.currentBlock
+      ? {
+          componentIndex: state.currentBlock.componentIndex,
+          block: state.currentBlock.block,
+          coeffs: new Int16Array(state.currentBlock.coeffs),
+          eobSeen: state.currentBlock.eobSeen,
+          written: state.currentBlock.written,
+          decodedNaturals: new Set(state.currentBlock.decodedNaturals),
+        }
+      : null,
+    quantRevealed: new Map(state.quantRevealed),
+    huffmanRevealed: new Map(state.huffmanRevealed),
+  }
+}
+
+/** Apply steps (from, upto] to a state, mutating it. */
+function applyRange(steps: DecodeStep[], from: number, upto: number, state: JpegCursorState): void {
+  for (let i = from + 1; i <= upto && i < steps.length; i++) {
     const step = steps[i]!
     switch (step.type) {
       case 'jpeg:quant-value':
-        quantRevealed.set(step.tableId, (quantRevealed.get(step.tableId) ?? 0) + 1)
+        state.quantRevealed.set(step.tableId, (state.quantRevealed.get(step.tableId) ?? 0) + 1)
         break
       case 'jpeg:huffman-symbol':
-        huffmanRevealed.set(
+        state.huffmanRevealed.set(
           `${step.tc}/${step.th}`,
-          (huffmanRevealed.get(`${step.tc}/${step.th}`) ?? 0) + 1,
+          (state.huffmanRevealed.get(`${step.tc}/${step.th}`) ?? 0) + 1,
         )
         break
       case 'jpeg:dc': {
-        // A block's decode starts with its DC coefficient.
         if (
-          !currentBlock ||
-          currentBlock.componentIndex !== step.componentIndex ||
-          currentBlock.block !== step.block
+          !state.currentBlock ||
+          state.currentBlock.componentIndex !== step.componentIndex ||
+          state.currentBlock.block !== step.block
         ) {
-          currentBlock = {
+          state.currentBlock = {
             componentIndex: step.componentIndex,
             block: step.block,
             coeffs: new Int16Array(64),
             eobSeen: false,
             written: 0,
+            decodedNaturals: new Set<number>(),
           }
         }
-        currentBlock.coeffs[0] = step.value
-        currentBlock.written = Math.max(currentBlock.written, 1)
-        decodedBlocks.set(
+        state.currentBlock.coeffs[0] = step.value
+        state.currentBlock.decodedNaturals.add(0)
+        state.currentBlock.written = Math.max(state.currentBlock.written, 1)
+        state.decodedBlocks.set(
           step.componentIndex,
-          Math.max(decodedBlocks.get(step.componentIndex) ?? 0, step.block + 1),
+          Math.max(state.decodedBlocks.get(step.componentIndex) ?? 0, step.block + 1),
         )
         break
       }
       case 'jpeg:ac':
-        if (currentBlock && step.natural >= 0) {
-          currentBlock.coeffs[step.natural] = step.value
-          currentBlock.written++
+        if (state.currentBlock && step.natural >= 0) {
+          state.currentBlock.coeffs[step.natural] = step.value
+          state.currentBlock.decodedNaturals.add(step.natural)
+          state.currentBlock.written++
         }
         break
       case 'jpeg:eob':
-        if (currentBlock) currentBlock.eobSeen = true
+        if (state.currentBlock) state.currentBlock.eobSeen = true
         break
     }
   }
+}
 
-  return { decodedBlocks, currentBlock, quantRevealed, huffmanRevealed }
+/** Checkpointed replay engine: O(STRIDE) per at() call, either direction. */
+class JpegCursorReplay {
+  /** Sorted by upto ascending; [0] is always the empty state at -1. */
+  private checkpoints: { upto: number; state: JpegCursorState }[] = [
+    { upto: -1, state: emptyState() },
+  ]
+
+  constructor(private readonly steps: DecodeStep[]) {}
+
+  at(upto: number): JpegCursorState {
+    if (upto < 0) return emptyState()
+    // The newest checkpoint at or below the cursor.
+    let idx = this.checkpoints.length - 1
+    while (idx > 0 && this.checkpoints[idx]!.upto > upto) idx--
+    const cp = this.checkpoints[idx]!
+    const state = cloneState(cp.state)
+    let covered = cp.upto
+
+    // Long jumps walk in STRIDE chunks, checkpointing each boundary so
+    // later calls (forward or backward) stay within one stride.
+    while (covered + STRIDE <= upto) {
+      const next = covered + STRIDE
+      applyRange(this.steps, covered, next, state)
+      covered = next
+      this.insertCheckpoint(covered, state)
+    }
+    applyRange(this.steps, covered, upto, state)
+    return state
+  }
+
+  private insertCheckpoint(upto: number, state: JpegCursorState): void {
+    // Sorted insert (skip duplicates).
+    let at = this.checkpoints.length
+    while (at > 0 && this.checkpoints[at - 1]!.upto > upto) at--
+    if (at > 0 && this.checkpoints[at - 1]!.upto === upto) return
+    if (at < this.checkpoints.length && this.checkpoints[at]!.upto === upto) return
+    this.checkpoints.splice(at, 0, { upto, state: cloneState(state) })
+  }
+}
+
+/** Engines per step array — both tabs share one. */
+const engines = new WeakMap<DecodeStep[], JpegCursorReplay>()
+
+export function replayJpegCursor(steps: DecodeStep[], upto: number): JpegCursorState {
+  let engine = engines.get(steps)
+  if (!engine) {
+    engine = new JpegCursorReplay(steps)
+    engines.set(steps, engine)
+  }
+  return engine.at(upto)
+}
+
+/** The naive replay — the correctness oracle for the checkpointed engine. */
+export function replayJpegCursorNaive(steps: DecodeStep[], upto: number): JpegCursorState {
+  const state = emptyState()
+  applyRange(steps, -1, upto, state)
+  return state
 }

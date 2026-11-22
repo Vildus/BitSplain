@@ -147,6 +147,50 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceEnd: sourceStart + step.matchLength,
       }
     }
+    case 'bz:rle-run':
+    case 'bz:rle-copy':
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputEnd,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'gif:code':
+      return {
+        start: step.decodeStart,
+        end: step.decodeStart + step.pixels.length,
+        isMatch: false,
+        freshStart: step.decodeStart,
+        freshEnd: step.decodeStart + step.pixels.length,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case '7z:copy-chunk':
+      return {
+        start: step.outputStart,
+        end: step.outputStart + step.bytes.length,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + step.bytes.length,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'jpeg:dc':
+    case 'jpeg:ac':
+      // JPEG output = the serialized coefficient planes (Int16 LE).
+      if (step.coefficientAt < 0) return NONE
+      return {
+        start: step.coefficientAt,
+        end: step.coefficientAt + 2,
+        isMatch: false,
+        freshStart: step.coefficientAt,
+        freshEnd: step.coefficientAt + 2,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     default:
       return NONE
   }

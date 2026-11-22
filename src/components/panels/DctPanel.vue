@@ -65,26 +65,9 @@ const idctOut = computed<Uint8Array | null>(() => {
   return out
 })
 
-/** Which coefficient cells are decoded so far in the current block. */
-const decodedNaturals = computed<Set<number> | null>(() => {
-  const s = scan.value
-  const b = block.value
-  if (!s || !b) return null
-  const naturals = new Set<number>()
-  naturals.add(0) // the DC
-  const end = timeline.current - s.stepStart
-  let inBlock = false
-  for (let i = 0; i <= end && i < s.steps.length; i++) {
-    const step = s.steps[i]!
-    if (step.type === 'jpeg:dc') {
-      inBlock = step.componentIndex === b.componentIndex && step.block === b.block
-      if (inBlock) naturals.add(0)
-    } else if (step.type === 'jpeg:ac' && inBlock && step.natural >= 0) {
-      naturals.add(step.natural)
-    }
-  }
-  return naturals
-})
+/** Which coefficient cells are decoded so far in the current block —
+ * tracked by the shared replay (no second pass over the log). */
+const decodedNaturals = computed<Set<number> | null>(() => cursor.value?.currentBlock?.decodedNaturals ?? null)
 
 /** The MCU composite: the final-RGB crop around the current MCU. */
 const mcu = computed(() => {
