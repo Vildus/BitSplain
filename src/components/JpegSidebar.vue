@@ -14,6 +14,19 @@ const model = computed(() => {
 
 const isCurrentScan = (index: number): boolean => fileStore.activeJpegScan?.index === index
 
+function scanBadgeLabel(scan: { kind: string }): string {
+  if (scan.kind === 'dc-first') return 'DC first'
+  if (scan.kind === 'dc-refine') return 'DC refine'
+  if (scan.kind === 'ac-first') return 'AC first'
+  if (scan.kind === 'ac-refine') return 'AC refine'
+  return ''
+}
+
+function scanBadge(kind: string): string {
+  if (kind === 'dc-first' || kind === 'dc-refine') return 'border-sky-800 bg-sky-950 text-sky-300'
+  return 'border-violet-800 bg-violet-950 text-violet-300'
+}
+
 function selectScan(scanIndex: number): void {
   timeline.pause()
   fileStore.openJpegScanAt(scanIndex)
@@ -74,12 +87,23 @@ const samplingName = computed(() => {
             <span class="flex items-center justify-between gap-2">
               <span class="font-semibold">
                 scan #{{ scan.index }}
+                <span
+                  v-if="scan.kind !== 'baseline'"
+                  class="ml-1 rounded border px-1 py-px text-[9px] font-semibold"
+                  :class="scanBadge(scan.kind)"
+                >
+                  {{ scanBadgeLabel(scan) }}
+                </span>
                 <span v-if="isCurrentScan(scan.index)" class="text-amber-400">◀</span>
               </span>
               <span class="font-mono text-[10px]">{{ scan.mcuCount.toLocaleString() }} MCUs</span>
             </span>
             <span class="mt-0.5 flex items-center justify-between text-[10px] opacity-80">
-              <span>{{ scan.components.length }} component{{ scan.components.length === 1 ? '' : 's' }}{{ scan.interleaved ? ' interleaved' : '' }}</span>
+              <span>{{
+                scan.kind === 'baseline'
+                  ? `${scan.components.length} component${scan.components.length === 1 ? '' : 's'}${scan.interleaved ? ' interleaved' : ''}`
+                  : `${scan.ss === 0 ? 'DC' : `AC ${scan.ss}-${scan.se}`}${scan.al > 0 ? ` · Al=${scan.al}` : ''}${scan.ah > 0 ? ' · refine' : ''}`
+              }}</span>
               <span>{{ scan.restartInterval ? `RST every ${scan.restartInterval}` : 'no restarts' }}</span>
             </span>
           </button>

@@ -744,6 +744,11 @@ export function stepFields(step: DecodeStep): StepField[] {
       break
     case 'jpeg:scan':
       push('scan', `#${step.scanIndex}`)
+      push('kind', step.scanKind)
+      if (step.scanKind !== 'baseline') {
+        push('band', step.ss === 0 ? 'DC' : `zigzag ${step.ss}–${step.se}`)
+        push('approximation', `Ah=${step.ah}, Al=${step.al}`)
+      }
       push('components', step.componentCount)
       push('MCUs', step.mcuCount.toLocaleString())
       push('restart interval', step.restartInterval || 'none')
@@ -757,6 +762,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('category', `${step.magnitudeCategory} bits`)
       push('bits', step.magnitudeCategory ? step.bits.toString(2).padStart(step.magnitudeCategory, '0') : '—')
       push('diff', `${step.diff} → level ${step.value}`)
+      if (step.al > 0) push('shift', `value << ${step.al} (successive approximation)`)
       break
     case 'jpeg:ac':
       push('scan', `#${step.scanIndex}`)
@@ -765,6 +771,33 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('run / size', `${step.run} / ${step.size}`)
       if (step.size) push('bits', step.bits.toString(2).padStart(step.size, '0'))
       push('value', `${step.value}`)
+      if (step.al > 0) push('shift', `magnitude << ${step.al} (successive approximation)`)
+      break
+    case 'jpeg:refine-dc':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('raw bit', `${step.bit}`)
+      push('bit position', `Al=${step.al}`)
+      push('level', `${step.value}`)
+      break
+    case 'jpeg:refine-bit':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('coefficient', `${step.natural} (natural)`)
+      push('correction bit', `${step.bit}`)
+      push('delta', step.delta === 0 ? 'none (unchanged)' : `${step.delta > 0 ? '+' : '−'}${Math.abs(step.delta)}`)
+      push('value', `${step.value}`)
+      push('source', step.inEobTail ? 'EOB-run tail' : 'band walk')
+      break
+    case 'jpeg:eob-run':
+      push('scan', `#${step.scanIndex}`)
+      push('component', `#${step.componentIndex}`)
+      push('block', `${step.block}`)
+      push('EOBn exponent', `r=${step.r}`)
+      push('extra bits', step.r ? step.extraBits.toString(2).padStart(step.r, '0') : '—')
+      push('run length', `${step.runLength} blocks`)
       break
     case 'jpeg:eob':
       push('scan', `#${step.scanIndex}`)

@@ -324,6 +324,10 @@ for y in range(48):
     for x in range(64):
         gp[x, y] = (x * 4 + y * 2) % 256
 g.save(out + '/gray.jpg', quality=85)
+
+# Progressive: the same photo re-sliced into spectral-selection and
+# successive-approximation scans (SOF2).
+img.save(out + '/progressive.jpg', quality=85, progressive=True)
 print('jpeg samples done')
 `
   execFileSync('python3', ['-c', script], { stdio: 'pipe', maxBuffer: 1 << 26 })
@@ -331,6 +335,7 @@ print('jpeg samples done')
     'jpeg-photo': readFileSync(join(tmp, 'photo.jpg')),
     'jpeg-edges': readFileSync(join(tmp, 'edges.jpg')),
     'jpeg-gray': readFileSync(join(tmp, 'gray.jpg')),
+    'jpeg-progressive': readFileSync(join(tmp, 'progressive.jpg')),
   }
 }
 

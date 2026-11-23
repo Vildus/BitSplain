@@ -192,8 +192,10 @@ src/
 │   │   ├── rle1.ts         #   the pre-BWT run-length pass
 │   │   └── replay.ts       #   cursor replay of MTF/selector state (UI)
 │   ├── jpeg/              # JPEG: eager markers, lazy scans (byte-exact libjpeg port)
-│   │   ├── markers.ts     #   the marker tree (DQT/DHT/SOF0/SOS) + scan walker
-│   │   ├── scan.ts        #   the MCU loop (DC/AC coefficients as steps)
+│   │   ├── markers.ts     #   the marker tree (DQT/DHT/SOF/SOS) + scan walker
+│   │   ├── scan.ts        #   the MCU loops — baseline + the four progressive
+│   │   │                  #   routines (jdphuff port: spectral selection, EOBn,
+│   │   │                  #   successive approximation, refinement bits)
 │   │   ├── bit-reader.ts  #   MSB-first with the FF00 stuffing rule
 │   │   ├── idct.ts        #   libjpeg's jpeg_idct_islow, ported faithfully
 │   │   ├── upsample.ts    #   fancy upsampling + YCbCr→RGB (jdcolor.c)
@@ -248,11 +250,15 @@ Key design decisions:
   for edge cases real tools won't emit, the `flac` CLI for a generated WAV
   corpus, the `bzip2` CLI for a 29-fixture corpus (all levels, long
   runs, random data, multi-block, multi-stream, corruption/truncation
-  rejection — every one byte-exact), and **PIL for a 14-fixture GIF
+  rejection — every one byte-exact), **PIL for a 14-fixture GIF
   corpus** (static, animated, transparency, disposal mix, interlaced,
   local color tables, forced mid-stream LZW clears) with per-frame
   pixel-exact RGBA comparison — PIL also reads our hand-crafted
-  writer's output, a mutual oracle — and **node's zlib brotli (the
+  writer's output, a mutual oracle — and **PIL for a 19-test
+  progressive JPEG corpus** (SOF2: all four scan routines, every
+  subsampling, odd sizes, restart markers, refinement correction
+  bits, truncation) with pixel-exact RGBA comparison against
+  libjpeg-turbo's jdphuff — and **node's zlib brotli (the
   reference implementation) for a 69-test Brotli corpus**: qualities
   0-11, lgwin 10-24, all modes, dictionary transforms, block
   switching, uncompressed meta-blocks, ~250 randomized fuzz fixtures
@@ -288,8 +294,8 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- JPEG follow-ups: progressive (SOF2) scans, 16-bit DQT fixtures,
-  restart-marker desync recovery display.
+- JPEG follow-ups: 16-bit DQT fixtures, restart-marker desync recovery
+  display.
 - 7z follow-ups: multi-coder chains (BCJ+LZMA), delta/BCJ filters
   (shared with the xz TODO).
 - bzip2 follow-ups: multi-stream input files with mixed levels.

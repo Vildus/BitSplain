@@ -46,11 +46,25 @@ export interface JpegScan {
   /** File offset where entropy data starts (after SOS). */
   dataStart: number
   components: JpegComponent[]
+  /**
+   * Per-scan Huffman tables, parallel to `components` — SNAPSHOTED at
+   * the SOS: progressive files redefine tables between scans, so the
+   * container-wide map holds only the final definitions.
+   */
+  dcTables: (JpegHuffmanTable | undefined)[]
+  acTables: (JpegHuffmanTable | undefined)[]
   restartInterval: number
   /** Number of MCUs in the scan. */
   mcuCount: number
   mcusPerRow: number
   interleaved: boolean
+  /** Progressive parameters (T.81 G.1): band and approximation. */
+  ss: number
+  se: number
+  ah: number
+  al: number
+  /** Which progressive decode routine this scan uses ('baseline' for SOF0/1). */
+  kind: 'baseline' | 'dc-first' | 'dc-refine' | 'ac-first' | 'ac-refine'
   /** The EOI/marker that ended the scan (-1 = end of file). */
   endMarker: number
   endOffset: number
@@ -61,6 +75,8 @@ export interface JpegContainer {
   width: number
   height: number
   precision: number
+  /** SOF2 — progressive (spectral selection + successive approximation). */
+  progressive: boolean
   components: JpegComponent[]
   quantTables: Map<number, JpegQuantTable>
   huffmanTables: Map<string, JpegHuffmanTable>
@@ -105,6 +121,7 @@ export function* parseJpegContainer(
     width: number
     height: number
     precision: number
+    progressive: boolean
     components: JpegComponent[]
   } | null = null
   const scans: JpegScan[] = []
@@ -128,6 +145,7 @@ export function* parseJpegContainer(
         width: frame.width,
         height: frame.height,
         precision: frame.precision,
+        progressive: frame.progressive,
         components: frame.components,
         quantTables,
         huffmanTables,
@@ -309,13 +327,18 @@ export function* parseJpegContainer(
           description: `DHT ${tc === 0 ? 'DC' : 'AC'} table ${th} complete: ${total} symbols, codes of 1-16 bits`,
         }
       }
-    } else if (marker === 0xc0 || marker === 0xc1) {
-      // SOF0/1 — baseline/extended sequential Huffman.
-      if (frame) throw new Error('multiple frames (multi-scan progressive?) not supported')
+    } else if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      // SOF0/1 — baseline/extended sequential Huffman; SOF2 — progressive.
+      if (frame) throw new Error('multiple frames not supported')
+      const progressive = marker === 0xc2
       const precision = bytes[start]!
       const height = readU16(bytes, start + 1)
       const width = readU16(bytes, start + 3)
       const nf = bytes[start + 5]!
+      if (progressive) {
+        // Progressive frame — scans carry spectral-selection and
+        // successive-approximation parameters, validated per SOS.
+      }
       if (precision !== 8) throw new Error(`unsupported sample precision ${precision} (only 8)`)
       if (nf !== 1 && nf !== 3) throw new Error(`unsupported component count ${nf} (1 or 3)`)
       const components: JpegComponent[] = []
@@ -352,7 +375,22 @@ export function* parseJpegContainer(
           `unsupported colorspace (component ids ${ids.join(',')} — only YCbCr with ids 1,2,3)`,
         )
       }
-      frame = { width, height, precision, components }
+      // Block geometry, computed ONCE for the whole frame (progressive
+      // scans of different interleaving must agree on block offsets):
+      // the MCU-padded grid of an interleaved scan, which is always ≥
+      // the per-component raster grid a non-interleaved scan walks.
+      const maxH = Math.max(...components.map((c) => c.h))
+      const maxV = Math.max(...components.map((c) => c.v))
+      const frameMcusPerRow = Math.ceil(width / (maxH * 8))
+      const frameMcuRows = Math.ceil(height / (maxV * 8))
+      for (const comp of components) {
+        comp.downsampledWidth = Math.ceil((width * comp.h) / maxH)
+        comp.downsampledHeight = Math.ceil((height * comp.v) / maxV)
+        comp.blocksWide = frameMcusPerRow * comp.h
+        comp.blocksHigh = frameMcuRows * comp.v
+        comp.planeStride = comp.blocksWide * 8
+      }
+      frame = { width, height, precision, progressive, components }
       yield {
         type: 'jpeg:frame',
         category: 'jpegContainer',
@@ -362,9 +400,9 @@ export function* parseJpegContainer(
         height,
         precision,
         components: components.map((c) => ({ id: c.id, h: c.h, v: c.v, tq: c.tq })),
-        description: `SOF0 (baseline): ${width}×${height}, ${nf} component${nf === 1 ? '' : 's'} (${components.map((c) => `${c.h}×${c.v}`).join(', ')} sampling)`,
+        description: `SOF${progressive ? '2 (progressive)' : marker === 0xc0 ? '0 (baseline)' : '1 (extended sequential)'}: ${width}×${height}, ${nf} component${nf === 1 ? '' : 's'} (${components.map((c) => `${c.h}×${c.v}`).join(', ')} sampling)`,
       }
-    } else if (marker >= 0xc2 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+    } else if (marker >= 0xc3 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       throw new Error(
         `unsupported SOF marker 0x${marker.toString(16)} (only baseline SOF0; progressive/lossless/arithmetic are out of scope)`,
       )
@@ -384,20 +422,42 @@ export function* parseJpegContainer(
       if (!frame) throw new Error('scan before frame')
       const ns = bytes[start]!
       const scanComponents: JpegComponent[] = []
+      const dcTables: (JpegHuffmanTable | undefined)[] = []
+      const acTables: (JpegHuffmanTable | undefined)[] = []
       for (let s = 0; s < ns; s++) {
         const cs = bytes[start + 1 + s * 2]!
         const tdTa = bytes[start + 2 + s * 2]!
         const comp = frame.components.find((c) => c.id === cs)
         if (!comp) throw new Error(`scan references unknown component id ${cs}`)
         scanComponents.push(comp)
-        comp.dcTable = tdTa >> 4
-        comp.acTable = tdTa & 0x0f
+        // Snapshot the tables themselves: later DHTs redefine them.
+        dcTables.push(huffmanTables.get(`0/${tdTa >> 4}`))
+        acTables.push(huffmanTables.get(`1/${tdTa & 0x0f}`))
       }
       const ss = bytes[start + 1 + ns * 2]!
       const se = bytes[start + 2 + ns * 2]!
-      const a = bytes[start + 3 + ns * 2]!
-      if (ss !== 0 || se !== 63 || a !== 0) {
-        throw new Error('progressive scan parameters (Ss/Se/Ah) — only baseline supported')
+      const ah = (bytes[start + 3 + ns * 2]! >> 4) & 0x0f
+      const al = bytes[start + 3 + ns * 2]! & 0x0f
+
+      let kind: JpegScan['kind']
+      if (frame.progressive) {
+        // Progressive scan validation (jdphuff.c start_pass).
+        if (ss === 0) {
+          if (se !== 0) throw new Error(`progressive DC scan with Se=${se} (must be 0)`)
+        } else {
+          if (ns !== 1) throw new Error(`progressive AC scan with ${ns} components (must be 1)`)
+          if (ss > se || se >= 64) throw new Error(`invalid band Ss=${ss}..Se=${se}`)
+        }
+        if (ah !== 0 && al !== ah - 1) {
+          throw new Error(`refinement scan with Ah=${ah}, Al=${al} (Al must be Ah−1)`)
+        }
+        if (al > 13) throw new Error(`successive approximation Al=${al} > 13`)
+        kind = ss === 0 ? (ah === 0 ? 'dc-first' : 'dc-refine') : ah === 0 ? 'ac-first' : 'ac-refine'
+      } else {
+        if (ss !== 0 || se !== 63 || ah !== 0 || al !== 0) {
+          throw new Error('progressive scan parameters in a sequential frame')
+        }
+        kind = 'baseline'
       }
 
       // Walk the entropy data to its end: markers end the scan.
@@ -421,43 +481,20 @@ export function* parseJpegContainer(
       }
       if (cursor >= bytes.length) truncated = true
 
-      // MCU geometry — component sample dimensions first (both scan
-      // styles need them).
+      // Per-scan MCU geometry; the block grids are frame-level (set at
+      // the SOF) so scans of different interleaving agree on offsets.
       const interleaved = ns > 1
       const maxH = Math.max(...frame.components.map((c) => c.h))
       const maxV = Math.max(...frame.components.map((c) => c.v))
-      for (const comp of frame.components) {
-        comp.downsampledWidth = Math.ceil((frame.width * comp.h) / maxH)
-        comp.downsampledHeight = Math.ceil((frame.height * comp.v) / maxV)
-      }
-      const mcuWidth = maxH * 8
-      const mcuHeight = maxV * 8
       let mcusPerRow: number
       let mcuRows: number
       if (interleaved) {
-        mcusPerRow = Math.ceil(frame.width / mcuWidth)
-        mcuRows = Math.ceil(frame.height / mcuHeight)
-        for (const comp of scanComponents) {
-          comp.blocksWide = mcusPerRow * comp.h
-          comp.blocksHigh = mcuRows * comp.v
-        }
+        mcusPerRow = Math.ceil(frame.width / (maxH * 8))
+        mcuRows = Math.ceil(frame.height / (maxV * 8))
       } else {
         const comp = scanComponents[0]!
         mcusPerRow = Math.ceil(comp.downsampledWidth / 8) || 1
         mcuRows = Math.ceil(comp.downsampledHeight / 8) || 1
-        comp.blocksWide = mcusPerRow
-        comp.blocksHigh = mcuRows
-      }
-      // Non-scan components still need their block grids (for the
-      // pipeline); the dimensions are already set above.
-      for (const comp of frame.components) {
-        if (!scanComponents.includes(comp)) {
-          comp.blocksWide = Math.max(comp.blocksWide, Math.ceil(comp.downsampledWidth / 8))
-          comp.blocksHigh = Math.max(comp.blocksHigh, Math.ceil(comp.downsampledHeight / 8))
-        }
-      }
-      for (const comp of frame.components) {
-        comp.planeStride = comp.blocksWide * 8
       }
 
       const scan: JpegScan = {
@@ -465,10 +502,17 @@ export function* parseJpegContainer(
         sosOffset: at,
         dataStart,
         components: scanComponents,
+        dcTables,
+        acTables,
         restartInterval,
         mcuCount: mcusPerRow * mcuRows,
         mcusPerRow,
         interleaved,
+        ss,
+        se,
+        ah,
+        al,
+        kind,
         endMarker: bytes[cursor + 1] ?? -1,
         endOffset: cursor,
         truncated,
@@ -484,7 +528,17 @@ export function* parseJpegContainer(
         restartInterval,
         mcuCount: scan.mcuCount,
         interleaved,
-        description: `SOS (scan ${scan.index}): ${ns} component${ns === 1 ? '' : 's'}${interleaved ? ' interleaved' : ''}, ${scan.mcuCount.toLocaleString()} MCUs${restartInterval ? `, restart every ${restartInterval}` : ''}${scan.truncated ? ' — TRUNCATED (no EOI)' : ''}`,
+        ss,
+        se,
+        ah,
+        al,
+        scanKind: kind,
+        description:
+          `SOS (scan ${scan.index}): ` +
+          (frame.progressive
+            ? `${kind} — ${ss === 0 ? 'DC' : `AC band ${ss}–${se}`}${ah > 0 ? `, refinement (Ah=${ah}, Al=${al})` : al > 0 ? `, Al=${al}` : ''}`
+            : `${ns} component${ns === 1 ? '' : 's'}${interleaved ? ' interleaved' : ''}`) +
+          `, ${scan.mcuCount.toLocaleString()} MCUs${restartInterval ? `, restart every ${restartInterval}` : ''}${scan.truncated ? ' — TRUNCATED (no EOI)' : ''}`,
       }
 
       at = cursor
@@ -519,6 +573,7 @@ export function* parseJpegContainer(
       width: frame.width,
       height: frame.height,
       precision: frame.precision,
+      progressive: frame.progressive,
       components: frame.components,
       quantTables,
       huffmanTables,

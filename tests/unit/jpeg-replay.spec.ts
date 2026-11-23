@@ -50,6 +50,7 @@ function syntheticSteps(): DecodeStep[] {
       bits: 5,
       diff: 5,
       value: b * 7,
+      al: 0,
       coefficientAt: b * 128,
     })
     for (let a = 1; a <= 5; a++) {
@@ -68,6 +69,7 @@ function syntheticSteps(): DecodeStep[] {
         value: a * b,
         coefficientAt: b * 128 + a * 2,
         natural: a * 7,
+        al: 0,
       })
     }
     steps.push({

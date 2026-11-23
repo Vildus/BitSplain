@@ -19,10 +19,18 @@ const scan = computed(() => fileStore.activeJpegScan)
 const componentName = (index: number): string =>
   index === 0 ? 'Y' : index === 1 ? 'Cb' : 'Cr'
 
+/** The active scan's header info (band / approximation for progressive). */
+const scanInfo = computed(() => {
+  const m = model.value
+  const s = scan.value
+  if (!m || !s) return null
+  return m.container.scans[s.index] ?? null
+})
+
 /** The cursor state — both tabs agree because both use the replay.
  * (The FULL step log: the DQT/DHT steps live in the container part.) */
 const cursor = computed(() =>
-  model.value ? replayJpegCursor(timeline.steps, timeline.current) : null,
+  model.value ? replayJpegCursor(timeline.steps, timeline.current, scan.value?.initialPlanes ?? undefined) : null,
 )
 
 /** The current block's identity + geometry. */
@@ -213,6 +221,27 @@ function dequantClass(v: number, q: number): string {
   <div data-testid="dct-panel" class="space-y-4 p-4">
     <template v-if="model">
       <template v-if="scan">
+        <!-- Progressive scan banner: which band, which approximation. -->
+        <section
+          v-if="scanInfo && scanInfo.kind !== 'baseline'"
+          class="rounded-xl border border-violet-900/60 bg-violet-950/30 p-3 text-xs text-violet-200"
+          data-testid="dct-scan-banner"
+        >
+          <span class="font-bold">{{ scanInfo.kind }}</span>
+          — spectral selection:
+          <span class="font-mono text-white">{{ scanInfo.ss === 0 ? 'DC' : `zigzag ${scanInfo.ss}–${scanInfo.se}` }}</span>
+          <template v-if="scanInfo.ah > 0">
+            · successive approximation: refinement pass at
+            <span class="font-mono text-white">Al={{ scanInfo.al }}</span>
+            (bits 0–{{ scanInfo.al }} of the magnitudes are still unset)
+          </template>
+          <template v-else-if="scanInfo.al > 0">
+            · successive approximation: first pass at
+            <span class="font-mono text-white">Al={{ scanInfo.al }}</span>
+            (magnitudes coded {{ scanInfo.al ? `>> ${scanInfo.al}` : '' }})
+          </template>
+        </section>
+
         <!-- The current block's pipeline. -->
         <section v-if="block" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <h3 class="mb-3 text-sm font-bold text-slate-200">

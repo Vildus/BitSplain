@@ -127,3 +127,100 @@ test.describe('JPEG', () => {
     await expect(page.getByTestId('jpeg-sidebar').getByText(/progressive|SOF|error/i).first()).toBeVisible()
   })
 })
+
+test.describe('JPEG progressive (SOF2)', () => {
+  test('the progressive sample lists scan kinds and sharpens per scan', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-jpeg-progressive').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('file-name')).toContainText('sample-progressive.jpg')
+
+    // The sidebar lists the scan kinds: DC first, AC bands, refinements.
+    const sidebar = page.getByTestId('jpeg-sidebar')
+    await expect(sidebar).toContainText('DC first')
+    await expect(sidebar).toContainText('AC first')
+    await expect(sidebar).toContainText('AC refine')
+    await expect(sidebar).toContainText('DC refine')
+
+    // The overview mentions the progressive re-slicing.
+    await expect(page.getByTestId('overview-panel')).toContainText('progressively')
+
+    // The step types cover the progressive vocabulary.
+    const stepTypes = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      const types = new Set(file.model.steps.map((s: any) => s.type))
+      // The active scan's steps are spliced into the timeline.
+      const active = file.activeJpegScan
+      if (active) for (const s of active.steps) types.add(s.type)
+      return [...types]
+    })
+    // Scan 0 (DC first) is open eagerly — its steps are dc/jpeg:dc.
+    for (const type of ['jpeg:scan', 'jpeg:dc']) {
+      expect(stepTypes.includes(type), `${type}`).toBe(true)
+    }
+
+    // Clicking the last scan (a refinement) decodes the chain and
+    // produces the final pixels.
+    const scanCount = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      return file.model.container.scans.length
+    })
+    await page.getByTestId(`block-0-${scanCount - 1}`).click()
+    await expect(page.getByTestId('jpeg-sidebar')).toContainText('scan #0') // still listed
+    const hasPixels = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      return file.model.pixels !== null && file.model.pixels.length > 0
+    })
+    expect(hasPixels).toBe(true)
+
+    // The DCT tab shows the scan banner with band + approximation.
+    await page.getByTestId('tab-dct').click()
+    const banner = page.getByTestId('dct-scan-banner')
+    await expect(banner).toBeVisible()
+    await expect(banner).toContainText('spectral selection')
+  })
+
+  test('scrubbing a refinement scan shows correction bits in the inspector', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-jpeg-progressive').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Open a refinement scan (AC refine, the 5th scan in this file).
+    await page.getByTestId('block-0-5').click()
+
+    // Jump to a correction bit step: the inspector explains it.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'jpeg:refine-bit'))
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('correction bit')
+
+    // An EOB run step shows the run length.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'jpeg:eob-run'))
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('run length')
+  })
+})

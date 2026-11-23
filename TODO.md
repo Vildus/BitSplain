@@ -17,6 +17,22 @@ deliberate exclusions:
 
 **Where:** `src/lib/brotli/decode-brotli.ts`, `src/formats/registry.ts`.
 
+## JPEG: progressive scope notes
+
+**Status:** SOF2 is fully decoded — spectral selection, successive
+approximation (all four scan routines ported from jdphuff), EOBn runs
+and refinement correction bits, byte-exact with PIL/libjpeg-turbo.
+Deliberate exclusions:
+
+- **Scan-script validation is strict** (bad bands, Al≠Ah−1 rejected);
+  libjpeg treats some inter-scan inconsistencies as warnings.
+- **The coefficient-plane serialized layout** uses the MCU-padded
+  block grid for every component (the interleaved convention), so
+  non-interleaved-only files carry a few unused columns on the right
+  edge — invisible in pixels, visible in the DCT tab's block grid.
+
+**Where:** `src/lib/jpeg/scan.ts`, `src/lib/jpeg/markers.ts`.
+
 ## xz: BCJ and delta filters are not implemented
 
 **Status:** deferred (agreed scope was "core": LZMA2 + CRC32/CRC64/SHA-256 +

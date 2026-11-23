@@ -775,7 +775,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
         <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
         <p class="text-xs leading-relaxed text-slate-400">
           JPEG cuts image data three ways: chroma subsampling, quantized DCT coefficients and
-          Huffman coding of what remains. The decode shown here is byte-exact with
+          Huffman coding of what remains{{ jpegModel.container.progressive ? ' — progressively: the scans below re-slice the coefficients by zigzag band (spectral selection) and bit precision (successive approximation), so the image sharpens scan by scan' : '' }}. The decode shown here is byte-exact with
           libjpeg/PIL — every IDCT rounding bit matches. The <span class="text-slate-200">Image</span> tab
           reconstructs the picture block by block with Y/Cb/Cr channel views (the chroma
           planes' true resolution shows the subsampling); the

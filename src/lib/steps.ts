@@ -1340,6 +1340,13 @@ export interface JpegScanStep extends StepBase {
   restartInterval: number
   mcuCount: number
   interleaved: boolean
+  /** Spectral selection band (progressive; 0/63 for sequential). */
+  ss: number
+  se: number
+  /** Successive approximation high / low (progressive; 0 for sequential). */
+  ah: number
+  al: number
+  scanKind: 'baseline' | 'dc-first' | 'dc-refine' | 'ac-first' | 'ac-refine'
 }
 
 export interface JpegEoiStep extends StepBase {
@@ -1355,6 +1362,8 @@ export interface JpegDcStep extends StepBase {
   bits: number
   diff: number
   value: number
+  /** Successive-approximation shift (progressive DC first scans). */
+  al: number
   /** Byte offset in the serialized coefficient planes (Int16 LE). */
   coefficientAt: number
 }
@@ -1371,6 +1380,56 @@ export interface JpegAcStep extends StepBase {
   coefficientAt: number
   /** Natural (row-major) coefficient index this step wrote; -1 for ZRL. */
   natural: number
+  /** Successive-approximation shift (progressive AC first scans). */
+  al: number
+}
+
+/** DC successive-approximation refinement: one raw bit per block. */
+export interface JpegRefineDcStep extends StepBase {
+  type: 'jpeg:refine-dc'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  /** The raw refinement bit. */
+  bit: number
+  /** The bit position being refined (Al). */
+  al: number
+  /** The new accumulated DC coefficient value. */
+  value: number
+  coefficientAt: number
+}
+
+/** AC refinement correction bit: adjusts an already-nonzero coefficient. */
+export interface JpegRefineBitStep extends StepBase {
+  type: 'jpeg:refine-bit'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  /** Natural coefficient index being corrected. */
+  natural: number
+  /** The raw correction bit. */
+  bit: number
+  /** ±(1<<al) when the bit was 1 and not already applied, else 0. */
+  delta: number
+  /** The new accumulated coefficient value. */
+  value: number
+  coefficientAt: number
+  /** Read during the EOB-run tail (vs. the main band walk). */
+  inEobTail: boolean
+}
+
+/** Progressive EOBn: a run of blocks whose band is all zero. */
+export interface JpegEobRunStep extends StepBase {
+  type: 'jpeg:eob-run'
+  scanIndex: number
+  componentIndex: number
+  block: number
+  /** The EOBn exponent (symbol 0xE0+r). */
+  r: number
+  /** The r appended bits. */
+  extraBits: number
+  /** Total blocks in the run: (1 << r) + extraBits. */
+  runLength: number
 }
 
 export interface JpegEobStep extends StepBase {
@@ -1767,6 +1826,9 @@ export type DecodeStep =
   | JpegDcStep
   | JpegAcStep
   | JpegEobStep
+  | JpegRefineDcStep
+  | JpegRefineBitStep
+  | JpegEobRunStep
   | JpegRestartStep
   | JpegQuantValueStep
   | JpegHuffmanCountStep
@@ -1870,6 +1932,8 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputEnd]
     case 'jpeg:dc':
     case 'jpeg:ac':
+    case 'jpeg:refine-dc':
+    case 'jpeg:refine-bit':
       return step.coefficientAt >= 0 ? [step.coefficientAt, step.coefficientAt + 2] : null
     case '7z:folder-end':
       return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null

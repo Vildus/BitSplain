@@ -167,7 +167,7 @@ describe('JPEG PIL oracle', () => {
     }
   })
 
-  it('rejects progressive JPEGs with the mode named', () => {
+  it('decodes progressive JPEGs (SOF2)', () => {
     const path = join(corpusDir, 'progressive.jpg')
     execFileSync(
       'python3',
@@ -183,8 +183,17 @@ img.save('${path}', quality=85, progressive=True)`,
       ],
       { stdio: 'pipe' },
     )
-    const model = decodeJpeg(new Uint8Array(readFileSync(path)), 'progressive.jpg')
-    expect(model.error).toMatch(/progressive|SOF/i)
+    const bytes = new Uint8Array(readFileSync(path))
+    const model = decodeJpeg(bytes, 'progressive.jpg')
+    expect(model.error, model.error ?? '').toBeUndefined()
+    expect(model.container.progressive).toBe(true)
+    // Every scan opens, chains and produces pixels (checked more
+    // thoroughly in the progressive corpus).
+    for (let i = 0; i < model.container.scans.length; i++) {
+      const scan = openJpegScan(bytes, model, i)
+      expect(scan, `scan ${i}`).not.toBeNull()
+    }
+    expect(model.pixels).not.toBeNull()
   })
 
   it('rejects non-JPEG data', () => {

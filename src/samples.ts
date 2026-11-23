@@ -256,6 +256,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['jpeg', 'subsampling'],
   },
   {
+    id: 'jpeg-progressive',
+    fileName: 'sample-progressive.jpg',
+    title: 'JPEG: progressive (SOF2)',
+    description:
+      'The same photo re-sliced into up to a dozen scans: DC first, then AC bands of the zigzag, then bit-by-bit refinement passes. Scrub the scans to watch the image sharpen.',
+    tags: ['jpeg', 'progressive', 'spectral selection', 'successive approximation'],
+  },
+  {
     id: 'jpeg-gray',
     fileName: 'sample-gray.jpg',
     title: 'JPEG: grayscale',

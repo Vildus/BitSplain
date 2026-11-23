@@ -69,8 +69,42 @@ function cloneState(state: JpegCursorState): JpegCursorState {
   }
 }
 
+/**
+ * Enter a block context, seeding its coefficients from the scan's
+ * initial planes (progressive scans refine prior scans' values; the
+ * steps only carry the coefficients they touch).
+ */
+function enterBlock(
+  state: JpegCursorState,
+  componentIndex: number,
+  block: number,
+  initialPlanes: Map<number, Int16Array> | null,
+): JpegCurrentBlock {
+  const coeffs = new Int16Array(64)
+  const initial = initialPlanes?.get(componentIndex)
+  if (initial && block * 64 + 64 <= initial.length) {
+    for (let i = 0; i < 64; i++) coeffs[i] = initial[block * 64 + i]!
+  }
+  const current: JpegCurrentBlock = {
+    componentIndex,
+    block,
+    coeffs,
+    eobSeen: false,
+    written: 0,
+    decodedNaturals: new Set<number>(),
+  }
+  state.currentBlock = current
+  return current
+}
+
 /** Apply steps (from, upto] to a state, mutating it. */
-function applyRange(steps: DecodeStep[], from: number, upto: number, state: JpegCursorState): void {
+function applyRange(
+  steps: DecodeStep[],
+  from: number,
+  upto: number,
+  state: JpegCursorState,
+  initialPlanes: Map<number, Int16Array> | null,
+): void {
   for (let i = from + 1; i <= upto && i < steps.length; i++) {
     const step = steps[i]!
     switch (step.type) {
@@ -89,18 +123,12 @@ function applyRange(steps: DecodeStep[], from: number, upto: number, state: Jpeg
           state.currentBlock.componentIndex !== step.componentIndex ||
           state.currentBlock.block !== step.block
         ) {
-          state.currentBlock = {
-            componentIndex: step.componentIndex,
-            block: step.block,
-            coeffs: new Int16Array(64),
-            eobSeen: false,
-            written: 0,
-            decodedNaturals: new Set<number>(),
-          }
+          enterBlock(state, step.componentIndex, step.block, initialPlanes)
         }
-        state.currentBlock.coeffs[0] = step.value
-        state.currentBlock.decodedNaturals.add(0)
-        state.currentBlock.written = Math.max(state.currentBlock.written, 1)
+        const current = state.currentBlock!
+        current.coeffs[0] = step.value
+        current.decodedNaturals.add(0)
+        current.written = Math.max(current.written, 1)
         // A COUNT of decoded blocks — NOT max-index+1: interleaved scans
         // decode blocks in MCU order (0, 1, W, W+1, …), so a raster
         // prefix assumption would report the whole first row decoded
@@ -112,12 +140,76 @@ function applyRange(steps: DecodeStep[], from: number, upto: number, state: Jpeg
         break
       }
       case 'jpeg:ac':
-        if (state.currentBlock && step.natural >= 0) {
-          state.currentBlock.coeffs[step.natural] = step.value
-          state.currentBlock.decodedNaturals.add(step.natural)
-          state.currentBlock.written++
+        if (step.natural >= 0) {
+          if (
+            !state.currentBlock ||
+            state.currentBlock.componentIndex !== step.componentIndex ||
+            state.currentBlock.block !== step.block
+          ) {
+            enterBlock(state, step.componentIndex, step.block, initialPlanes)
+            // AC-only scans (progressive) still make block progress.
+            state.decodedBlocks.set(
+              step.componentIndex,
+              (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
+            )
+          }
+          const current = state.currentBlock!
+          current.coeffs[step.natural] = step.value
+          current.decodedNaturals.add(step.natural)
+          current.written++
         }
         break
+      case 'jpeg:refine-dc': {
+        if (
+          !state.currentBlock ||
+          state.currentBlock.componentIndex !== step.componentIndex ||
+          state.currentBlock.block !== step.block
+        ) {
+          enterBlock(state, step.componentIndex, step.block, initialPlanes)
+          state.decodedBlocks.set(
+            step.componentIndex,
+            (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
+          )
+        }
+        const current = state.currentBlock!
+        current.coeffs[0] = step.value
+        current.decodedNaturals.add(0)
+        current.written = Math.max(current.written, 1)
+        break
+      }
+      case 'jpeg:refine-bit': {
+        if (
+          !state.currentBlock ||
+          state.currentBlock.componentIndex !== step.componentIndex ||
+          state.currentBlock.block !== step.block
+        ) {
+          enterBlock(state, step.componentIndex, step.block, initialPlanes)
+          state.decodedBlocks.set(
+            step.componentIndex,
+            (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
+          )
+        }
+        const current = state.currentBlock!
+        current.coeffs[step.natural] = step.value
+        current.decodedNaturals.add(step.natural)
+        current.written++
+        break
+      }
+      case 'jpeg:eob-run': {
+        if (
+          !state.currentBlock ||
+          state.currentBlock.componentIndex !== step.componentIndex ||
+          state.currentBlock.block !== step.block
+        ) {
+          enterBlock(state, step.componentIndex, step.block, initialPlanes)
+          state.decodedBlocks.set(
+            step.componentIndex,
+            (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
+          )
+        }
+        state.currentBlock!.eobSeen = true
+        break
+      }
       case 'jpeg:eob':
         if (state.currentBlock) state.currentBlock.eobSeen = true
         break
@@ -132,7 +224,11 @@ class JpegCursorReplay {
     { upto: -1, state: emptyState() },
   ]
 
-  constructor(private readonly steps: DecodeStep[]) {}
+  constructor(
+    private readonly steps: DecodeStep[],
+    /** Progressive: the planes this scan's steps refine (for seeding). */
+    private readonly initialPlanes: Map<number, Int16Array> | null,
+  ) {}
 
   at(upto: number): JpegCursorState {
     if (upto < 0) return emptyState()
@@ -147,11 +243,11 @@ class JpegCursorReplay {
     // later calls (forward or backward) stay within one stride.
     while (covered + STRIDE <= upto) {
       const next = covered + STRIDE
-      applyRange(this.steps, covered, next, state)
+      applyRange(this.steps, covered, next, state, this.initialPlanes)
       covered = next
       this.insertCheckpoint(covered, state)
     }
-    applyRange(this.steps, covered, upto, state)
+    applyRange(this.steps, covered, upto, state, this.initialPlanes)
     return state
   }
 
@@ -168,10 +264,15 @@ class JpegCursorReplay {
 /** Engines per step array — both tabs share one. */
 const engines = new WeakMap<DecodeStep[], JpegCursorReplay>()
 
-export function replayJpegCursor(steps: DecodeStep[], upto: number): JpegCursorState {
+export function replayJpegCursor(
+  steps: DecodeStep[],
+  upto: number,
+  /** Progressive scans: the planes the steps refine (block seeding). */
+  initialPlanes?: Map<number, Int16Array>,
+): JpegCursorState {
   let engine = engines.get(steps)
   if (!engine) {
-    engine = new JpegCursorReplay(steps)
+    engine = new JpegCursorReplay(steps, initialPlanes ?? null)
     engines.set(steps, engine)
   }
   return engine.at(upto)
@@ -217,8 +318,12 @@ export function jpegDecodeOrder(
 }
 
 /** The naive replay — the correctness oracle for the checkpointed engine. */
-export function replayJpegCursorNaive(steps: DecodeStep[], upto: number): JpegCursorState {
+export function replayJpegCursorNaive(
+  steps: DecodeStep[],
+  upto: number,
+  initialPlanes?: Map<number, Int16Array>,
+): JpegCursorState {
   const state = emptyState()
-  applyRange(steps, -1, upto, state)
+  applyRange(steps, -1, upto, state, initialPlanes ?? null)
   return state
 }

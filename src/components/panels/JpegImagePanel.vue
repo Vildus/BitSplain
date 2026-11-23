@@ -38,7 +38,7 @@ const componentName = (index: number): string =>
 
 /** The cursor state (shared replay — agrees with the DCT tab). */
 const cursor = computed(() =>
-  model.value ? replayJpegCursor(timeline.steps, timeline.current) : null,
+  model.value ? replayJpegCursor(timeline.steps, timeline.current, scan.value?.initialPlanes ?? undefined) : null,
 )
 
 /** Decoded blocks per component (from the shared replay). */

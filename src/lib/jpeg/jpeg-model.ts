@@ -24,6 +24,8 @@ export interface JpegScanModel {
   stepEnd: number
   steps: DecodeStep[]
   planes: Map<number, Int16Array>
+  /** Progressive: the accumulated planes this scan started from. */
+  initialPlanes: Map<number, Int16Array> | null
   /** The serialized coefficient planes (Int16 LE) — the scan's output. */
   serialized: Uint8Array
   mcuCount: number
@@ -40,6 +42,8 @@ export interface JpegFileModel {
   container: JpegContainer
   /** Cached decoded scans (bounded). */
   scans: Map<number, JpegScanModel>
+  /** Progressive: accumulated coefficients after the last decoded scan. */
+  accumulated: { afterScan: number; planes: Map<number, Int16Array> } | null
   /** RGBA pixels — computed once every scan is decoded. */
   pixels: Uint8Array | null
   /** Post-IDCT sample planes per component (native resolution). */
@@ -85,6 +89,7 @@ export function decodeJpeg(bytes: Uint8Array, fileName: string): JpegFileModel {
         width: 0,
         height: 0,
         precision: 8,
+        progressive: false,
         components: [],
         quantTables: new Map(),
         huffmanTables: new Map(),
@@ -95,11 +100,52 @@ export function decodeJpeg(bytes: Uint8Array, fileName: string): JpegFileModel {
         eoiOffset: 0,
       },
     scans: new Map(),
+    accumulated: null,
     pixels: null,
     componentPlanes: [],
     fullPlanes: [],
     error: globalError,
   }
+}
+
+/**
+ * Progressive scans refine the same coefficient planes, so scan N
+ * starts from the accumulated planes of scans 0..N-1. This keeps the
+ * latest accumulated state (independent of the bounded scan cache)
+ * and decodes earlier scans without step logs when needed. Going
+ * backward re-decodes from scratch (rare; scans are cheap without
+ * step retention).
+ */
+function ensurePlanesAfter(
+  bytes: Uint8Array,
+  model: JpegFileModel,
+  scanIndex: number,
+): Map<number, Int16Array> {
+  const acc = model.accumulated
+  let start: number
+  let planes: Map<number, Int16Array>
+  if (!acc || acc.afterScan > scanIndex) {
+    start = 0
+    planes = new Map()
+  } else {
+    start = acc.afterScan + 1
+    planes = acc.planes
+  }
+  for (let i = start; i <= scanIndex; i++) {
+    const gen = decodeJpegScanSteps(
+      bytes,
+      model.container,
+      i,
+      i === 0 ? undefined : planes,
+    )
+    let next = gen.next()
+    while (!next.done) {
+      next = gen.next() // steps discarded — only the planes matter
+    }
+    planes = next.value.planes
+  }
+  model.accumulated = { afterScan: scanIndex, planes }
+  return planes
 }
 
 /**
@@ -116,9 +162,20 @@ export function openJpegScan(
   const cached = model.scans.get(clamped)
   if (cached) return cached
 
+  const progressive = model.container.progressive
+  const initialPlanes =
+    progressive && clamped > 0
+      ? new Map(
+          [...ensurePlanesAfter(bytes, model, clamped - 1)].map(([k, v]) => [
+            k,
+            new Int16Array(v),
+          ] as const),
+        )
+      : undefined
+
   const steps: DecodeStep[] = []
   let result: JpegScanResult
-  const gen = decodeJpegScanSteps(bytes, model.container, clamped)
+  const gen = decodeJpegScanSteps(bytes, model.container, clamped, initialPlanes)
   let next = gen.next()
   while (!next.done) {
     steps.push(next.value)
@@ -126,21 +183,76 @@ export function openJpegScan(
   }
   result = next.value
 
-  // Single source of truth: the coefficient planes must rebuild from
-  // this scan's step log alone.
-  const replayed = replayOutput(bytes, steps)
   const offsets = serializePlaneOffsets(model.container)
-  for (const [compIndex, plane] of result.planes) {
-    const { base } = offsets.get(compIndex)!
-    for (let i = 0; i < plane.length; i++) {
-      const at = base + i * 2
-      const want = plane[i]!
-      const got = replayed[at]! | (replayed[at + 1]! << 8)
-      const signed = got >= 0x8000 ? got - 0x10000 : got
-      if (signed !== want) {
-        throw new Error(`scan ${clamped}: step-log replay disagrees at coefficient ${i} of component ${compIndex}`)
+  let serialized: Uint8Array
+  if (progressive) {
+    // Single source of truth: the steps (which carry absolute
+    // coefficient values) applied onto the initial planes must rebuild
+    // the result — the deltas and the absolute values agree.
+    const check = new Map<number, Int16Array>()
+    for (const [compIndex, plane] of result.planes) {
+      const copy = new Int16Array(plane.length)
+      if (initialPlanes) {
+        const init = initialPlanes.get(compIndex)
+        if (init) copy.set(init)
+      }
+      check.set(compIndex, copy)
+    }
+    for (const step of steps) {
+      if (
+        (step.type === 'jpeg:dc' ||
+          step.type === 'jpeg:ac' ||
+          step.type === 'jpeg:refine-dc' ||
+          step.type === 'jpeg:refine-bit') &&
+        step.coefficientAt >= 0
+      ) {
+        let compIndex = 0
+        let coefficient = 0
+        for (const [ci, { base }] of offsets) {
+          if (step.coefficientAt >= base) {
+            compIndex = ci
+            coefficient = (step.coefficientAt - base) / 2
+          }
+        }
+        check.get(compIndex)![coefficient] = step.value
       }
     }
+    for (const [compIndex, plane] of result.planes) {
+      const copy = check.get(compIndex)!
+      for (let i = 0; i < plane.length; i++) {
+        if (copy[i] !== plane[i]) {
+          throw new Error(
+            `scan ${clamped}: step-log replay disagrees at coefficient ${i} of component ${compIndex}`,
+          )
+        }
+      }
+    }
+    serialized = new Uint8Array(result.planeBytes)
+    for (const [compIndex, plane] of result.planes) {
+      const { base } = offsets.get(compIndex)!
+      for (let i = 0; i < plane.length; i++) {
+        const v = plane[i]!
+        serialized[base + i * 2] = v & 0xff
+        serialized[base + i * 2 + 1] = (v >> 8) & 0xff
+      }
+    }
+    model.accumulated = { afterScan: clamped, planes: result.planes }
+  } else {
+    // Sequential: the planes rebuild from this scan's step log alone.
+    const replayed = replayOutput(bytes, steps)
+    for (const [compIndex, plane] of result.planes) {
+      const { base } = offsets.get(compIndex)!
+      for (let i = 0; i < plane.length; i++) {
+        const at = base + i * 2
+        const want = plane[i]!
+        const got = replayed[at]! | (replayed[at + 1]! << 8)
+        const signed = got >= 0x8000 ? got - 0x10000 : got
+        if (signed !== want) {
+          throw new Error(`scan ${clamped}: step-log replay disagrees at coefficient ${i} of component ${compIndex}`)
+        }
+      }
+    }
+    serialized = replayed
   }
 
   const stepStart = model.steps.length
@@ -152,7 +264,8 @@ export function openJpegScan(
     stepEnd: stepStart + steps.length,
     steps,
     planes: result.planes,
-    serialized: replayed,
+    initialPlanes: initialPlanes ?? null,
+    serialized,
     mcuCount: result.mcuCount,
     truncated: result.truncated,
     componentCount: model.container.scans[clamped]!.components.length,
@@ -165,15 +278,19 @@ export function openJpegScan(
     model.scans.delete(oldest)
   }
 
-  // When every scan is decoded, run the pixel pipeline.
-  let allDecoded = true
-  for (let i = 0; i < model.container.scans.length; i++) {
-    if (!model.scans.has(i)) {
-      allDecoded = false
-      break
-    }
-  }
-  if (allDecoded) {
+  // When the last scan is decoded, run the pixel pipeline. Sequential
+  // files need every scan in the cache; progressive files finish when
+  // the FINAL scan opens (the accumulated planes hold everything).
+  const lastScan = model.container.scans.length - 1
+  const complete = progressive
+    ? clamped === lastScan
+    : (() => {
+        for (let i = 0; i <= lastScan; i++) {
+          if (!model.scans.has(i)) return false
+        }
+        return true
+      })()
+  if (complete) {
     try {
       const built = buildPixels(model)
       model.pixels = built.rgba
@@ -212,15 +329,24 @@ function buildPixels(model: JpegFileModel): {
   const pixelCount = W * H
   const rgba = new Uint8Array(pixelCount * 4)
 
-  // Gather the merged coefficient planes: for multi-scan files each
-  // component is owned by exactly one scan.
+  // Gather the merged coefficient planes. Sequential files: each
+  // component is owned by exactly one scan. Progressive files: the
+  // accumulated planes after the final scan hold everything (every
+  // scan refines the same buffers).
   const merged = new Map<number, Int16Array>()
-  for (const scan of model.scans.values()) {
-    for (const [compIndex, plane] of scan.planes) {
-      const comp = container.components[compIndex]!
-      const expected = comp.blocksWide * comp.blocksHigh * 64
-      if (plane.length === expected) {
-        merged.set(compIndex, plane)
+  if (container.progressive) {
+    if (!model.accumulated) throw new Error('progressive pixels before any scan decoded')
+    for (const [compIndex, plane] of model.accumulated.planes) {
+      merged.set(compIndex, plane)
+    }
+  } else {
+    for (const scan of model.scans.values()) {
+      for (const [compIndex, plane] of scan.planes) {
+        const comp = container.components[compIndex]!
+        const expected = comp.blocksWide * comp.blocksHigh * 64
+        if (plane.length === expected) {
+          merged.set(compIndex, plane)
+        }
       }
     }
   }
