@@ -202,15 +202,16 @@ function applyRange(
           state.currentBlock.block !== step.block
         ) {
           enterBlock(state, step.componentIndex, step.block, initialPlanes)
+          state.decodedBlocks.set(
+            step.componentIndex,
+            (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
+          )
         }
         state.currentBlock!.eobSeen = true
-        // The run decides its blocks' bands as zero in one shot: the
-        // image mask advances through all of them (blocks skipped by
-        // the run produce no further steps).
-        state.decodedBlocks.set(
-          step.componentIndex,
-          (state.decodedBlocks.get(step.componentIndex) ?? 0) + step.runLength,
-        )
+        // The run's OTHER blocks are consumed silently (no steps): the
+        // mask must NOT jump ahead of the cursor — the image panel
+        // clamps the reveal to the current block instead (for AC
+        // scans the block index is the raster position).
         break
       }
       case 'jpeg:eob':
@@ -318,6 +319,40 @@ export function jpegDecodeOrder(
     }
   }
   return orders
+}
+
+/**
+ * The image mask's decoded count for a scan's component.
+ *
+ * The step count alone is wrong twice over for progressive AC scans:
+ * EOBn runs consume blocks WITHOUT producing steps (the count lags
+ * behind the scan position), and an EOBn read must not reveal the
+ * whole run at once (the mask would run ahead of the amber cursor).
+ * The fix: in non-interleaved scans the block index IS the raster
+ * position, so clamping up to the CURRENT block reveals exactly what
+ * is decided — never more. The scan's last step flushes any trailing
+ * EOBn-consumed blocks.
+ */
+export function maskDecodedCount(
+  scan: {
+    interleaved: boolean
+    componentIndex: number
+    mcuCount: number
+    stepEnd: number
+  },
+  state: JpegCursorState | null,
+  cursor: number,
+): number {
+  if (!state) return 0
+  let decoded = state.decodedBlocks.get(scan.componentIndex) ?? 0
+  const cb = state.currentBlock
+  if (!scan.interleaved && cb && cb.componentIndex === scan.componentIndex) {
+    decoded = Math.max(decoded, cb.block + 1)
+  }
+  if (cursor >= scan.stepEnd - 1) {
+    decoded = Math.max(decoded, scan.mcuCount)
+  }
+  return decoded
 }
 
 /** The naive replay — the correctness oracle for the checkpointed engine. */

@@ -10,7 +10,7 @@
 import { computed, ref, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
-import { replayJpegCursor, jpegDecodeOrder } from '@/lib/jpeg/replay'
+import { replayJpegCursor, jpegDecodeOrder, maskDecodedCount } from '@/lib/jpeg/replay'
 import type { Viewport } from '@/lib/png/canvas-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -193,8 +193,21 @@ function syncMask(): void {
   if (!ctx) return
   // Track the scan's OWN component: chroma-only progressive scans
   // must unhide their blocks even though Y is untouched.
-  const scanComp = scan.value ? m.container.scans[scan.value.index]!.components[0]!.index : 0
-  const decoded = decodedBlocks.value.get(scanComp) ?? 0
+  const scanInfo = scan.value ? m.container.scans[scan.value.index]! : null
+  const s = scan.value
+  const decoded = scanInfo && s
+    ? maskDecodedCount(
+        {
+          interleaved: scanInfo.interleaved,
+          componentIndex: scanInfo.components[0]!.index,
+          mcuCount: s.mcuCount,
+          stepEnd: s.stepEnd,
+        },
+        cursor.value,
+        timeline.current,
+      )
+    : 0
+  const scanComp = scanInfo ? scanInfo.components[0]!.index : 0
   if (maskSyncedTo < 0 || decoded < maskSyncedTo) {
     // Rebuild: fill, then clear every decoded block (in decode order).
     ctx.clearRect(0, 0, mask.width, mask.height)

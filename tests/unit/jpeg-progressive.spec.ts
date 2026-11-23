@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
-import { replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
+import { maskDecodedCount, replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
 
 /**
  * The progressive (SOF2) corpus: every fixture is generated here and
@@ -183,6 +183,63 @@ describe('progressive JPEG corpus (oracle: PIL / libjpeg-turbo)', () => {
     let back = 0
     for (let i = 0; i < dcOnly.length; i++) if (model.pixels![i] === dcOnly[i]) back++
     expect(back).toBe(dcOnly.length)
+  })
+
+  it('the image-mask reveal never runs ahead of the current block', () => {
+    const fixture = fixtures.find((f) => f.name === 'photo-128')!
+    const model = decodeJpeg(fixture.bytes, 'mask.jpg')
+    // Walk EVERY scan, step by step: the effective decoded count (the
+    // image mask) must never exceed the current block's raster
+    // position + 1 in non-interleaved scans — the reveal stays locked
+    // to the amber cursor. EOBn runs are the trap: they cover many
+    // blocks with a single step.
+    for (let i = 0; i < model.container.scans.length; i++) {
+      const scanModel = openJpegScan(fixture.bytes, model, i)!
+      const scanInfo = model.container.scans[i]!
+      const scanComp = scanInfo.components[0]!.index
+      for (let cursor = 0; cursor < scanModel.steps.length; cursor++) {
+        const state = replayJpegCursorNaive(scanModel.steps, cursor, scanModel.initialPlanes ?? undefined)
+        const decoded = maskDecodedCount(
+          {
+            interleaved: scanInfo.interleaved,
+            componentIndex: scanComp,
+            mcuCount: scanModel.mcuCount,
+            stepEnd: scanModel.stepEnd,
+          },
+          state,
+          cursor,
+        )
+        const atLastStep = cursor === scanModel.steps.length - 1
+        // The lockstep invariant is meaningful for NON-INTERLEAVED
+        // scans, where the block index is the raster position (the
+        // production clamp applies there). Interleaved scans count
+        // every block at its DC step — no race by construction.
+        const ceiling = scanInfo.interleaved
+          ? scanModel.mcuCount * Math.max(...scanInfo.components.map((c) => c.h * c.v))
+          : atLastStep
+            ? scanModel.mcuCount
+            : state.currentBlock && state.currentBlock.componentIndex === scanComp
+              ? state.currentBlock.block + 1
+              : Number.MAX_SAFE_INTEGER
+        expect(decoded, `scan ${i} step ${cursor}`).toBeLessThanOrEqual(ceiling)
+      }
+      // And by the end, the whole scan is revealed.
+      const final = maskDecodedCount(
+        {
+          interleaved: scanInfo.interleaved,
+          componentIndex: scanComp,
+          mcuCount: scanModel.mcuCount,
+          stepEnd: scanModel.stepEnd,
+        },
+        replayJpegCursorNaive(
+          scanModel.steps,
+          scanModel.steps.length - 1,
+          scanModel.initialPlanes ?? undefined,
+        ),
+        scanModel.steps.length - 1,
+      )
+      expect(final).toBeGreaterThanOrEqual(scanModel.mcuCount)
+    }
   })
 
   it('re-opening scans out of order stays pixel-exact', () => {
