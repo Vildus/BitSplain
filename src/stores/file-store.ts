@@ -15,6 +15,7 @@ import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
+import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
@@ -138,7 +139,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** Blocks of the current scope (empty for the zip container). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel)[]
   >(() => {
     const m = model.value
     if (!m) return []
@@ -149,6 +150,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     if (m.kind === 'bzip2') return m.blocks
+    if (m.kind === 'brotli') return m.blocks
     if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
     if (m.kind === '7z') return activeSevenzFolder.value ? [activeSevenzFolder.value] : []
     if (m.kind === 'jpeg') return activeJpegScan.value ? [activeJpegScan.value] : []

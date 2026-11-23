@@ -17,6 +17,7 @@ import BzSidebar from '@/components/BzSidebar.vue'
 import GifSidebar from '@/components/GifSidebar.vue'
 import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import JpegSidebar from '@/components/JpegSidebar.vue'
+import BrSidebar from '@/components/BrSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -158,6 +159,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <GifSidebar v-else-if="fileStore.isGif" />
         <SevenzSidebar v-else-if="fileStore.is7z" />
         <JpegSidebar v-else-if="fileStore.isJpeg" />
+        <BrSidebar v-else-if="fileStore.isBrotli" />
         <MemberTree
           v-else
           :members="gzipMembers"

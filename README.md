@@ -212,11 +212,12 @@ src/
 │   │   └── gif-writer.ts   #   deterministic writer (tests/samples, PIL-verified)
 │   ├── brotli/            # Brotli: eager meta-blocks (byte-exact RFC 7932)
 │   │   ├── decode-brotli.ts#   the WBITS/meta-block/command decoder (step generator)
-│   │   ├── huffman.ts     #   simple + complex codes (appearance-order assignment)
+│   │   ├── huffman.ts     #   simple + complex codes (appearance-order assignment);
+│   │   │                  #     tree reads emit per-read sub-steps (scrubbable)
 │   │   ├── dictionary.ts  #   the static 122 KB dictionary + 121 word transforms
 │   │   ├── tables.ts      #   generated: context LUT, command LUT, dictionary geometry
 │   │   ├── replay.ts      #   checkpointed cursor replay of the distance ring
-│   │   └── brotli-model.ts#   BrotliFileModel
+│   │   └── brotli-model.ts#   BrotliFileModel + selectable meta-block blocks
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)

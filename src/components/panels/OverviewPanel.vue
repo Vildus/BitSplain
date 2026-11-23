@@ -832,9 +832,12 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           every stream is cut into meta-blocks that each rebuild their Huffman trees, and the
           literal trees are context-modeled — the previous two output bytes pick which tree
           decodes the next literal. The decode shown here is byte-exact with the reference
-          implementation. Watch the <span class="text-slate-200">LZ77 window</span> tab for
-          matches and dictionary words, and the bit stream (LSB-first, like DEFLATE) for the
-          insert-and-copy commands.
+          implementation. Pick a meta-block in the sidebar to inspect its Huffman tables and
+          watch them build read-by-read in <span class="text-slate-200">Blocks &amp; Codes</span>,
+          the <span class="text-slate-200">Contexts</span> tab shows the context maps and the
+          distance ring, the <span class="text-slate-200">LZ77 window</span> the matches and
+          dictionary words, and the bit stream (LSB-first, like DEFLATE) the insert-and-copy
+          commands.
         </p>
       </section>
     </template>

@@ -6,7 +6,22 @@
  */
 import { replayOutput } from '../model'
 import type { DecodeStep } from '../steps'
-import { decodeBrotliSteps, type BrotliDecodeResult } from './decode-brotli'
+import { decodeBrotliSteps, type BrotliDecodeResult, type BrotliMetablockInfo } from './decode-brotli'
+
+/** A meta-block in scopeBlocks-key terms (member 0, index = block index). */
+export interface BrMetablockModel extends BrotliMetablockInfo {
+  kind: 'brMetablock'
+  /** Block index — same as the metablock index. */
+  index: number
+  /** The owning stream — always 0 (brotli has one stream). */
+  memberIndex: number
+  /** Step log range [stepStart, stepEnd). */
+  stepStart: number
+  stepEnd: number
+  /** Output range covered by this meta-block. */
+  outputStart: number
+  outputEnd: number
+}
 
 export interface BrotliFileModel {
   kind: 'brotli'
@@ -14,8 +29,37 @@ export interface BrotliFileModel {
   fileSize: number
   steps: DecodeStep[]
   result: BrotliDecodeResult
+  /** Meta-blocks as selectable blocks (step ranges resolved). */
+  blocks: BrMetablockModel[]
   output: Uint8Array
   error?: string
+}
+
+/** Attach step/output ranges to the meta-blocks by scanning the log. */
+function buildBlocks(steps: DecodeStep[], metablocks: BrotliMetablockInfo[]): BrMetablockModel[] {
+  // Step index where each meta-block's log starts (its br:metablock step).
+  const starts: number[] = []
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i]!.type === 'br:metablock') starts.push(i)
+  }
+  let outputStart = 0
+  return metablocks.map((mb, blockIndex) => {
+    const stepStart = starts[blockIndex] ?? 0
+    const stepEnd = starts[blockIndex + 1] ?? steps.length
+    const length = mb.isMetadata || mb.isEmpty ? 0 : mb.dataLength
+    const model: BrMetablockModel = {
+      ...mb,
+      kind: 'brMetablock',
+      index: blockIndex,
+      memberIndex: 0,
+      stepStart,
+      stepEnd,
+      outputStart,
+      outputEnd: outputStart + length,
+    }
+    outputStart += length
+    return model
+  })
 }
 
 export function decodeBrotli(bytes: Uint8Array, fileName: string): BrotliFileModel {
@@ -54,6 +98,7 @@ export function decodeBrotli(bytes: Uint8Array, fileName: string): BrotliFileMod
         metablocks: [],
         output: new Uint8Array(0),
       },
+    blocks: buildBlocks(steps, (result ?? { metablocks: [] as BrotliMetablockInfo[] }).metablocks),
     // Replayed from the steps alone — the generator's own output is
     // only used as a cross-check in tests.
     output: replayOutput(bytes, steps),

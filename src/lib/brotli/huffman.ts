@@ -14,6 +14,7 @@
  * with only partial sorting (see buildSimpleCode). A code with a
  * single symbol consumes ZERO bits per symbol.
  */
+import type { DecodeStep } from '../steps'
 
 /** A canonical prefix code. */
 export interface BrotliHuffmanCode {
@@ -35,9 +36,9 @@ export interface BrotliHuffmanCode {
 export function readHuffmanSymbol(
   code: BrotliHuffmanCode,
   readBit: () => number,
-): { symbol: number; length: number } {
+): { symbol: number; length: number; codeValue: number } {
   if (code.singleSymbol !== undefined) {
-    return { symbol: code.singleSymbol, length: 0 }
+    return { symbol: code.singleSymbol, length: 0, codeValue: 0 }
   }
   let value = 0
   let length = 0
@@ -47,7 +48,7 @@ export function readHuffmanSymbol(
     const count = code.firstIndex[length + 1]! - code.firstIndex[length]!
     if (count > 0 && value >= code.firstCode[length]! && value < code.firstCode[length]! + count) {
       const index = code.firstIndex[length]! + value - code.firstCode[length]!
-      return { symbol: code.sorted[index]!, length }
+      return { symbol: code.sorted[index]!, length, codeValue: value }
     }
   }
   throw new Error('invalid Huffman code (ran past 15 bits)')
@@ -212,17 +213,30 @@ export interface HuffmanReadResult {
   order?: number[]
 }
 
+/** Identity + position info for the sub-steps emitted while reading a code. */
+export interface HuffmanReadCtx {
+  blockIndex: number
+  group: string
+  treeIndex: number
+  /** Current bit position (for the sub-steps' bit ranges). */
+  pos: () => number
+}
+
 /**
  * Read a Huffman code from the stream (RFC 7932 3.2-3.5): 2-bit header
  * (simple vs complex + skip), then either NSYM+1 raw symbols, or the
  * meta-code + symbol lengths with the 16/17 repeat operators whose
- * repeat counts grow exponentially.
+ * repeat counts grow exponentially. Every individual read is emitted
+ * as a sub-step (br:meta-length / br:code-length / br:code-length-repeat
+ * / br:simple-symbol) so tree construction is scrubbable; the caller
+ * summarizes with a br:tree step.
  */
-export function readHuffmanCode(
+export function* readHuffmanCode(
   alphabetSize: number,
   readBit: () => number,
   readBits: (n: number) => number,
-): HuffmanReadResult {
+  ctx: HuffmanReadCtx,
+): Generator<DecodeStep, HuffmanReadResult> {
   const hskip = readBits(2)
 
   if (hskip === 1) {
@@ -232,9 +246,23 @@ export function readHuffmanCode(
     const maxBits = Math.max(1, 32 - Math.clz32(alphabetSize - 1))
     const symbols: number[] = []
     for (let i = 0; i < numSymbols; i++) {
+      const start = ctx.pos()
       const v = readBits(maxBits)
       if (v >= alphabetSize) throw new Error(`simple code symbol ${v} exceeds alphabet ${alphabetSize}`)
       symbols.push(v)
+      yield {
+        type: 'br:simple-symbol',
+        category: 'table',
+        bitStart: start,
+        bitEnd: ctx.pos(),
+        blockIndex: ctx.blockIndex,
+        group: ctx.group,
+        treeIndex: ctx.treeIndex,
+        readIndex: i,
+        maxBits,
+        symbol: v,
+        description: `Simple code symbol ${i + 1} of ${numSymbols}: ${v} (${maxBits} bits)`,
+      }
     }
     for (let i = 0; i < symbols.length; i++) {
       for (let k = i + 1; k < symbols.length; k++) {
@@ -263,8 +291,25 @@ export function readHuffmanCode(
   let metaSpace = 32
   for (let i = hskip; i < 18; i++) {
     const codeLenIdx = CODE_LENGTH_CODE_ORDER[i]!
+    const start = ctx.pos()
     const { symbol: v } = readHuffmanSymbol(prefixCode, readBit)
     metaLengths[codeLenIdx] = v
+    yield {
+      type: 'br:meta-length',
+      category: 'table',
+      bitStart: start,
+      bitEnd: ctx.pos(),
+      blockIndex: ctx.blockIndex,
+      group: ctx.group,
+      treeIndex: ctx.treeIndex,
+      orderIndex: i,
+      symbol: codeLenIdx,
+      value: v,
+      description:
+        v === 0
+          ? `Code length of symbol ${codeLenIdx}: absent (0)`
+          : `Code length of symbol ${codeLenIdx}: ${v} bits`,
+    }
     if (v !== 0) {
       metaSpace -= 32 >> v
       numCodes++
@@ -288,6 +333,7 @@ export function readHuffmanCode(
   let repeatCodeLen = 0
   let codeSpace = 32768
   while (symbol < alphabetSize && codeSpace > 0) {
+    const start = ctx.pos()
     const { symbol: codeLen } = readHuffmanSymbol(metaCode, readBit)
     if (codeLen < 16) {
       lengths[symbol] = codeLen
@@ -297,6 +343,21 @@ export function readHuffmanCode(
         order.push(symbol)
       }
       repeat = 0
+      yield {
+        type: 'br:code-length',
+        category: 'table',
+        bitStart: start,
+        bitEnd: ctx.pos(),
+        blockIndex: ctx.blockIndex,
+        group: ctx.group,
+        treeIndex: ctx.treeIndex,
+        symbolIndex: symbol,
+        length: codeLen,
+        description:
+          codeLen === 0
+            ? `Symbol ${symbol}: absent (0)`
+            : `Symbol ${symbol}: code length ${codeLen} bits`,
+      }
       symbol++
     } else {
       const extraBits = codeLen === 16 ? 2 : 3
@@ -324,6 +385,27 @@ export function readHuffmanCode(
           order.push(symbol + k)
         }
         codeSpace -= delta << (15 - repeatCodeLen)
+      }
+      yield {
+        type: 'br:code-length-repeat',
+        category: 'table',
+        bitStart: start,
+        bitEnd: ctx.pos(),
+        blockIndex: ctx.blockIndex,
+        group: ctx.group,
+        treeIndex: ctx.treeIndex,
+        code: codeLen as 16 | 17,
+        extraBits,
+        repeatDelta,
+        repeat,
+        delta,
+        firstSymbol: symbol,
+        lastSymbol: symbol + delta,
+        length: repeatCodeLen,
+        description:
+          codeLen === 16
+            ? `Repeat previous length ${repeatCodeLen} × ${delta} more (symbols ${symbol}–${symbol + delta - 1})`
+            : `Repeat zeros × ${delta} more (symbols ${symbol}–${symbol + delta - 1})`,
       }
       symbol += delta
     }

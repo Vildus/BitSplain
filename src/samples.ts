@@ -303,6 +303,14 @@ export const SAMPLES: SampleInfo[] = [
       '432 KB of alternating repetitive text, periodic bytes and constant runs: the encoder splits the literals into several block types, each with its own Huffman trees and context modes.',
     tags: ['brotli', 'block switch', 'meta-blocks'],
   },
+  {
+    id: 'brotli-multiblock',
+    fileName: 'sample-brotli-multiblock.txt.br',
+    title: 'Brotli multi meta-block',
+    description:
+      'Quality 1 splits the stream into several meta-blocks — each rebuilds its own Huffman trees from scratch. Pick one in the sidebar to inspect its tables.',
+    tags: ['brotli', 'meta-blocks'],
+  },
 ]
 
 export function getSample(id: string): SampleInfo | undefined {

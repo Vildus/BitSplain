@@ -1489,6 +1489,68 @@ export interface BrTreeStep extends StepBase {
   order?: number[]
 }
 
+/** One length of the code-length meta-code, read via the static prefix code. */
+export interface BrMetaLengthStep extends StepBase {
+  type: 'br:meta-length'
+  blockIndex: number
+  group: string
+  treeIndex: number
+  /** Position in the permuted CODE_LENGTH_CODE_ORDER (0-17). */
+  orderIndex: number
+  /** The code-length-alphabet symbol whose length is being defined. */
+  symbol: number
+  /** The assigned code length (0-5). */
+  value: number
+}
+
+/** One symbol code length decoded through the meta-code. */
+export interface BrCodeLengthStep extends StepBase {
+  type: 'br:code-length'
+  blockIndex: number
+  group: string
+  treeIndex: number
+  /** The alphabet symbol getting a length. */
+  symbolIndex: number
+  /** The assigned code length (0-15). */
+  length: number
+}
+
+/** A 16/17 repeat operator: repeat previous length or zeros. */
+export interface BrCodeLengthRepeatStep extends StepBase {
+  type: 'br:code-length-repeat'
+  blockIndex: number
+  group: string
+  treeIndex: number
+  /** 16 = repeat previous length, 17 = repeat zeros. */
+  code: 16 | 17
+  /** The extra bits read after the operator symbol. */
+  extraBits: number
+  /** The raw repeat delta from those bits. */
+  repeatDelta: number
+  /** The total repeat count after exponential growth. */
+  repeat: number
+  /** How many NEW symbols this read covers. */
+  delta: number
+  /** Symbol range covered [firstSymbol, lastSymbol). */
+  firstSymbol: number
+  lastSymbol: number
+  /** The length applied (previous code length for 16, 0 for 17). */
+  length: number
+}
+
+/** One symbol of a simple code, read verbatim in maxBits bits. */
+export interface BrSimpleSymbolStep extends StepBase {
+  type: 'br:simple-symbol'
+  blockIndex: number
+  group: string
+  treeIndex: number
+  /** Read order within the code (0-3). */
+  readIndex: number
+  /** Bits per symbol for this alphabet. */
+  maxBits: number
+  symbol: number
+}
+
 export interface BrHeaderEndStep extends StepBase {
   type: 'br:header-end'
   blockIndex: number
@@ -1514,6 +1576,10 @@ export interface BrCommandStep extends StepBase {
   outputStart: number
   /** The insert-and-copy command symbol (0..703). */
   cmdCode: number
+  /** Which insert-copy tree decoded the command. */
+  htreeIndex: number
+  /** The Huffman code that selected the command, MSB-first. */
+  huffmanCode: number
   codeLength: number
   insertLength: number
   copyLength: number
@@ -1527,6 +1593,10 @@ export interface BrLiteralStep extends StepBase {
   context: number
   htreeIndex: number
   outputStart: number
+  /** The Huffman code that decoded this literal, MSB-first. */
+  huffmanCode: number
+  /** Code length in bits. */
+  codeLength: number
 }
 
 export interface BrDistanceStep extends StepBase {
@@ -1534,6 +1604,12 @@ export interface BrDistanceStep extends StepBase {
   blockIndex: number
   /** The distance symbol: 0-15 ring codes, 16+ explicit. */
   code: number
+  /** Which distance tree decoded the symbol. */
+  htreeIndex: number
+  /** The Huffman code that selected the symbol, MSB-first. */
+  huffmanCode: number
+  /** Code length in bits. */
+  codeLength: number
   distance: number
 }
 
@@ -1701,6 +1777,10 @@ export type DecodeStep =
   | BrBlockTypesStep
   | BrContextMapStep
   | BrTreeStep
+  | BrMetaLengthStep
+  | BrCodeLengthStep
+  | BrCodeLengthRepeatStep
+  | BrSimpleSymbolStep
   | BrHeaderEndStep
   | BrBlockSwitchStep
   | BrCommandStep

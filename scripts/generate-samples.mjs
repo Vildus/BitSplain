@@ -432,6 +432,12 @@ const brotliSamples = {
   'brotli-dictionary': makeBr(BROTLI_DICT_WORDS, 11),
   'brotli-simple': makeBr('abcabcabcabcabcabcabcabcabc', 9),
   'brotli-blocks': makeBr(makeBrotliBlocksInput(), 11),
+  // Low quality splits the stream into several meta-blocks — each
+  // rebuilds its own Huffman trees.
+  'brotli-multiblock': makeBr(
+    Buffer.concat([Buffer.from(BROTLI_TEXT.repeat(20)), Buffer.from('z'.repeat(20000)), Buffer.from(BROTLI_TEXT.repeat(20))]),
+    1,
+  ),
 }
 
 const allSamples = { ...samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples }

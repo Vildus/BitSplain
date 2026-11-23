@@ -74,6 +74,31 @@ function distanceAlphabetSize(npostfix: number, ndirect: number, maxBits: number
   return NUM_DISTANCE_SHORT_CODES + ndirect + (maxBits << (npostfix + 1))
 }
 
+/** The NPOSTFIX/NDIRECT distance LUT: extra bits + base offset per code. */
+export function distanceLut(npostfix: number, ndirect: number, alphabetSize: number) {
+  const extraBits = new Uint8Array(alphabetSize)
+  const offsets = new Int32Array(alphabetSize)
+  let i = NUM_DISTANCE_SHORT_CODES
+  for (let j = 0; j < ndirect; j++) {
+    offsets[i] = j + 1
+    i++
+  }
+  const postfix = 1 << npostfix
+  let bits = 1
+  let half = 0
+  while (i < alphabetSize) {
+    const base = ndirect + ((((2 + half) << bits) - 4) << npostfix) + 1
+    for (let j = 0; j < postfix; j++) {
+      extraBits[i] = bits
+      offsets[i] = base + j
+      i++
+    }
+    bits += half
+    half ^= 1
+  }
+  return { extraBits, offsets }
+}
+
 /** Decode a whole .br stream, yielding a step per read. */
 export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, BrotliDecodeResult> {
   const reader = new BitReader(bytes)
@@ -347,28 +372,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
     const distGroup = yield* readTreeGroup(distAlphabetMax, numDistHtrees.value, reader, blockIndex, 'distance')
 
     // ---- the NPOSTFIX/NDIRECT distance LUT ----
-    const distExtraBits = new Uint8Array(distAlphabetMax)
-    const distOffset = new Int32Array(distAlphabetMax)
-    {
-      let i = NUM_DISTANCE_SHORT_CODES
-      for (let j = 0; j < ndirect; j++) {
-        distOffset[i] = j + 1
-        i++
-      }
-      const postfix = 1 << npostfix
-      let bits = 1
-      let half = 0
-      while (i < distAlphabetMax) {
-        const base = ndirect + ((((2 + half) << bits) - 4) << npostfix) + 1
-        for (let j = 0; j < postfix; j++) {
-          distExtraBits[i] = bits
-          distOffset[i] = base + j
-          i++
-        }
-        bits += half
-        half ^= 1
-      }
-    }
+    const { extraBits: distExtraBits, offsets: distOffset } = distanceLut(npostfix, ndirect, distAlphabetMax)
 
     yield {
       type: 'br:header-end',
@@ -387,8 +391,8 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
     let commandHtree = commandGroup[0]!
     let distanceContext = 0
 
-    const distTreeFor = (context: number): BrotliHuffmanCode =>
-      distGroup[distContextMap[(blockTypeRb[2]![1] << DISTANCE_CONTEXT_BITS) + context] ?? 0] ?? distGroup[0]!
+    const distHtreeIndexFor = (context: number): number =>
+      distContextMap[(blockTypeRb[2]![1] << DISTANCE_CONTEXT_BITS) + context] ?? 0
 
     commandLoop: while (metaBlockRemaining > 0) {
       // Command block switch.
@@ -401,7 +405,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
       // then literals, THEN the distance — the bit order. ----
       const cmdStart = bit()
       const cmdOutStart = out.length
-      const { symbol: cmdCode, length: cmdCodeLen } = readHuffmanSymbol(commandHtree, () => reader.readBit())
+      const { symbol: cmdCode, length: cmdCodeLen, codeValue: cmdHuffCode } = readHuffmanSymbol(commandHtree, () => reader.readBit())
       const v = CMD_LUT[cmdCode]!
       let insertLength = v.insertLenOffset
       if (v.insertLenExtraBits > 0) insertLength += reader.readBits(v.insertLenExtraBits)
@@ -421,7 +425,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
         const context = contextId(p1, p2, contextModes[literalBlockType]! & 3)
         const htreeIndex = literalContextMap[(literalBlockType << LITERAL_CONTEXT_BITS) + context] ?? 0
         const tree = literalGroup[htreeIndex] ?? literalGroup[0]!
-        const { symbol: literal } = readHuffmanSymbol(tree, () => reader.readBit())
+        const { symbol: literal, codeValue: litHuffCode, length: litCodeLen } = readHuffmanSymbol(tree, () => reader.readBit())
         blockLength[0]!--
         out.push(literal)
         yield {
@@ -434,6 +438,8 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           context,
           htreeIndex,
           outputStart: out.length - 1,
+          huffmanCode: litHuffCode,
+          codeLength: litCodeLen,
           description: `Literal 0x${literal.toString(16).padStart(2, '0')} (context ${context} → tree ${htreeIndex})`,
         }
       }
@@ -448,6 +454,8 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           blockIndex,
           outputStart: cmdOutStart,
           cmdCode,
+          htreeIndex: blockTypeRb[1]![1]!,
+          huffmanCode: cmdHuffCode,
           codeLength: cmdCodeLen,
           insertLength,
           copyLength: 0,
@@ -471,8 +479,9 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           yield* switchBlock(2)
         }
         const distStart = bit()
-        const distTree = distTreeFor(v.context)
-        const { symbol: dcode } = readHuffmanSymbol(distTree, () => reader.readBit())
+        const distHtreeIndex = distHtreeIndexFor(v.context)
+        const distTree = distGroup[distHtreeIndex] ?? distGroup[0]!
+        const { symbol: dcode, codeValue: distHuffCode, length: distCodeLen } = readHuffmanSymbol(distTree, () => reader.readBit())
         blockLength[2]!--
         if (dcode < NUM_DISTANCE_SHORT_CODES) {
           // Short code: ring reference with deltas (RFC 7932 4).
@@ -503,6 +512,9 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             bitEnd: bit(),
             blockIndex,
             code: dcode,
+            htreeIndex: distHtreeIndex,
+            huffmanCode: distHuffCode,
+            codeLength: distCodeLen,
             distance,
             description: `Ring distance code ${dcode} → ${distance}`,
           }
@@ -516,6 +528,9 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             bitEnd: bit(),
             blockIndex,
             code: dcode,
+            htreeIndex: distHtreeIndex,
+            huffmanCode: distHuffCode,
+            codeLength: distCodeLen,
             distance,
             description: `Distance code ${dcode} + extra → ${distance}`,
           }
@@ -530,6 +545,8 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
         blockIndex,
         outputStart: cmdOutStart,
         cmdCode,
+        htreeIndex: blockTypeRb[1]![1]!,
+        huffmanCode: cmdHuffCode,
         codeLength: cmdCodeLen,
         insertLength,
         copyLength,
@@ -663,7 +680,12 @@ function* readContextMap(
 
     // The map's Huffman code over (numTrees + maxRunLengthPrefix) symbols.
     const alphabet = numTrees.value + maxRunLengthPrefix
-    const { code } = readHuffmanCode(alphabet, () => reader.readBit(), (n) => reader.readBits(n))
+    const { code } = yield* readHuffmanCode(alphabet, () => reader.readBit(), (n) => reader.readBits(n), {
+      blockIndex,
+      group: `${mapKind === 0 ? 'literal' : 'distance'} context map`,
+      treeIndex: 0,
+      pos: () => reader.bitPosition,
+    })
 
     let index = 0
     while (index < size) {
@@ -735,7 +757,12 @@ function* readTreeStep(
   treeIndex = 0,
 ): Generator<DecodeStep, BrotliHuffmanCode> {
   const start = reader.bitPosition
-  const result = readHuffmanCode(alphabetSize, () => reader.readBit(), (n) => reader.readBits(n))
+  const result = yield* readHuffmanCode(
+    alphabetSize,
+    () => reader.readBit(),
+    (n) => reader.readBits(n),
+    { blockIndex, group: name, treeIndex, pos: () => reader.bitPosition },
+  )
   yield {
     type: 'br:tree',
     category: 'table',

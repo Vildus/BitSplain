@@ -842,6 +842,41 @@ export function stepFields(step: DecodeStep): StepField[] {
       }
       break
     }
+    case 'br:meta-length':
+      push('meta-block', `#${step.blockIndex}`)
+      push('group', step.group)
+      push('tree', `#${step.treeIndex}`)
+      push('order position', `${step.orderIndex + 1} of 18`)
+      push('defines length of', `symbol ${step.symbol}`)
+      push('value', step.value === 0 ? '0 (absent)' : `${step.value} bits`)
+      break
+    case 'br:code-length':
+      push('meta-block', `#${step.blockIndex}`)
+      push('group', step.group)
+      push('tree', `#${step.treeIndex}`)
+      push('symbol', step.symbolIndex)
+      push('code length', step.length === 0 ? '0 (absent)' : `${step.length} bits`)
+      break
+    case 'br:code-length-repeat': {
+      push('meta-block', `#${step.blockIndex}`)
+      push('group', step.group)
+      push('tree', `#${step.treeIndex}`)
+      push('operator', step.code === 16 ? '16 (repeat previous length)' : '17 (repeat zeros)')
+      push('extra bits', `${step.repeatDelta} (${step.extraBits} bits read)`)
+      push('repeat count', `${step.repeat}${step.repeat > 3 ? ' (exponential growth)' : ''}`)
+      push('new symbols', `${step.delta}`)
+      push('symbol range', `${step.firstSymbol}–${step.lastSymbol - 1}`)
+      push('length applied', step.length === 0 ? '0' : `${step.length} bits`)
+      break
+    }
+    case 'br:simple-symbol':
+      push('meta-block', `#${step.blockIndex}`)
+      push('group', step.group)
+      push('tree', `#${step.treeIndex}`)
+      push('read', `${step.readIndex + 1}`)
+      push('symbol', step.symbol)
+      push('bits per symbol', step.maxBits)
+      break
     case 'br:header-end':
       push('meta-block', `#${step.blockIndex}`)
       break
@@ -855,6 +890,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('meta-block', `#${step.blockIndex}`)
       push('output', `${step.outputStart}`)
       push('command symbol', step.cmdCode)
+      push('Huffman code', step.codeLength ? step.huffmanCode.toString(2).padStart(step.codeLength, '0') : '— (0 bits)')
       push('code length', `${step.codeLength} bits`)
       push('insert length', step.insertLength)
       push('copy length', step.copyLength)
@@ -865,11 +901,15 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('byte', `0x${step.byte.toString(16).padStart(2, '0')} (${step.byte < 32 || step.byte > 126 ? '·' : String.fromCharCode(step.byte)})`)
       push('context', step.context)
       push('tree', `#${step.htreeIndex}`)
+      push('Huffman code', step.codeLength ? step.huffmanCode.toString(2).padStart(step.codeLength, '0') : '— (0 bits)')
+      push('code length', `${step.codeLength} bits`)
       push('output', `${step.outputStart}`)
       break
     case 'br:distance':
       push('meta-block', `#${step.blockIndex}`)
       push('distance symbol', step.code)
+      push('Huffman code', step.codeLength ? step.huffmanCode.toString(2).padStart(step.codeLength, '0') : '— (0 bits)')
+      push('code length', `${step.codeLength} bits`)
       push('distance', step.distance === 0x7fffffff ? 'invalid' : step.distance)
       push('source', step.code < 16 ? 'ring buffer' : 'explicit code + extra bits')
       break

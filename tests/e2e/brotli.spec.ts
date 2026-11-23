@@ -135,4 +135,63 @@ test.describe('brotli', () => {
     await goToType(page, 'br:dictionary')
     await expect(page.getByTestId('step-inspector')).toContainText('transform')
   })
+
+  test('sidebar lists meta-blocks and selects them', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-brotli-multiblock').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    const sidebar = page.getByTestId('br-sidebar')
+    await expect(sidebar).toContainText('meta-block #1')
+    await expect(sidebar).toContainText('compressed')
+    await expect(sidebar).toContainText('ISLAST')
+
+    // Clicking meta-block 1 (the empty terminator) jumps the timeline
+    // and shows its detail.
+    await page.getByTestId('block-0-1').click()
+    const blocks = page.getByTestId('blocks-panel')
+    await expect(blocks).toContainText('Meta-block #1')
+    await expect(blocks).toContainText('empty last')
+
+    // The sidebar marks the current block.
+    await expect(page.getByTestId('block-0-1')).toHaveClass(/ring-1/)
+
+    // Back to meta-block 0: its tree tables open.
+    await page.getByTestId('block-0-0').click()
+    await expect(blocks).toContainText('Meta-block #0')
+    await expect(blocks.locator('[data-testid="br-tree-table"]')).toBeVisible()
+  })
+
+  test('Blocks & Codes shows the Huffman tables and their construction', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-brotli-text').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    await page.getByTestId('tab-blocks').click()
+    const blocks = page.getByTestId('blocks-panel')
+    await expect(blocks).toContainText('Meta-block #0')
+
+    // The code-length meta-code renders its 18 read-order cells.
+    await expect(blocks.locator('[data-testid="br-meta-grid"] > div')).toHaveCount(18)
+
+    // Tree chips for all three groups; the final table lists coded symbols.
+    for (const group of ['literal', 'insert-copy', 'distance']) {
+      await expect(blocks.locator(`[data-testid="br-tree-chip-${group}-0"]`)).toBeVisible()
+    }
+    await expect(blocks.locator('[data-testid="br-tree-table"] tbody tr').first()).toBeVisible()
+
+    // Scrub a code-length step: the length grid highlights and the
+    // inspector explains the read.
+    await goToType(page, 'br:code-length')
+    await expect(page.getByTestId('step-inspector')).toContainText('code length')
+    await expect(blocks.locator('[data-testid="br-length-grid"]')).toBeVisible()
+
+    // Jump to a literal: its symbol row lights up in the table.
+    await goToType(page, 'br:literal')
+    await expect(blocks.locator('[data-testid="br-tree-table"] tr.bg-sky-950')).toHaveCount(1)
+
+    // A meta-length step highlights a cell of the meta-code grid.
+    await goToType(page, 'br:meta-length')
+    await expect(page.getByTestId('step-inspector')).toContainText('defines length of')
+  })
 })

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { decodeBrotli, brotliReplayOutput } from '@/lib/brotli/brotli-model'
 import { brotliFormat, detectFormat } from '@/formats/registry'
 import { stepFields } from '@/lib/step-fields'
+import type { BrTreeStep, DecodeStep } from '@/lib/steps'
 
 /**
  * Oracle-verified corpus: every fixture is generated here and compressed
@@ -166,9 +167,63 @@ describe('brotli corpus (oracle: node zlib brotli)', () => {
     // q11 text uses the static dictionary.
     const dictSteps = model.steps.filter((s) => s.type === 'br:dictionary')
     expect(dictSteps.length).toBeGreaterThan(0)
-    // Complex Huffman trees were read through the code-length meta-code.
+    // Complex Huffman trees were read through the code-length meta-code,
+    // one sub-step per individual read.
     const complexTrees = model.steps.filter((s) => s.type === 'br:tree' && s.kind === 'complex')
     expect(complexTrees.length).toBeGreaterThan(0)
+    for (const type of ['br:meta-length', 'br:code-length', 'br:code-length-repeat']) {
+      expect(model.steps.some((s) => s.type === type), type).toBe(true)
+    }
+    // Every meta-length read defines a value in 0..5.
+    for (const step of model.steps) {
+      if (step.type === 'br:meta-length') {
+        expect(step.value).toBeGreaterThanOrEqual(0)
+        expect(step.value).toBeLessThanOrEqual(5)
+        expect(step.orderIndex).toBeGreaterThanOrEqual(0)
+        expect(step.orderIndex).toBeLessThan(18)
+      }
+      if (step.type === 'br:code-length-repeat') {
+        expect(step.lastSymbol - step.firstSymbol).toBe(step.delta)
+      }
+    }
+  })
+
+  it('decomposes simple-code reads into per-symbol steps', () => {
+    const fixture = keyFixtures.get('runs')!
+    const model = decodeBrotli(new Uint8Array(fixture.compressed), 'runs.br')
+    expect(model.error).toBeUndefined()
+    const simple = model.steps.filter((s): s is Extract<DecodeStep, { type: 'br:simple-symbol' }> => s.type === 'br:simple-symbol')
+    expect(simple.length).toBeGreaterThan(0)
+    // The sub-steps' symbols match the br:tree summaries that follow.
+    const trees = model.steps.filter(
+      (s): s is BrTreeStep & { kind: 'simple' } => s.type === 'br:tree' && s.kind === 'simple',
+    )
+    for (const tree of trees) {
+      const syms = simple
+        .filter((s) => s.group === tree.group && s.treeIndex === tree.treeIndex)
+        .map((s) => s.symbol)
+      expect(syms).toEqual(tree.simpleSymbols ?? [])
+    }
+  })
+
+  it('carries the Huffman code on every token step', () => {
+    const fixture = keyFixtures.get('text/q11')!
+    const model = decodeBrotli(new Uint8Array(fixture.compressed), 'text.br')
+    expect(model.error).toBeUndefined()
+    for (const step of model.steps) {
+      if (
+        step.type === 'br:literal' ||
+        step.type === 'br:command' ||
+        step.type === 'br:distance'
+      ) {
+        expect(step.codeLength).toBeGreaterThanOrEqual(0)
+        expect(step.codeLength).toBeLessThanOrEqual(15)
+        if (step.codeLength > 0) {
+          // The code value fits in its length.
+          expect(step.huffmanCode).toBeLessThan(1 << step.codeLength)
+        }
+      }
+    }
   })
 
   it('reads the literal context map of a binary fixture', () => {
