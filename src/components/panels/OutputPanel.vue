@@ -214,6 +214,17 @@ function highlightOf(step: DecodeStep): OutputHighlight {
       }
     }
     case 'br:dictionary':
+      // A dictionary word is a copy too (from the static dictionary —
+      // no source range exists in the output, so no green strip).
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'br:uncompressed':
       return {
         start: step.outputStart,

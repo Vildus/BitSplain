@@ -2,6 +2,7 @@ import { brotliCompressSync, brotliDecompressSync, constants, gzipSync } from 'n
 import { describe, expect, it } from 'vitest'
 
 import { decodeBrotli, brotliReplayOutput } from '@/lib/brotli/brotli-model'
+import { buildOutputMeta } from '@/lib/model'
 import { brotliFormat, detectFormat } from '@/formats/registry'
 import { stepFields } from '@/lib/step-fields'
 import type { BrTreeStep, DecodeStep } from '@/lib/steps'
@@ -224,6 +225,30 @@ describe('brotli corpus (oracle: node zlib brotli)', () => {
         }
       }
     }
+  })
+
+  it('marks copied bytes (LZ77 + dictionary) as matches in the output meta', () => {
+    const fixture = keyFixtures.get('text/q11')!
+    const model = decodeBrotli(new Uint8Array(fixture.compressed), 'text.br')
+    expect(model.error).toBeUndefined()
+    const meta = buildOutputMeta(model.steps, model.output.length)
+    expect(meta).not.toBeNull()
+    const byteIsMatch = meta!.byteIsMatch
+    let copied = 0
+    let literal = 0
+    for (const step of model.steps) {
+      if (step.type === 'br:literal') {
+        expect(byteIsMatch[step.outputStart]).toBe(0)
+        literal++
+      } else if (step.type === 'br:copy' || step.type === 'br:dictionary') {
+        for (let b = step.outputStart; b < step.outputEnd; b++) {
+          expect(byteIsMatch[b]).toBe(1)
+        }
+        copied++
+      }
+    }
+    expect(copied).toBeGreaterThan(0)
+    expect(literal).toBeGreaterThan(0)
   })
 
   it('reads the literal context map of a binary fixture', () => {

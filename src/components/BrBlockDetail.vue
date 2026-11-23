@@ -431,100 +431,102 @@ const kindBadge = computed(() => {
         </button>
       </div>
 
-      <div v-if="selectedTree" class="space-y-4">
-        <!-- the code-length meta-code -->
-        <div
-          v-if="selectedTree.kind === 'complex' && metaFillIn.length > 0"
-          class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
-        >
-          <h4 class="text-xs font-bold text-slate-300">
-            Code-length meta-code
-            <span class="ml-1 font-normal text-slate-500">— the code that describes the code</span>
-          </h4>
-          <div class="mt-2 grid w-fit grid-cols-9 gap-0.5" data-testid="br-meta-grid">
-            <div
-              v-for="cell in metaFillIn"
-              :key="cell.orderIndex"
-              class="flex h-9 w-11 cursor-pointer flex-col items-center justify-center rounded font-mono text-[10px] leading-none"
-              :class="[
-                lengthColor(cell.length),
-                highlightedMetaSymbol === cell.symbol ? 'outline outline-2 outline-white' : '',
-              ]"
-              :title="`symbol ${cell.symbol}: ${cell.length === 0 ? 'absent' : cell.length + ' bits'} — click to jump to its read`"
-              @click="goToStep(cell.stepIndex)"
-            >
-              <span class="text-slate-400">{{ cell.symbol }}</span>
-              <span>{{ cell.length || '·' }}</span>
-            </div>
-          </div>
-          <p class="mt-2 text-[10px] text-slate-500">
-            In permuted read order (1, 2, 3, 4, 0, 5, 17, …); each value is read through the static
-            prefix code. Click a cell to jump to its read.
-          </p>
-        </div>
-
-        <!-- symbol code lengths filling in -->
-        <div v-if="fillIn" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-          <h4 class="text-xs font-bold text-slate-300">
-            Symbol code lengths
-            <span class="ml-1 font-normal text-slate-500">— replayed at the cursor</span>
-          </h4>
+      <div v-if="selectedTree" class="grid items-start gap-4 xl:grid-cols-2">
+        <div class="min-w-0 space-y-4">
+          <!-- the code-length meta-code -->
           <div
-            class="mt-2 grid w-fit grid-cols-[repeat(16,minmax(0,1fr))] gap-0.5"
-            data-testid="br-length-grid"
+            v-if="selectedTree.kind === 'complex' && metaFillIn.length > 0"
+            class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
           >
-            <div
-              v-for="cell in fillIn.cells"
-              :key="cell.symbol"
-              class="flex h-7 w-7 cursor-pointer items-center justify-center rounded font-mono text-[10px]"
-              :class="[
-                lengthColor(cell.length),
-                highlightedSymbol === cell.symbol ? 'outline outline-2 outline-white' : '',
-              ]"
-              :title="`symbol ${cell.symbol}: ${cell.length === 0 ? 'not assigned yet' : cell.length + ' bits'} — click to jump to its read`"
-              @click="goToStep(cell.stepIndex)"
-            >
-              {{ cell.length || '·' }}
+            <h4 class="text-xs font-bold text-slate-300">
+              Code-length meta-code
+              <span class="ml-1 font-normal text-slate-500">— the code that describes the code</span>
+            </h4>
+            <div class="mt-2 grid w-fit grid-cols-9 gap-0.5" data-testid="br-meta-grid">
+              <div
+                v-for="cell in metaFillIn"
+                :key="cell.orderIndex"
+                class="flex h-9 w-11 cursor-pointer flex-col items-center justify-center rounded font-mono text-[10px] leading-none"
+                :class="[
+                  lengthColor(cell.length),
+                  highlightedMetaSymbol === cell.symbol ? 'outline outline-2 outline-white' : '',
+                ]"
+                :title="`symbol ${cell.symbol}: ${cell.length === 0 ? 'absent' : cell.length + ' bits'} — click to jump to its read`"
+                @click="goToStep(cell.stepIndex)"
+              >
+                <span class="text-slate-400">{{ cell.symbol }}</span>
+                <span>{{ cell.length || '·' }}</span>
+              </div>
             </div>
+            <p class="mt-2 text-[10px] text-slate-500">
+              In permuted read order (1, 2, 3, 4, 0, 5, 17, …); each value is read through the static
+              prefix code. Click a cell to jump to its read.
+            </p>
           </div>
-          <p class="mt-2 text-[10px] text-slate-500">
-            {{ fillIn.alphabetSize }} symbols; repeat operators 16/17 fill whole spans at once.
-            Scrub the code-length steps to watch the table build.
-          </p>
-        </div>
 
-        <!-- simple-code symbol reads -->
-        <div
-          v-if="selectedTree.kind === 'simple'"
-          class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
-        >
-          <h4 class="text-xs font-bold text-slate-300">Simple code — symbols read verbatim</h4>
-          <ul class="mt-2 space-y-1 font-mono text-xs">
-            <li
-              v-for="(read, i) in simpleReads"
-              :key="i"
-              class="flex items-center gap-3 rounded px-2 py-1 text-slate-300"
+          <!-- symbol code lengths filling in -->
+          <div v-if="fillIn" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+            <h4 class="text-xs font-bold text-slate-300">
+              Symbol code lengths
+              <span class="ml-1 font-normal text-slate-500">— replayed at the cursor</span>
+            </h4>
+            <div
+              class="mt-2 grid w-fit grid-cols-[repeat(16,minmax(0,1fr))] gap-0.5"
+              data-testid="br-length-grid"
             >
-              <span class="text-slate-500">read {{ read.readIndex + 1 }}</span>
-              <span>{{ read.symbol }}</span>
-              <span class="text-slate-500">{{ read.maxBits }} bits</span>
-            </li>
-          </ul>
-          <p v-if="selectedTree.step.treeSelect !== undefined" class="mt-2 text-[10px] text-slate-500">
-            Tree select = {{ selectedTree.step.treeSelect }} → code lengths
-            {{ selectedTree.step.treeSelect === 0 ? '2,2,2,2' : '1,2,3,3' }}
-          </p>
+              <div
+                v-for="cell in fillIn.cells"
+                :key="cell.symbol"
+                class="flex h-7 w-7 cursor-pointer items-center justify-center rounded font-mono text-[10px]"
+                :class="[
+                  lengthColor(cell.length),
+                  highlightedSymbol === cell.symbol ? 'outline outline-2 outline-white' : '',
+                ]"
+                :title="`symbol ${cell.symbol}: ${cell.length === 0 ? 'not assigned yet' : cell.length + ' bits'} — click to jump to its read`"
+                @click="goToStep(cell.stepIndex)"
+              >
+                {{ cell.length || '·' }}
+              </div>
+            </div>
+            <p class="mt-2 text-[10px] text-slate-500">
+              {{ fillIn.alphabetSize }} symbols; repeat operators 16/17 fill whole spans at once.
+              Scrub the code-length steps to watch the table build.
+            </p>
+          </div>
+
+          <!-- simple-code symbol reads -->
+          <div
+            v-if="selectedTree.kind === 'simple'"
+            class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+          >
+            <h4 class="text-xs font-bold text-slate-300">Simple code — symbols read verbatim</h4>
+            <ul class="mt-2 space-y-1 font-mono text-xs">
+              <li
+                v-for="(read, i) in simpleReads"
+                :key="i"
+                class="flex items-center gap-3 rounded px-2 py-1 text-slate-300"
+              >
+                <span class="text-slate-500">read {{ read.readIndex + 1 }}</span>
+                <span>{{ read.symbol }}</span>
+                <span class="text-slate-500">{{ read.maxBits }} bits</span>
+              </li>
+            </ul>
+            <p v-if="selectedTree.step.treeSelect !== undefined" class="mt-2 text-[10px] text-slate-500">
+              Tree select = {{ selectedTree.step.treeSelect }} → code lengths
+              {{ selectedTree.step.treeSelect === 0 ? '2,2,2,2' : '1,2,3,3' }}
+            </p>
+          </div>
         </div>
 
         <!-- the final table -->
-        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4" data-testid="br-tree-table">
+        <div class="min-w-0 rounded-xl border border-slate-800 bg-slate-900/40 p-4" data-testid="br-tree-table">
           <h4 class="text-xs font-bold text-slate-300">
             {{ selectedTree.group }} tree #{{ selectedTree.treeIndex }}
             <span class="ml-1 font-normal text-slate-500">
               — {{ selectedTree.entries.length }} symbols with codes
             </span>
           </h4>
-          <div class="mt-2 max-h-80 overflow-y-auto rounded-lg border border-slate-800">
+          <div class="mt-2 max-h-[60vh] overflow-y-auto rounded-lg border border-slate-800">
             <table class="w-full table-fixed text-left font-mono text-[11px]">
               <thead class="sticky top-0 bg-slate-900 text-[10px] uppercase tracking-wide text-slate-500">
                 <tr>

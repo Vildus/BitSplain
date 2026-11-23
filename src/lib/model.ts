@@ -668,6 +668,9 @@ export function buildOutputMeta(
     for (let byte = range[0]; byte < range[1]; byte++) {
       byteStepIndex[byte] = i
       if (step.type === 'deflate:token:match') byteIsMatch[byte] = 1
+      // Brotli copies: LZ77 back-references and static-dictionary
+      // words are both match-written (not decoded as literals).
+      if (step.type === 'br:copy' || step.type === 'br:dictionary') byteIsMatch[byte] = 1
     }
   }
   return { byteStepIndex, byteIsMatch }
