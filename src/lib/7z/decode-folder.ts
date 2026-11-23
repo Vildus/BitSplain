@@ -12,12 +12,50 @@ import type { DecodeStep } from '../steps'
 import { Crc32 } from '../crc32'
 import { OutputBuffer } from '../output-buffer'
 import { decodeLzmaRun, decodePropsByte, LzmaState } from '../lzma/lzma-decoder'
+import {
+  bcjArm64Decode,
+  bcjArmDecode,
+  bcjArmThumbDecode,
+  bcjPowerPcDecode,
+  bcjRiscvDecode,
+  bcjSparcDecode,
+  bcjX86Decode,
+  deltaDecode,
+  newBcjX86State,
+  newDeltaState,
+  type BranchConversion,
+} from '../byte-filters/filters'
 import { decodeLzma2Stream } from '../lzma/lzma2'
 import type { SevenzFileEntry, SevenzFolder, SevenzStreamsInfo } from './header'
 import { methodName } from './header'
 
 export const LZMA_ID = [0x03, 0x01, 0x01]
 export const LZMA2_ID = [0x21]
+export const DELTA_ID = [0x03]
+export const BCJ_X86_ID = [0x03, 0x03, 0x01, 0x03]
+export const BCJ_ARM_ID = [0x03, 0x03, 0x05, 0x01]
+export const BCJ_ARMT_ID = [0x03, 0x03, 0x07, 0x01]
+export const BCJ_ARM64_ID = [0x0a]
+export const BCJ_PPC_ID = [0x03, 0x03, 0x02, 0x05]
+export const BCJ_SPARC_ID = [0x03, 0x03, 0x08, 0x05]
+export const BCJ_RISCV_ID = [0x0b]
+
+/** The conversion filters (7-Zip SDK Bra/Delta ports). */
+const FILTER_DECODERS: { id: number[]; name: string; kind: 'delta' | 'bcj'; arch?: string }[] = [
+  { id: DELTA_ID, name: 'Delta', kind: 'delta' },
+  { id: BCJ_X86_ID, name: 'BCJ x86', kind: 'bcj', arch: 'x86' },
+  { id: BCJ_ARM_ID, name: 'BCJ ARM', kind: 'bcj', arch: 'arm' },
+  { id: BCJ_ARMT_ID, name: 'BCJ ARMThumb', kind: 'bcj', arch: 'armthumb' },
+  { id: BCJ_ARM64_ID, name: 'BCJ ARM64', kind: 'bcj', arch: 'arm64' },
+  { id: BCJ_PPC_ID, name: 'BCJ PowerPC', kind: 'bcj', arch: 'powerpc' },
+  { id: BCJ_SPARC_ID, name: 'BCJ SPARC', kind: 'bcj', arch: 'sparc' },
+  { id: BCJ_RISCV_ID, name: 'BCJ RISC-V', kind: 'bcj', arch: 'riscv' },
+]
+
+/** Is this method ID a supported conversion filter? */
+function filterFor(methodId: number[]): (typeof FILTER_DECODERS)[number] | null {
+  return FILTER_DECODERS.find((f) => arraysEqual(f.id, methodId)) ?? null
+}
 export const COPY_ID = [0x00]
 
 export interface SevenzFolderResult {
@@ -39,11 +77,18 @@ export function* decodeSevenzFolderSteps(
   if (!folder) throw new Error(`folder ${folderIndex} does not exist`)
   const name = label ? `${label}: folder ${folderIndex}` : `folder ${folderIndex}`
 
-  if (folder.coders.length !== 1) {
-    const methods = folder.coders.map((c) => methodName(c.methodId)).join(' → ')
-    throw new Error(
-      `${name} uses a ${folder.coders.length}-coder chain (${methods}) — multi-coder folders are not supported yet`,
-    )
+  // Chain layout: the header lists coders in DECODE order — coders[0]
+  // consumes the pack stream (the decompressor: LZMA/LZMA2/Copy), and
+  // the following coders transform its output in sequence. With
+  // `-m0=Delta -m1=LZMA2` the header stores [LZMA2, Delta]: pack
+  // stream → LZMA2 → Delta → folder output.
+  const chainMethods = folder.coders.map((c) => methodName(c.methodId))
+  for (let c = 1; c < folder.coders.length; c++) {
+    if (!filterFor(folder.coders[c]!.methodId)) {
+      throw new Error(
+        `${name} uses a ${folder.coders.length}-coder chain (${chainMethods.join(' → ')}) — chained coders other than the conversion filters are not supported yet`,
+      )
+    }
   }
   const coder = folder.coders[0]!
 
@@ -140,6 +185,107 @@ export function* decodeSevenzFolderSteps(
   if (out.length !== folder.unpackSize) {
     throw new Error(`${name} produced ${out.length.toLocaleString()} B, header promised ${folder.unpackSize.toLocaleString()}`)
   }
+
+  // ---- conversion filters (data-flow order after the decoder) ----
+  // Applied in place over the folder's output; the folder CRC below
+  // is computed over the POST-filter bytes.
+  const filters = folder.coders.slice(1).map((c) => filterFor(c.methodId)!)
+  for (let f = 0; f < filters.length; f++) {
+    const filter = filters[f]!
+    const props = folder.coders[f + 1]!.properties ?? []
+    const range = out.mutableRange(0, out.length)
+    if (filter.kind === 'delta') {
+      if (props.length !== 1) {
+        throw new Error(`${name}: Delta coder needs 1 property byte (got ${props.length})`)
+      }
+      const dist = props[0]! + 1
+      const state = newDeltaState(dist)
+      const CHUNK = 4096
+      let chunkIndex = 0
+      let at = 0
+      while (at < range.length) {
+        const size = Math.min(CHUNK, range.length - at)
+        deltaDecode(range, at, size, dist, state)
+        yield {
+          type: 'xz:filter-delta',
+          category: 'structure',
+          folderIndex,
+          dist,
+          chunkIndex,
+          outputStart: at,
+          bytes: Uint8Array.from(range.subarray(at, at + size)),
+          bitStart: folder.packStreamStart * 8,
+          bitEnd: (folder.packStreamStart + folder.packStreamLength) * 8,
+          description: `${name} delta filter (distance ${dist}): chunk ${chunkIndex} — each byte + the byte ${dist} back`,
+        }
+        chunkIndex++
+        at += size
+      }
+      yield {
+        type: 'xz:filter',
+        category: '7zContainer',
+        folderIndex,
+        filterId: 0,
+        filterName: filter.name,
+        props: [...props],
+        chainPosition: f,
+        transformed: range.length,
+        conversions: chunkIndex,
+        bitStart: folder.packStreamStart * 8,
+        bitEnd: (folder.packStreamStart + folder.packStreamLength) * 8,
+        description: `${name} Delta filter (distance ${props[0]! + 1}) over ${range.length.toLocaleString()} B in ${chunkIndex} chunk${chunkIndex === 1 ? '' : 's'}`,
+      }
+    } else {
+      const list: BranchConversion[] = []
+      if (filter.arch === 'x86') {
+        bcjX86Decode(range, 0, newBcjX86State(), list)
+      } else if (filter.arch === 'arm') {
+        bcjArmDecode(range, 0, list)
+      } else if (filter.arch === 'armthumb') {
+        bcjArmThumbDecode(range, 0, list)
+      } else if (filter.arch === 'arm64') {
+        bcjArm64Decode(range, 0, list)
+      } else if (filter.arch === 'powerpc') {
+        bcjPowerPcDecode(range, 0, list)
+      } else if (filter.arch === 'sparc') {
+        bcjSparcDecode(range, 0, list)
+      } else if (filter.arch === 'riscv') {
+        bcjRiscvDecode(range, 0, list)
+      }
+      for (const conv of list) {
+        yield {
+          type: 'xz:filter-branch',
+          category: 'structure',
+          folderIndex,
+          filterId: 0,
+          filterName: filter.name,
+          offset: conv.offset,
+          before: conv.before | 0,
+          after: conv.after | 0,
+          outputStart: conv.offset + conv.writeAt,
+          bytes: conv.written,
+          bitStart: folder.packStreamStart * 8,
+          bitEnd: (folder.packStreamStart + folder.packStreamLength) * 8,
+          description: `${name} ${filter.name}: branch at +${conv.offset} — relative target 0x${(conv.before >>> 0).toString(16)} → absolute 0x${(conv.after >>> 0).toString(16)}`,
+        }
+      }
+      yield {
+        type: 'xz:filter',
+        category: '7zContainer',
+        folderIndex,
+        filterId: 0,
+        filterName: filter.name,
+        props: [...props],
+        chainPosition: f,
+        transformed: range.length,
+        conversions: list.length,
+        bitStart: folder.packStreamStart * 8,
+        bitEnd: (folder.packStreamStart + folder.packStreamLength) * 8,
+        description: `${name} ${filter.name} filter over ${range.length.toLocaleString()} B — ${list.length} branch${list.length === 1 ? '' : 'es'} converted`,
+      }
+    }
+  }
+
   const output = out.bytes()
 
   // Folder CRC.

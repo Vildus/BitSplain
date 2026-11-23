@@ -809,8 +809,11 @@ export interface XzBlockEndStep extends StepBase {
 /** A conversion filter applied to a block's LZMA2 output (xz spec 5.3). */
 export interface XzFilterStep extends StepBase {
   type: 'xz:filter'
-  streamIndex: number
-  blockIndex: number
+  /** xz streams/blocks; absent when reused from the 7z decoder. */
+  streamIndex?: number
+  blockIndex?: number
+  /** 7z folders (when reused from the 7z decoder). */
+  folderIndex?: number
   /** The filter ID (0x03 delta, 0x04 x86, ...). */
   filterId: number
   filterName: string
@@ -827,8 +830,11 @@ export interface XzFilterStep extends StepBase {
 /** One BCJ branch conversion: a relative call/jump target made absolute. */
 export interface XzFilterBranchStep extends StepBase {
   type: 'xz:filter-branch'
-  streamIndex: number
-  blockIndex: number
+  /** xz streams/blocks; absent when reused from the 7z decoder. */
+  streamIndex?: number
+  blockIndex?: number
+  /** 7z folders (when reused from the 7z decoder). */
+  folderIndex?: number
   filterId: number
   filterName: string
   /** The instruction's offset within the block's output. */
@@ -846,8 +852,11 @@ export interface XzFilterBranchStep extends StepBase {
 /** One ~4 KiB chunk of delta-filtered output. */
 export interface XzFilterDeltaStep extends StepBase {
   type: 'xz:filter-delta'
-  streamIndex: number
-  blockIndex: number
+  /** xz streams/blocks; absent when reused from the 7z decoder. */
+  streamIndex?: number
+  blockIndex?: number
+  /** 7z folders (when reused from the 7z decoder). */
+  folderIndex?: number
   /** The delta distance (1-256). */
   dist: number
   chunkIndex: number

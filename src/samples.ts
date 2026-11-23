@@ -312,6 +312,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['brotli', 'block switch', 'meta-blocks'],
   },
   {
+    id: '7z-bcj',
+    fileName: 'sample-7z-bcj.7z',
+    title: '7z: Delta + BCJ filter chain',
+    description:
+      'Real x86 machine code through a three-coder chain: LZMA2 decompresses, then the BCJ filter converts call/jump targets to absolute, then Delta smooths the residue. The folder header lists the coders in decode order.',
+    tags: ['7z', 'bcj', 'delta filter'],
+  },
+  {
     id: 'xz-delta',
     fileName: 'sample-xz-delta.bin.xz',
     title: 'xz: delta filter',

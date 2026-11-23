@@ -34,6 +34,9 @@ const bigText = Buffer.from(
 )
 const emptyFile = Buffer.alloc(0)
 
+/** Real x86 machine code — dense call/jump targets for the BCJ filters. */
+const x86CodeFile = Buffer.from(readFileSync('/usr/bin/xz').subarray(0, 30_000))
+
 const fixtures: Fixture[] = [
   {
     name: 'lzma-solid',
@@ -75,6 +78,62 @@ const fixtures: Fixture[] = [
     args: ['-bd'],
     sources: { 'src/a.txt': textFile, 'src/b.bin': randomFile, 'src/c.txt': runsFile },
   },
+  // ---- conversion filter chains (the liblzma Bra/Delta ports) ----
+  {
+    name: 'delta4-lzma2',
+    args: ['-bd', '-m0=Delta:4', '-m1=LZMA2'],
+    sources: { 'src/a.txt': textFile, 'src/b.bin': randomFile },
+  },
+  {
+    name: 'delta1-lzma2',
+    args: ['-bd', '-m0=Delta:1', '-m1=LZMA2'],
+    sources: { 'src/a.txt': textFile },
+  },
+  {
+    name: 'bcj-lzma2',
+    args: ['-bd', '-m0=BCJ', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile, 'src/a.txt': textFile },
+  },
+  {
+    name: 'bcj-lzma',
+    args: ['-bd', '-m0=BCJ', '-m1=LZMA'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'delta-bcj-lzma2',
+    args: ['-bd', '-m0=Delta:4', '-m1=BCJ', '-m2=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-arm64',
+    args: ['-bd', '-m0=ARM64', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-arm',
+    args: ['-bd', '-m0=ARM', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-armthumb',
+    args: ['-bd', '-m0=ARMT', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-ppc',
+    args: ['-bd', '-m0=PPC', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-sparc',
+    args: ['-bd', '-m0=SPARC', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
+  {
+    name: 'bcj-riscv',
+    args: ['-bd', '-m0=RISCV', '-m1=LZMA2'],
+    sources: { 'src/code.bin': x86CodeFile },
+  },
 ]
 
 interface Loaded {
@@ -107,6 +166,26 @@ const loaded: Loaded[] = []
   }
 }
 
+/** Read every file out of an archive with the 7z CLI → JSON. */
+function cliContents(archivePath: string): Record<string, string> {
+  // The corpus packs under src/ — list and extract each.
+  const listed = execFileSync('7z', ['l', '-slt', archivePath], { stdio: 'pipe', maxBuffer: 1 << 26 })
+    .toString()
+  const out: Record<string, string> = {}
+  const re = /Path = (.+)/g
+  const paths: string[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(listed))) {
+    if (!m[1]!.endsWith('.7z')) paths.push(m[1]!)
+  }
+  for (const p of paths.slice(1)) {
+    // Skip the archive's own path line (first Path = the archive).
+    const data = execFileSync('7z', ['e', '-so', archivePath, p], { stdio: 'pipe', maxBuffer: 1 << 26 })
+    out[p] = data.toString('base64')
+  }
+  return out
+}
+
 /** Read every file out of an archive with py7zr → JSON. */
 function py7zrContents(archivePath: string): Record<string, string> {
   const script = `
@@ -136,7 +215,12 @@ describe('7z CLI + py7zr oracle', () => {
   for (const fixture of loaded) {
     it(`decodes ${fixture.name} byte-exactly with every CRC verified`, () => {
       const archivePath = join(corpusDir, `${fixture.name}.7z`)
-      const py = py7zrContents(archivePath)
+      // py7zr (the second oracle) doesn't know the short ARM64 (0x0a)
+      // and RISCV (0x0b) method IDs this 7-Zip writes — the CLI extract
+      // + folder CRCs remain the oracle for those two.
+      const py = fixture.name === 'bcj-arm64' || fixture.name === 'bcj-riscv'
+        ? cliContents(archivePath)
+        : py7zrContents(archivePath)
 
       const model = decodeSevenz(fixture.bytes, `${fixture.name}.7z`)
       expect(model.error, `${fixture.name} container`).toBeUndefined()
@@ -184,8 +268,9 @@ describe('7z CLI + py7zr oracle', () => {
     expect(names).toContainEqual({ name: 'src/a.txt', empty: false })
   })
 
-  it('rejects a BCJ-compressed archive with the method named', () => {
-    // Compress an x86-ish blob with BCJ + LZMA.
+  it('decodes a hand-crafted BCJ blob (dense E8 branches)', () => {
+    // Compress an x86-ish blob with BCJ + LZMA — dense false-positive
+    // candidates exercise the prev-mask state.
     const srcPath = join(corpusDir, 'bcj.bin')
     const blob = Buffer.from(
       Array.from({ length: 500 }, (_, i) => (i % 7 === 0 ? 0xe8 : i % 251)),
@@ -197,13 +282,14 @@ describe('7z CLI + py7zr oracle', () => {
       { stdio: 'pipe' },
     )
     const model = decodeSevenz(new Uint8Array(readFileSync(join(corpusDir, 'bcj.7z'))), 'bcj.7z')
-    let failed = ''
-    try {
-      openSevenzFolder(new Uint8Array(readFileSync(join(corpusDir, 'bcj.7z'))), model, 0)
-    } catch (error) {
-      failed = error instanceof Error ? error.message : String(error)
-    }
-    expect(failed).toMatch(/BCJ|not supported/)
+    const folder = openSevenzFolder(new Uint8Array(readFileSync(join(corpusDir, 'bcj.7z'))), model, 0)
+    expect(folder).not.toBeNull()
+    // The decoded file matches what the CLI extracts.
+    const cli = execFileSync('7z', ['e', '-so', join(corpusDir, 'bcj.7z')], {
+      stdio: 'pipe',
+      maxBuffer: 1 << 24,
+    })
+    expect(Buffer.from(folder!.output).equals(cli)).toBe(true)
   })
 
   it('rejects an encrypted archive', () => {

@@ -305,10 +305,10 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- JPEG follow-ups: 16-bit DQT fixtures, restart-marker desync recovery
-  display.
-- 7z follow-ups: multi-coder chains (BCJ+LZMA), delta/BCJ filters
-  (shared with the xz TODO).
+- JPEG follow-ups: restart-marker desync recovery display beyond the
+  current step (16-bit DQT fixtures done).
+- 7z follow-ups: BCJ2 (the stream-splitting variant needing multi-stream
+  folder plumbing); other chained coders beyond the conversion filters.
 - bzip2 follow-ups: multi-stream input files with mixed levels.
 - GIF follow-ups: zoom/pan + hover inspector on the image canvas (the PNG
   PixelCanvas treatment), plain-text extensions.
