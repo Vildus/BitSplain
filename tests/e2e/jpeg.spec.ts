@@ -193,6 +193,64 @@ test.describe('JPEG progressive (SOF2)', () => {
     await expect(banner).toContainText('spectral selection')
   })
 
+  test('the image renders after every scan — progressive versions', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-jpeg-progressive').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Scan 0 (DC first) auto-opens: the image tab shows pixels right
+    // away — the blocky DC-only version.
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('jpeg-image-panel')).toBeVisible()
+    await page.waitForTimeout(300)
+    const dcVersion = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      return file.model.pixels !== null && file.model.pixels.length > 0
+    })
+    expect(dcVersion).toBe(true)
+
+    // Opening the last scan renders the final, sharper image.
+    const scanCount = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      return file.model.container.scans.length
+    })
+    await page.getByTestId(`block-0-${scanCount - 1}`).click()
+    await page.waitForTimeout(200)
+
+    // Scrubbing inside the refinement scan shows the current block
+    // highlight over the (now complete) image — the outline canvas
+    // strokes exist on every scan.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'jpeg:refine-bit'))
+    })
+    await page.waitForTimeout(300)
+    const highlight = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="zoomable-canvas"] canvas') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      // The amber outline (≈251, 191, 36, alpha-blended over dark
+      // background) must be present somewhere.
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i]! > 190 && data[i + 1]! > 140 && data[i + 2]! < 110 && data[i]! > data[i + 2]! + 90) return true
+      }
+      return false
+    })
+    expect(highlight).toBe(true)
+  })
+
   test('scrubbing a refinement scan shows correction bits in the inspector', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-jpeg-progressive').click()

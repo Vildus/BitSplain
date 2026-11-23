@@ -106,11 +106,19 @@ function blockRect(componentIndex: number, block: number): { x: number; y: numbe
 // ---- the offscreen image layer (per channel selection) ----
 let imageCanvas: HTMLCanvasElement | null = null
 let imageCanvasChannel: Channel | null = null
+/** Which scan's pixels the cached canvas holds — progressive scans
+ * re-render the image from their cumulative planes. */
+let imageCanvasScan = -1
 
 function ensureImageCanvas(): HTMLCanvasElement | null {
   const m = model.value
+  const s = scan.value
   if (!m || !m.pixels) return null
-  if (imageCanvas && imageCanvasChannel === channel.value) return imageCanvas
+  const scanIndex = s?.index ?? -1
+  if (imageCanvas && imageCanvasChannel === channel.value && imageCanvasScan === scanIndex) {
+    return imageCanvas
+  }
+  imageCanvasScan = scanIndex
   const W = m.container.width
   const H = m.container.height
   const canvas = document.createElement('canvas')
@@ -166,24 +174,38 @@ function ensureMask(): HTMLCanvasElement | null {
   return maskCanvas
 }
 
+/** Dim opacity: fresh coefficients hide hard; refinement passes that
+ * revisit visible blocks dim lightly so the image stays readable. */
+const maskOpacity = computed(() => {
+  const m = model.value
+  const s = scan.value
+  if (!m) return 0.75
+  const scanInfo = m.container.scans[s?.index ?? 0]
+  if (scanInfo && scanInfo.kind !== 'baseline' && scanInfo.ah > 0) return 0.35
+  return 0.75
+})
+
 function syncMask(): void {
   const m = model.value
   const mask = ensureMask()
   if (!m || !mask) return
   const ctx = mask.getContext('2d')
   if (!ctx) return
-  const decoded = decodedBlocks.value.get(0) ?? 0
+  // Track the scan's OWN component: chroma-only progressive scans
+  // must unhide their blocks even though Y is untouched.
+  const scanComp = scan.value ? m.container.scans[scan.value.index]!.components[0]!.index : 0
+  const decoded = decodedBlocks.value.get(scanComp) ?? 0
   if (maskSyncedTo < 0 || decoded < maskSyncedTo) {
     // Rebuild: fill, then clear every decoded block (in decode order).
     ctx.clearRect(0, 0, mask.width, mask.height)
-    ctx.fillStyle = 'rgba(11, 18, 32, 0.75)'
+    ctx.fillStyle = `rgba(11, 18, 32, ${maskOpacity.value})`
     ctx.fillRect(0, 0, mask.width, mask.height)
-    for (const b of decodedBlockList(0, decoded)) clearBlock(ctx, 0, b)
+    for (const b of decodedBlockList(scanComp, decoded)) clearBlock(ctx, scanComp, b)
     maskSyncedTo = decoded
     return
   }
   // Incremental forward: clear the newly decoded blocks.
-  for (const b of decodedBlockList(0, decoded).slice(maskSyncedTo)) clearBlock(ctx, 0, b)
+  for (const b of decodedBlockList(scanComp, decoded).slice(maskSyncedTo)) clearBlock(ctx, scanComp, b)
   maskSyncedTo = decoded
 }
 

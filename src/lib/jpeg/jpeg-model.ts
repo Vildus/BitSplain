@@ -160,7 +160,21 @@ export function openJpegScan(
   if (model.container.scans.length === 0) return null
   const clamped = Math.max(0, Math.min(scanIndex, model.container.scans.length - 1))
   const cached = model.scans.get(clamped)
-  if (cached) return cached
+  if (cached) {
+    // Progressive: the image follows the ACTIVE scan — re-render even
+    // on a cache hit (another scan's pixels may be showing).
+    if (model.container.progressive) {
+      try {
+        const built = buildPixels(model, cached.planes)
+        model.pixels = built.rgba
+        model.componentPlanes = built.planes
+        model.fullPlanes = built.fullPlanes
+      } catch (error) {
+        model.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+    return cached
+  }
 
   const progressive = model.container.progressive
   const initialPlanes =
@@ -278,21 +292,23 @@ export function openJpegScan(
     model.scans.delete(oldest)
   }
 
-  // When the last scan is decoded, run the pixel pipeline. Sequential
-  // files need every scan in the cache; progressive files finish when
-  // the FINAL scan opens (the accumulated planes hold everything).
+  // Progressive: EVERY scan open renders the image so far (the scan's
+  // cumulative planes) — the Image tab shows the progressive versions.
+  // Sequential: only when every scan is in the cache (each component
+  // is owned by exactly one scan).
   const lastScan = model.container.scans.length - 1
-  const complete = progressive
-    ? clamped === lastScan
-    : (() => {
-        for (let i = 0; i <= lastScan; i++) {
-          if (!model.scans.has(i)) return false
-        }
-        return true
-      })()
+  const complete = progressive || (() => {
+    for (let i = 0; i <= lastScan; i++) {
+      if (!model.scans.has(i)) return false
+    }
+    return true
+  })()
   if (complete) {
     try {
-      const built = buildPixels(model)
+      const merged = progressive
+        ? result.planes
+        : gatherSequentialPlanes(model)
+      const built = buildPixels(model, merged)
       model.pixels = built.rgba
       model.componentPlanes = built.planes
       model.fullPlanes = built.fullPlanes
@@ -301,6 +317,21 @@ export function openJpegScan(
     }
   }
   return scanModel
+}
+
+/** Sequential files: each component's plane comes from its owning scan. */
+function gatherSequentialPlanes(model: JpegFileModel): Map<number, Int16Array> {
+  const merged = new Map<number, Int16Array>()
+  for (const scan of model.scans.values()) {
+    for (const [compIndex, plane] of scan.planes) {
+      const comp = model.container.components[compIndex]!
+      const expected = comp.blocksWide * comp.blocksHigh * 64
+      if (plane.length === expected) {
+        merged.set(compIndex, plane)
+      }
+    }
+  }
+  return merged
 }
 
 function serializePlaneOffsets(container: JpegContainer): Map<number, { base: number; stride: number }> {
@@ -317,8 +348,17 @@ function serializePlaneOffsets(container: JpegContainer): Map<number, { base: nu
 /** The pixel pipeline: IDCT every block, upsample chroma, convert to
  * RGBA — byte-exact with libjpeg (islow IDCT, fancy upsampling).
  * Returns the RGBA pixels and the per-component post-IDCT sample
- * planes (for the channel views). */
-function buildPixels(model: JpegFileModel): {
+ * planes (for the channel views).
+ *
+ * PROGRESSIVE: called after EVERY scan open with that scan's
+ * cumulative planes — the Image tab shows the progressive versions
+ * (a DC-first image is the classic blocky blur; refinement scans
+ * sharpen it), exactly like a browser rendering scan by scan.
+ */
+function buildPixels(
+  model: JpegFileModel,
+  planes: Map<number, Int16Array>,
+): {
   rgba: Uint8Array
   planes: Uint8Array[]
   fullPlanes: Uint8Array[]
@@ -328,28 +368,7 @@ function buildPixels(model: JpegFileModel): {
   const H = container.height
   const pixelCount = W * H
   const rgba = new Uint8Array(pixelCount * 4)
-
-  // Gather the merged coefficient planes. Sequential files: each
-  // component is owned by exactly one scan. Progressive files: the
-  // accumulated planes after the final scan hold everything (every
-  // scan refines the same buffers).
-  const merged = new Map<number, Int16Array>()
-  if (container.progressive) {
-    if (!model.accumulated) throw new Error('progressive pixels before any scan decoded')
-    for (const [compIndex, plane] of model.accumulated.planes) {
-      merged.set(compIndex, plane)
-    }
-  } else {
-    for (const scan of model.scans.values()) {
-      for (const [compIndex, plane] of scan.planes) {
-        const comp = container.components[compIndex]!
-        const expected = comp.blocksWide * comp.blocksHigh * 64
-        if (plane.length === expected) {
-          merged.set(compIndex, plane)
-        }
-      }
-    }
-  }
+  const merged = planes
 
   const maxH = Math.max(...container.components.map((c) => c.h))
   const maxV = Math.max(...container.components.map((c) => c.v))

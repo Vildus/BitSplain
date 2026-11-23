@@ -158,6 +158,33 @@ describe('progressive JPEG corpus (oracle: PIL / libjpeg-turbo)', () => {
     expect(last.steps.some((s) => s.type === 'jpeg:restart')).toBe(true)
   })
 
+  it('renders the image after every scan — the progressive versions', () => {
+    const fixture = fixtures.find((f) => f.name === 'photo-128')!
+    const model = decodeJpeg(fixture.bytes, 'versions.jpg')
+    // Open ONLY the first scan (DC first): pixels exist and show the
+    // blocky DC-only version.
+    openJpegScan(fixture.bytes, model, 0)
+    expect(model.pixels).not.toBeNull()
+    const dcOnly = model.pixels!
+    // The final image differs (later scans sharpen it).
+    for (let i = 1; i < model.container.scans.length; i++) {
+      openJpegScan(fixture.bytes, model, i)
+    }
+    const final = model.pixels!
+    let same = 0
+    for (let i = 0; i < final.length; i++) if (dcOnly[i] === final[i]) same++
+    // The DC-only version is a real intermediate: mostly different from
+    // the final, but not 100% (flat regions agree).
+    expect(same).toBeGreaterThan(0)
+    expect(same).toBeLessThan(final.length)
+
+    // Re-opening an EARLIER scan re-renders that version (cache hit).
+    openJpegScan(fixture.bytes, model, 0)
+    let back = 0
+    for (let i = 0; i < dcOnly.length; i++) if (model.pixels![i] === dcOnly[i]) back++
+    expect(back).toBe(dcOnly.length)
+  })
+
   it('re-opening scans out of order stays pixel-exact', () => {
     const fixture = fixtures.find((f) => f.name === 'photo-128')!
     const model = decodeJpeg(fixture.bytes, 'nav.jpg')

@@ -202,12 +202,15 @@ function applyRange(
           state.currentBlock.block !== step.block
         ) {
           enterBlock(state, step.componentIndex, step.block, initialPlanes)
-          state.decodedBlocks.set(
-            step.componentIndex,
-            (state.decodedBlocks.get(step.componentIndex) ?? 0) + 1,
-          )
         }
         state.currentBlock!.eobSeen = true
+        // The run decides its blocks' bands as zero in one shot: the
+        // image mask advances through all of them (blocks skipped by
+        // the run produce no further steps).
+        state.decodedBlocks.set(
+          step.componentIndex,
+          (state.decodedBlocks.get(step.componentIndex) ?? 0) + step.runLength,
+        )
         break
       }
       case 'jpeg:eob':
