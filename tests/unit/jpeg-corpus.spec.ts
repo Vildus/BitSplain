@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
+import { stepFields } from '@/lib/step-fields'
 
 /**
  * Oracle-verified corpus: JPEGs written by PIL (libjpeg-turbo) at
@@ -193,6 +194,108 @@ img.save('${path}', quality=85, progressive=True)`,
       const scan = openJpegScan(bytes, model, i)
       expect(scan, `scan ${i}`).not.toBeNull()
     }
+    expect(model.pixels).not.toBeNull()
+  })
+
+  it('reads 16-bit DQT values (Pq=1), pixel-exact with djpeg', () => {
+    // T.81 A.1: the DQT precision is independent of the sample
+    // precision. Craft a Pq=1 DQT carrying the same values, then let
+    // djpeg be the oracle.
+    const src = join(corpusDir, 'dqt16-src.ppm')
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        `from PIL import Image
+img = Image.new('L', (32, 32))
+px = img.load()
+for y in range(32):
+    for x in range(32):
+        px[x, y] = (x * 8 + y * 4) % 256
+img.save('${src}')`,
+      ],
+      { stdio: 'pipe' },
+    )
+    const base = join(corpusDir, 'dqt16-8bit.jpg')
+    execFileSync('cjpeg', ['-quality', '60', '-outfile', base, src], { stdio: 'pipe' })
+    const data = readFileSync(base)
+    let at = 2
+    while (at < data.length) {
+      if (data[at] === 0xff && data[at + 1] === 0xdb) break
+      at++
+    }
+    const segLen = (data[at + 2]! << 8) | data[at + 3]!
+    const values = [...data.subarray(at + 5, at + 4 + segLen - 2)]
+    // Re-encode the same table with Pq=1 (16-bit big-endian values).
+    const payload = Buffer.alloc(1 + values.length * 2)
+    payload[0] = 0x10 // Pq=1, Tq=0
+    values.forEach((v, i) => {
+      payload.writeUInt16BE(v, 1 + i * 2)
+    })
+    const seg = Buffer.concat([
+      Buffer.from([0xff, 0xdb]),
+      (() => {
+        const len = Buffer.alloc(2)
+        len.writeUInt16BE(payload.length + 2)
+        return len
+      })(),
+      payload,
+    ])
+    const crafted = Buffer.concat([data.subarray(0, at), seg, data.subarray(at + 2 + segLen)])
+    const path16 = join(corpusDir, 'dqt16.jpg')
+    writeFileSync(path16, crafted)
+    const oracle = join(corpusDir, 'dqt16.ppm')
+    execFileSync('djpeg', ['-outfile', oracle, path16], { stdio: 'pipe' })
+    const model = decodeJpeg(new Uint8Array(crafted), 'dqt16.jpg')
+    expect(model.error).toBeUndefined()
+    // The DQT values step reports the 16-bit encoding.
+    const quant = model.steps.find((s) => s.type === 'jpeg:quant-table')
+    expect(quant).toBeTruthy()
+    openJpegScan(new Uint8Array(crafted), model, 0)
+    // Compare against djpeg's grayscale PPM payload.
+    const ppm = readFileSync(oracle)
+    let nl = 0
+    let dataStart = 0
+    for (let i = 0; i < ppm.length; i++) {
+      if (ppm[i] === 0x0a) {
+        nl++
+        if (nl === 3) {
+          dataStart = i + 1
+          break
+        }
+      }
+    }
+    const expected = ppm.subarray(dataStart)
+    for (let i = 0; i < expected.length; i++) {
+      expect(model.pixels![i * 4], `pixel ${i}`).toBe(expected[i])
+    }
+  })
+
+  it('surfaces a missing restart marker as a desync step and keeps decoding', () => {
+    // Take a DRI fixture and zero out one RST marker's 0xFF byte so the
+    // decoder must resynchronize.
+    const fixture = loaded.find((f) => f.name === 'restart')!
+    const data = Buffer.from(fixture.bytes)
+    // Find the first RST0 (FF D0) after the entropy data starts.
+    const scan = decodeJpeg(new Uint8Array(data), 'rst.jpg').container.scans[0]!
+    let at = scan.dataStart
+    while (at < scan.endOffset - 1) {
+      if (data[at] === 0xff && data[at + 1] === 0xd0) break
+      at++
+    }
+    expect(at).toBeLessThan(scan.endOffset)
+    data[at] = 0x00 // the marker becomes data; the reader resyncs
+    const model = decodeJpeg(new Uint8Array(data), 'desync.jpg')
+    expect(model.error).toBeUndefined()
+    const scanModel = openJpegScan(new Uint8Array(data), model, 0)
+    expect(scanModel).not.toBeNull()
+    const missing = scanModel!.steps.filter((s) => s.type === 'jpeg:restart-missing')
+    expect(missing.length).toBeGreaterThan(0)
+    // The recovery steps explain themselves in the inspector.
+    for (const step of missing) {
+      expect(stepFields(step).some((r) => r.label === 'recovery')).toBe(true)
+    }
+    // The pixels still decode (the stream resynchronized).
     expect(model.pixels).not.toBeNull()
   })
 

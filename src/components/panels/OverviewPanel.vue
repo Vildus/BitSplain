@@ -60,6 +60,11 @@ const brotliModel = computed(() => {
   return m?.kind === 'brotli' ? m : null
 })
 
+const lz4Model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'lz4' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -838,6 +843,56 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           distance ring, the <span class="text-slate-200">LZ77 window</span> the matches and
           dictionary words, and the bit stream (LSB-first, like DEFLATE) the insert-and-copy
           commands.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ lz4 ============ -->
+    <template v-else-if="lz4Model">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">📄 {{ lz4Model.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            LZ4 frame format v1.6 · {{ lz4Model.frames.length }}
+            frame{{ lz4Model.frames.length === 1 ? '' : 's' }} ·
+            {{ lz4Model.blocks.length }} block{{ lz4Model.blocks.length === 1 ? '' : 's' }} ·
+            {{ lz4Model.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">integrity</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ lz4Model.frames.filter((f) => f.contentChecksum?.ok).length }} content checks
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ lz4Model.blocks.filter((b) => b.checksumOk).length }} block checks ·
+            header checksums {{ lz4Model.frames.every((f) => f.headerChecksumOk) ? '✓' : '✗' }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">output</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ lz4Model.output.length.toLocaleString() }} bytes
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ lz4Model.steps.length.toLocaleString() }} steps ·
+            {{ (lz4Model.output.length / Math.max(1, lz4Model.fileSize)).toFixed(1) }}× ratio
+          </p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          LZ4 trades ratio for speed: every command is one token byte — a literal-run length and a
+          match length in two nibbles, extended by 255-bytes when needed — followed by the literals
+          and a plain 16-bit offset. No Huffman, no entropy coding, no bit-level packing: the format
+          is so literal you can read the commands off the bytes. Matches may overlap themselves
+          (offset &lt; length repeats the pattern), and dependent frames (-BD) let matches cross
+          block borders. The decode shown here is byte-exact with the reference implementation —
+          every xxHash32 checksum verified. Watch the <span class="text-slate-200">LZ77 window</span>
+          tab for the matches and the output tab for amber copy-written bytes.
         </p>
       </section>
     </template>

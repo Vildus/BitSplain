@@ -76,6 +76,16 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'lz4') {
+    return {
+      compressed: model.fileSize,
+      output: model.output.length,
+      members: model.frames.length,
+      membersLabel: model.frames.length === 1 ? '1 frame' : `${model.frames.length} frames`,
+      blocks: model.blocks.length,
+      steps: model.steps.length,
+    }
+  }
   if (model.kind === 'brotli') {
     const mb = model.result.metablocks
     return {

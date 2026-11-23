@@ -25,6 +25,7 @@ export type StepCategory =
   | '7zContainer'
   | 'jpegContainer'
   | 'brContainer'
+  | 'lz4Container'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -1447,6 +1448,15 @@ export interface JpegRestartStep extends StepBase {
   mcuIndex: number
 }
 
+/** An expected RST marker that was not found where it should be. */
+export interface JpegRestartMissingStep extends StepBase {
+  type: 'jpeg:restart-missing'
+  scanIndex: number
+  /** The RST number that was due. */
+  number: number
+  mcuIndex: number
+}
+
 export interface JpegQuantValueStep extends StepBase {
   type: 'jpeg:quant-value'
   tableId: number
@@ -1476,6 +1486,105 @@ export interface JpegHuffmanSymbolStep extends StepBase {
   /** The canonical code, MSB-first. */
   code: number
   symbol: number
+}
+
+// ---------------------------------------------------------------------------
+// LZ4 steps (frame format v1.6)
+// ---------------------------------------------------------------------------
+
+export interface Lz4MagicStep extends StepBase {
+  type: 'lz4:magic'
+  frameIndex: number
+}
+
+export interface Lz4DescriptorStep extends StepBase {
+  type: 'lz4:descriptor'
+  frameIndex: number
+  field: 'flg' | 'bd' | 'content-size' | 'hc'
+  raw: number[]
+  value: number
+  meaning: string
+}
+
+export interface Lz4BlockHeaderStep extends StepBase {
+  type: 'lz4:block-header'
+  frameIndex: number
+  blockIndex: number
+  /** Payload size in bytes (without the flag bit). */
+  compressedSize: number
+  /** True = stored (uncompressed) block. */
+  stored: boolean
+  /** The size-0 EndMark that closes the frame. */
+  endMark: boolean
+}
+
+export interface Lz4RawBlockStep extends StepBase {
+  type: 'lz4:raw-block'
+  frameIndex: number
+  blockIndex: number
+  byteOffset: number
+  length: number
+  outputStart: number
+  outputEnd: number
+}
+
+/** The token byte (+ literal-length extension bytes) of one sequence. */
+export interface Lz4TokenStep extends StepBase {
+  type: 'lz4:token'
+  frameIndex: number
+  blockIndex: number
+  sequenceIndex: number
+  token: number
+  literalLength: number
+  /** The match-length nibble (extended later, after the offset). */
+  matchNibble: number
+}
+
+export interface Lz4LiteralsStep extends StepBase {
+  type: 'lz4:literals'
+  frameIndex: number
+  blockIndex: number
+  sequenceIndex: number
+  byteOffset: number
+  length: number
+  outputStart: number
+  outputEnd: number
+}
+
+export interface Lz4MatchStep extends StepBase {
+  type: 'lz4:match'
+  frameIndex: number
+  blockIndex: number
+  sequenceIndex: number
+  offset: number
+  length: number
+  /** True when offset < length — the copy overlaps itself. */
+  overlapping: boolean
+  outputStart: number
+  outputEnd: number
+}
+
+export interface Lz4BlockChecksumStep extends StepBase {
+  type: 'lz4:block-checksum'
+  frameIndex: number
+  blockIndex: number
+  expected: number
+  actual: number
+  ok: boolean
+}
+
+export interface Lz4ContentChecksumStep extends StepBase {
+  type: 'lz4:content-checksum'
+  frameIndex: number
+  expected: number
+  actual: number
+  ok: boolean
+}
+
+export interface Lz4SkippableStep extends StepBase {
+  type: 'lz4:skippable'
+  frameIndex: number
+  size: number
 }
 
 // ---------------------------------------------------------------------------
@@ -1830,6 +1939,7 @@ export type DecodeStep =
   | JpegRefineBitStep
   | JpegEobRunStep
   | JpegRestartStep
+  | JpegRestartMissingStep
   | JpegQuantValueStep
   | JpegHuffmanCountStep
   | JpegHuffmanSymbolStep
@@ -1850,6 +1960,16 @@ export type DecodeStep =
   | BrDistanceStep
   | BrCopyStep
   | BrDictionaryStep
+  | Lz4MagicStep
+  | Lz4DescriptorStep
+  | Lz4BlockHeaderStep
+  | Lz4RawBlockStep
+  | Lz4TokenStep
+  | Lz4LiteralsStep
+  | Lz4MatchStep
+  | Lz4BlockChecksumStep
+  | Lz4ContentChecksumStep
+  | Lz4SkippableStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -1868,6 +1988,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: '7zContainer', label: '7z container' },
   { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'brContainer', label: 'brotli container' },
+  { id: 'lz4Container', label: 'lz4 container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -1924,6 +2045,11 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return step.pixelCount > 0 ? [0, step.pixelCount] : null
     case '7z:copy-chunk':
       return [step.outputStart, step.outputStart + step.bytes.length]
+    case 'lz4:literals':
+    case 'lz4:raw-block':
+      return [step.outputStart, step.outputEnd]
+    case 'lz4:match':
+      return [step.outputStart, step.outputEnd]
     case 'br:literal':
       return [step.outputStart, step.outputStart + 1]
     case 'br:copy':

@@ -24,6 +24,9 @@ const match = computed(() => {
   if (step?.type === 'br:copy') {
     return { distance: step.distance, length: step.length, outputStart: step.outputStart }
   }
+  if (step?.type === 'lz4:match') {
+    return { distance: step.offset, length: step.length, outputStart: step.outputStart }
+  }
   return null
 })
 
@@ -48,6 +51,9 @@ const position = computed(() => {
     if (step?.type === 'br:copy') return step.outputEnd
     if (step?.type === 'br:dictionary') return step.outputEnd
     if (step?.type === 'br:uncompressed') return step.outputEnd
+    if (step?.type === 'lz4:literals') return step.outputEnd
+    if (step?.type === 'lz4:match') return step.outputEnd
+    if (step?.type === 'lz4:raw-block') return step.outputEnd
   }
   return 0
 })

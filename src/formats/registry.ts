@@ -21,6 +21,8 @@ import { decodeSevenz } from '@/lib/7z/7z-model'
 import { SEVENZ_MAGIC } from '@/lib/7z/header'
 import { decodeJpeg } from '@/lib/jpeg/jpeg-model'
 import { decodeBrotli, type BrotliFileModel } from '@/lib/brotli/brotli-model'
+import { decodeLz4 } from '@/lib/lz4/lz4-model'
+import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
 
 export interface FormatPlugin {
   id: string
@@ -284,6 +286,25 @@ export const brotliFormat: FormatPlugin = {
   },
 }
 
+export const lz4Format: FormatPlugin = {
+  id: 'lz4',
+  name: 'LZ4 (frame format v1.6 — tokens, literal runs, 16-bit offset matches)',
+  extensions: ['lz4'],
+  detect(bytes) {
+    if (bytes.length < 7) return false
+    // The frame magic (or a skippable-frame magic) starts the file.
+    const magic =
+      bytes[0]! | (bytes[1]! << 8) | (bytes[2]! << 16) | (bytes[3]! << 24)
+    if (magic === (LZ4_MAGIC[0]! | (LZ4_MAGIC[1]! << 8) | (LZ4_MAGIC[2]! << 16) | (LZ4_MAGIC[3]! << 24))) {
+      return true
+    }
+    return magic >= 0x184d2a50 && magic <= 0x184d2a5f
+  },
+  decode(bytes, fileName) {
+    return decodeLz4(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -297,6 +318,7 @@ export const registry: FormatPlugin[] = [
   sevenzFormat,
   jpegFormat,
   brotliFormat,
+  lz4Format,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

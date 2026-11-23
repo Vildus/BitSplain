@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
+import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
+import type { Viewport } from '@/lib/png/canvas-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { interlaceDest } from '@/lib/gif/interlace'
@@ -22,9 +24,7 @@ const DISPOSAL_NAMES = [
   'restore to previous',
 ]
 
-// ---- main canvas (layered: composited frame + decode-progress mask) ----
-const canvasRef = ref<HTMLCanvasElement | null>(null)
-let paintFrame: number | null = null
+// ---- the offscreen layers (composited frame + decode-progress mask) ----
 
 /** Code-step raster positions, cached per frame object (interlace-aware). */
 const rasterMaps = new WeakMap<GifFrameModel, Int32Array | null>()
@@ -93,21 +93,13 @@ function revealCode(
   maskCtx.globalCompositeOperation = 'source-over'
 }
 
-function paint(): void {
-  paintFrame = null
-  const canvas = canvasRef.value
+/** The composited content, in image space (transform pre-applied). */
+function paintContent(ctx: CanvasRenderingContext2D, _viewport: Viewport): void {
   const m = model.value
   const f = frame.value
-  if (!canvas || !m || !f) return
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return // jsdom: no 2D context
-
+  if (!m || !f) return
   const W = m.container.width
   const H = m.container.height
-  if (canvas.width !== W || canvas.height !== H) {
-    canvas.width = W
-    canvas.height = H
-  }
 
   syncShownLayer(f, W, H)
 
@@ -144,9 +136,13 @@ function paint(): void {
   }
 }
 
-function requestPaint(): void {
-  if (paintFrame !== null) return
-  paintFrame = requestAnimationFrame(paint)
+/** The minimap: just the composited frame. */
+function paintMinimapContent(ctx: CanvasRenderingContext2D): void {
+  const m = model.value
+  const f = frame.value
+  if (!m || !f) return
+  syncShownLayer(f, m.container.width, m.container.height)
+  if (shownCanvas) ctx.drawImage(shownCanvas, 0, 0)
 }
 
 /** How many of the frame's codes are decoded at the cursor. */
@@ -161,10 +157,12 @@ const decodedCount = computed(() => {
   return n
 })
 
-watch([frame, decodedCount, () => timeline.current], requestPaint)
-onMounted(requestPaint)
+const zoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
+
+watch([frame, decodedCount, () => timeline.current], () => {
+  zoomable.value?.repaint()
+})
 onBeforeUnmount(() => {
-  if (paintFrame !== null) cancelAnimationFrame(paintFrame)
   stopPlayback()
 })
 
@@ -245,13 +243,15 @@ function selectFrame(index: number): void {
           </div>
         </div>
 
-        <div class="overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
-          <canvas
+        <div class="flex h-[32rem] overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+          <ZoomableCanvas
             v-if="frame"
-            ref="canvasRef"
+            ref="zoomable"
             data-testid="gif-canvas"
-            class="block w-full"
-            style="image-rendering: pixelated"
+            :image-width="model.container.width"
+            :image-height="model.container.height"
+            :paint="paintContent"
+            :paint-minimap="paintMinimapContent"
           />
           <p v-else class="p-4 text-xs text-slate-500">
             Open a frame from the sidebar to decode it.

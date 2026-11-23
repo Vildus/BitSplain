@@ -18,6 +18,7 @@ import GifSidebar from '@/components/GifSidebar.vue'
 import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
+import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -70,7 +71,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || fileStore.isZstd) &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
       (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz || fileStore.is7z) &&
-      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isJpeg)) &&
+      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
       (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif && !fileStore.isJpeg)) &&
       (tab.id !== 'bwt' || fileStore.isBzip2) &&
@@ -160,6 +161,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <SevenzSidebar v-else-if="fileStore.is7z" />
         <JpegSidebar v-else-if="fileStore.isJpeg" />
         <BrSidebar v-else-if="fileStore.isBrotli" />
+        <Lz4Sidebar v-else-if="fileStore.isLz4" />
         <MemberTree
           v-else
           :members="gzipMembers"

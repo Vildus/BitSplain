@@ -810,6 +810,81 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('RST number', step.number)
       push('after MCU', step.mcuIndex.toLocaleString())
       break
+    case 'jpeg:restart-missing':
+      push('scan', `#${step.scanIndex}`)
+      push('expected', `RST${step.number}`)
+      push('after MCU', step.mcuIndex.toLocaleString())
+      push('recovery', 'decoding continues; the stream resynchronizes at the next marker')
+      break
+    case 'lz4:magic':
+      push('frame', `#${step.frameIndex}`)
+      break
+    case 'lz4:descriptor':
+      push('frame', `#${step.frameIndex}`)
+      push('field', step.field)
+      push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      push('value', step.value)
+      push('meaning', step.meaning)
+      break
+    case 'lz4:block-header':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      if (step.endMark) {
+        push('type', 'EndMark')
+      } else {
+        push('type', step.stored ? 'stored (uncompressed)' : 'compressed')
+        push('size', `${step.compressedSize.toLocaleString()} B`)
+      }
+      break
+    case 'lz4:raw-block':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
+      push('length', step.length)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'lz4:token':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('sequence', `#${step.sequenceIndex}`)
+      push('token', `0x${step.token.toString(16).padStart(2, '0')}`)
+      push('literal length', step.literalLength)
+      push('match nibble', step.matchNibble)
+      break
+    case 'lz4:literals':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('sequence', `#${step.sequenceIndex}`)
+      push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
+      push('length', step.length)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'lz4:match':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('sequence', `#${step.sequenceIndex}`)
+      push('offset', step.offset)
+      push('length', step.length)
+      push('overlapping', step.overlapping ? 'yes — the copy source is inside the destination' : 'no')
+      push('source', `${step.outputStart - step.offset}–${step.outputStart - step.offset + step.length}`)
+      push('output', `${step.outputStart}–${step.outputEnd}`)
+      break
+    case 'lz4:block-checksum':
+      push('frame', `#${step.frameIndex}`)
+      push('block', `#${step.blockIndex}`)
+      push('xxh32 stored', `0x${step.expected.toString(16).padStart(8, '0')}`)
+      push('xxh32 computed', `0x${step.actual.toString(16).padStart(8, '0')}`)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'lz4:content-checksum':
+      push('frame', `#${step.frameIndex}`)
+      push('xxh32 stored', `0x${step.expected.toString(16).padStart(8, '0')}`)
+      push('xxh32 computed', `0x${step.actual.toString(16).padStart(8, '0')}`)
+      push('status', step.ok ? 'OK' : 'MISMATCH')
+      break
+    case 'lz4:skippable':
+      push('size', `${step.size.toLocaleString()} B`)
+      break
     case 'decode:error':
       push('stage', step.stage)
       push('message', step.message)

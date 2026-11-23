@@ -191,6 +191,29 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceStart: 0,
         sourceEnd: 0,
       }
+    case 'lz4:literals':
+    case 'lz4:raw-block':
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputEnd,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'lz4:match': {
+      const lz4SourceStart = step.outputStart - step.offset
+      return {
+        start: step.outputStart,
+        end: step.outputEnd,
+        isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
+        sourceStart: lz4SourceStart,
+        sourceEnd: lz4SourceStart + step.length,
+      }
+    }
     case 'br:literal':
       return {
         start: step.outputStart,

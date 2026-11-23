@@ -606,8 +606,21 @@ export function* decodeJpegScanSteps(
         }
       } else if (reader.byteAt >= scan.endOffset) {
         break // truncated exactly at a restart boundary
+      } else {
+        // A missing/late restart marker: the decoder resynchronizes
+        // silently in libjpeg's spirit — surface the desync as a step.
+        const expected = ((mcu / scan.restartInterval - 1) & 7) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
+        yield {
+          type: 'jpeg:restart-missing',
+          category: 'error',
+          bitStart: reader.bitPosition,
+          bitEnd: reader.bitPosition,
+          scanIndex,
+          number: expected,
+          mcuIndex: mcu,
+          description: `RST${expected} expected at MCU ${mcu.toLocaleString()} but not found — the stream is out of sync; decoding continues and resynchronizes`,
+        }
       }
-      // A missing/late restart: continue decoding (the stream resyncs).
     }
     yield* decodeMcu(mcu)
     mcusDecoded = mcu + 1

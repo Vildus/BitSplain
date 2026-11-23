@@ -43,7 +43,9 @@ test.describe('GIF', () => {
     await page.waitForTimeout(300)
     const snapshot = async () =>
       page.evaluate(() => {
-        const canvas = document.querySelector('[data-testid="gif-canvas"]') as HTMLCanvasElement
+        const canvas = document.querySelector(
+          '[data-testid="gif-canvas"] canvas',
+        ) as HTMLCanvasElement
         const ctx = canvas.getContext('2d')!
         const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
         return { data: Array.from(data), w: canvas.width, h: canvas.height }

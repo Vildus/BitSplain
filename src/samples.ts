@@ -312,6 +312,38 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['brotli', 'block switch', 'meta-blocks'],
   },
   {
+    id: 'lz4-text',
+    fileName: 'sample-lz4.txt.lz4',
+    title: 'LZ4',
+    description:
+      'Reference-CLI LZ4: token bytes with literal-run and match nibbles, 255-terminated length extensions, 16-bit offsets and overlapping matches — the most literal compression format there is.',
+    tags: ['lz4', 'lz77', 'token'],
+  },
+  {
+    id: 'lz4-runs',
+    fileName: 'sample-lz4-runs.bin.lz4',
+    title: 'LZ4 runs',
+    description:
+      'A long run of one byte: the match copies with offset 1, overlapping itself — the copy source is inside the destination it is still writing.',
+    tags: ['lz4', 'overlapping match'],
+  },
+  {
+    id: 'lz4-stored',
+    fileName: 'sample-lz4-stored.bin.lz4',
+    title: 'LZ4 stored blocks',
+    description:
+      'Incompressible input: the frame stores it raw (the block size word sets bit 31) rather than paying the token overhead.',
+    tags: ['lz4', 'stored block'],
+  },
+  {
+    id: 'lz4-multiblock',
+    fileName: 'sample-lz4-multiblock.txt.lz4',
+    title: 'LZ4 multi-block',
+    description:
+      'Over 64 KB split into several blocks at the -B4 setting — pick one in the sidebar to jump to its commands.',
+    tags: ['lz4', 'blocks'],
+  },
+  {
     id: 'brotli-multiblock',
     fileName: 'sample-brotli-multiblock.txt.br',
     title: 'Brotli multi meta-block',

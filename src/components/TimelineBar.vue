@@ -23,6 +23,7 @@ const categoryColors: Record<StepCategory, string> = {
   '7zContainer': 'bg-indigo-500',
   jpegContainer: 'bg-orange-500',
   brContainer: 'bg-sky-500',
+  lz4Container: 'bg-blue-500',
   structure: 'bg-slate-500',
   blockHeader: 'bg-amber-500',
   table: 'bg-violet-500',
@@ -113,8 +114,9 @@ function togglePlay(): void {
       </select>
     </div>
 
-    <!-- Filters row -->
-    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-500">
+    <!-- Filters row: one row, horizontal scroll when the category list
+         outgrows the width (wrapping would steal workbench height). -->
+    <div class="mt-2 flex items-center gap-x-3 overflow-x-auto whitespace-nowrap pb-0.5 text-[11px] text-slate-500">
       <span class="font-semibold uppercase tracking-wider text-slate-600">show:</span>
       <label
         v-for="cat in STEP_CATEGORIES"

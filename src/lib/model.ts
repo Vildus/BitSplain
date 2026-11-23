@@ -105,6 +105,7 @@ export type LoadedFileModel =
   | import('./7z/7z-model').SevenzFileModel
   | import('./jpeg/jpeg-model').JpegFileModel
   | import('./brotli/brotli-model').BrotliFileModel
+  | import('./lz4/lz4-model').Lz4FileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -204,6 +205,22 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         const extra = step.length - (out.length - len)
         if (extra > 0) grow(extra)
         const src = len - (step.distance + 1)
+        for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
+        len += step.length
+        break
+      }
+      case 'lz4:literals':
+      case 'lz4:raw-block': {
+        const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
+        grow(src.length)
+        out.set(src, len)
+        len += src.length
+        break
+      }
+      case 'lz4:match': {
+        const extra = step.length - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - step.offset
         for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
         len += step.length
         break
@@ -673,6 +690,7 @@ export function buildOutputMeta(
       // Brotli copies: LZ77 back-references and static-dictionary
       // words are both match-written (not decoded as literals).
       if (step.type === 'br:copy' || step.type === 'br:dictionary') byteIsMatch[byte] = 1
+      if (step.type === 'lz4:match') byteIsMatch[byte] = 1
     }
   }
   return { byteStepIndex, byteIsMatch }

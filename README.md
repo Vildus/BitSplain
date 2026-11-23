@@ -262,7 +262,12 @@ Key design decisions:
   reference implementation) for a 69-test Brotli corpus**: qualities
   0-11, lgwin 10-24, all modes, dictionary transforms, block
   switching, uncompressed meta-blocks, ~250 randomized fuzz fixtures
-  on top. No third-party decompression library ships to production.
+  on top — and **the reference lz4 CLI for a 50-test LZ4 corpus**:
+  every quality and block size, dependent blocks, block/content
+  checksums (a ported xxHash32 verifies them all), stored blocks,
+  overlapping matches, 255-length extensions, multi-frame files with
+  skippable frames, corruption rejection. No third-party decompression
+  library ships to production.
 
 ## Testing
 
