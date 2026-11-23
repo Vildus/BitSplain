@@ -424,6 +424,35 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('unpadded size', step.unpaddedSize)
       push('output range', `${step.outputStart}–${step.outputEnd}`)
       break
+    case 'xz:filter':
+      push('block', `#${step.blockIndex}`)
+      push('filter', step.filterName)
+      push('filter ID', `0x${step.filterId.toString(16)}`)
+      push('chain position', step.chainPosition === 0 ? 'applied first' : `${step.chainPosition}`)
+      if (step.props.length) push('properties', step.props.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      push('bytes transformed', step.transformed.toLocaleString())
+      if (step.filterId === 0x03) {
+        push('chunks', step.conversions)
+      } else {
+        push('branches converted', step.conversions)
+      }
+      break
+    case 'xz:filter-branch':
+      push('block', `#${step.blockIndex}`)
+      push('filter', `${step.filterName} BCJ`)
+      push('instruction offset', `+${step.offset}`)
+      push('relative target', `0x${(step.before >>> 0).toString(16)}`)
+      push('absolute target', `0x${(step.after >>> 0).toString(16)}`)
+      push('bytes written', step.bytes.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      push('output', `${step.outputStart}–${step.outputStart + step.bytes.length}`)
+      break
+    case 'xz:filter-delta':
+      push('block', `#${step.blockIndex}`)
+      push('distance', step.dist)
+      push('chunk', `#${step.chunkIndex}`)
+      push('length', step.bytes.length)
+      push('output', `${step.outputStart}–${step.outputStart + step.bytes.length}`)
+      break
     case 'xz:stream-start':
       push('stream', `#${step.streamIndex}`)
       break

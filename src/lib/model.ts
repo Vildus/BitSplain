@@ -140,8 +140,7 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         pushByte(step.byte)
         break
       case 'deflate:token:match': {
-        const extra = step.length - (out.length - len)
-        if (extra > 0) grow(extra)
+        if (len + step.length > out.length) grow(step.length)
         const src = len - step.distance
         for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
         len += step.length
@@ -201,9 +200,18 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
       case 'lzma:literal':
         pushByte(step.byte)
         break
+      case 'xz:filter-branch':
+      case 'xz:filter-delta': {
+        // Overwrite the pre-filter bytes the LZMA2 steps wrote —
+        // later writes win, so the log stays the single source of
+        // truth for the post-filter output.
+        grow(step.bytes.length)
+        out.set(step.bytes, step.outputStart)
+        len = Math.max(len, step.outputStart + step.bytes.length)
+        break
+      }
       case 'lzma:match': {
-        const extra = step.length - (out.length - len)
-        if (extra > 0) grow(extra)
+        if (len + step.length > out.length) grow(step.length)
         const src = len - (step.distance + 1)
         for (let i = 0; i < step.length; i++) out[len + i] = out[src + i]!
         len += step.length
@@ -333,7 +341,7 @@ function estimateOutputLength(steps: DecodeStep[]): number {
   let total = 0
   for (const step of steps) {
     const range = stepOutputRange(step)
-    if (range) total = range[1]
+    if (range) total = Math.max(total, range[1])
   }
   return Math.max(total, 64)
 }

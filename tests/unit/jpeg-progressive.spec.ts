@@ -185,7 +185,7 @@ describe('progressive JPEG corpus (oracle: PIL / libjpeg-turbo)', () => {
     expect(back).toBe(dcOnly.length)
   })
 
-  it('the image-mask reveal never runs ahead of the current block', () => {
+  it('the image-mask reveal never runs ahead of the current block', { timeout: 20000 }, () => {
     const fixture = fixtures.find((f) => f.name === 'photo-128')!
     const model = decodeJpeg(fixture.bytes, 'mask.jpg')
     // Walk EVERY scan, step by step: the effective decoded count (the

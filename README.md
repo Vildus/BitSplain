@@ -219,7 +219,11 @@ src/
 │   │   ├── dictionary.ts  #   the static 122 KB dictionary + 121 word transforms
 │   │   ├── tables.ts      #   generated: context LUT, command LUT, dictionary geometry
 │   │   ├── replay.ts      #   checkpointed cursor replay of the distance ring
-│   │   └── brotli-model.ts#   BrotliFileModel + selectable meta-block blocks
+│   │   │   └── brotli-model.ts#   BrotliFileModel + selectable meta-block blocks
+│   ├── lz4/               # LZ4: eager frames (byte-exact, frame format v1.6)
+│   ├── byte-filters/      # xz/7z conversion filters (liblzma ports):
+│   │   └── filters.ts     #   delta + BCJ x86/ARM/ARMThumb/ARM64/PowerPC/
+│   │                      #   SPARC/RISC-V, per-conversion written bytes
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
@@ -262,7 +266,9 @@ Key design decisions:
   reference implementation) for a 69-test Brotli corpus**: qualities
   0-11, lgwin 10-24, all modes, dictionary transforms, block
   switching, uncompressed meta-blocks, ~250 randomized fuzz fixtures
-  on top — and **the reference lz4 CLI for a 50-test LZ4 corpus**:
+  on top — **the reference lz4 CLI for a 50-test LZ4 corpus**, and
+  **the xz CLI for a 96-test xz filter corpus** (delta distances,
+  every BCJ architecture, multi-filter chains, real x86 machine code):
   every quality and block size, dependent blocks, block/content
   checksums (a ported xxHash32 verifies them all), stored blocks,
   overlapping matches, 255-length extensions, multi-frame files with

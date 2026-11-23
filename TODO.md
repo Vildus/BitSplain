@@ -33,25 +33,16 @@ Deliberate exclusions:
 
 **Where:** `src/lib/jpeg/scan.ts`, `src/lib/jpeg/markers.ts`.
 
-## xz: BCJ and delta filters are not implemented
+## xz: IA-64 BCJ is not implemented
 
-**Status:** deferred (agreed scope was "core": LZMA2 + CRC32/CRC64/SHA-256 +
-multi-block/multi-stream). A file using one is rejected with a clear error
-step naming the filter ID.
+**Status:** the delta filter and every BCJ architecture except IA-64
+(0x06) are decoded byte-exactly (see `src/lib/byte-filters/`), applied
+in reverse chain order after the LZMA2 decode with the Check computed
+over the post-filter output. IA-64's variable-length bundle format is
+the one architecture left out; files using it are rejected with a
+clear error naming the filter ID.
 
-**Where:** `src/lib/xz/decode-xz.ts` (filter chain parse).
-
-**Fix (when wanted):** both are small, symmetrical filters chained *before*
-LZMA2 in decode order (LZMA2 output → BCJ/delta → final output):
-- delta (ID 0x03): a 1-byte distance property; the stateful XOR loop is in
-  the xz spec §5.3.3.1.
-- x86 BCJ (ID 0x04): converts CALL/JMP relative targets to absolute, with
-  an optional 4-byte start-offset property; the other architectures
-  (PowerPC, ARM, …) follow the same shape.
-The main plumbing work: the decode pipeline currently feeds LZMA2 straight
-into the shared OutputBuffer — a filter chain needs an intermediate buffer
-and a `Check` computed over the *post-filter* output. The xz CLI can
-generate fixtures for every variant (`xz --x86`, `xz --delta=dist=4`, …).
+**Where:** `src/lib/xz/decode-xz.ts` (the FILTER_NAMES table).
 
 ## Resolved (kept for history)
 

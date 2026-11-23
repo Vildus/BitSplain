@@ -312,6 +312,22 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['brotli', 'block switch', 'meta-blocks'],
   },
   {
+    id: 'xz-delta',
+    fileName: 'sample-xz-delta.bin.xz',
+    title: 'xz: delta filter',
+    description:
+      'A smooth wave table compressed with the delta filter (distance 4): each byte becomes the difference to the byte 4 back, turning the ramp into tiny residuals that LZMA2 compresses to almost nothing.',
+    tags: ['xz', 'delta filter'],
+  },
+  {
+    id: 'xz-x86',
+    fileName: 'sample-xz-x86.bin.xz',
+    title: 'xz: x86 BCJ filter',
+    description:
+      'Real x86 machine code through the x86 BCJ filter: every E8/E9 call and jump has its 32-bit relative target converted to absolute — hundreds of branch conversions, each one a step.',
+    tags: ['xz', 'bcj', 'x86'],
+  },
+  {
     id: 'lz4-text',
     fileName: 'sample-lz4.txt.lz4',
     title: 'LZ4',

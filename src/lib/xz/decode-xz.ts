@@ -13,12 +13,37 @@ import { crc32 } from '../crc32'
 import { crc64 } from '../crc64'
 import { sha256, toHex } from '../sha256'
 import { decodeLzma2Stream, lzma2DictSize } from '../lzma/lzma2'
+import {
+  bcjArm64Decode,
+  bcjArmDecode,
+  bcjArmThumbDecode,
+  bcjPowerPcDecode,
+  bcjRiscvDecode,
+  bcjSparcDecode,
+  bcjX86Decode,
+  deltaDecode,
+  newBcjX86State,
+  newDeltaState,
+  type BranchConversion,
+} from '../byte-filters/filters'
 
 export const XZ_HEADER_MAGIC = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00] as const
 export const XZ_FOOTER_MAGIC = [0x59, 0x5a] as const
 export const LZMA2_FILTER_ID = 0x21
 
 export type XzCheckType = 'none' | 'crc32' | 'crc64' | 'sha256'
+
+/** Conversion filter IDs → names (xz spec 5.3). IA-64 (0x06) is out of scope. */
+const FILTER_NAMES: Record<number, string> = {
+  0x03: 'delta',
+  0x04: 'x86',
+  0x05: 'powerpc',
+  0x07: 'arm',
+  0x08: 'armthumb',
+  0x09: 'sparc',
+  0x0a: 'arm64',
+  0x0b: 'riscv',
+}
 
 export const CHECK_SIZES: Record<XzCheckType, number> = {
   none: 0,
@@ -202,28 +227,51 @@ export function* decodeXzSteps(bytes: Uint8Array): Generator<DecodeStep, XzDecod
         yield* field('block-uncompressed-size', from, cursor.pos, uncompressedSize, `${uncompressedSize.toLocaleString()} bytes when decompressed`)
       }
 
-      // Filter flags — only bare LZMA2 is supported.
+      // Filter flags (xz spec 4.2): a chain of at most 4 filters, the
+      // last of which must be LZMA2. Conversion filters (delta, BCJ)
+      // are recorded and applied after the LZMA2 decode, in REVERSE
+      // chain order.
       let dictSize = 1 << 16
+      const conversionFilters: { id: number; name: string; props: number[] }[] = []
       for (let f = 0; f < filterCount; f++) {
         const idFrom = cursor.pos
         const filterId = readVarint(bytes, cursor, headerEnd)
-        const propsFrom = cursor.pos
         const propsSize = readVarint(bytes, cursor, headerEnd)
         if (cursor.pos + propsSize > headerEnd) throw new Error('filter properties overrun the block header')
-        const props = bytes.subarray(cursor.pos, cursor.pos + propsSize)
+        const props = [...bytes.subarray(cursor.pos, cursor.pos + propsSize)]
         cursor.pos += propsSize
-        if (filterId !== LZMA2_FILTER_ID) {
+        const isLast = f === filterCount - 1
+        if (isLast !== (filterId === LZMA2_FILTER_ID)) {
+          throw new Error(filterId === LZMA2_FILTER_ID
+            ? 'LZMA2 must be the last filter in the chain'
+            : `the last filter must be LZMA2 (0x21), got 0x${filterId.toString(16)}`)
+        }
+        if (filterId === LZMA2_FILTER_ID) {
+          if (propsSize !== 1) throw new Error(`LZMA2 filter needs exactly 1 property byte, got ${propsSize}`)
+          dictSize = lzma2DictSize(props[0]!)
+          yield* field('filter-flags', idFrom, cursor.pos, 'LZMA2', `filter 0x21 (LZMA2), dictionary ${dictSize.toLocaleString()} bytes`)
+          continue
+        }
+        const name = FILTER_NAMES[filterId]
+        if (!name) {
           throw new Error(
-            `unsupported filter ID 0x${filterId.toString(16)} — only LZMA2 (0x21) is implemented; BCJ and delta filters are on the TODO list`,
+            `unsupported filter ID 0x${filterId.toString(16)}${filterId === 0x06 ? ' (IA-64 BCJ — out of scope)' : ''}`,
           )
         }
-        if (f !== filterCount - 1) {
-          throw new Error('LZMA2 must be the last filter in the chain')
+        const expectedProps = filterId === 0x03 ? 1 : 0
+        if (propsSize !== expectedProps) {
+          throw new Error(`filter ${name} (0x${filterId.toString(16)}) needs ${expectedProps} property bytes, got ${propsSize}`)
         }
-        if (propsSize !== 1) throw new Error(`LZMA2 filter needs exactly 1 property byte, got ${propsSize}`)
-        dictSize = lzma2DictSize(props[0]!)
-        yield* field('filter-flags', idFrom, cursor.pos, 'LZMA2', `filter 0x21 (LZMA2), dictionary ${dictSize.toLocaleString()} bytes`)
-        void propsFrom
+        conversionFilters.push({ id: filterId, name, props })
+        yield* field(
+          'filter-flags',
+          idFrom,
+          cursor.pos,
+          name,
+          filterId === 0x03
+            ? `filter 0x03 (delta), distance ${(props[0]! + 1).toLocaleString()} bytes`
+            : `filter 0x${filterId.toString(16)} (${name} BCJ)`,
+        )
       }
 
       // Header padding + CRC32.
@@ -248,8 +296,106 @@ export function* decodeXzSteps(bytes: Uint8Array): Generator<DecodeStep, XzDecod
         throw new Error(`block compressed size mismatch: header promised ${compressedSize}, LZMA2 stream used ${lzma2End - cursor.pos}`)
       }
       const blockCompressedEnd = lzma2End
+      const blockDataStart = headerEnd
 
-      const blockOutputEnd = out.length
+      // ---- conversion filters (reverse chain order, xz spec 5.3) ----
+      // Applied in place over the block's LZMA2 output; the check below
+      // is computed over the POST-filter bytes (as liblzma does).
+      let blockOutputEnd = out.length
+      for (let c = conversionFilters.length - 1; c >= 0; c--) {
+        const filter = conversionFilters[c]!
+        const range = out.mutableRange(blockOutputStart, blockOutputEnd)
+        let conversions = 0
+
+        if (filter.id === 0x03) {
+          // Delta: chunked steps (each ~4 KiB) carrying the transformed
+          // bytes — the step-log replay overwrites the pre-filter data.
+          const dist = filter.props[0]! + 1
+          const state = newDeltaState(dist)
+          const CHUNK = 4096
+          let chunkIndex = 0
+          let at = 0
+          while (at < range.length) {
+            const size = Math.min(CHUNK, range.length - at)
+            deltaDecode(range, at, size, dist, state)
+            yield {
+              type: 'xz:filter-delta',
+              category: 'structure',
+              streamIndex,
+              blockIndex,
+              dist,
+              chunkIndex,
+              outputStart: blockOutputStart + at,
+              bytes: Uint8Array.from(range.subarray(at, at + size)),
+              bitStart: blockDataStart * 8,
+              bitEnd: blockCompressedEnd * 8,
+              description: `Delta filter (distance ${dist}): chunk ${chunkIndex} — ${size.toLocaleString()} B, each byte + the byte ${dist} back`,
+            }
+            chunkIndex++
+            at += size
+          }
+          conversions = chunkIndex
+        } else {
+          // BCJ: one step per converted branch.
+          const list: BranchConversion[] = []
+          let filtered = 0
+          if (filter.id === 0x04) {
+            filtered = bcjX86Decode(range, 0, newBcjX86State(), list)
+          } else if (filter.id === 0x05) {
+            filtered = bcjPowerPcDecode(range, 0, list)
+          } else if (filter.id === 0x07) {
+            filtered = bcjArmDecode(range, 0, list)
+          } else if (filter.id === 0x08) {
+            filtered = bcjArmThumbDecode(range, 0, list)
+          } else if (filter.id === 0x09) {
+            filtered = bcjSparcDecode(range, 0, list)
+          } else if (filter.id === 0x0a) {
+            filtered = bcjArm64Decode(range, 0, list)
+          } else if (filter.id === 0x0b) {
+            filtered = bcjRiscvDecode(range, 0, list)
+          }
+          void filtered
+          for (const conv of list) {
+            yield {
+              type: 'xz:filter-branch',
+              category: 'structure',
+              streamIndex,
+              blockIndex,
+              filterId: filter.id,
+              filterName: filter.name,
+              offset: conv.offset,
+              before: conv.before | 0,
+              after: conv.after | 0,
+              outputStart: blockOutputStart + conv.offset + conv.writeAt,
+              bytes: conv.written,
+              bitStart: blockDataStart * 8,
+              bitEnd: blockCompressedEnd * 8,
+              description: `${filter.name} BCJ: branch at +${conv.offset} — relative target 0x${(conv.before >>> 0).toString(16)} → absolute 0x${(conv.after >>> 0).toString(16)}`,
+            }
+          }
+          conversions = list.length
+        }
+
+        yield {
+          type: 'xz:filter',
+          category: 'xzContainer',
+          streamIndex,
+          blockIndex,
+          filterId: filter.id,
+          filterName: filter.name,
+          props: filter.props,
+          chainPosition: conversionFilters.length - 1 - c,
+          transformed: blockOutputEnd - blockOutputStart,
+          conversions,
+          bitStart: blockDataStart * 8,
+          bitEnd: blockCompressedEnd * 8,
+          description:
+            filter.id === 0x03
+              ? `Delta filter (distance ${filter.props[0]! + 1}) applied over ${(blockOutputEnd - blockOutputStart).toLocaleString()} B in ${conversions} chunk${conversions === 1 ? '' : 's'}`
+              : `${filter.name} BCJ filter applied over ${(blockOutputEnd - blockOutputStart).toLocaleString()} B — ${conversions} branch${conversions === 1 ? '' : 'es'} converted`,
+        }
+      }
+      blockOutputEnd = out.length
       if (uncompressedSize !== null && blockOutputEnd - blockOutputStart !== uncompressedSize) {
         throw new Error(`block uncompressed size mismatch: header promised ${uncompressedSize}, got ${blockOutputEnd - blockOutputStart}`)
       }

@@ -806,6 +806,56 @@ export interface XzBlockEndStep extends StepBase {
   outputEnd: number
 }
 
+/** A conversion filter applied to a block's LZMA2 output (xz spec 5.3). */
+export interface XzFilterStep extends StepBase {
+  type: 'xz:filter'
+  streamIndex: number
+  blockIndex: number
+  /** The filter ID (0x03 delta, 0x04 x86, ...). */
+  filterId: number
+  filterName: string
+  /** Raw property bytes (delta: the distance−1 byte; BCJ: empty). */
+  props: number[]
+  /** Position in the chain of conversion filters (0 = applied first). */
+  chainPosition: number
+  /** Bytes transformed. */
+  transformed: number
+  /** BCJ: the number of branch conversions; delta: the chunk count. */
+  conversions: number
+}
+
+/** One BCJ branch conversion: a relative call/jump target made absolute. */
+export interface XzFilterBranchStep extends StepBase {
+  type: 'xz:filter-branch'
+  streamIndex: number
+  blockIndex: number
+  filterId: number
+  filterName: string
+  /** The instruction's offset within the block's output. */
+  offset: number
+  /** The instruction word before the conversion (endianness per arch). */
+  before: number
+  /** After: the absolute target. */
+  after: number
+  /** Where in the decoded output the 4 bytes land. */
+  outputStart: number
+  /** The bytes written (for the step-log replay). */
+  bytes: number[]
+}
+
+/** One ~4 KiB chunk of delta-filtered output. */
+export interface XzFilterDeltaStep extends StepBase {
+  type: 'xz:filter-delta'
+  streamIndex: number
+  blockIndex: number
+  /** The delta distance (1-256). */
+  dist: number
+  chunkIndex: number
+  outputStart: number
+  /** The transformed chunk (for the step-log replay). */
+  bytes: Uint8Array
+}
+
 export interface XzStreamStartStep extends StepBase {
   type: 'xz:stream-start'
   streamIndex: number
@@ -1873,6 +1923,9 @@ export type DecodeStep =
   | XzFieldStep
   | XzBlockStartStep
   | XzCheckStep
+  | XzFilterStep
+  | XzFilterBranchStep
+  | XzFilterDeltaStep
   | XzBlockEndStep
   | XzStreamStartStep
   | XzStreamEndStep
@@ -2023,6 +2076,10 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputStart + 1]
     case 'lzma:match':
       return [step.outputStart, step.outputStart + step.length]
+    case 'xz:filter-branch':
+      return [step.outputStart, step.outputStart + step.bytes.length]
+    case 'xz:filter-delta':
+      return [step.outputStart, step.outputStart + step.bytes.length]
     case 'lzma2:uncompressed-chunk':
       return [step.outputStart, step.outputStart + step.length]
     case 'flac:sample':

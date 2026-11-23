@@ -42,6 +42,16 @@ export class OutputBuffer {
     return this.buf.subarray(0, this.len)
   }
 
+  /**
+   * A MUTABLE view of [start, end) — shares memory with the buffer,
+   * so in-place transforms (the xz/7z conversion filters) are visible
+   * through bytes(). No bounds growth: the range must already exist.
+   */
+  mutableRange(start: number, end: number): Uint8Array {
+    if (end > this.len || start < 0) throw new Error('mutableRange out of bounds')
+    return this.buf.subarray(start, end)
+  }
+
   private ensure(extra: number): void {
     if (this.len + extra <= this.buf.length) return
     let capacity = this.buf.length
