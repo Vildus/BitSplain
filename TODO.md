@@ -1,5 +1,22 @@
 # Known issues & deferred work
 
+## Brotli: accepted scope limits
+
+**Status:** core RFC 7932 decode is byte-exact and fully wired; three
+deliberate exclusions:
+
+- **Large-window brotli** (`BROTLI_PARAM_LARGE_WINDOW`, beyond RFC 7932)
+  is rejected with a clear error — no fixture generator for it exists in
+  node's zlib.
+- **Detection can't load an empty `.br`** (output of 0 bytes): any file
+  whose first three bits are `0,1,1` parses as a *valid empty* brotli
+  stream, so `detect` requires non-empty output to avoid claiming half
+  the world's text files (see `src/formats/registry.ts`).
+- **Metadata meta-blocks** are skipped (their payload is not modeled as
+  steps); encoders never emit them.
+
+**Where:** `src/lib/brotli/decode-brotli.ts`, `src/formats/registry.ts`.
+
 ## xz: BCJ and delta filters are not implemented
 
 **Status:** deferred (agreed scope was "core": LZMA2 + CRC32/CRC64/SHA-256 +

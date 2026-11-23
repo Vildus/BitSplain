@@ -210,6 +210,13 @@ src/
 │   │   ├── composite.ts    #   disposal/transparency compositing (PIL-exact)
 │   │   ├── gif-model.ts    #   GifFileModel: LRU frame cache + compositing chain
 │   │   └── gif-writer.ts   #   deterministic writer (tests/samples, PIL-verified)
+│   ├── brotli/            # Brotli: eager meta-blocks (byte-exact RFC 7932)
+│   │   ├── decode-brotli.ts#   the WBITS/meta-block/command decoder (step generator)
+│   │   ├── huffman.ts     #   simple + complex codes (appearance-order assignment)
+│   │   ├── dictionary.ts  #   the static 122 KB dictionary + 121 word transforms
+│   │   ├── tables.ts      #   generated: context LUT, command LUT, dictionary geometry
+│   │   ├── replay.ts      #   checkpointed cursor replay of the distance ring
+│   │   └── brotli-model.ts#   BrotliFileModel
 │   └── xxhash64.ts           # XXH64 for zstd content checksums
 │   ├── model.ts          #   gzip model + block aggregation + output replay
 │   ├── steps.ts          #   the step model (discriminated union of ~30 types)
@@ -244,8 +251,11 @@ Key design decisions:
   corpus** (static, animated, transparency, disposal mix, interlaced,
   local color tables, forced mid-stream LZW clears) with per-frame
   pixel-exact RGBA comparison — PIL also reads our hand-crafted
-  writer's output, a mutual oracle. No third-party decompression
-  library ships to production.
+  writer's output, a mutual oracle — and **node's zlib brotli (the
+  reference implementation) for a 69-test Brotli corpus**: qualities
+  0-11, lgwin 10-24, all modes, dictionary transforms, block
+  switching, uncompressed meta-blocks, ~250 randomized fuzz fixtures
+  on top. No third-party decompression library ships to production.
 
 ## Testing
 
@@ -277,7 +287,6 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More formats via the plugin registry: Brotli.
 - JPEG follow-ups: progressive (SOF2) scans, 16-bit DQT fixtures,
   restart-marker desync recovery display.
 - 7z follow-ups: multi-coder chains (BCJ+LZMA), delta/BCJ filters

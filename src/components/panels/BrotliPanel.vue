@@ -21,7 +21,7 @@ const model = computed(() => (fileStore.model?.kind === 'brotli' ? fileStore.mod
 
 /** Per-step-index snapshots, built once per step log (not per tick). */
 interface Scan {
-  /** Current meta-block index at each step. */
+  /** Current meta-block index at each step (-1 before the first). */
   blockAt: Int32Array
   /** Nearest literal context map at-or-before each step. */
   literalMapAt: (BrContextMapStep | null)[]
@@ -29,6 +29,10 @@ interface Scan {
   distMapAt: (BrContextMapStep | null)[]
   /** Nearest header-end at-or-before each step. */
   headerAt: (BrHeaderEndStep | null)[]
+  /** First literal map / distance map / header of each meta-block. */
+  firstLiteralMap: Map<number, BrContextMapStep>
+  firstDistMap: Map<number, BrContextMapStep>
+  firstHeader: Map<number, BrHeaderEndStep>
 }
 
 const scan = computed<Scan | null>(() => {
@@ -38,23 +42,39 @@ const scan = computed<Scan | null>(() => {
   const literalMapAt: (BrContextMapStep | null)[] = []
   const distMapAt: (BrContextMapStep | null)[] = []
   const headerAt: (BrHeaderEndStep | null)[] = []
+  const firstLiteralMap = new Map<number, BrContextMapStep>()
+  const firstDistMap = new Map<number, BrContextMapStep>()
+  const firstHeader = new Map<number, BrHeaderEndStep>()
   let block = -1
   let literalMap: BrContextMapStep | null = null
   let distMap: BrContextMapStep | null = null
   let header: BrHeaderEndStep | null = null
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]!
-    if (step.type === 'br:metablock') block = step.blockIndex
-    else if (step.type === 'br:context-map') {
-      if (step.mapKind === 0) literalMap = step
-      else distMap = step
-    } else if (step.type === 'br:header-end') header = step
+    if (step.type === 'br:metablock') {
+      block = step.blockIndex
+      // A new meta-block re-reads everything from scratch.
+      literalMap = null
+      distMap = null
+      header = null
+    } else if (step.type === 'br:context-map') {
+      if (step.mapKind === 0) {
+        literalMap = step
+        if (!firstLiteralMap.has(block)) firstLiteralMap.set(block, step)
+      } else {
+        distMap = step
+        if (!firstDistMap.has(block)) firstDistMap.set(block, step)
+      }
+    } else if (step.type === 'br:header-end') {
+      header = step
+      if (!firstHeader.has(block)) firstHeader.set(block, step)
+    }
     blockAt[i] = block
     literalMapAt[i] = literalMap
     distMapAt[i] = distMap
     headerAt[i] = header
   }
-  return { blockAt, literalMapAt, distMapAt, headerAt }
+  return { blockAt, literalMapAt, distMapAt, headerAt, firstLiteralMap, firstDistMap, firstHeader }
 })
 
 const cursor = computed(() => timeline.current)
@@ -62,12 +82,36 @@ const cursor = computed(() => timeline.current)
 const currentBlock = computed(() => {
   const s = scan.value
   if (!s) return -1
-  return s.blockAt[Math.min(cursor.value, s.blockAt.length - 1)] ?? -1
+  return Math.max(0, s.blockAt[Math.min(cursor.value, s.blockAt.length - 1)] ?? -1)
 })
 
-const literalMap = computed(() => scan.value?.literalMapAt[Math.min(cursor.value, (scan.value?.literalMapAt.length ?? 1) - 1)] ?? null)
-const distMap = computed(() => scan.value?.distMapAt[Math.min(cursor.value, (scan.value?.distMapAt.length ?? 1) - 1)] ?? null)
-const header = computed(() => scan.value?.headerAt[Math.min(cursor.value, (scan.value?.headerAt.length ?? 1) - 1)] ?? null)
+/**
+ * The map/header of the current meta-block: the one at-or-before the
+ * cursor, falling forward to the meta-block's first read when the
+ * cursor sits before it (the tables exist in the log either way).
+ */
+function pickOf<T extends { blockIndex: number }>(
+  atOrBefore: (T | null)[],
+  first: Map<number, T>,
+): T | null {
+  const index = Math.min(cursor.value, atOrBefore.length - 1)
+  const entry = atOrBefore[index]
+  if (entry && entry.blockIndex === currentBlock.value) return entry
+  return first.get(currentBlock.value) ?? null
+}
+
+const literalMap = computed(() => {
+  const s = scan.value
+  return s ? pickOf(s.literalMapAt, s.firstLiteralMap) : null
+})
+const distMap = computed(() => {
+  const s = scan.value
+  return s ? pickOf(s.distMapAt, s.firstDistMap) : null
+})
+const header = computed(() => {
+  const s = scan.value
+  return s ? pickOf(s.headerAt, s.firstHeader) : null
+})
 
 /** The current literal (or the nearest one at-or-before the cursor). */
 const currentLiteral = computed<BrLiteralStep | null>(() => {

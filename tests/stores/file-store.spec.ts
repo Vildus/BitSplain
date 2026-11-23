@@ -119,7 +119,9 @@ describe('fileStore', () => {
                           ? model.info.files.length
                           : model?.kind === 'jpeg'
                             ? model.container.scans.length
-                            : gzipModel(store).members.length
+                            : model?.kind === 'brotli'
+                              ? model.result.metablocks.length
+                              : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

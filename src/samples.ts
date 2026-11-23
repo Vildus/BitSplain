@@ -271,6 +271,38 @@ export const SAMPLES: SampleInfo[] = [
       'Hand-crafted zip whose entry defers CRC and sizes to a data descriptor after the data (flag bit 3) — how streaming zippers write when they cannot seek back.',
     tags: ['zip', 'data descriptor', 'streaming'],
   },
+  {
+    id: 'brotli-text',
+    fileName: 'sample-brotli.txt.br',
+    title: 'Brotli (q11)',
+    description:
+      'Reference-implementation brotli at quality 11: complex Huffman codes read through the code-length meta-code, context-modeled literals and static-dictionary matches with word transforms.',
+    tags: ['brotli', 'huffman', 'dictionary', 'context'],
+  },
+  {
+    id: 'brotli-dictionary',
+    fileName: 'sample-brotli-dict.txt.br',
+    title: 'Brotli dictionary transforms',
+    description:
+      'Common dictionary words in four surface forms — UPPERCASE, Capitalized, punctuated and plain — so most copies resolve to static dictionary words through the 121 prefix/omit/case transforms.',
+    tags: ['brotli', 'dictionary', 'transforms'],
+  },
+  {
+    id: 'brotli-simple',
+    fileName: 'sample-brotli-simple.txt.br',
+    title: 'Brotli simple codes',
+    description:
+      'A tiny stream at quality 9 whose Huffman trees are simple codes: up to four symbols read verbatim instead of a code-length description.',
+    tags: ['brotli', 'simple code'],
+  },
+  {
+    id: 'brotli-blocks',
+    fileName: 'sample-brotli-blocks.bin.br',
+    title: 'Brotli block switching',
+    description:
+      '432 KB of alternating repetitive text, periodic bytes and constant runs: the encoder splits the literals into several block types, each with its own Huffman trees and context modes.',
+    tags: ['brotli', 'block switch', 'meta-blocks'],
+  },
 ]
 
 export function getSample(id: string): SampleInfo | undefined {
