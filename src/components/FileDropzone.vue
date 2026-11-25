@@ -66,7 +66,7 @@ function onDrop(event: DragEvent): void {
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
-    <!-- Exploded layers: the app's namesake view. -->
+    <!-- A zipper opening upward: the app's namesake. -->
     <svg
       :class="dragActive ? 'text-sky-400' : 'text-slate-600 group-hover:text-sky-400'"
       class="h-12 w-12 transition-colors"
@@ -78,9 +78,10 @@ function onDrop(event: DragEvent): void {
       stroke-linejoin="round"
       aria-hidden="true"
     >
-      <path d="M6 10 L24 4 L42 10 L24 16 Z" />
-      <path d="M6 22 L24 16 L42 22 L24 28 Z" />
-      <path d="M6 34 L24 28 L42 34 L24 40 Z" />
+      <circle cx="24" cy="40" r="4" />
+      <path d="M24 36 V22" />
+      <path d="M24 22 L11 6" stroke-dasharray="4.5 4.5" />
+      <path d="M24 22 L37 6" stroke-dasharray="4.5 4.5" />
     </svg>
     <div class="text-center">
       <p class="text-lg text-slate-300">Drop a <span class="font-bold text-sky-400">compressed file</span> here</p>
