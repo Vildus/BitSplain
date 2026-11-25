@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import { registry } from '@/formats/registry'
 
@@ -30,7 +30,23 @@ function onChange(event: Event): void {
   input.value = ''
 }
 
+/** Drag state: :hover doesn't fire while a file is being dragged
+ * (Firefox never fires it mid-drag), so dragenter/dragleave are
+ * tracked explicitly — with a counter, since dragleave fires when
+ * crossing child element boundaries. */
+const dragDepth = ref(0)
+const dragActive = computed(() => dragDepth.value > 0)
+
+function onDragEnter(): void {
+  dragDepth.value++
+}
+
+function onDragLeave(): void {
+  dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
+
 function onDrop(event: DragEvent): void {
+  dragDepth.value = 0
   const file = event.dataTransfer?.files?.[0]
   if (file) emit('file', file)
 }
@@ -39,13 +55,21 @@ function onDrop(event: DragEvent): void {
 <template>
   <div
     data-testid="dropzone"
-    class="group flex flex-col items-center justify-center gap-4 rounded-xl border-2 border-dashed border-slate-700 bg-slate-900/50 px-8 py-12 transition-colors hover:border-sky-500 hover:bg-slate-900"
+    class="group flex flex-col items-center justify-center gap-4 rounded-xl border-2 border-dashed px-8 py-12 transition-colors"
+    :class="
+      dragActive
+        ? 'border-sky-500 bg-slate-900'
+        : 'border-slate-700 bg-slate-900/50 hover:border-sky-500 hover:bg-slate-900'
+    "
     @dragover.prevent
+    @dragenter.prevent="onDragEnter"
+    @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
     <!-- Exploded layers: the app's namesake view. -->
     <svg
-      class="h-12 w-12 text-slate-600 transition-colors group-hover:text-sky-400"
+      :class="dragActive ? 'text-sky-400' : 'text-slate-600 group-hover:text-sky-400'"
+      class="h-12 w-12 transition-colors"
       viewBox="0 0 48 48"
       fill="none"
       stroke="currentColor"
