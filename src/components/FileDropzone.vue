@@ -1,5 +1,27 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
+import { registry } from '@/formats/registry'
+
 const emit = defineEmits<{ file: [file: File] }>()
+
+/** Every supported extension, straight from the format registry. */
+const extensions = computed(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const plugin of registry) {
+    for (const ext of plugin.extensions) {
+      if (!seen.has(ext)) {
+        seen.add(ext)
+        out.push(`.${ext}`)
+      }
+    }
+  }
+  return out
+})
+
+/** The file-picker accept list (also used by the OS dialog). */
+const accept = computed(() => extensions.value.join(','))
 
 function onChange(event: Event): void {
   const input = event.target as HTMLInputElement
@@ -21,10 +43,33 @@ function onDrop(event: DragEvent): void {
     @dragover.prevent
     @drop.prevent="onDrop"
   >
-    <div class="text-4xl text-slate-600 transition-colors group-hover:text-sky-400"> gzip</div>
+    <!-- Exploded layers: the app's namesake view. -->
+    <svg
+      class="h-12 w-12 text-slate-600 transition-colors group-hover:text-sky-400"
+      viewBox="0 0 48 48"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 10 L24 4 L42 10 L24 16 Z" />
+      <path d="M6 22 L24 16 L42 22 L24 28 Z" />
+      <path d="M6 34 L24 28 L42 34 L24 40 Z" />
+    </svg>
     <div class="text-center">
-      <p class="text-lg text-slate-300">Drop a <span class="font-bold text-sky-400">.gz</span>, <span class="font-bold text-sky-400">.zip</span>, <span class="font-bold text-sky-400">.zst</span> or <span class="font-bold text-sky-400">.png</span> file here</p>
-      <p class="mt-1 text-sm text-slate-500">
+      <p class="text-lg text-slate-300">Drop a <span class="font-bold text-sky-400">compressed file</span> here</p>
+      <p class="mt-2 flex max-w-xl flex-wrap justify-center gap-x-1.5 gap-y-1 font-mono text-xs text-slate-500">
+        <span
+          v-for="ext in extensions"
+          :key="ext"
+          class="rounded border border-slate-700/60 bg-slate-900/80 px-1.5 py-0.5"
+        >
+          {{ ext }}
+        </span>
+      </p>
+      <p class="mt-3 text-sm text-slate-500">
         Everything is decoded locally in your browser — the file is never uploaded.
       </p>
     </div>
@@ -35,7 +80,7 @@ function onDrop(event: DragEvent): void {
       <input
         data-testid="file-input"
         type="file"
-        accept=".gz,.gzip,.zip,.jar,.zst,.zstd,.png,application/gzip,application/zip,application/zstd,image/png"
+        :accept="accept"
         class="sr-only"
         @change="onChange"
       />

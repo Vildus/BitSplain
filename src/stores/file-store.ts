@@ -8,7 +8,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { detectFormat } from '@/formats/registry'
+import { detectFormat, registry } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
 import type { ZstdBlockModel } from '@/lib/zstd/zstd-model'
 import type { XzChunkModel } from '@/lib/xz/xz-model'
@@ -190,8 +190,9 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     if (!format) {
+      const tried = registry.map((p) => p.name.split(' (')[0]!).join(', ')
       status.value = 'error'
-      error.value = `This does not look like a supported compressed file (expected gzip magic 1f 8b 08 or a zip structure). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
+      error.value = `This does not look like a supported compressed file — no format matched (tried ${tried}). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
       return
     }
 

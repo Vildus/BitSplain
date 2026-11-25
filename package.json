@@ -1,9 +1,9 @@
 {
-  "name": "slop-compression",
+  "name": "exploded-view",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Step-by-step visualizer for lossless decompression (DEFLATE/gzip first)",
+  "description": "An exploded view of compressed files — 13 formats decoded step by step, every bit, table and decision accounted for.",
   "scripts": {
     "dev": "vite",
     "predev": "npm run samples",

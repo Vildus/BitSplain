@@ -56,7 +56,8 @@ describe('fileStore', () => {
     const store = useFileStore()
     store.loadBytes(new TextEncoder().encode('not gzip at all'), 'file.txt')
     expect(store.status).toBe('error')
-    expect(store.error).toMatch(/gzip magic/)
+    expect(store.error).toMatch(/no format matched/i)
+    expect(store.error).toContain('gzip')
   })
 
   it('keeps partial model data for corrupted files', () => {

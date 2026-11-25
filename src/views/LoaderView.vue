@@ -1,12 +1,17 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
 import FileDropzone from '@/components/FileDropzone.vue'
 import SamplePicker from '@/components/SamplePicker.vue'
+import { registry } from '@/formats/registry'
 import { useFileStore } from '@/stores/file-store'
 
 const router = useRouter()
 const fileStore = useFileStore()
+
+/** The registry's short display names ("gzip (RFC 1952…)" → "gzip"). */
+const formatNames = computed(() => registry.map((p) => p.name.split(' (')[0]!))
 
 async function onFile(file: File): Promise<void> {
   await fileStore.loadFile(file)
@@ -23,13 +28,16 @@ async function onSample(id: string): Promise<void> {
   <main class="mx-auto max-w-5xl px-6 py-10">
     <header class="mb-10 text-center">
       <h1 class="text-3xl font-bold tracking-tight text-slate-100">
-        Lossless decompression, <span class="text-sky-400">step by step</span>
+        Exploded <span class="text-sky-400">View</span>
       </h1>
+      <p class="mt-1 text-sm font-medium uppercase tracking-widest text-slate-500">
+        Decompression, step by step
+      </p>
       <p class="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
-        Load a compressed file and watch it decode one decision at a time: gzip
-        headers and Huffman tables, zip central directories and lazy per-file
-        decoding, zstd FSE state machines and repeat offsets — every single
-        bit accounted for.
+        Load a compressed file and take it apart one decision at a time:
+        Huffman tables, BWT matrices, context maps, FSE state machines, DCT
+        coefficients — lossless formats bit-exact, lossy ones down to the
+        last rounding — every single bit accounted for.
       </p>
     </header>
 
@@ -51,8 +59,8 @@ async function onSample(id: string): Promise<void> {
 
     <footer class="mt-12 text-center text-[11px] leading-relaxed text-slate-600">
       Everything runs locally in your browser — no uploads.<br />
-      Currently supported: gzip / DEFLATE, ZIP (stored + DEFLATE entries) and
-      Zstandard (FSE + Huffman). More formats (lzma…) are on the roadmap.
+      {{ formatNames.join(' · ') }} — each with its own independent
+      decoder, verified byte-exact against a reference implementation.
     </footer>
   </main>
 </template>

@@ -1,10 +1,11 @@
-# slop-compression
+# Exploded View
 
-A web app for visualizing **lossless decompression step by step** — every bit,
-every decision, every table.
+A web app that takes compressed files apart — **decompression step by step**,
+for 13 lossless and lossy formats: every bit, every decision, every table.
 
-Load a `.gz`, `.zip`, `.zst`, `.png`, `.flac`, `.bz2`, `.gif`, `.7z` or
-`.jpg` file and watch it decode in front of you:
+Load a `.gz`, `.zip`, `.zst`, `.png`, `.lzma`, `.xz`, `.flac`, `.bz2`,
+`.gif`, `.7z`, `.jpg`, `.br` or `.lz4` file and watch it decode in
+front of you:
 gzip header fields, the zip End Of Central Directory and central directory
 listing, stored/fixed/dynamic DEFLATE blocks, Huffman tables being constructed
 from code lengths, literals, LZ77 back-references, zstd's reverse bitstreams

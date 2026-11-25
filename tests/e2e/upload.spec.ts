@@ -36,7 +36,7 @@ test.describe('uploading files', () => {
     await page.setInputFiles('[data-testid="file-input"]', txtPath)
 
     await expect(page.getByTestId('load-error')).toBeVisible()
-    await expect(page.getByTestId('load-error')).toContainText('gzip')
+    await expect(page.getByTestId('load-error')).toContainText('no format matched')
     await expect(page.getByTestId('workbench')).not.toBeVisible()
   })
 
