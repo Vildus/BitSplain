@@ -92,6 +92,21 @@ export function decodeXz(bytes: Uint8Array, fileName: string): XzFileModel {
       description: `xz decode error: ${message}`,
     })
   }
+  return buildXzModel(steps, fileName, bytes.length, replayOutput(bytes, steps), globalError)
+}
+
+/**
+ * Aggregate an XzFileModel from an existing step log — the same log the
+ * timeline shows, so it works equally for a whole .xz file and for an
+ * xz-compressed zip entry (whose steps carry absolute file positions).
+ */
+export function buildXzModel(
+  steps: DecodeStep[],
+  fileName: string,
+  fileSize: number,
+  output: Uint8Array,
+  globalError?: string,
+): XzFileModel {
 
   const streams: XzStreamModel[] = []
   let currentStream: XzStreamModel | null = null
@@ -268,10 +283,10 @@ export function decodeXz(bytes: Uint8Array, fileName: string): XzFileModel {
   return {
     kind: 'xz',
     fileName,
-    fileSize: bytes.length,
+    fileSize,
     steps,
     streams,
-    output: replayOutput(bytes, steps),
+    output,
     error: globalError,
   }
 }

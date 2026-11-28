@@ -382,6 +382,23 @@ export interface ZipDataDescriptorStep extends StepBase {
   uncompressedSize: number
 }
 
+/**
+ * ZIP method 14 (LZMA) data header — APPNOTE 5.8.8: the compressed data
+ * starts with a 2-byte encoder version, a 2-byte property size (LE) and
+ * then that many property bytes (props byte + dict size), before the
+ * raw LZMA stream itself.
+ */
+export type ZipLzmaHeaderField = 'version' | 'prop-size' | 'properties' | 'dict-size'
+
+export interface ZipLzmaHeaderFieldStep extends StepBase {
+  type: 'zip:lzma-header-field'
+  entryIndex: number
+  field: ZipLzmaHeaderField
+  raw: number[]
+  value: number | string
+  meaning: string
+}
+
 export interface ZipEntryVerifyStep extends StepBase {
   type: 'zip:entry-verify'
   entryIndex: number
@@ -1895,6 +1912,7 @@ export type DecodeStep =
   | ZipLocalHeaderFieldStep
   | ZipStoredEntryStep
   | ZipDataDescriptorStep
+  | ZipLzmaHeaderFieldStep
   | ZipEntryVerifyStep
   | ZipEntryEndStep
   | ZlibHeaderFieldStep

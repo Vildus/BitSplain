@@ -120,10 +120,12 @@ describe('zip entry decoding (the lazy pass)', () => {
   })
 
   it('rejects unsupported compression methods', () => {
-    const zip = buildZip([{ name: 'b.txt', data: enc.encode('bzip2?'), method: 12 }])
+    // Method 98 (PPMd) genuinely has no decoder; bzip2 (12) did, once
+    // upon a time, serve as this test's example of "unsupported".
+    const zip = buildZip([{ name: 'p.txt', data: enc.encode('ppmd?'), method: 98 }])
     const model = load(zip)
     decodeZipEntry(zip, model.entries[0]!)
-    expect(model.entries[0]!.decodeError).toMatch(/unsupported compression method 12/)
+    expect(model.entries[0]!.decodeError).toMatch(/unsupported compression method 98/)
   })
 
   it('decodes directories without data steps', () => {

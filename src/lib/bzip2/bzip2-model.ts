@@ -64,6 +64,23 @@ export function decodeBzip2(bytes: Uint8Array, fileName: string): BzFileModel {
     })
   }
 
+  return buildBzip2Model(steps, result, fileName, bytes.length, replayOutput(bytes, steps), globalError)
+}
+
+/**
+ * Aggregate a BzFileModel from an existing step log — the same log the
+ * timeline shows, so it works equally for a whole .bz2 file and for a
+ * bzip2-compressed zip entry (whose steps carry absolute file positions).
+ */
+export function buildBzip2Model(
+  steps: DecodeStep[],
+  result: { streams: BzStreamResult[]; blocks: BzBlockResult[] } | null,
+  fileName: string,
+  fileSize: number,
+  output: Uint8Array,
+  globalError?: string,
+): BzFileModel {
+
   // Assign step ranges by scanning the log: a stream's steps run from its
   // signature step to its footer step; a block's from its first step
   // carrying that blockIndex to the last one.
@@ -110,9 +127,9 @@ export function decodeBzip2(bytes: Uint8Array, fileName: string): BzFileModel {
   return {
     kind: 'bzip2',
     fileName,
-    fileSize: bytes.length,
+    fileSize,
     steps,
-    output: replayOutput(bytes, steps),
+    output,
     streams,
     blocks,
     error: globalError,

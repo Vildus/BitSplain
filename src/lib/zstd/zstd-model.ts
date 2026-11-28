@@ -71,6 +71,20 @@ export function decodeZstd(bytes: Uint8Array, fileName: string): ZstdFileModel {
   for (const step of decodeZstdSteps(bytes)) {
     steps.push(step)
   }
+  return buildZstdModel(steps, fileName, bytes.length, replayOutput(bytes, steps))
+}
+
+/**
+ * Aggregate a ZstdFileModel from an existing step log — the same log the
+ * timeline shows, so it works equally for a whole .zstd file and for a
+ * zstd-compressed zip entry (whose steps carry absolute file positions).
+ */
+export function buildZstdModel(
+  steps: DecodeStep[],
+  fileName: string,
+  fileSize: number,
+  output: Uint8Array,
+): ZstdFileModel {
 
   const frames: ZstdFrameModel[] = []
   let currentFrame: ZstdFrameModel | null = null
@@ -238,11 +252,10 @@ export function decodeZstd(bytes: Uint8Array, fileName: string): ZstdFileModel {
     }
   }
 
-  const output = replayOutput(bytes, steps)
   return {
     kind: 'zstd',
     fileName,
-    fileSize: bytes.length,
+    fileSize,
     steps,
     frames,
     output,

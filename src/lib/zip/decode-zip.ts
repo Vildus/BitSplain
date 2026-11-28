@@ -13,10 +13,15 @@
  *    and verify CRC-32 + sizes.
  */
 import { BitReader } from '../bit-reader'
+import { decodeBzip2Steps } from '../bzip2/decode-bzip2'
 import { crc32 } from '../crc32'
 import { DecodeError, decodeDeflateStream } from '../deflate/decode-deflate'
+import { replayOutput } from '../model'
 import { OutputBuffer } from '../output-buffer'
+import { decodeXzSteps } from '../xz/decode-xz'
+import { decodeZstdSteps } from '../zstd/decode-zstd'
 import type { DecodeStep, ZipLocalHeaderField, ZipEocdField } from '../steps'
+import { decodeZipLzmaEntry, type ZipLzmaHeader } from './zip-lzma'
 
 // Signatures (little-endian byte sequences in the file).
 export const LOCAL_HEADER_SIG = [0x50, 0x4b, 0x03, 0x04] as const
@@ -35,6 +40,12 @@ export const FLAG_UTF8 = 0x0800
 
 export const METHOD_STORED = 0
 export const METHOD_DEFLATE = 8
+export const METHOD_BZIP2 = 12
+export const METHOD_LZMA = 14
+/** zstd's original ID, deprecated by APPNOTE 6.3.8 (use 93) — same data. */
+export const METHOD_ZSTD_DEPRECATED = 20
+export const METHOD_ZSTD = 93
+export const METHOD_XZ = 95
 
 export interface ZipEntryInfo {
   index: number
@@ -111,14 +122,22 @@ export function methodName(method: number): string {
       return 'DEFLATE'
     case 1:
       return 'Shrunk'
-    case 12:
+    case 9:
+      return 'Deflate64'
+    case METHOD_BZIP2:
       return 'bzip2'
-    case 14:
+    case METHOD_LZMA:
       return 'LZMA'
-    case 93:
+    case METHOD_ZSTD_DEPRECATED:
+      return 'Zstandard (deprecated method ID 20)'
+    case METHOD_ZSTD:
       return 'Zstandard'
+    case METHOD_XZ:
+      return 'XZ'
     case 98:
       return 'PPMd'
+    case 99:
+      return 'AES encryption'
     default:
       return `unknown (${method})`
   }
@@ -376,6 +395,47 @@ export interface ZipEntryDecodeResult {
   steps: DecodeStep[]
   output: Uint8Array
   error?: string
+  /**
+   * For entries compressed with an inner codec (bzip2/zstd/LZMA/xz):
+   * what it is and where its steps live, so the model layer can build
+   * the inner format's aggregate model for the entry scope.
+   */
+  inner?: ZipEntryInner
+}
+
+export type ZipInnerKind = 'bzip2' | 'zstd' | 'lzma' | 'xz'
+
+export interface ZipEntryInner {
+  kind: ZipInnerKind
+  /** Step log range [stepStart, stepEnd) within the entry's steps. */
+  stepStart: number
+  stepEnd: number
+  /** The inner decoder's return value (aggregate inputs), when it has one. */
+  result?: unknown
+  /** Method-14 LZMA header (props, version) — for the LZMA model. */
+  lzmaHeader?: ZipLzmaHeader
+}
+
+/**
+ * Shift a step emitted by an inner decoder (which was handed the entry's
+ * subarray) from subarray-relative to absolute file positions, so the
+ * timeline, hex dump and output replay all agree with the zip's own steps.
+ *
+ * `byteOffset` fields are input positions on exactly five inner step types
+ * (zstd frame-start/raw-block, lzma2 uncompressed-chunk, xz stream/block
+ * start) — `outputStart` and friends are output positions and stay.
+ */
+function rebaseStep(step: DecodeStep, deltaBytes: number): DecodeStep {
+  const deltaBits = deltaBytes * 8
+  const shifted = {
+    ...step,
+    bitStart: step.bitStart + deltaBits,
+    bitEnd: step.bitEnd + deltaBits,
+  } as DecodeStep & { byteOffset?: number }
+  if (typeof shifted.byteOffset === 'number') {
+    shifted.byteOffset = shifted.byteOffset + deltaBytes
+  }
+  return shifted
 }
 
 /**
@@ -396,6 +456,7 @@ export function* decodeZipEntrySteps(
   const out = new OutputBuffer()
   let ok = true
   let error: string | undefined
+  let resultInner: ZipEntryInner | undefined
 
   try {
     yield* emit({
@@ -516,9 +577,65 @@ export function* decodeZipEntrySteps(
         steps.push(step)
         yield step
       }
+    } else if (
+      method === METHOD_BZIP2 ||
+      method === METHOD_ZSTD ||
+      method === METHOD_ZSTD_DEPRECATED ||
+      method === METHOD_XZ
+    ) {
+      // Inner codecs: the entry data is a standard bzip2 / zstd / xz
+      // stream (method 20 is the deprecated pre-6.3.8 zstd ID — same
+      // data). Bounded to this entry, never reads into the next one.
+      if (dataOffset + entry.compressedSize > bytes.length) {
+        throw new DecodeError(
+          `${methodName(method)} data (${entry.compressedSize} bytes) extends past the end of the file`,
+          dataOffset * 8,
+        )
+      }
+      const kind: ZipInnerKind =
+        method === METHOD_BZIP2 ? 'bzip2' : method === METHOD_XZ ? 'xz' : 'zstd'
+      const sub = bytes.subarray(dataOffset, dataOffset + entry.compressedSize)
+      const generator =
+        method === METHOD_BZIP2
+          ? decodeBzip2Steps(sub)
+          : method === METHOD_XZ
+            ? decodeXzSteps(sub)
+            : decodeZstdSteps(sub)
+      const stepStart = steps.length
+      // Manual drain: the generator's return value feeds the inner model.
+      const iterator = generator[Symbol.iterator]()
+      let innerResult: unknown
+      while (true) {
+        const next = iterator.next()
+        if (next.done) {
+          innerResult = next.value
+          break
+        }
+        const step = rebaseStep(next.value, dataOffset)
+        steps.push(step)
+        yield step
+      }
+      // The inner decoder wrote into its own buffer; replay the entry's
+      // output from the step log — the single-source-of-truth invariant,
+      // and a consistency check for the inner decode for free.
+      out.pushBytes(replayOutput(bytes, steps.slice(stepStart)))
+      resultInner = { kind, stepStart, stepEnd: steps.length, result: innerResult }
+    } else if (method === METHOD_LZMA) {
+      // Method 14: the 4+5-byte data header (version, prop size, props)
+      // then the raw range-coded stream — the directory knows the size.
+      const stepStart = steps.length
+      const header = yield* decodeZipLzmaEntry(
+        bytes,
+        dataOffset,
+        dataOffset + entry.compressedSize,
+        entry.index,
+        entry.uncompressedSize,
+        out,
+      )
+      resultInner = { kind: 'lzma', stepStart, stepEnd: steps.length, lzmaHeader: header }
     } else {
       throw new DecodeError(
-        `unsupported compression method ${method} (${methodName(method)}) — only stored and DEFLATE are supported`,
+        `unsupported compression method ${method} (${methodName(method)}) — supported: stored, DEFLATE, bzip2, LZMA, zstd and xz`,
         (h + 8) * 8,
       )
     }
@@ -578,7 +695,7 @@ export function* decodeZipEntrySteps(
       description: `Entry "${entry.name}" complete${ok ? '' : ' (with verification failures)'}: ${output.length} bytes out`,
     })
 
-    return { steps, output: out.bytes() }
+    return { steps, output: out.bytes(), inner: resultInner }
   } catch (caught) {
     error = caught instanceof Error ? caught.message : String(caught)
     const bitPos = caught instanceof DecodeError ? caught.bitPosition : entry.localHeaderOffset * 8
@@ -592,6 +709,6 @@ export function* decodeZipEntrySteps(
       description: `Entry decode error for "${entry.name}": ${error}`,
     })
     ok = false
-    return { steps, output: out.bytes(), error }
+    return { steps, output: out.bytes(), error, inner: resultInner }
   }
 }

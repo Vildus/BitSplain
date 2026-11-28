@@ -83,7 +83,9 @@ describe('fileStore zip scopes', () => {
   })
 
   it('opening an unsupported-method entry surfaces its error', async () => {
-    const { fileStore } = setupZip([{ name: 'b.txt', data: enc.encode('bzip2 content'), method: 12 }])
+    // PPMd (98) has no decoder — unlike bzip2 (12), which used to be the
+    // "unsupported" example and is now a supported inner codec.
+    const { fileStore } = setupZip([{ name: 'p.txt', data: enc.encode('ppmd content'), method: 98 }])
     fileStore.openEntry(0)
     await nextTick()
     const model = fileStore.model
