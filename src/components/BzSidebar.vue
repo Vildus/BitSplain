@@ -8,7 +8,7 @@ const fileStore = useFileStore()
 const viewStore = useViewStore()
 
 const bzModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'bzip2' ? m : null
 })
 

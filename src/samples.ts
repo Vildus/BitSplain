@@ -65,6 +65,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['zip', 'stored', 'DEFLATE', 'UTF-8', 'comments'],
   },
   {
+    id: 'zip-methods',
+    fileName: 'sample-methods.zip',
+    title: 'ZIP archive (six compression methods)',
+    description:
+      'One archive, six entries — one for every supported compression method: stored, DEFLATE, bzip2, LZMA, zstd and xz. Open each entry and the workbench becomes that codec: the BWT tab for bzip2, FSE tables for zstd, the probability model for LZMA.',
+    tags: ['zip', 'bzip2', 'LZMA', 'zstd', 'xz', 'DEFLATE'],
+  },
+  {
     id: 'zstd-dynamic',
     fileName: 'sample-dynamic.txt.zst',
     title: 'Zstandard (FSE + Huffman)',

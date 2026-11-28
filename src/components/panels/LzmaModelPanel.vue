@@ -245,7 +245,7 @@ const repRow = (name: 'isRep' | 'isRepG0' | 'isRepG1' | 'isRepG2') =>
   }))
 
 const props = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   if (m?.kind === 'lzma') return m.header
   return null
 })

@@ -13,6 +13,9 @@ const bytes = computed(() => fileStore.bytes ?? new Uint8Array(0))
 
 const currentStep = computed(() => timeline.currentStep)
 
+/** The scope's format — a bzip2/LZMA/xz zip entry presents as such. */
+const scopeKind = computed(() => fileStore.scopeKind)
+
 /**
  * zstd mixes two bit conventions: headers and FSE table descriptions are
  * read FORWARD, LSB-first within each byte (like DEFLATE); the Huffman
@@ -29,18 +32,20 @@ const REVERSE_STREAM_STEPS = new Set([
 ])
 
 const msbFirst = computed(() => {
-  if (fileStore.isZstd) {
+  const kind = fileStore.scopeKind
+  if (kind === 'zstd') {
     const step = currentStep.value
     return step ? REVERSE_STREAM_STEPS.has(step.type) : false
   }
-  if (fileStore.isFlac || fileStore.isBzip2 || fileStore.isJpeg) return true
-  return fileStore.isLzma || fileStore.isXz
+  if (kind === 'flac' || kind === 'bzip2' || kind === 'jpeg') return true
+  return kind === 'lzma' || kind === 'xz'
 })
 
 /** FLAC, bzip2 & JPEG number bits by display cell (forward MSB-first bitstream). */
-const numbering = computed<'lsb' | 'msb'>(() =>
-  fileStore.isFlac || fileStore.isBzip2 || fileStore.isJpeg ? 'msb' : 'lsb',
-)
+const numbering = computed<'lsb' | 'msb'>(() => {
+  const kind = fileStore.scopeKind
+  return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' ? 'msb' : 'lsb'
+})
 
 const highlight = computed<[number, number]>(() => {
   const step = currentStep.value
@@ -56,7 +61,7 @@ const highlight = computed<[number, number]>(() => {
         Bit-level view
         <span class="ml-2 text-[11px] font-normal text-slate-500">
           the exact bits the current step consumes, in
-          {{ fileStore.isBzip2 || fileStore.isJpeg ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
+          {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
         </span>
       </h3>
       <BitStream
@@ -64,7 +69,7 @@ const highlight = computed<[number, number]>(() => {
         :bit-start="currentStep?.bitStart ?? 0"
         :bit-end="currentStep?.bitEnd ?? 0"
         :msb-first="msbFirst"
-        :range-coder="fileStore.isLzma || fileStore.isXz"
+        :range-coder="scopeKind === 'lzma' || scopeKind === 'xz'"
         :numbering="numbering"
       />
     </section>

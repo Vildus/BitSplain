@@ -372,11 +372,16 @@ const bz2Samples = {
 
 // --- zip samples ---
 // The mixed archive comes from Python's zipfile — a fully independent
-// implementation — so the parser faces real-world output.
+// implementation — so the parser faces real-world output. The methods
+// archive is hand-assembled around real codec streams (no writer emits
+// all six methods — xz-95 has no mainstream writer at all).
 const zipMixedPath = join(here, 'make-zip-sample.py.zip.tmp')
 execFileSync('python3', [join(here, 'make-zip-sample.py'), zipMixedPath], { stdio: 'pipe' })
+const zipMethodsPath = join(here, 'make-zip-methods-sample.py.zip.tmp')
+execFileSync('python3', [join(here, 'make-zip-methods-sample.py'), zipMethodsPath], { stdio: 'pipe' })
 const zipSamples = {
   'zip-mixed': readFileSync(zipMixedPath),
+  'zip-methods': readFileSync(zipMethodsPath),
   'zip-streamed': makeStreamedZip(),
 }
 

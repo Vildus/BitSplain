@@ -1,5 +1,25 @@
 # Known issues & deferred work
 
+## ZIP: inner compression methods — scope notes
+
+**Status:** entries compressed with bzip2 (method 12), zstd (93, plus the
+deprecated 20), LZMA (14) and xz (95) decode byte-exact — Python 3.14's
+zipfile is the oracle for the first three, and the xz-95 archives are
+hand-built around real liblzma streams (no mainstream writer emits method
+95). Deliberate exclusions:
+
+- **PPMd (98)** and **Deflate64 (9)** are rejected with a clear error —
+  PPMd would be a whole new decoder, Deflate64 would touch the DEFLATE
+  core shared with gzip/PNG/zlib.
+- **Multi-frame zstd entries** decode fine but have no oracle fixture —
+  Python's zipfile (like every zip tool) writes and reads exactly one
+  frame per entry, so the corpus can't verify the multi-frame path.
+- **Encrypted entries** (method 99 / flag bit 0) are rejected — a
+  visualizer for password-protected data is a different project.
+
+**Where:** `src/lib/zip/decode-zip.ts`, `src/lib/zip/zip-lzma.ts`,
+`scripts/make-zip-methods-corpus.py`.
+
 ## Brotli: accepted scope limits
 
 **Status:** core RFC 7932 decode is byte-exact and fully wired; three

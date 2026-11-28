@@ -16,7 +16,7 @@ const viewStore = useViewStore()
 const entry = computed(() => fileStore.activeZipEntry)
 
 const zstdModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'zstd' ? m : null
 })
 
@@ -26,17 +26,17 @@ const pngModel = computed(() => {
 })
 
 const lzmaModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'lzma' ? m : null
 })
 
 const xzModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'xz' ? m : null
 })
 
 const bzModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'bzip2' ? m : null
 })
 
@@ -146,7 +146,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
 <template>
   <div data-testid="overview-panel" class="space-y-5 p-4">
     <!-- ============ zstd ============ -->
-    <template v-if="fileStore.isZstd && zstdModel">
+    <template v-if="fileStore.scopeKind === 'zstd' && zstdModel">
       <section class="grid gap-3 sm:grid-cols-3">
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <p class="text-[10px] uppercase tracking-wider text-slate-500">file</p>

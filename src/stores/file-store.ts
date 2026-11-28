@@ -100,6 +100,29 @@ export const useFileStore = defineStore('file', () => {
     return m.entries[activeEntry.value] ?? null
   })
 
+  /**
+   * The model of the current timeline scope: the top-level file, or —
+   * for a zip entry compressed with an inner codec (bzip2/zstd/LZMA/xz) —
+   * that codec's aggregate model built over the entry's step log. The
+   * format-specific sidebars and panels read this exactly like a
+   * top-level file's model.
+   */
+  const scopeModel = computed<LoadedFileModel | null>(() => {
+    const m = model.value
+    if (m?.kind === 'zip') {
+      const inner = activeZipEntry.value?.decoded?.inner
+      return inner ? inner.model : m
+    }
+    return m
+  })
+
+  /**
+   * The format kind of the current scope — `zip` for the container (and
+   * stored/DEFLATE entries), an inner codec's kind when such an entry is
+   * open, the top-level format otherwise. Drives tab visibility.
+   */
+  const scopeKind = computed<LoadedFileModel['kind'] | null>(() => scopeModel.value?.kind ?? null)
+
   /** Steps of the current scope: the whole file for single-stream formats. */
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
@@ -159,6 +182,13 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
     if (m.kind === '7z') return activeSevenzFolder.value ? [activeSevenzFolder.value] : []
     if (m.kind === 'jpeg') return activeJpegScan.value ? [activeJpegScan.value] : []
+    // Zip: the entry's blocks — the inner codec's own aggregate when the
+    // entry uses one (its step ranges line up with the entry scope).
+    const inner = activeZipEntry.value?.decoded?.inner
+    if (inner?.kind === 'zstd') return inner.model.frames.flatMap((frame) => frame.blocks)
+    if (inner?.kind === 'bzip2') return inner.model.blocks
+    if (inner?.kind === 'xz') return inner.model.streams.flatMap((s) => s.blocks.flatMap((b) => b.chunks))
+    if (inner?.kind === 'lzma') return [] // a single LZMA run has no block structure
     return activeZipEntry.value?.decoded?.blocks ?? []
   })
 
@@ -391,6 +421,8 @@ export const useFileStore = defineStore('file', () => {
     activeJpegScan,
     openJpegScanAt,
     activeZipEntry,
+    scopeModel,
+    scopeKind,
     timelineSteps,
     scopeOutput,
     outputMeta,

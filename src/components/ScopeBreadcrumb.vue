@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { methodName } from '@/lib/zip/decode-zip'
 import { useFileStore } from '@/stores/file-store'
 
 const fileStore = useFileStore()
 
 const entryName = computed(() => fileStore.activeZipEntry?.name ?? '')
+
+/** "bzip2", "LZMA", "zstd"… — the codec whose steps the timeline shows. */
+const codecLabel = computed(() => {
+  const entry = fileStore.activeZipEntry
+  return entry ? methodName(entry.method).replace(' (no compression)', '') : ''
+})
 </script>
 
 <template>
@@ -30,7 +37,7 @@ const entryName = computed(() => fileStore.activeZipEntry?.name ?? '')
       </button>
       <span class="text-slate-600">›</span>
       <span class="truncate font-semibold text-amber-300">📄 {{ entryName }}</span>
-      <span class="text-slate-600">— decode steps</span>
+      <span class="text-slate-600">— {{ codecLabel }} decode steps</span>
     </template>
   </nav>
 </template>

@@ -12,7 +12,7 @@ const timeline = useTimelineStore()
 const viewStore = useViewStore()
 
 const model = computed<ZstdFileModel | null>(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'zstd' ? m : null
 })
 

@@ -27,7 +27,7 @@ decompression.
 | Format | Extensions | What you can watch |
 | --- | --- | --- |
 | **gzip** | `.gz` `.gzip` | Header fields, stored/fixed/dynamic DEFLATE blocks, Huffman tables, LZ77 window, CRC-32 |
-| **ZIP** | `.zip` `.jar` | EOCD + central directory, lazy per-entry decode, local-vs-central header diffs |
+| **ZIP** | `.zip` `.jar` | EOCD + central directory, lazy per-entry decode — stored, DEFLATE, bzip2, LZMA, zstd and xz entries, each opening its codec's views |
 | **Zstandard** | `.zst` `.zstd` | Reverse bitstreams, FSE state machines, Huffman weights, repeat offsets |
 | **PNG** | `.png` | Chunks with per-chunk CRC, zlib stream, scanline filters, Adam7 — image painted scanline by scanline |
 | **LZMA** | `.lzma` | The adaptive probability model as living grids, drifting as it learns |
@@ -75,7 +75,13 @@ doubles as a consistency check.
   mtime, CRC, sizes, offsets) with per-entry decode buttons; the listing
   pass is annotated like `unzip -l`. **ZIP works like a real unzip tool**:
   loading only lists it, and clicking a file entry decodes *that* entry on
-  demand — only what you open gets decompressed, like in reality.
+  demand — only what you open gets decompressed, like in reality. Entries
+  compressed with bzip2, zstd, LZMA or xz open into **that codec's world**:
+  the sidebar, blocks and format tabs switch to the entry's codec (the BWT
+  tab for a bzip2 entry, the FSE state grids for zstd, the adaptive
+  probability model for LZMA), while the timeline still walks the zip's
+  framing steps around the inner stream — the breadcrumb returns to the
+  listing.
 - **Literals tab (zstd)** — the block's decoded literals buffer, with a
   cursor on the literal currently being decoded, the consumed segment
   highlighted when a sequence executes, and a read cursor showing where
@@ -271,8 +277,11 @@ Key design decisions:
   scan routines, every subsampling, odd sizes, restart markers, refinement
   bits), the reference `lz4` CLI for a 50-test LZ4 corpus, and the `xz` CLI
   for a 96-test xz filter corpus (delta distances, every BCJ architecture,
-  multi-filter chains, real x86 machine code). No third-party decompression
-  library ships to production.
+  multi-filter chains, real x86 machine code), and **Python 3.14's zipfile
+  for a 12-fixture zip inner-methods corpus** (bzip2, LZMA and zstd entries,
+  data-descriptor variants, the deprecated zstd method 20 — spliced, since
+  no writer emits it — and hand-built xz-95 archives around real liblzma
+  streams). No third-party decompression library ships to production.
 
 ## Testing
 

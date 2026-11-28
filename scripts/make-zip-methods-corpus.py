@@ -112,7 +112,8 @@ def xz_stream(data):
 def zstd_stream(data):
     """One zstd frame via the compression.zstd module (libzstd)."""
     from compression import zstd as zstd_mod
-    return zstd_mod.ZstdCompressor().compress(data)
+    c = zstd_mod.ZstdCompressor()
+    return c.compress(data) + c.flush()
 
 
 def build_hand_zip(entries):

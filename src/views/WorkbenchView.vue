@@ -36,7 +36,7 @@ import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import FilesPanel from '@/components/panels/FilesPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { TABS, useViewStore } from '@/stores/view-store'
+import { TABS, useViewStore, type WorkbenchTab } from '@/stores/view-store'
 
 const router = useRouter()
 const fileStore = useFileStore()
@@ -61,21 +61,38 @@ const panels = {
   output: OutputPanel,
 } as const
 
-const activePanel = computed(() => panels[viewStore.activeTab])
+const activePanel = computed(() => panels[effectiveTab.value])
 
-/** Some tabs exist only for certain formats. */
+/** The tab that actually renders: the active one, or overview when the
+ *  active tab is not visible in this scope (opening a zip entry can make
+ *  e.g. the BWT tab appear or disappear — the panel must follow). */
+const effectiveTab = computed<WorkbenchTab>(() =>
+  visibleTabs.value.some((tab) => tab.id === viewStore.activeTab)
+    ? viewStore.activeTab
+    : 'overview',
+)
+
+/** The format of the current scope — a zip entry compressed with an inner
+ *  codec (bzip2/zstd/LZMA/xz) presents as that format. */
+const scopeKind = computed(() => fileStore.scopeKind)
+
+/** Some tabs exist only for certain formats (of the current scope). */
 const visibleTabs = computed(() =>
   TABS.filter(
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
-      (tab.id !== 'literals' || fileStore.isZstd) &&
+      (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
-      (tab.id !== 'model' || fileStore.isLzma || fileStore.isXz || fileStore.is7z) &&
-      (tab.id !== 'blocks' || (!fileStore.isLzma && !fileStore.isJpeg && !fileStore.isLz4)) &&
+      (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
+      (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
-      (tab.id !== 'lz77' || (!fileStore.isFlac && !fileStore.isBzip2 && !fileStore.isGif && !fileStore.isJpeg)) &&
-      (tab.id !== 'bwt' || fileStore.isBzip2) &&
-      (tab.id !== 'mtf' || fileStore.isBzip2) &&
+      (tab.id !== 'lz77' ||
+        (scopeKind.value !== 'flac' &&
+          scopeKind.value !== 'bzip2' &&
+          scopeKind.value !== 'gif' &&
+          scopeKind.value !== 'jpeg')) &&
+      (tab.id !== 'bwt' || scopeKind.value === 'bzip2') &&
+      (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
       (tab.id !== 'contexts' || fileStore.isBrotli),
@@ -151,12 +168,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
     <div class="flex min-h-0 flex-1">
       <aside class="w-72 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-950/60">
-        <ZipSidebar v-if="fileStore.isZip" />
-        <ZstdSidebar v-else-if="fileStore.isZstd" />
+        <!-- The zip sidebar owns the container scope (and stored/DEFLATE
+             entries); an inner-codec entry (bzip2/zstd/LZMA/xz) shows that
+             format's sidebar instead — the breadcrumb returns to the
+             listing. -->
+        <ZipSidebar v-if="fileStore.isZip && scopeKind === 'zip'" />
+        <ZstdSidebar v-else-if="scopeKind === 'zstd'" />
         <PngSidebar v-else-if="fileStore.isPng" />
-        <XzSidebar v-else-if="fileStore.isXz || fileStore.isLzma" />
+        <XzSidebar v-else-if="scopeKind === 'xz' || scopeKind === 'lzma'" />
         <FlacSidebar v-else-if="fileStore.isFlac" />
-        <BzSidebar v-else-if="fileStore.isBzip2" />
+        <BzSidebar v-else-if="scopeKind === 'bzip2'" />
         <GifSidebar v-else-if="fileStore.isGif" />
         <SevenzSidebar v-else-if="fileStore.is7z" />
         <JpegSidebar v-else-if="fileStore.isJpeg" />

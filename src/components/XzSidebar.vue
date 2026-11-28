@@ -8,12 +8,12 @@ const fileStore = useFileStore()
 const viewStore = useViewStore()
 
 const xzModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'xz' ? m : null
 })
 
 const lzmaModel = computed(() => {
-  const m = fileStore.model
+  const m = fileStore.scopeModel
   return m?.kind === 'lzma' ? m : null
 })
 

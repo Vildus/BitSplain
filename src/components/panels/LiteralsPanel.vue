@@ -14,7 +14,7 @@ const viewStore = useViewStore()
 const literals = computed<Uint8Array>(() => {
   const block = viewStore.selectedBlock
   if (!block || !('frameIndex' in block) || !('tables' in block)) return new Uint8Array(0)
-  const model = fileStore.model
+  const model = fileStore.scopeModel
   if (model?.kind !== 'zstd') return new Uint8Array(0)
   // The literals live on the block's literals-section step.
   for (let i = block.stepStart; i < block.stepEnd && i < model.steps.length; i++) {
