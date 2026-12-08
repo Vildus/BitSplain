@@ -257,8 +257,11 @@ function make7zSamples() {
   const tmp = '/tmp/opencode/7z-samples'
   mkdirSync(join(tmp, 'src'), { recursive: true })
   // The 7z CLI stores file modification times in the archive — pin them
-  // to a fixed date so the generated samples are byte-stable.
+  // to a fixed date so the generated samples are byte-stable. The
+  // DIRECTORY's mtime is stored too (verified: two runs differ otherwise),
+  // so pin it as well.
   const fixedTime = new Date('2024-01-01T00:00:00Z')
+  utimesSync(join(tmp, 'src'), fixedTime, fixedTime)
   const write = (name, data) => {
     const path = join(tmp, 'src', name)
     writeFileSync(path, data)
@@ -402,7 +405,13 @@ const xzDeltaInput = Buffer.from(
 const sevenzFilterSamples = (() => {
   const tmp = '/tmp/opencode/7z-filter-samples'
   mkdirSync(join(tmp, 'src'), { recursive: true })
-  writeFileSync(join(tmp, 'src', 'code.bin'), readFileSync('/usr/bin/xz').subarray(0, 30000))
+  // Pin the mtimes — file AND directory — or the archive changes with
+  // every generation (7z stores both).
+  const fixedTime = new Date('2024-01-01T00:00:00Z')
+  utimesSync(join(tmp, 'src'), fixedTime, fixedTime)
+  const codePath = join(tmp, 'src', 'code.bin')
+  writeFileSync(codePath, readFileSync('/usr/bin/xz').subarray(0, 30000))
+  utimesSync(codePath, fixedTime, fixedTime)
   const out = join(tmp, 'filtered.7z')
   execFileSync('7z', ['a', '-bd', '-m0=Delta:4', '-m1=BCJ', '-m2=LZMA2', out, 'src'], {
     cwd: tmp,
