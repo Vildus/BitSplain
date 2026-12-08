@@ -79,23 +79,23 @@ describe('fileStore', () => {
     expect(store.warning).toBeNull()
   })
 
-  it('loads a sample by id and errors on unknown ids', () => {
+  it('loads a sample by id and errors on unknown ids', async () => {
     const store = useFileStore()
-    store.loadSample('dynamic')
+    await store.loadSample('dynamic')
     expect(store.status).toBe('ready')
     expect(store.fileName).toBe('sample-dynamic.txt.gz')
     // Embedded bytes decode to real gzip content.
     expect(gzipModel(store).members).toHaveLength(1)
     expect(gzipModel(store).members[0]!.blocks.length).toBeGreaterThan(0)
 
-    store.loadSample('does-not-exist')
+    await store.loadSample('does-not-exist')
     expect(store.status).toBe('error')
   })
 
-  it('loads every embedded sample without errors', () => {
+  it('loads every sample file without errors', async () => {
     const store = useFileStore()
     for (const sample of SAMPLES) {
-      store.loadSample(sample.id)
+      await store.loadSample(sample.id)
       expect(store.status, sample.id).toBe('ready')
       expect(store.error, sample.id).toBeNull()
       const model = store.model

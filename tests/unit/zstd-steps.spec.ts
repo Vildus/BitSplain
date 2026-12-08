@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { decodeZstd } from '@/lib/zstd/zstd-model'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { decodeZstdSteps } from '@/lib/zstd/decode-zstd'
 import { ZstdHuffmanTable } from '@/lib/zstd/huffman-zstd'
 import type { ZstdSequenceStep, ZstdLiteralStep, ZstdFseCountStep } from '@/lib/steps'

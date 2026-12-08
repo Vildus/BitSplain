@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 

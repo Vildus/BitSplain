@@ -7,7 +7,7 @@ import PngSidebar from '@/components/PngSidebar.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 
 function setupPng(sampleId = 'png-photo') {
   const pinia = createPinia()

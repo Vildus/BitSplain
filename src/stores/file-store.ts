@@ -29,7 +29,7 @@ const GIF_MAX_BYTES = FLAC_MAX_BYTES
 import type { DecodeStep } from '@/lib/steps'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
-import { getSample, getSampleBytes } from '@/samples'
+import { fetchSampleBytes, getSample } from '@/samples'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -274,21 +274,27 @@ export const useFileStore = defineStore('file', () => {
     loadBytes(new Uint8Array(buffer), file.name)
   }
 
-  /** Load one of the built-in samples (embedded in the bundle). */
-  function loadSample(id: string): void {
+  /** Load one of the built-in samples (fetched from public/samples/). */
+  async function loadSample(id: string): Promise<void> {
     const sample = getSample(id)
     if (!sample) {
       status.value = 'error'
       error.value = `Unknown sample "${id}"`
       return
     }
-    const sampleBytes = getSampleBytes(id)
-    if (!sampleBytes) {
+    status.value = 'loading'
+    error.value = null
+    warning.value = null
+    try {
+      const sampleBytes = await fetchSampleBytes(id)
+      if (!sampleBytes) throw new Error(`no file for "${id}"`)
+      loadBytes(sampleBytes, sample.fileName)
+    } catch (caught) {
       status.value = 'error'
-      error.value = `Sample "${sample.title}" has no embedded data — run \`npm run samples\`.`
-      return
+      error.value = `Sample "${sample.title}" could not be loaded — ${
+        caught instanceof Error ? caught.message : String(caught)
+      }. The files live in public/samples/ (run \`npm run samples\` to regenerate them); served deployments fetch them over HTTP.`
     }
-    loadBytes(sampleBytes, sample.fileName)
   }
 
   /**

@@ -108,7 +108,7 @@ test.describe('JPEG', () => {
   test('a corrupted JPEG surfaces its error', async ({ page }) => {
     // Take: take the valid sample, flip a marker byte, upload.
     // Take the valid sample (node side), flip a marker byte, upload.
-    const { getSampleBytes } = await import('@/samples')
+    const { getSampleBytes } = await import('../helpers/sample-bytes')
     const sampleBytes = Array.from(getSampleBytes('jpeg-photo')!)
     // Corrupt the SOF marker (should be FFC0) → parse error.
     const sofIndex = sampleBytes.findIndex((b, i) => b === 0xff && sampleBytes[i + 1] === 0xc0)

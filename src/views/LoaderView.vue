@@ -19,7 +19,7 @@ async function onFile(file: File): Promise<void> {
 }
 
 async function onSample(id: string): Promise<void> {
-  fileStore.loadSample(id)
+  await fileStore.loadSample(id)
   if (fileStore.status === 'ready') router.push('/decode')
 }
 </script>

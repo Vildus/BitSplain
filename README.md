@@ -268,7 +268,7 @@ Key design decisions:
   consistency check.
 - **Independent implementations are the test oracles**: node's zlib for gzip
   and Brotli round-trips (the reference implementation), Python's `zipfile`
-  for the embedded zip sample, `fflate` (devDependency only) for randomized
+  for the zip samples, `fflate` (devDependency only) for randomized
   zip/zstd fuzzing, the reference `zstd` CLI for a 48-file zstd corpus, PIL
   for a 39-file PNG corpus (all color types × bit depths × interlace, every
   filter, palette+tRNS) with pixel-exact RGBA comparison, the `flac` CLI for

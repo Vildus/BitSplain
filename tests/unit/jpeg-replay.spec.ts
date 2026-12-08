@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { jpegDecodeOrder, replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
 import type { DecodeStep } from '@/lib/steps'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 
 /** A synthetic step log exercising every replay-relevant step type. */

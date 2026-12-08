@@ -7,7 +7,7 @@ import JpegSidebar from '@/components/JpegSidebar.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
 import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 

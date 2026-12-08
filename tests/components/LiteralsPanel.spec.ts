@@ -7,7 +7,7 @@ import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 
 function setupZstd(sampleId = 'zstd-dynamic') {
   const pinia = createPinia()

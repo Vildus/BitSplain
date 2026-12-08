@@ -8,7 +8,7 @@ import ZstdBlockDetail from '@/components/ZstdBlockDetail.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import type { FseTableInfo } from '@/lib/zstd/fse'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 
 const smallTable: FseTableInfo = {
   accuracyLog: 3,

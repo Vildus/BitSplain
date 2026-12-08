@@ -7,7 +7,7 @@ import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import SevenzFilesPanel from '@/components/panels/SevenzFilesPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 

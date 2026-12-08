@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 
 import { buildZip } from '../helpers/zip'
 
@@ -104,10 +104,10 @@ describe('fileStore zip scopes', () => {
     expect(fileStore.activeEntry).toBeNull()
   })
 
-  it('the embedded zip samples load and list entries', () => {
+  it('the zip sample files load and list entries', async () => {
     for (const id of ['zip-mixed', 'zip-streamed']) {
       const fileStore = useFileStore()
-      fileStore.loadSample(id)
+      await fileStore.loadSample(id)
       expect(fileStore.status, id).toBe('ready')
       expect(fileStore.error, id).toBeNull()
       const model = fileStore.model

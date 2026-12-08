@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import XzSidebar from '@/components/XzSidebar.vue'
-import { getSampleBytes } from '@/samples'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
