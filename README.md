@@ -108,9 +108,11 @@ doubles as a consistency check.
   distance code (amber solid) and distance extra bits (amber
   checkerboard); a zstd sequence colors the three FSE state machines
   (literal-length, match-length, offset) so the interleaved reads become
-  visible. Solid fill = table-coded bits, checker = raw "+ n" bits,
-  cross-hatch = structural bits — with a legend explaining the current
-  step's colors.
+  visible; JPEG shows category code vs amplitude bits, LZ4 the token's
+  nibbles and match offset vs extension bytes, FLAC the Rice quotient vs
+  remainder, Brotli the distance code vs extra bits. Solid fill =
+  table-coded bits, checker = raw "+ n" bits, cross-hatch = structural
+  bits — with a legend explaining the current step's colors.
 - **Blocks & Codes tab (DEFLATE)** — the block-centric view: header bits
   (BFINAL / BTYPE), per-block stats, and for dynamic blocks the full
   three-stage table construction: the 19-symbol code-length alphabet

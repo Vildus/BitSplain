@@ -11,6 +11,10 @@ import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
 import type { DecodeStep } from '@/lib/steps'
+import { decodeBrotli } from '@/lib/brotli/brotli-model'
+import { decodeFlac, openFlacSegment } from '@/lib/flac/flac-model'
+import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
+import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { decodePng } from '@/lib/png/png-model'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -185,8 +189,7 @@ describe('zstd bit-field annotations (the three state streams)', () => {  const 
   })
 })
 
-describe('PNG bit-field annotations (the IDAT remap)', () => {
-  it('remaps deflate fields into file-absolute positions', () => {
+describe('PNG bit-field annotations (the IDAT remap)', () => {  it('remaps deflate fields into file-absolute positions', () => {
     // The PNG decoder decodes the zlib stream over the concatenated IDAT
     // bytes, then remaps step positions to file offsets. The fields must
     // follow — before the remap covered them, the legend showed but the
@@ -207,5 +210,165 @@ describe('PNG bit-field annotations (the IDAT remap)', () => {
         expect(field.bitEnd).toBeLessThanOrEqual(step.bitEnd)
       }
     }
+  })
+})
+
+describe('zstd block headers and FSE state init', () => {
+  it('splits the 24-bit block header into Last_Block / Block_Type / Block_Size', () => {
+    const bytes = new Uint8Array(
+      readFileSync(join(process.cwd(), 'public/samples/sample-dynamic.txt.zst')),
+    )
+    const headers = decodeZstd(bytes, 't.zst').steps.filter((s) => s.type === 'zstd:block-header')
+    expect(headers.length).toBeGreaterThan(0)
+    for (const step of headers) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.bitFields!.map((f) => f.group)).toEqual(['block-header', 'block-header', 'block-size'])
+      // Widths: 1 + 2 + 21 = 24 bits.
+      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2, 21])
+    }
+  })
+
+  it('labels the three state initializations in the fse-init step', () => {
+    const bytes = new Uint8Array(readFileSync('/tmp/opencode/zstd-corpus/text.l3.zst'))
+    const inits = decodeZstd(bytes, 't.zst').steps.filter((s) => s.type === 'zstd:fse-init')
+    expect(inits.length).toBeGreaterThan(0)
+    for (const step of inits) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      // One field per state machine, in LL → OF → ML reading order.
+      expect(step.bitFields!.map((f) => f.group)).toEqual([
+        'literal-length-state', 'offset-state', 'match-length-state',
+      ])
+    }
+  })
+})
+
+describe('JPEG bit-field annotations (category code vs amplitude bits)', () => {
+  // JPEG scans decode lazily — the entropy-coded steps live on the scan.
+  const jpegModel = decodeJpeg(
+    new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-photo.jpg'))),
+    't.jpg',
+  )
+  const steps = openJpegScan(
+    new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-photo.jpg'))),
+    jpegModel,
+    0,
+  )!.steps
+
+  it('annotates DC coefficients (category code + amplitude)', () => {
+    const dcs = steps.filter((s) => s.type === 'jpeg:dc')
+    expect(dcs.length).toBeGreaterThan(20)
+    let sawAmplitude = 0
+    for (const step of dcs) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      if (step.type === 'jpeg:dc' && step.magnitudeCategory > 0) {
+        sawAmplitude++
+        expect(step.bitFields!.map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-dc:code', 'jpeg-dc:argument'])
+        // The amplitude field's width is the category.
+        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(step.magnitudeCategory)
+      }
+    }
+    expect(sawAmplitude).toBeGreaterThan(0)
+  })
+
+  it('annotates AC coefficients (run/size code + amplitude)', () => {
+    const acs = steps.filter((s) => s.type === 'jpeg:ac')
+    expect(acs.length).toBeGreaterThan(20)
+    let sawAmplitude = 0
+    for (const step of acs) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      if (step.type === 'jpeg:ac' && step.size > 0 && step.natural >= 0) {
+        sawAmplitude++
+        expect(step.bitFields!.map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-ac:code', 'jpeg-ac:argument'])
+        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(step.size)
+      }
+    }
+    expect(sawAmplitude).toBeGreaterThan(0)
+  })
+})
+
+describe('LZ4 bit-field annotations (token nibbles, offset, extensions)', () => {
+  const steps = decodeLz4(
+    new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-lz4.txt.lz4'))),
+    't.lz4',
+  ).steps
+
+  it('splits the token byte into its two nibbles (+ extensions)', () => {
+    const tokens = steps.filter((s) => s.type === 'lz4:token')
+    expect(tokens.length).toBeGreaterThan(3)
+    for (const step of tokens) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.bitFields!.slice(0, 2).map((f) => f.group)).toEqual(['lz4-literals', 'lz4-match'])
+      // The two nibbles are 4 bits each, byte-aligned.
+      expect(step.bitFields![0]!.bitEnd - step.bitFields![0]!.bitStart).toBe(4)
+      expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(4)
+    }
+  })
+
+  it('splits matches into offset + length extensions', () => {
+    const matches = steps.filter((s) => s.type === 'lz4:match')
+    expect(matches.length).toBeGreaterThan(3)
+    for (const step of matches) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.bitFields![0]!.group).toBe('lz4-offset')
+      expect(step.bitFields![0]!.bitEnd - step.bitFields![0]!.bitStart).toBe(16)
+    }
+  })
+})
+
+describe('FLAC bit-field annotations (Rice quotient vs remainder)', () => {
+  it('labels the unary quotient and the k remainder bits', () => {
+    const bytes = new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-chords.flac')))
+    const container = decodeFlac(bytes, 't.flac')
+    // A segment of 4 frames (the app's default): thousands of samples,
+    // decoded fast even under full-suite parallel load.
+    const model = openFlacSegment(bytes, container, 0, 4)!
+    const residuals = model.steps.filter(
+      (s) => s.type === 'flac:sample' && (s as { kind?: string }).kind === 'residual',
+    )
+    expect(residuals.length).toBeGreaterThan(20)
+    let sawRemainder = 0
+    for (const step of residuals) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.bitFields![0]!.group).toBe('rice-quotient')
+      if (step.bitFields!.length > 1) {
+        sawRemainder++
+        expect(step.bitFields![1]!.group).toBe('rice-remainder')
+        // The remainder width is the partition's k.
+        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(
+          (step as { riceParameter?: number }).riceParameter,
+        )
+      }
+    }
+    expect(sawRemainder).toBeGreaterThan(0)
+  })
+})
+
+describe('Brotli bit-field annotations (distance code vs extra bits)', () => {
+  it('labels distance codes and their extra bits', () => {
+    const steps = decodeBrotli(
+      new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-brotli.txt.br'))),
+      't.br',
+    ).steps
+    const distances = steps.filter((s) => s.type === 'br:distance')
+    expect(distances.length).toBeGreaterThan(5)
+    let sawExtra = 0
+    for (const step of distances) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.bitFields![0]!.group).toBe('br-distance')
+      expect(step.bitFields![0]!.role).toBe('code')
+      if (step.bitFields!.length > 1) {
+        sawExtra++
+        expect(step.bitFields![1]!.role).toBe('argument')
+      }
+    }
+    expect(sawExtra).toBeGreaterThan(0)
   })
 })

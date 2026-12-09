@@ -299,6 +299,13 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
           last: lastBlock,
           blockType,
           size: blockSize,
+          // The 24-bit header is read LSB-first: Last_Block (1 bit),
+          // Block_Type (2 bits), then Block_Size (21 bits).
+          bitFields: [
+            { group: 'block-header', role: 'structure', bitStart: blockHeaderStart * 8, bitEnd: blockHeaderStart * 8 + 1, label: `Last_Block = ${lastBlock ? 1 : 0}` },
+            { group: 'block-header', role: 'structure', bitStart: blockHeaderStart * 8 + 1, bitEnd: blockHeaderStart * 8 + 3, label: `Block_Type = ${blockType} (${blockTypeName(blockType)})` },
+            { group: 'block-size', role: 'structure', bitStart: blockHeaderStart * 8 + 3, bitEnd: (blockHeaderStart + 3) * 8, label: `Block_Size = ${blockSize.toLocaleString()} bytes` },
+          ],
           description: `Block #${blockIndex}: Last_Block=${lastBlock ? 1 : 0}, Block_Type=${blockTypeName(blockType)} (${blockType}), Block_Size=${blockSize.toLocaleString()}`,
         }
 
@@ -765,7 +772,9 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             const bitReader = new ReverseBitReader(bytes, tableCursor, blockEnd)
             const initBitEnd = bitReader.absoluteBitPosition
             const stateLL = new FseState(seqTables.LL!, bitReader)
+            const llInitEnd = bitReader.absoluteBitPosition
             const stateOF = new FseState(seqTables.OF!, bitReader)
+            const ofInitEnd = bitReader.absoluteBitPosition
             const stateML = new FseState(seqTables.ML!, bitReader)
             yield {
               type: 'zstd:fse-init',
@@ -777,6 +786,20 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               stateLL: stateLL.state,
               stateOF: stateOF.state,
               stateML: stateML.state,
+              // The three state initializations are direct reads from
+              // the reverse bitstream, in LL → OF → ML order — one field
+              // per state machine, colored by its stream.
+              bitFields: [
+                ...(initBitEnd > llInitEnd
+                  ? [{ group: 'literal-length-state', role: 'code' as const, bitStart: llInitEnd, bitEnd: initBitEnd, label: `LL state init (accuracy-log bits → state ${stateLL.state}, code ${stateLL.symbol})` }]
+                  : []),
+                ...(llInitEnd > ofInitEnd
+                  ? [{ group: 'offset-state', role: 'code' as const, bitStart: ofInitEnd, bitEnd: llInitEnd, label: `OF state init (→ state ${stateOF.state}, code ${stateOF.symbol})` }]
+                  : []),
+                ...(ofInitEnd > bitReader.absoluteBitPosition
+                  ? [{ group: 'match-length-state', role: 'code' as const, bitStart: bitReader.absoluteBitPosition, bitEnd: ofInitEnd, label: `ML state init (→ state ${stateML.state}, code ${stateML.symbol})` }]
+                  : []),
+              ],
               description: `Initialize FSE states from the end of the bitstream: LL=${stateLL.state} (code ${stateLL.symbol}), OF=${stateOF.state} (code ${stateOF.symbol}), ML=${stateML.state} (code ${stateML.symbol})`,
             }
 

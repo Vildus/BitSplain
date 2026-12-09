@@ -482,6 +482,10 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
         const distHtreeIndex = distHtreeIndexFor(v.context)
         const distTree = distGroup[distHtreeIndex] ?? distGroup[0]!
         const { symbol: dcode, codeValue: distHuffCode, length: distCodeLen } = readHuffmanSymbol(distTree, () => reader.readBit())
+        const distCodeEnd = bit()
+        const distCodeField = [
+          { group: 'br-distance', role: 'code' as const, bitStart: distStart, bitEnd: distCodeEnd, label: `distance code ${dcode}` },
+        ]
         blockLength[2]!--
         if (dcode < NUM_DISTANCE_SHORT_CODES) {
           // Short code: ring reference with deltas (RFC 7932 4).
@@ -516,9 +520,11 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             huffmanCode: distHuffCode,
             codeLength: distCodeLen,
             distance,
+            bitFields: distCodeField,
             description: `Ring distance code ${dcode} → ${distance}`,
           }
         } else {
+          const extraStart = bit()
           const extra = distExtraBits[dcode]! > 0 ? reader.readBits(distExtraBits[dcode]!) : 0
           distance = distOffset[dcode]! + (extra << npostfix)
           yield {
@@ -532,6 +538,12 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             huffmanCode: distHuffCode,
             codeLength: distCodeLen,
             distance,
+            bitFields: [
+              ...distCodeField,
+              ...(distExtraBits[dcode]! > 0
+                ? [{ group: 'br-distance', role: 'argument' as const, bitStart: extraStart, bitEnd: bit(), label: `+ ${distExtraBits[dcode]} extra bits → distance ${distance}` }]
+                : []),
+            ],
             description: `Distance code ${dcode} + extra → ${distance}`,
           }
         }

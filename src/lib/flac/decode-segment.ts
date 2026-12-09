@@ -12,7 +12,7 @@
  * (single source of truth), in the MD5 layout: signed, little-endian,
  * byte-aligned samples.
  */
-import type { DecodeStep } from '../steps'
+import type { DecodeStep, StepBitField } from '../steps'
 import { crc16 } from './crc'
 import { MsbBitReader } from './bit-reader'
 import { parseFrameHeader, readCodedNumber } from './frame-header'
@@ -292,6 +292,7 @@ export function* decodeFlacSegment(
         value: number,
         detail: Record<string, unknown> = {},
         description = '',
+        bitFields?: StepBitField[],
       ): void => {
         const step = {
           type: 'flac:sample',
@@ -307,6 +308,7 @@ export function* decodeFlacSegment(
           outputStart: outPos(i),
           outputEnd: outPos(i) + bpsBytes,
           description,
+          ...(bitFields ? { bitFields } : {}),
         } as DecodeStep
         Object.assign(step, detail)
         frameSteps.push(step)
@@ -467,6 +469,7 @@ export function* decodeFlacSegment(
               const from = reader.position
               let quotient = 0
               while (reader.readBit() === 0) quotient++
+              const quotientEnd = reader.position
               const remainder = k > 0 ? reader.readBits(k) : 0
               const folded = quotient * (1 << k) + remainder
               const residual = unfoldResidual(folded)
@@ -488,6 +491,14 @@ export function* decodeFlacSegment(
                   predicted: predicted * (1 << wastedBits),
                 },
                 `Sample ${index}: Rice ${quotient}·2^${k}+${remainder}=${folded} → residual ${residual} + prediction ${predicted} = ${stripped}${wastedBits ? ` << ${wastedBits} = ${stripped * (1 << wastedBits)}` : ''}`,
+                // The two Rice phases: the unary quotient (zeros + the
+                // terminating 1), then the k raw remainder bits.
+                [
+                  { group: 'rice-quotient', role: 'code' as const, bitStart: from, bitEnd: quotientEnd, label: `unary quotient ${quotient} (${quotient} zero${quotient === 1 ? '' : 's'} + the terminating 1)` },
+                  ...(k > 0
+                    ? [{ group: 'rice-remainder', role: 'argument' as const, bitStart: quotientEnd, bitEnd: reader.position, label: `+ ${k} remainder bits → ${remainder}` }]
+                    : []),
+                ],
               )
             }
           }

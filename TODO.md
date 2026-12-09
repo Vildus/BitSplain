@@ -1,5 +1,28 @@
 # Known issues & deferred work
 
+## Bit-field annotations: which steps qualify
+
+**Status:** the Bit Stream tab colors a step's bits by field (group →
+color, role → fill) for DEFLATE, zstd, PNG (via the shared DEFLATE
+decoder), JPEG, LZ4, FLAC and Brotli. Two investigated candidates turned
+out to be non-candidates on inspection:
+
+- **zstd:fse-count (count kind)** — the variable-width probability read
+  looks like a decision tree + value bits, but the decision is a
+  *non-destructive peek* (`peekBits`); the actual read is one contiguous
+  value. No sub-meanings to separate.
+- **zstd:huffman-weight** — each weight is a single FSE state-update
+  read; no extra direct bit follows.
+
+Aggregate steps (whole-block summaries over individually-stepped reads
+— `deflate:cl-lengths`, `zstd:fse-table`, `zstd:literals-section`,
+`br:command`) are deliberately not annotated: their bits belong to
+their per-read steps. bzip2 and GIF have no code-vs-extra-bit split
+anywhere (pure Huffman / LZW codes); LZMA/xz cannot participate (range
+coder — bits not addressable).
+
+**Where:** `src/lib/*/decode-*.ts`, `src/utils/bit-palette.ts`.
+
 ## ZIP: inner compression methods — scope notes
 
 **Status:** entries compressed with bzip2 (method 12), zstd (93, plus the

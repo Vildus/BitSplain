@@ -25,6 +25,21 @@ const GROUP_COLORS: Record<string, string> = {
   'literal-length-state': '#38bdf8', // sky
   'match-length-state': '#fbbf24', // amber
   'offset-state': '#a78bfa', // violet
+  'block-size': '#94a3b8', // slate
+  'fse-table-description': '#2dd4bf', // teal
+  'huffman-weight': '#34d399', // emerald
+  // JPEG
+  'jpeg-dc': '#34d399', // emerald
+  'jpeg-ac': '#fb7185', // rose
+  // LZ4
+  'lz4-literals': '#38bdf8', // sky
+  'lz4-match': '#fbbf24', // amber
+  'lz4-offset': '#a78bfa', // violet
+  // FLAC
+  'rice-quotient': '#38bdf8', // sky
+  'rice-remainder': '#fbbf24', // amber
+  // Brotli
+  'br-distance': '#fbbf24', // amber
 }
 
 /** group → human name for the legend. */
@@ -40,6 +55,17 @@ const GROUP_LABELS: Record<string, string> = {
   'literal-length-state': 'literal-length stream',
   'match-length-state': 'match-length stream',
   'offset-state': 'offset stream',
+  'block-size': 'block header',
+  'fse-table-description': 'FSE table description',
+  'huffman-weight': 'Huffman weight',
+  'jpeg-dc': 'DC coefficient',
+  'jpeg-ac': 'AC coefficient',
+  'lz4-literals': 'literal length',
+  'lz4-match': 'match length',
+  'lz4-offset': 'match offset',
+  'rice-quotient': 'Rice quotient (unary)',
+  'rice-remainder': 'Rice remainder',
+  'br-distance': 'distance',
 }
 
 export const ROLE_LABELS: Record<StepBitField['role'], string> = {

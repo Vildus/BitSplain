@@ -23,7 +23,7 @@
  * the EOB run count. Truncated scans zero-fill from the cutoff
  * (libjpeg's behavior) and are flagged, not failed.
  */
-import type { DecodeStep } from '../steps'
+import type { DecodeStep, StepBitField } from '../steps'
 import { JpegBitReader } from './bit-reader'
 import { decodeHuffmanSymbol, huffExtend, type JpegHuffmanTable } from './huffman'
 import { ZIGZAG, type JpegContainer } from './markers'
@@ -84,6 +84,7 @@ export function* decodeJpegScanSteps(
     // ---- DC ----
     const dcStart = reader.bitPosition
     const { symbol: category } = decodeHuffmanSymbol(dcTable, () => reader.readBit())
+    const dcCodeEnd = reader.bitPosition
     const bits = category > 0 ? reader.readBits(category) : 0
     const diff = huffExtend(bits, category)
     comp.dcPred += diff
@@ -102,6 +103,12 @@ export function* decodeJpegScanSteps(
       value: comp.dcPred,
       al: 0,
       coefficientAt: coeffAt(compIndex, block, 0),
+      bitFields: [
+        { group: 'jpeg-dc', role: 'code', bitStart: dcStart, bitEnd: dcCodeEnd, label: `DC category code (category ${category})` },
+        ...(category > 0
+          ? [{ group: 'jpeg-dc', role: 'argument' as const, bitStart: dcCodeEnd, bitEnd: reader.bitPosition, label: `+ ${category} amplitude bits → diff ${diff}` }]
+          : []),
+      ],
       description: `DC: category ${category}${category ? `, bits ${bits.toString(2).padStart(category, '0')}` : ''} → diff ${diff} → level ${comp.dcPred}`,
     }
 
@@ -111,6 +118,10 @@ export function* decodeJpegScanSteps(
     while (k < 64) {
       const acStart = reader.bitPosition
       const { symbol } = decodeHuffmanSymbol(acTable, () => reader.readBit())
+      const acCodeEnd = reader.bitPosition
+      const acCodeField = [
+        { group: 'jpeg-ac', role: 'code' as const, bitStart: acStart, bitEnd: acCodeEnd, label: `AC run/size code (symbol 0x${symbol.toString(16)})` },
+      ]
       if (symbol === 0x00) {
         yield {
           type: 'jpeg:eob',
@@ -121,6 +132,7 @@ export function* decodeJpegScanSteps(
           componentIndex: compIndex,
           block,
           coefficientCount: written,
+          bitFields: acCodeField,
           description: `EOB: the remaining ${64 - k} coefficients are zero (${written} total)`,
         }
         return
@@ -143,6 +155,7 @@ export function* decodeJpegScanSteps(
           coefficientAt: -1,
           natural: -1,
           al: 0,
+          bitFields: acCodeField,
           description: 'ZRL: sixteen zero coefficients in a row',
         }
         continue
@@ -173,6 +186,12 @@ export function* decodeJpegScanSteps(
         coefficientAt: coeffAt(compIndex, block, naturalIndex),
         natural: naturalIndex,
         al: 0,
+        bitFields: [
+          ...acCodeField,
+          ...(size > 0
+            ? [{ group: 'jpeg-ac', role: 'argument' as const, bitStart: acCodeEnd, bitEnd: reader.bitPosition, label: `+ ${size} amplitude bits → ${value}` }]
+            : []),
+        ],
         description: `AC: ${run} zero${run === 1 ? '' : 's'}, category ${size}, bits ${amplitudeBits.toString(2).padStart(size, '0')} → ${value} (zigzag ${k})`,
       }
       k++
@@ -192,6 +211,7 @@ export function* decodeJpegScanSteps(
     const al = scan.al
     const dcStart = reader.bitPosition
     const { symbol: category } = decodeHuffmanSymbol(dcTable, () => reader.readBit())
+    const dcCodeEnd = reader.bitPosition
     const bits = category > 0 ? reader.readBits(category) : 0
     const diff = huffExtend(bits, category)
     comp.dcPred += diff
@@ -211,6 +231,12 @@ export function* decodeJpegScanSteps(
       value,
       al,
       coefficientAt: coeffAt(compIndex, block, 0),
+      bitFields: [
+        { group: 'jpeg-dc', role: 'code', bitStart: dcStart, bitEnd: dcCodeEnd, label: `DC category code (category ${category})` },
+        ...(category > 0
+          ? [{ group: 'jpeg-dc', role: 'argument' as const, bitStart: dcCodeEnd, bitEnd: reader.bitPosition, label: `+ ${category} amplitude bits → diff ${diff}` }]
+          : []),
+      ],
       description: `DC (first scan): category ${category}${category ? `, bits ${bits.toString(2).padStart(category, '0')}` : ''} → diff ${diff} → level ${comp.dcPred}${al ? ` << ${al} = ${value}` : ''}`,
     }
   }
@@ -268,6 +294,10 @@ export function* decodeJpegScanSteps(
     while (k <= se) {
       const acStart = reader.bitPosition
       const { symbol } = decodeHuffmanSymbol(acTable, () => reader.readBit())
+      const acCodeEnd = reader.bitPosition
+      const acCodeField = [
+        { group: 'jpeg-ac', role: 'code' as const, bitStart: acStart, bitEnd: acCodeEnd, label: `AC run/size code (symbol 0x${symbol.toString(16)})` },
+      ]
       const r = symbol >> 4
       const s = symbol & 0x0f
       if (s !== 0) {
@@ -292,6 +322,12 @@ export function* decodeJpegScanSteps(
           coefficientAt: coeffAt(compIndex, block, naturalIndex),
           natural: naturalIndex,
           al,
+          bitFields: [
+            ...acCodeField,
+            ...(s > 0
+              ? [{ group: 'jpeg-ac', role: 'argument' as const, bitStart: acCodeEnd, bitEnd: reader.bitPosition, label: `+ ${s} amplitude bits → ${magnitude}` }]
+              : []),
+          ],
           description: `AC (first scan): ${r} zero${r === 1 ? '' : 's'}, category ${s} → ${magnitude}${al ? ` << ${al} = ${value}` : ''} (zigzag ${k})`,
         }
         k++
@@ -313,6 +349,7 @@ export function* decodeJpegScanSteps(
           coefficientAt: -1,
           natural: -1,
           al,
+          bitFields: acCodeField,
           description: 'ZRL: fifteen zero coefficients in the band',
         }
         k++
@@ -333,6 +370,12 @@ export function* decodeJpegScanSteps(
           r,
           extraBits,
           runLength,
+          bitFields: [
+            ...acCodeField,
+            ...(r > 0
+              ? [{ group: 'jpeg-ac', role: 'argument' as const, bitStart: acCodeEnd, bitEnd: reader.bitPosition, label: `+ ${r} run-length bits → ${runLength} blocks` }]
+              : []),
+          ],
           description: `EOB${r}: run of ${runLength} block${runLength === 1 ? '' : 's'} with an all-zero band (2^${r}${r ? ` + ${extraBits}` : ''})`,
         }
         break
@@ -396,6 +439,10 @@ export function* decodeJpegScanSteps(
       bandWalk: while (k <= se) {
         const acStart = reader.bitPosition
         const { symbol } = decodeHuffmanSymbol(acTable, () => reader.readBit())
+        const acCodeEnd = reader.bitPosition
+        const acCodeField: StepBitField[] = [
+          { group: 'jpeg-ac', role: 'code', bitStart: acStart, bitEnd: acCodeEnd, label: `AC run/size code (symbol 0x${symbol.toString(16)})` },
+        ]
         let r = symbol >> 4
         const s = symbol & 0x0f
         let newValue = 0
@@ -406,8 +453,16 @@ export function* decodeJpegScanSteps(
             // Malformed (jdphuff warns and proceeds) — the magnitude
             // is still read as a single bit.
           }
+          const signStart = reader.bitPosition
           const signBit = reader.readBit()
           newValue = signBit ? p1 : m1
+          acCodeField.push({
+            group: 'jpeg-ac',
+            role: 'argument',
+            bitStart: signStart,
+            bitEnd: reader.bitPosition,
+            label: `+ 1 sign bit → ${newValue > 0 ? '+' : '−'}${Math.abs(newValue)}`,
+          })
         } else if (r !== 15) {
           // EOBn — the run starts; the band tail still carries
           // correction bits.
@@ -426,6 +481,12 @@ export function* decodeJpegScanSteps(
             r,
             extraBits,
             runLength,
+            bitFields: [
+              ...acCodeField,
+              ...(r > 0
+                ? [{ group: 'jpeg-ac', role: 'argument' as const, bitStart: acCodeEnd, bitEnd: reader.bitPosition, label: `+ ${r} run-length bits → ${runLength} blocks` }]
+                : []),
+            ],
             description: `EOB${r}: run of ${runLength} block${runLength === 1 ? '' : 's'} — their band tails carry correction bits (2^${r}${r ? ` + ${extraBits}` : ''})`,
           }
           break bandWalk
@@ -465,6 +526,7 @@ export function* decodeJpegScanSteps(
             coefficientAt: coeffAt(compIndex, block, naturalIndex),
             natural: naturalIndex,
             al,
+            bitFields: acCodeField,
             description: `Newly significant coefficient (zigzag ${k}): sign bit ${newValue > 0 ? 1 : 0} → ${newValue}`,
           }
         }
