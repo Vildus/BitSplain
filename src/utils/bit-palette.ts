@@ -18,7 +18,6 @@ const GROUP_COLORS: Record<string, string> = {
   'block-header': '#94a3b8', // slate
   'stored-length': '#38bdf8', // sky
   'stored-check': '#94a3b8', // slate
-  'table-counts': '#94a3b8', // slate
   'code-length-alphabet': '#2dd4bf', // teal
   // zstd (sequence steps use the global stream colors; the rest are
   // locally colored — see LOCAL_FIELD_COLORS)
@@ -49,7 +48,11 @@ const GROUP_LABELS: Record<string, string> = {
   'block-header': 'block header',
   'stored-length': 'stored LEN',
   'stored-check': 'stored NLEN check',
-  'table-counts': 'table counts',
+  bfinal: 'BFINAL (last block?)',
+  btype: 'BTYPE (block type)',
+  hlit: 'HLIT (literal/length codes)',
+  hdist: 'HDIST (distance codes)',
+  hclen: 'HCLEN (code-length codes)',
   'code-length-alphabet': 'code-length alphabet',
   literals: 'literals',
   'literal-length-state': 'literal-length stream',

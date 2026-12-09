@@ -107,9 +107,10 @@ export function* decodeDeflateStream(
       blockIndex,
       final,
       blockType,
+      localFieldColors: true,
       bitFields: [
-        { group: 'block-header', role: 'structure', bitStart: blockHeaderBitStart, bitEnd: bfinalEnd, label: 'BFINAL (last block?)' },
-        { group: 'block-header', role: 'structure', bitStart: bfinalEnd, bitEnd: reader.bitPosition, label: `BTYPE=${blockType.toString(2).padStart(2, '0')} (${blockTypeName(blockType)})` },
+        { group: 'bfinal', role: 'structure', bitStart: blockHeaderBitStart, bitEnd: bfinalEnd, label: `BFINAL = ${final ? 1 : 0} (${final ? 'the last block' : 'more blocks follow'})` },
+        { group: 'btype', role: 'structure', bitStart: bfinalEnd, bitEnd: reader.bitPosition, label: `BTYPE=${blockType.toString(2).padStart(2, '0')} (${blockTypeName(blockType)})` },
       ],
       description: `Block #${blockIndex}: BFINAL=${final ? 1 : 0}, BTYPE=${blockType.toString(2).padStart(2, '0')} (${blockTypeName(blockType)})`,
     }
@@ -216,10 +217,11 @@ export function* decodeDeflateStream(
           hlit,
           hdist,
           hclen,
+          localFieldColors: true,
           bitFields: [
-            { group: 'table-counts', role: 'argument', bitStart: countsBitStart, bitEnd: hlitEnd, label: `HLIT = ${hlit} codes` },
-            { group: 'table-counts', role: 'argument', bitStart: hlitEnd, bitEnd: hdistEnd, label: `HDIST = ${hdist} codes` },
-            { group: 'table-counts', role: 'argument', bitStart: hdistEnd, bitEnd: reader.bitPosition, label: `HCLEN = ${hclen} codes` },
+            { group: 'hlit', role: 'argument', bitStart: countsBitStart, bitEnd: hlitEnd, label: `HLIT = ${hlit} literal/length codes` },
+            { group: 'hdist', role: 'argument', bitStart: hlitEnd, bitEnd: hdistEnd, label: `HDIST = ${hdist} distance codes` },
+            { group: 'hclen', role: 'argument', bitStart: hdistEnd, bitEnd: reader.bitPosition, label: `HCLEN = ${hclen} code-length codes` },
           ],
           description: `Dynamic block: HLIT=${hlit} literal/length codes, HDIST=${hdist} distance codes, HCLEN=${hclen} code-length codes`,
         }

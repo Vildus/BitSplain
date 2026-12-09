@@ -92,6 +92,10 @@ describe('DEFLATE bit-field annotations', () => {
     for (const step of headers) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
+      expect(step.localFieldColors).toBe(true)
+      // BFINAL and BTYPE are separate fields with their own colors.
+      expect(step.bitFields!.map((f) => f.group)).toEqual(['bfinal', 'btype'])
+      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2])
       expect(step.bitFields!.map((f) => f.label)).toEqual(
         expect.arrayContaining([expect.stringContaining('BFINAL'), expect.stringContaining('BTYPE')]),
       )
@@ -101,7 +105,10 @@ describe('DEFLATE bit-field annotations', () => {
     for (const step of counts) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields!.map((f) => f.group)).toEqual(['table-counts', 'table-counts', 'table-counts'])
+      expect(step.localFieldColors).toBe(true)
+      expect(step.bitFields!.map((f) => f.group)).toEqual(['hlit', 'hdist', 'hclen'])
+      // 5 + 5 + 4 bits.
+      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([5, 5, 4])
     }
   })
 
