@@ -106,7 +106,7 @@ describe('BitStream', () => {
     expect(argStyle).toContain('color: rgb(248, 250, 252)')
     // The distance code gets the amber color.
     const distStyle = cell(14).attributes('style') ?? ''
-    expect(distStyle).toContain('rgb(251, 191, 36)')
+    expect(distStyle).toContain('(251, 191, 36')
     // Field bits never get the plain sky-600 highlight class.
     expect(cell(9).classes().includes('bg-sky-600')).toBe(false)
     // Unannotated bits inside the step keep the standard highlight.
@@ -128,5 +128,26 @@ describe('BitStream', () => {
     const style = wrapper.find('[data-testid="bit-cell-0"]').attributes('style') ?? ''
     expect(style).toContain('repeating-linear-gradient(45deg')
     expect(style).toContain('repeating-linear-gradient(-45deg')
+  })
+
+  it('locally colored fields get distinct colors per group within the step', () => {
+    const wrapper = mount(BitStream, {
+      props: {
+        bytes,
+        bitStart: 8,
+        bitEnd: 16,
+        localColors: true,
+        fields: [
+          { group: 'last-block', role: 'structure', bitStart: 8, bitEnd: 9, label: 'Last_Block' },
+          { group: 'block-type', role: 'structure', bitStart: 9, bitEnd: 11, label: 'Block_Type' },
+          { group: 'block-size', role: 'argument', bitStart: 11, bitEnd: 16, label: 'Block_Size' },
+        ],
+      },
+    })
+    // First distinct group → sky, second → amber, third → violet —
+    // regardless of any global palette entries for those names.
+    expect(wrapper.find('[data-testid="bit-cell-8"]').attributes('style')).toContain('(56, 189, 248')
+    expect(wrapper.find('[data-testid="bit-cell-9"]').attributes('style')).toContain('(251, 191, 36')
+    expect(wrapper.find('[data-testid="bit-cell-11"]').attributes('style')).toContain('(167, 139, 250')
   })
 })

@@ -399,7 +399,8 @@ function* decodeLz4Block(
       matchNibble: token & 0x0f,
       // The token byte's two nibbles mean different things — literal
       // length (high) and match length (low) — and extension bytes are
-      // raw "+255" arguments on top.
+      // raw "+255" arguments on top. Colored locally.
+      localFieldColors: true,
       bitFields: [
         { group: 'lz4-literals', role: 'structure', bitStart: tokenStart * 8, bitEnd: tokenStart * 8 + 4, label: `literal-length nibble = ${token >> 4}${token >> 4 === 15 ? ' (extended)' : ''}` },
         { group: 'lz4-match', role: 'structure', bitStart: tokenStart * 8 + 4, bitEnd: (tokenStart + 1) * 8, label: `match-length nibble = ${token & 0x0f}${(token & 0x0f) === 15 ? ' (extended)' : ''}` },
@@ -484,6 +485,7 @@ function* decodeLz4Block(
       outputStart: matchOutputStart,
       outputEnd: out.length,
       // Offset first (2 bytes, LE), then raw "+255" length extensions.
+      localFieldColors: true,
       bitFields: [
         { group: 'lz4-offset', role: 'structure', bitStart: matchStart * 8, bitEnd: (matchStart + 2) * 8, label: `offset = ${offset}` },
         ...(at > matchStart + 2

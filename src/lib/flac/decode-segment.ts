@@ -308,7 +308,7 @@ export function* decodeFlacSegment(
           outputStart: outPos(i),
           outputEnd: outPos(i) + bpsBytes,
           description,
-          ...(bitFields ? { bitFields } : {}),
+          ...(bitFields ? { bitFields, localFieldColors: true } : {}),
         } as DecodeStep
         Object.assign(step, detail)
         frameSteps.push(step)

@@ -103,6 +103,7 @@ export function* decodeJpegScanSteps(
       value: comp.dcPred,
       al: 0,
       coefficientAt: coeffAt(compIndex, block, 0),
+      localFieldColors: true,
       bitFields: [
         { group: 'jpeg-dc', role: 'code', bitStart: dcStart, bitEnd: dcCodeEnd, label: `DC category code (category ${category})` },
         ...(category > 0
@@ -132,6 +133,7 @@ export function* decodeJpegScanSteps(
           componentIndex: compIndex,
           block,
           coefficientCount: written,
+          localFieldColors: true,
           bitFields: acCodeField,
           description: `EOB: the remaining ${64 - k} coefficients are zero (${written} total)`,
         }
@@ -155,6 +157,7 @@ export function* decodeJpegScanSteps(
           coefficientAt: -1,
           natural: -1,
           al: 0,
+          localFieldColors: true,
           bitFields: acCodeField,
           description: 'ZRL: sixteen zero coefficients in a row',
         }
@@ -186,6 +189,7 @@ export function* decodeJpegScanSteps(
         coefficientAt: coeffAt(compIndex, block, naturalIndex),
         natural: naturalIndex,
         al: 0,
+        localFieldColors: true,
         bitFields: [
           ...acCodeField,
           ...(size > 0
@@ -231,6 +235,7 @@ export function* decodeJpegScanSteps(
       value,
       al,
       coefficientAt: coeffAt(compIndex, block, 0),
+      localFieldColors: true,
       bitFields: [
         { group: 'jpeg-dc', role: 'code', bitStart: dcStart, bitEnd: dcCodeEnd, label: `DC category code (category ${category})` },
         ...(category > 0
@@ -322,6 +327,7 @@ export function* decodeJpegScanSteps(
           coefficientAt: coeffAt(compIndex, block, naturalIndex),
           natural: naturalIndex,
           al,
+          localFieldColors: true,
           bitFields: [
             ...acCodeField,
             ...(s > 0
@@ -349,6 +355,7 @@ export function* decodeJpegScanSteps(
           coefficientAt: -1,
           natural: -1,
           al,
+          localFieldColors: true,
           bitFields: acCodeField,
           description: 'ZRL: fifteen zero coefficients in the band',
         }
@@ -370,6 +377,7 @@ export function* decodeJpegScanSteps(
           r,
           extraBits,
           runLength,
+          localFieldColors: true,
           bitFields: [
             ...acCodeField,
             ...(r > 0
@@ -481,6 +489,7 @@ export function* decodeJpegScanSteps(
             r,
             extraBits,
             runLength,
+            localFieldColors: true,
             bitFields: [
               ...acCodeField,
               ...(r > 0
@@ -526,6 +535,7 @@ export function* decodeJpegScanSteps(
             coefficientAt: coeffAt(compIndex, block, naturalIndex),
             natural: naturalIndex,
             al,
+            localFieldColors: true,
             bitFields: acCodeField,
             description: `Newly significant coefficient (zigzag ${k}): sign bit ${newValue > 0 ? 1 : 0} → ${newValue}`,
           }

@@ -20,12 +20,12 @@ const GROUP_COLORS: Record<string, string> = {
   'stored-check': '#94a3b8', // slate
   'table-counts': '#94a3b8', // slate
   'code-length-alphabet': '#2dd4bf', // teal
-  // zstd
+  // zstd (sequence steps use the global stream colors; the rest are
+  // locally colored — see LOCAL_FIELD_COLORS)
   literals: '#34d399', // emerald
   'literal-length-state': '#38bdf8', // sky
   'match-length-state': '#fbbf24', // amber
   'offset-state': '#a78bfa', // violet
-  'block-size': '#94a3b8', // slate
   'fse-table-description': '#2dd4bf', // teal
   'huffman-weight': '#34d399', // emerald
   // JPEG
@@ -55,7 +55,9 @@ const GROUP_LABELS: Record<string, string> = {
   'literal-length-state': 'literal-length stream',
   'match-length-state': 'match-length stream',
   'offset-state': 'offset stream',
-  'block-size': 'block header',
+  'last-block': 'last block flag',
+  'block-type': 'block type',
+  'block-size': 'block size',
   'fse-table-description': 'FSE table description',
   'huffman-weight': 'Huffman weight',
   'jpeg-dc': 'DC coefficient',
@@ -88,6 +90,35 @@ export function groupColor(group: string): string {
   return GROUP_COLORS[group] ?? '#38bdf8'
 }
 
+/**
+ * The local palette: colors only need to separate meanings WITHIN one
+ * step, so they are assigned by first-seen group order — blue, amber,
+ * violet, … reused across steps.
+ */
+export const LOCAL_FIELD_COLORS = ['#38bdf8', '#fbbf24', '#a78bfa', '#34d399', '#fb7185', '#2dd4bf']
+
+/**
+ * group → color for a locally-colored step: the n-th distinct group in
+ * the step's fields gets the n-th local color. (Empty for globally
+ * colored steps — those use groupColor.)
+ */
+export function buildLocalColorMap(fields: StepBitField[]): Map<string, string> {
+  const map = new Map<string, string>()
+  let index = 0
+  for (const field of fields) {
+    if (!map.has(field.group)) {
+      map.set(field.group, LOCAL_FIELD_COLORS[index % LOCAL_FIELD_COLORS.length]!)
+      index++
+    }
+  }
+  return map
+}
+
+/** The color of a field, through the local map when one is in effect. */
+export function fieldColor(field: StepBitField, localMap: Map<string, string>): string {
+  return localMap.get(field.group) ?? groupColor(field.group)
+}
+
 export function groupLabel(group: string): string {
   return GROUP_LABELS[group] ?? group
 }
@@ -98,8 +129,11 @@ export function groupLabel(group: string): string {
  * cross-hatch for structural header bits — so color (the owner) and
  * pattern (how the bits were read) are two independent signals.
  */
-export function bitFieldCellStyle(field: StepBitField): Record<string, string> {
-  const color = groupColor(field.group)
+export function bitFieldCellStyle(
+  field: StepBitField,
+  localMap: Map<string, string> = new Map(),
+): Record<string, string> {
+  const color = fieldColor(field, localMap)
   if (field.role === 'code') {
     return {
       backgroundColor: color,
@@ -130,6 +164,9 @@ export function bitFieldCellStyle(field: StepBitField): Record<string, string> {
 }
 
 /** A swatch's inline style for the legend (same fills as the cells). */
-export function bitFieldSwatchStyle(field: StepBitField): Record<string, string> {
-  return bitFieldCellStyle(field)
+export function bitFieldSwatchStyle(
+  field: StepBitField,
+  localMap: Map<string, string> = new Map(),
+): Record<string, string> {
+  return bitFieldCellStyle(field, localMap)
 }

@@ -2,12 +2,26 @@
 import { computed } from 'vue'
 
 import type { StepBitField } from '@/lib/steps'
-import { bitFieldSwatchStyle, groupColor, groupLabel, ROLE_LABELS, type LegendEntry } from '@/utils/bit-palette'
+import {
+  bitFieldSwatchStyle,
+  buildLocalColorMap,
+  groupColor,
+  groupLabel,
+  ROLE_LABELS,
+  type LegendEntry,
+} from '@/utils/bit-palette'
 
 const props = defineProps<{
   /** The current step's bit fields. */
   fields: StepBitField[]
+  /** Locally colored fields: colors separate meanings within this step. */
+  localColors?: boolean
 }>()
+
+/** group → color for locally colored steps (empty map otherwise). */
+const localColorMap = computed(() =>
+  props.localColors ? buildLocalColorMap(props.fields) : new Map<string, string>(),
+)
 
 /** One legend row per distinct (group, role) pair, with the bit count. */
 const entries = computed<LegendEntry[]>(() => {
@@ -51,10 +65,13 @@ const entries = computed<LegendEntry[]>(() => {
       >
         <span
           class="mt-0.5 inline-block h-4 w-4 shrink-0 rounded"
-          :style="bitFieldSwatchStyle(entry.example)"
+          :style="bitFieldSwatchStyle(entry.example, localColorMap)"
         ></span>
         <span class="leading-tight">
-          <span class="font-semibold" :style="{ color: groupColor(entry.group) }">
+          <span
+            class="font-semibold"
+            :style="{ color: localColorMap.get(entry.group) ?? groupColor(entry.group) }"
+          >
             {{ groupLabel(entry.group) }}
           </span>
           <span class="block text-[10px] text-slate-400">

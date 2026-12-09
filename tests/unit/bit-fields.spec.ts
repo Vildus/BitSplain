@@ -223,7 +223,10 @@ describe('zstd block headers and FSE state init', () => {
     for (const step of headers) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields!.map((f) => f.group)).toEqual(['block-header', 'block-header', 'block-size'])
+      // Locally colored: the three meanings get distinct colors in this
+      // step, regardless of any global palette.
+      expect(step.localFieldColors).toBe(true)
+      expect(step.bitFields!.map((f) => f.group)).toEqual(['last-block', 'block-type', 'block-size'])
       // Widths: 1 + 2 + 21 = 24 bits.
       expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2, 21])
     }

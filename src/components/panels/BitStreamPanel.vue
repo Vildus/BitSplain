@@ -56,6 +56,9 @@ const highlight = computed<[number, number]>(() => {
 
 /** The current step's per-field annotations, when it carries any. */
 const bitFields = computed(() => currentStep.value?.bitFields ?? [])
+
+/** The step colors its fields locally (distinct within the step). */
+const localColors = computed(() => currentStep.value?.localFieldColors ?? false)
 </script>
 
 <template>
@@ -78,8 +81,9 @@ const bitFields = computed(() => currentStep.value?.bitFields ?? [])
           :range-coder="scopeKind === 'lzma' || scopeKind === 'xz'"
           :numbering="numbering"
           :fields="bitFields"
+          :local-colors="localColors"
         />
-        <BitLegend :fields="bitFields" />
+        <BitLegend :fields="bitFields" :local-colors="localColors" />
       </div>
     </section>
     <section>

@@ -520,6 +520,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             huffmanCode: distHuffCode,
             codeLength: distCodeLen,
             distance,
+            localFieldColors: true,
             bitFields: distCodeField,
             description: `Ring distance code ${dcode} → ${distance}`,
           }
@@ -538,6 +539,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             huffmanCode: distHuffCode,
             codeLength: distCodeLen,
             distance,
+            localFieldColors: true,
             bitFields: [
               ...distCodeField,
               ...(distExtraBits[dcode]! > 0

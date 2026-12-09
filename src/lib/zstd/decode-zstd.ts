@@ -299,12 +299,15 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
           last: lastBlock,
           blockType,
           size: blockSize,
+          localFieldColors: true,
           // The 24-bit header is read LSB-first: Last_Block (1 bit),
-          // Block_Type (2 bits), then Block_Size (21 bits).
+          // Block_Type (2 bits), then Block_Size (21 bits). Colored
+          // locally — the colors only need to separate these meanings
+          // within this step.
           bitFields: [
-            { group: 'block-header', role: 'structure', bitStart: blockHeaderStart * 8, bitEnd: blockHeaderStart * 8 + 1, label: `Last_Block = ${lastBlock ? 1 : 0}` },
-            { group: 'block-header', role: 'structure', bitStart: blockHeaderStart * 8 + 1, bitEnd: blockHeaderStart * 8 + 3, label: `Block_Type = ${blockType} (${blockTypeName(blockType)})` },
-            { group: 'block-size', role: 'structure', bitStart: blockHeaderStart * 8 + 3, bitEnd: (blockHeaderStart + 3) * 8, label: `Block_Size = ${blockSize.toLocaleString()} bytes` },
+            { group: 'last-block', role: 'structure', bitStart: blockHeaderStart * 8, bitEnd: blockHeaderStart * 8 + 1, label: `Last_Block = ${lastBlock ? 1 : 0} (${lastBlock ? 'the last block' : 'more blocks follow'})` },
+            { group: 'block-type', role: 'structure', bitStart: blockHeaderStart * 8 + 1, bitEnd: blockHeaderStart * 8 + 3, label: `Block_Type = ${blockType} (${blockTypeName(blockType)})` },
+            { group: 'block-size', role: 'argument', bitStart: blockHeaderStart * 8 + 3, bitEnd: (blockHeaderStart + 3) * 8, label: `Block_Size = ${blockSize.toLocaleString()} bytes` },
           ],
           description: `Block #${blockIndex}: Last_Block=${lastBlock ? 1 : 0}, Block_Type=${blockTypeName(blockType)} (${blockType}), Block_Size=${blockSize.toLocaleString()}`,
         }
@@ -786,6 +789,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               stateLL: stateLL.state,
               stateOF: stateOF.state,
               stateML: stateML.state,
+              localFieldColors: true,
               // The three state initializations are direct reads from
               // the reverse bitstream, in LL → OF → ML order — one field
               // per state machine, colored by its stream.

@@ -34,4 +34,29 @@ describe('BitLegend', () => {
     const wrapper = mount(BitLegend, { props: { fields: [] } })
     expect(wrapper.find('[data-testid="bit-legend"]').exists()).toBe(false)
   })
+
+  it('locally colored entries get distinct swatches within the step', () => {
+    const wrapper = mount(BitLegend, {
+      props: {
+        localColors: true,
+        fields: [
+          { group: 'last-block', role: 'structure', bitStart: 8, bitEnd: 9, label: 'Last_Block' },
+          { group: 'block-type', role: 'structure', bitStart: 9, bitEnd: 11, label: 'Block_Type' },
+          { group: 'block-size', role: 'argument', bitStart: 11, bitEnd: 16, label: 'Block_Size' },
+        ],
+      },
+    })
+    const entries = wrapper.findAll('[data-testid^="legend-"]')
+    expect(entries.length).toBe(3)
+    // Each legend row names its meaning — the labels are semantic even
+    // though the colors are only locally distinct.
+    expect(wrapper.find('[data-testid="legend-last-block-structure"]').text()).toContain('last block flag')
+    expect(wrapper.find('[data-testid="legend-block-type-structure"]').text()).toContain('block type')
+    expect(wrapper.find('[data-testid="legend-block-size-argument"]').text()).toContain('block size')
+    // And the swatches carry three different colors.
+    const styles = entries.map((e) => e.find('span').attributes('style') ?? '')
+    expect(styles[0]).toContain('(56, 189, 248')
+    expect(styles[1]).toContain('(251, 191, 36')
+    expect(styles[2]).toContain('(167, 139, 250')
+  })
 })

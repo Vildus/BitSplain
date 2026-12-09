@@ -62,6 +62,13 @@ export interface StepBase {
    * coloring). When absent, the whole range gets the standard highlight.
    */
   bitFields?: StepBitField[]
+  /**
+   * With bitFields: color the fields LOCALLY — distinct groups within
+   * this step get distinct colors (blue, amber, violet, …) regardless
+   * of any global palette, since colors only need to separate meanings
+   * inside the one step. Without it, groups map to global colors.
+   */
+  localFieldColors?: boolean
 }
 
 // ---------------------------------------------------------------------------

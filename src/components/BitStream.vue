@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 
 import type { StepBitField } from '@/lib/steps'
-import { bitFieldCellStyle } from '@/utils/bit-palette'
+import { bitFieldCellStyle, buildLocalColorMap } from '@/utils/bit-palette'
 import { hex } from '@/utils/format'
 
 const props = defineProps<{
@@ -22,6 +22,8 @@ const props = defineProps<{
   numbering?: 'lsb' | 'msb'
   /** Per-field highlighting of the current step's bits, when annotated. */
   fields?: StepBitField[]
+  /** Locally colored fields: colors separate meanings within this step. */
+  localColors?: boolean
 }>()
 
 const CONTEXT_BEFORE = 2
@@ -66,6 +68,11 @@ function fieldAt(bitIndex: number): StepBitField | undefined {
   return props.fields?.find((f) => bitIndex >= f.bitStart && bitIndex < f.bitEnd)
 }
 
+/** group → color for locally colored steps (empty map otherwise). */
+const localColorMap = computed(() =>
+  props.localColors ? buildLocalColorMap(props.fields ?? []) : new Map<string, string>(),
+)
+
 function bitValue(byteOffset: number, bitInByte: number): number {
   // MSB-first reading takes bit 7 first; LSB-first takes bit 0 first.
   const position = props.msbFirst ? 7 - bitInByte : bitInByte
@@ -82,7 +89,7 @@ function cellClass(bitIndex: number): string {
 
 function cellStyle(bitIndex: number): Record<string, string> | undefined {
   const field = fieldAt(bitIndex)
-  return field ? bitFieldCellStyle(field) : undefined
+  return field ? bitFieldCellStyle(field, localColorMap.value) : undefined
 }
 
 function cellTitle(byteOffset: number, bitInByte: number, bitIndex: number): string {
