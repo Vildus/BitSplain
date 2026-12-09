@@ -660,6 +660,14 @@ export interface ZstdSequenceStep extends StepBase {
   llExtra: number
   mlExtra: number
   ofExtra: number
+  /**
+   * Bit positions where the LL and ML state updates ended (the OF update
+   * ends at the step's bitStart — it is the last read). The Bit Stream
+   * view derives the field layout from these; storing three numbers per
+   * sequence beats materialized field objects.
+   */
+  updateLLBitEnd?: number
+  updateMLBitEnd?: number
 }
 
 export interface ZstdTrailingLiteralsStep extends StepBase {
@@ -1471,6 +1479,13 @@ export interface JpegDcStep extends StepBase {
   al: number
   /** Byte offset in the serialized coefficient planes (Int16 LE). */
   coefficientAt: number
+  /**
+   * End of the category Huffman code — the boundary between the code
+   * bits and the amplitude bits; the Bit Stream view derives its field
+   * layout from this (cheap to store; materialized fields would OOM on
+   * multi-million-step photos).
+   */
+  codeBitEnd?: number
 }
 
 export interface JpegAcStep extends StepBase {
@@ -1487,6 +1502,8 @@ export interface JpegAcStep extends StepBase {
   natural: number
   /** Successive-approximation shift (progressive AC first scans). */
   al: number
+  /** End of the run/size Huffman code (see jpeg:dc's codeBitEnd). */
+  codeBitEnd?: number
 }
 
 /** DC successive-approximation refinement: one raw bit per block. */
@@ -1535,6 +1552,8 @@ export interface JpegEobRunStep extends StepBase {
   extraBits: number
   /** Total blocks in the run: (1 << r) + extraBits. */
   runLength: number
+  /** End of the EOBn Huffman code (see jpeg:dc's codeBitEnd). */
+  codeBitEnd?: number
 }
 
 export interface JpegEobStep extends StepBase {
@@ -1543,6 +1562,8 @@ export interface JpegEobStep extends StepBase {
   componentIndex: number
   block: number
   coefficientCount: number
+  /** End of the EOB Huffman code (see jpeg:dc's codeBitEnd). */
+  codeBitEnd?: number
 }
 
 export interface JpegRestartStep extends StepBase {

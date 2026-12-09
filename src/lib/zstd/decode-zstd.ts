@@ -614,9 +614,6 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               codeBinary: record.codeBinary,
               streamIndex: record.streamIndex,
               position: record.position,
-              bitFields: [
-                { group: 'literals', role: 'code', bitStart: record.bitStart, bitEnd: record.bitEnd, label: `literal Huffman code ${record.codeBinary}` },
-              ],
               description: `Literal ${printable} — Huffman code "${record.codeBinary}"${streamCount > 1 ? ` (stream ${record.streamIndex + 1})` : ''} → literals buffer position ${record.position}`,
             }
           }
@@ -819,16 +816,11 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               const ofCode = stateOF.symbol
 
               // Extra bits, in order: offset, match length, literals length.
-              // The stream reads BACKWARDS — each read lowers the position,
-              // so a field's range is [after, before).
               const ofExtra = bitReader.readBits(ofCode)
-              const ofExtraEnd = bitReader.absoluteBitPosition
               const offsetValue = (1 << ofCode) + ofExtra
               const mlExtra = bitReader.readBits(ML_CODES[mlCode]![1])
-              const mlExtraEnd = bitReader.absoluteBitPosition
               const matchLength = ML_CODES[mlCode]![0] + mlExtra
               const llExtra = bitReader.readBits(LL_CODES[llCode]![1])
-              const llExtraEnd = bitReader.absoluteBitPosition
               const literalsLength = LL_CODES[llCode]![0] + llExtra
 
               const [offset, newRep] = resolveOffset(offsetValue, literalsLength, rep)
@@ -856,16 +848,17 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               let nextStateLL: number | undefined
               let nextStateOF: number | undefined
               let nextStateML: number | undefined
-              let llUpdateEnd = llExtraEnd
-              let mlUpdateEnd = llExtraEnd
-              let ofUpdateEnd = llExtraEnd
+              // Where the LL and ML updates ended (the OF update ends at
+              // the step's bitStart — it is the last read). The Bit
+              // Stream view derives the field layout from these.
+              let updateLLBitEnd: number | undefined
+              let updateMLBitEnd: number | undefined
               if (sequenceIndex + 1 < nbSeq) {
                 stateLL.update(bitReader)
-                llUpdateEnd = bitReader.absoluteBitPosition
+                updateLLBitEnd = bitReader.absoluteBitPosition
                 stateML.update(bitReader)
-                mlUpdateEnd = bitReader.absoluteBitPosition
+                updateMLBitEnd = bitReader.absoluteBitPosition
                 stateOF.update(bitReader)
-                ofUpdateEnd = bitReader.absoluteBitPosition
                 nextStateLL = stateLL.state
                 nextStateOF = stateOF.state
                 nextStateML = stateML.state
@@ -898,32 +891,11 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 llExtra,
                 mlExtra,
                 ofExtra,
-                // The three FSE state machines share ONE bitstream, read
-                // backwards: offset extra, match-length extra, literals
-                // extra, then the LL/ML/OF state updates that load the
-                // NEXT sequence's codes. Colors identify the stream
-                // (LL = blue, ML = amber, OF = violet); raw extra bits
-                // get the patterned fill, table-coded state bits solid.
-                bitFields: [
-                  ...(ofCode > 0
-                    ? [{ group: 'offset-state', role: 'argument' as const, bitStart: ofExtraEnd, bitEnd, label: `offset + ${ofCode} bits → offset value ${offsetValue}` }]
-                    : []),
-                  ...(ML_CODES[mlCode]![1] > 0
-                    ? [{ group: 'match-length-state', role: 'argument' as const, bitStart: mlExtraEnd, bitEnd: ofExtraEnd, label: `match length + ${ML_CODES[mlCode]![1]} bits → ${matchLength}` }]
-                    : []),
-                  ...(LL_CODES[llCode]![1] > 0
-                    ? [{ group: 'literal-length-state', role: 'argument' as const, bitStart: llExtraEnd, bitEnd: mlExtraEnd, label: `literals length + ${LL_CODES[llCode]![1]} bits → ${literalsLength}` }]
-                    : []),
-                  ...(nextStateLL !== undefined && llExtraEnd > llUpdateEnd
-                    ? [{ group: 'literal-length-state', role: 'code' as const, bitStart: llUpdateEnd, bitEnd: llExtraEnd, label: 'LL state update (loads the next literals-length code)' }]
-                    : []),
-                  ...(nextStateML !== undefined && llUpdateEnd > mlUpdateEnd
-                    ? [{ group: 'match-length-state', role: 'code' as const, bitStart: mlUpdateEnd, bitEnd: llUpdateEnd, label: 'ML state update (loads the next match-length code)' }]
-                    : []),
-                  ...(nextStateOF !== undefined && mlUpdateEnd > ofUpdateEnd
-                    ? [{ group: 'offset-state', role: 'code' as const, bitStart: ofUpdateEnd, bitEnd: mlUpdateEnd, label: 'OF state update (loads the next offset code)' }]
-                    : []),
-                ],
+                // No materialized bitFields — the view derives the three
+                // streams' fields from the stored codes + these two
+                // boundaries (materialized fields OOM on big files).
+                updateLLBitEnd,
+                updateMLBitEnd,
                 description: `Sequence #${sequenceIndex}: LL state ${stateLLUsed} → code ${llCode} (+${llExtra} extra = ${literalsLength} literals), OF state ${stateOFUsed} → code ${ofCode} (+${ofExtra} = offset ${offsetValue}), ML state ${stateMLUsed} → code ${mlCode} (+${mlExtra} = ${matchLength}-byte match${offsetValue <= 3 ? `, repeat code ${offsetValue}` : ''})`,
               }
 

@@ -400,9 +400,6 @@ export function* decodeDeflateStream(
             codeBinary: lit.codeBinary,
             byte: lit.symbol,
             outputStart,
-            bitFields: [
-              { group: 'length', role: 'code', bitStart: lit.bitStart, bitEnd: lit.bitEnd, label: `literal code ${lit.codeBinary}` },
-            ],
             description: `Literal ${printable} — Huffman code "${lit.codeBinary}" → output byte ${outputStart}`,
           }
         } else if (lit.symbol === 256) {
@@ -422,9 +419,7 @@ export function* decodeDeflateStream(
             throw new DecodeError(`invalid literal/length symbol ${lit.symbol}`, reader.bitPosition)
           }
           const lengthExtraCount = LENGTH_EXTRA[lenIdx]!
-          const lengthExtraStart = reader.bitPosition
           const lengthExtraRaw = lengthExtraCount > 0 ? reader.readBits(lengthExtraCount) : 0
-          const lengthExtraEnd = reader.bitPosition
           const length = LENGTH_BASE[lenIdx]! + lengthExtraRaw
 
           const dist = yield* decodeSymbol(distTable)
@@ -432,9 +427,7 @@ export function* decodeDeflateStream(
             throw new DecodeError(`invalid distance symbol ${dist.symbol}`, reader.bitPosition)
           }
           const distExtraCount = DIST_EXTRA[dist.symbol]!
-          const distExtraStart = reader.bitPosition
           const distExtraRaw = distExtraCount > 0 ? reader.readBits(distExtraCount) : 0
-          const distExtraEnd = reader.bitPosition
           const distance = DIST_BASE[dist.symbol]! + distExtraRaw
 
           if (distance > out.length - historyStart) {
@@ -449,6 +442,9 @@ export function* decodeDeflateStream(
           stats.matches++
           stats.matchBytes += length
           stats.outputBytes += length
+          // No materialized bitFields here — the Bit Stream view derives
+          // the layout from the stored code strings + extra counts
+          // (multi-million-step files OOM otherwise).
           yield {
             type: 'deflate:token:match',
             category: 'token',
@@ -466,16 +462,6 @@ export function* decodeDeflateStream(
             distExtraCount,
             distance,
             outputStart,
-            bitFields: [
-              { group: 'length', role: 'code', bitStart: lit.bitStart, bitEnd: lit.bitEnd, label: `length code ${lit.codeBinary} (symbol ${lit.symbol})` },
-              ...(lengthExtraCount > 0
-                ? [{ group: 'length', role: 'argument' as const, bitStart: lengthExtraStart, bitEnd: lengthExtraEnd, label: `+ ${lengthExtraCount} bits → length ${length}` }]
-                : []),
-              { group: 'distance', role: 'code', bitStart: dist.bitStart, bitEnd: dist.bitEnd, label: `distance code ${dist.codeBinary} (symbol ${dist.symbol})` },
-              ...(distExtraCount > 0
-                ? [{ group: 'distance', role: 'argument' as const, bitStart: distExtraStart, bitEnd: distExtraEnd, label: `+ ${distExtraCount} bits → distance ${distance}` }]
-                : []),
-            ],
             description: `Match: copy ${length} bytes from ${distance} back (len sym ${lit.symbol}+${lengthExtraCount} extra bits, dist sym ${dist.symbol}+${distExtraCount} extra bits)`,
           }
         }

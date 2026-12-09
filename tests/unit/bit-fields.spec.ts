@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { fieldsOfStep } from '@/lib/bit-fields'
 import { decodeAll } from '@/lib/model'
 import type { DecodeStep } from '@/lib/steps'
 import { decodeBrotli } from '@/lib/brotli/brotli-model'
@@ -20,9 +21,14 @@ import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { makeGz, repetitiveText } from '../helpers/gz'
 
+/** The step's fields — derived for hot steps, materialized for cold. */
+function fieldsOf(step: DecodeStep) {
+  return fieldsOfStep(step)
+}
+
 /** Fields must sit inside the step and never overlap (any read order). */
 function assertFieldsWellFormed(step: DecodeStep): void {
-  const fields = [...step.bitFields!].sort((a, b) => a.bitStart - b.bitStart)
+  const fields = [...fieldsOf(step)].sort((a, b) => a.bitStart - b.bitStart)
   let previousEnd = step.bitStart
   for (const field of fields) {
     expect(field.bitStart, `${step.type} field ${field.label}`).toBeGreaterThanOrEqual(previousEnd)
@@ -35,7 +41,7 @@ function assertFieldsWellFormed(step: DecodeStep): void {
 
 /** The fields cover the step's whole range exactly (every bit owned). */
 function assertFieldsTileStep(step: DecodeStep): void {
-  const fields = step.bitFields!
+  const fields = fieldsOf(step)
   const covered = fields.reduce((sum, f) => sum + (f.bitEnd - f.bitStart), 0)
   expect(covered, step.type).toBe(step.bitEnd - step.bitStart)
 }
@@ -56,7 +62,7 @@ describe('DEFLATE bit-field annotations', () => {
     for (const step of matches) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      const fields = step.bitFields!
+      const fields = fieldsOf(step)
       // First field: the literal/length code; last: distance extra.
       expect(fields[0]!.group).toBe('length')
       expect(fields[0]!.role).toBe('code')
@@ -81,8 +87,8 @@ describe('DEFLATE bit-field annotations', () => {
     for (const step of literals) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.group).toBe('length')
-      expect(step.bitFields![0]!.role).toBe('code')
+      expect(fieldsOf(step)[0]!.group).toBe('length')
+      expect(fieldsOf(step)[0]!.role).toBe('code')
     }
   })
 
@@ -94,9 +100,9 @@ describe('DEFLATE bit-field annotations', () => {
       assertFieldsTileStep(step)
       expect(step.localFieldColors).toBe(true)
       // BFINAL and BTYPE are separate fields with their own colors.
-      expect(step.bitFields!.map((f) => f.group)).toEqual(['bfinal', 'btype'])
-      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2])
-      expect(step.bitFields!.map((f) => f.label)).toEqual(
+      expect(fieldsOf(step).map((f) => f.group)).toEqual(['bfinal', 'btype'])
+      expect(fieldsOf(step).map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2])
+      expect(fieldsOf(step).map((f) => f.label)).toEqual(
         expect.arrayContaining([expect.stringContaining('BFINAL'), expect.stringContaining('BTYPE')]),
       )
     }
@@ -106,9 +112,9 @@ describe('DEFLATE bit-field annotations', () => {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
       expect(step.localFieldColors).toBe(true)
-      expect(step.bitFields!.map((f) => f.group)).toEqual(['hlit', 'hdist', 'hclen'])
+      expect(fieldsOf(step).map((f) => f.group)).toEqual(['hlit', 'hdist', 'hclen'])
       // 5 + 5 + 4 bits.
-      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([5, 5, 4])
+      expect(fieldsOf(step).map((f) => f.bitEnd - f.bitStart)).toEqual([5, 5, 4])
     }
   })
 
@@ -118,14 +124,14 @@ describe('DEFLATE bit-field annotations', () => {
     for (const step of cl) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.bitEnd - step.bitFields![0]!.bitStart).toBe(3)
+      expect(fieldsOf(step)[0]!.bitEnd - fieldsOf(step)[0]!.bitStart).toBe(3)
     }
     const repeats = steps.filter((s) => s.type === 'deflate:dynamic:code-length-repeat')
     expect(repeats.length).toBeGreaterThan(0)
     for (const step of repeats) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields!.map((f) => f.role)).toEqual(['code', 'argument'])
+      expect(fieldsOf(step).map((f) => f.role)).toEqual(['code', 'argument'])
     }
   })
 
@@ -164,7 +170,7 @@ describe('zstd bit-field annotations (the three state streams)', () => {  const 
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
       if (step.type !== 'zstd:sequence') continue
-      const groups = new Set(step.bitFields!.map((f) => f.group))
+      const groups = new Set(fieldsOf(step).map((f) => f.group))
       // Every field belongs to one of the three state machines.
       for (const g of groups) {
         expect(['offset-state', 'match-length-state', 'literal-length-state']).toContain(g)
@@ -172,7 +178,7 @@ describe('zstd bit-field annotations (the three state streams)', () => {  const 
       if (step.nextStateLL !== undefined) {
         sawUpdates++
         // State-update code fields (zero-bit updates emit no field).
-        const codeFields = step.bitFields!.filter((f) => f.role === 'code').length
+        const codeFields = fieldsOf(step).filter((f) => f.role === 'code').length
         expect(codeFields).toBeGreaterThan(0)
         expect(codeFields).toBeLessThanOrEqual(3)
       }
@@ -190,8 +196,8 @@ describe('zstd bit-field annotations (the three state streams)', () => {  const 
     for (const step of literals) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.group).toBe('literals')
-      expect(step.bitFields![0]!.role).toBe('code')
+      expect(fieldsOf(step)[0]!.group).toBe('literals')
+      expect(fieldsOf(step)[0]!.role).toBe('code')
     }
   })
 })
@@ -208,11 +214,11 @@ describe('PNG bit-field annotations (the IDAT remap)', () => {  it('remaps defla
     const matches = steps.filter((s) => s.type === 'deflate:token:match')
     expect(matches.length).toBeGreaterThan(5)
     for (const step of matches) {
-      expect(step.bitFields!.length).toBeGreaterThan(0)
+      expect(fieldsOf(step).length).toBeGreaterThan(0)
       assertFieldsWellFormed(step)
       // The fields must sit inside the IDAT data region of the file —
       // i.e. actually be file-absolute, not zlib-stream-relative.
-      for (const field of step.bitFields!) {
+      for (const field of fieldsOf(step)) {
         expect(field.bitStart).toBeGreaterThanOrEqual(step.bitStart)
         expect(field.bitEnd).toBeLessThanOrEqual(step.bitEnd)
       }
@@ -233,9 +239,9 @@ describe('zstd block headers and FSE state init', () => {
       // Locally colored: the three meanings get distinct colors in this
       // step, regardless of any global palette.
       expect(step.localFieldColors).toBe(true)
-      expect(step.bitFields!.map((f) => f.group)).toEqual(['last-block', 'block-type', 'block-size'])
+      expect(fieldsOf(step).map((f) => f.group)).toEqual(['last-block', 'block-type', 'block-size'])
       // Widths: 1 + 2 + 21 = 24 bits.
-      expect(step.bitFields!.map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2, 21])
+      expect(fieldsOf(step).map((f) => f.bitEnd - f.bitStart)).toEqual([1, 2, 21])
     }
   })
 
@@ -247,7 +253,7 @@ describe('zstd block headers and FSE state init', () => {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
       // One field per state machine, in LL → OF → ML reading order.
-      expect(step.bitFields!.map((f) => f.group)).toEqual([
+      expect(fieldsOf(step).map((f) => f.group)).toEqual([
         'literal-length-state', 'offset-state', 'match-length-state',
       ])
     }
@@ -275,9 +281,9 @@ describe('JPEG bit-field annotations (category code vs amplitude bits)', () => {
       assertFieldsTileStep(step)
       if (step.type === 'jpeg:dc' && step.magnitudeCategory > 0) {
         sawAmplitude++
-        expect(step.bitFields!.map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-dc:code', 'jpeg-dc:argument'])
+        expect(fieldsOf(step).map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-dc:code', 'jpeg-dc:argument'])
         // The amplitude field's width is the category.
-        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(step.magnitudeCategory)
+        expect(fieldsOf(step)[1]!.bitEnd - fieldsOf(step)[1]!.bitStart).toBe(step.magnitudeCategory)
       }
     }
     expect(sawAmplitude).toBeGreaterThan(0)
@@ -292,8 +298,8 @@ describe('JPEG bit-field annotations (category code vs amplitude bits)', () => {
       assertFieldsTileStep(step)
       if (step.type === 'jpeg:ac' && step.size > 0 && step.natural >= 0) {
         sawAmplitude++
-        expect(step.bitFields!.map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-ac:code', 'jpeg-ac:argument'])
-        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(step.size)
+        expect(fieldsOf(step).map((f) => `${f.group}:${f.role}`)).toEqual(['jpeg-ac:code', 'jpeg-ac:argument'])
+        expect(fieldsOf(step)[1]!.bitEnd - fieldsOf(step)[1]!.bitStart).toBe(step.size)
       }
     }
     expect(sawAmplitude).toBeGreaterThan(0)
@@ -312,10 +318,10 @@ describe('LZ4 bit-field annotations (token nibbles, offset, extensions)', () => 
     for (const step of tokens) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields!.slice(0, 2).map((f) => f.group)).toEqual(['lz4-literals', 'lz4-match'])
+      expect(fieldsOf(step).slice(0, 2).map((f) => f.group)).toEqual(['lz4-literals', 'lz4-match'])
       // The two nibbles are 4 bits each, byte-aligned.
-      expect(step.bitFields![0]!.bitEnd - step.bitFields![0]!.bitStart).toBe(4)
-      expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(4)
+      expect(fieldsOf(step)[0]!.bitEnd - fieldsOf(step)[0]!.bitStart).toBe(4)
+      expect(fieldsOf(step)[1]!.bitEnd - fieldsOf(step)[1]!.bitStart).toBe(4)
     }
   })
 
@@ -325,8 +331,8 @@ describe('LZ4 bit-field annotations (token nibbles, offset, extensions)', () => 
     for (const step of matches) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.group).toBe('lz4-offset')
-      expect(step.bitFields![0]!.bitEnd - step.bitFields![0]!.bitStart).toBe(16)
+      expect(fieldsOf(step)[0]!.group).toBe('lz4-offset')
+      expect(fieldsOf(step)[0]!.bitEnd - fieldsOf(step)[0]!.bitStart).toBe(16)
     }
   })
 })
@@ -346,12 +352,12 @@ describe('FLAC bit-field annotations (Rice quotient vs remainder)', () => {
     for (const step of residuals) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.group).toBe('rice-quotient')
-      if (step.bitFields!.length > 1) {
+      expect(fieldsOf(step)[0]!.group).toBe('rice-quotient')
+      if (fieldsOf(step).length > 1) {
         sawRemainder++
-        expect(step.bitFields![1]!.group).toBe('rice-remainder')
+        expect(fieldsOf(step)[1]!.group).toBe('rice-remainder')
         // The remainder width is the partition's k.
-        expect(step.bitFields![1]!.bitEnd - step.bitFields![1]!.bitStart).toBe(
+        expect(fieldsOf(step)[1]!.bitEnd - fieldsOf(step)[1]!.bitStart).toBe(
           (step as { riceParameter?: number }).riceParameter,
         )
       }
@@ -372,11 +378,11 @@ describe('Brotli bit-field annotations (distance code vs extra bits)', () => {
     for (const step of distances) {
       assertFieldsWellFormed(step)
       assertFieldsTileStep(step)
-      expect(step.bitFields![0]!.group).toBe('br-distance')
-      expect(step.bitFields![0]!.role).toBe('code')
-      if (step.bitFields!.length > 1) {
+      expect(fieldsOf(step)[0]!.group).toBe('br-distance')
+      expect(fieldsOf(step)[0]!.role).toBe('code')
+      if (fieldsOf(step).length > 1) {
         sawExtra++
-        expect(step.bitFields![1]!.role).toBe('argument')
+        expect(fieldsOf(step)[1]!.role).toBe('argument')
       }
     }
     expect(sawExtra).toBeGreaterThan(0)

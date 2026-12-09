@@ -4,8 +4,17 @@
 
 **Status:** the Bit Stream tab colors a step's bits by field (group →
 color, role → fill) for DEFLATE, zstd, PNG (via the shared DEFLATE
-decoder), JPEG, LZ4, FLAC and Brotli. Two investigated candidates turned
-out to be non-candidates on inspection:
+decoder), JPEG, LZ4, FLAC and Brotli. The Bit Stream view shows ONE
+step at a time, so for the hot per-symbol steps (millions on
+real-world JPEGs/PNGs — materialized field objects + label strings
+OOMed them) the field layout is **derived on demand**
+(`src/lib/bit-fields.ts`) from data the step already carries, plus at
+most a couple of stored boundaries (jpeg `codeBitEnd`, zstd
+`updateLL/MLBitEnd`). Cold structural steps (block headers, table
+descriptions — per block) keep materialized `bitFields`. Measured on a
+1.5 MB PNG (2.56M steps): 1303 → 836 MB heap; on a 360 kB JPEG's scan
+(603k steps): 581 → 259 MB. The remaining cost is the step log itself
+(virtualization is the roadmap fix).
 
 - **zstd:fse-count (count kind)** — the variable-width probability read
   looks like a decision tree + value bits, but the decision is a

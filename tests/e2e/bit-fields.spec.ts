@@ -47,8 +47,20 @@ test.describe('bit stream per-field highlighting', () => {
       )
       if (index < 0) throw new Error('no match with extra bits')
       timeline.goTo(index)
-      return timeline.currentStep
-    })) as { bitStart: number; bitFields: { group: string; role: string; bitStart: number }[] }
+      const step = timeline.currentStep as {
+        bitStart: number
+        lengthCodeBinary: string
+        lengthExtraCount: number
+      }
+      // The field boundaries the view derives on demand: the length
+      // code, then its extra bits, then the distance code.
+      return {
+        bitStart: step.bitStart,
+        lengthCodeWidth: step.lengthCodeBinary.length,
+        argumentStart: step.bitStart + step.lengthCodeBinary.length,
+        distanceCodeStart: step.bitStart + step.lengthCodeBinary.length + step.lengthExtraCount,
+      }
+    })) as { bitStart: number; lengthCodeWidth: number; argumentStart: number; distanceCodeStart: number }
 
     // The legend explains every (group, role) of this step's bits.
     await expect(page.getByTestId('bit-legend')).toBeVisible()
@@ -61,21 +73,20 @@ test.describe('bit stream per-field highlighting', () => {
     // sky (background-color, no pattern), the length extra bits carry the
     // checkerboard background-image.
     const codeStyle = await page
-      .getByTestId(`bit-cell-${match.bitFields[0]!.bitStart}`)
+      .getByTestId(`bit-cell-${match.bitStart}`)
       .getAttribute('style')
     expect(codeStyle).toContain('background-color')
     expect(codeStyle).not.toContain('repeating-linear-gradient')
-    const argumentField = match.bitFields.find((f) => f.role === 'argument')!
+    expect(codeStyle).toContain('(56, 189, 248')
     const argumentStyle = await page
-      .getByTestId(`bit-cell-${argumentField.bitStart}`)
+      .getByTestId(`bit-cell-${match.argumentStart}`)
       .getAttribute('style')
     expect(argumentStyle).toContain('repeating-linear-gradient(45deg')
     // The distance code is amber.
-    const distanceField = match.bitFields.find((f) => f.group === 'distance' && f.role === 'code')!
     const distanceStyle = await page
-      .getByTestId(`bit-cell-${distanceField.bitStart}`)
+      .getByTestId(`bit-cell-${match.distanceCodeStart}`)
       .getAttribute('style')
-    expect(distanceStyle).toContain('rgb(251, 191, 36)')
+    expect(distanceStyle).toContain('(251, 191, 36)')
   })
 
   test('the legend disappears on steps without field annotations', async ({ page }) => {
@@ -103,9 +114,8 @@ test.describe('bit stream per-field highlighting', () => {
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
       const index = timeline.steps.findIndex(
-        (s: { type: string; bitFields?: { group: string; role: string }[] }) =>
-          s.type === 'zstd:sequence' &&
-          (s.bitFields ?? []).some((f) => f.group === 'literal-length-state' && f.role === 'argument'),
+        (s: { type: string; llExtra?: number }) =>
+          s.type === 'zstd:sequence' && (s.llExtra ?? 0) > 0,
       )
       if (index < 0) throw new Error('no sequence with an LL extra field')
       timeline.goTo(index)

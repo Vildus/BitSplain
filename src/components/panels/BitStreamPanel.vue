@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import BitLegend from '@/components/BitLegend.vue'
 import BitStream from '@/components/BitStream.vue'
 import HexView from '@/components/HexView.vue'
+import { fieldsOfStep } from '@/lib/bit-fields'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -54,8 +55,12 @@ const highlight = computed<[number, number]>(() => {
   return [Math.floor(step.bitStart / 8), Math.ceil(step.bitEnd / 8)]
 })
 
-/** The current step's per-field annotations, when it carries any. */
-const bitFields = computed(() => currentStep.value?.bitFields ?? [])
+/**
+ * The current step's per-field annotations: derived on demand for hot
+ * per-symbol steps (JPEG photos carry millions), materialized for the
+ * cold structural ones.
+ */
+const bitFields = computed(() => (currentStep.value ? fieldsOfStep(currentStep.value) : []))
 
 /** The step colors its fields locally (distinct within the step). */
 const localColors = computed(() => currentStep.value?.localFieldColors ?? false)
