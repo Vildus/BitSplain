@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
 import type { DecodeStep } from '@/lib/steps'
+import { decodePng } from '@/lib/png/png-model'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { makeGz, repetitiveText } from '../helpers/gz'
@@ -132,8 +133,7 @@ describe('DEFLATE bit-field annotations', () => {
   })
 })
 
-describe('zstd bit-field annotations (the three state streams)', () => {
-  const corpusFile = '/tmp/opencode/zstd-corpus/text.l3.zst'
+describe('zstd bit-field annotations (the three state streams)', () => {  const corpusFile = '/tmp/opencode/zstd-corpus/text.l3.zst'
   const available = (() => {
     try {
       readFileSync(corpusFile)
@@ -181,6 +181,31 @@ describe('zstd bit-field annotations (the three state streams)', () => {
       assertFieldsTileStep(step)
       expect(step.bitFields![0]!.group).toBe('literals')
       expect(step.bitFields![0]!.role).toBe('code')
+    }
+  })
+})
+
+describe('PNG bit-field annotations (the IDAT remap)', () => {
+  it('remaps deflate fields into file-absolute positions', () => {
+    // The PNG decoder decodes the zlib stream over the concatenated IDAT
+    // bytes, then remaps step positions to file offsets. The fields must
+    // follow — before the remap covered them, the legend showed but the
+    // cells kept the plain highlight (fields never matched a file bit).
+    const bytes = new Uint8Array(
+      readFileSync(join(process.cwd(), 'public/samples/sample-photo.png')),
+    )
+    const steps = decodePng(bytes, 't.png').steps
+    const matches = steps.filter((s) => s.type === 'deflate:token:match')
+    expect(matches.length).toBeGreaterThan(5)
+    for (const step of matches) {
+      expect(step.bitFields!.length).toBeGreaterThan(0)
+      assertFieldsWellFormed(step)
+      // The fields must sit inside the IDAT data region of the file —
+      // i.e. actually be file-absolute, not zlib-stream-relative.
+      for (const field of step.bitFields!) {
+        expect(field.bitStart).toBeGreaterThanOrEqual(step.bitStart)
+        expect(field.bitEnd).toBeLessThanOrEqual(step.bitEnd)
+      }
     }
   })
 })

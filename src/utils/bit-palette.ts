@@ -83,12 +83,15 @@ export function bitFieldCellStyle(field: StepBitField): Record<string, string> {
     }
   }
   if (field.role === 'argument') {
-    // Checkerboard: the color over a dimmed tint of itself.
+    // Checkerboard: fine 2px bars of the color over a dimmed tint of
+    // itself. The bit text is near-white — the group color would blend
+    // into the stripes.
     return {
       backgroundColor: `${color}2b`,
-      backgroundImage: `repeating-linear-gradient(45deg, ${color}dd 0 3px, ${color}33 3px 6px)`,
-      color,
+      backgroundImage: `repeating-linear-gradient(45deg, ${color}cc 0 2px, ${color}33 2px 4px)`,
+      color: '#f8fafc',
       boxShadow: `inset 0 0 0 1px ${color}88`,
+      textShadow: '0 1px 2px rgba(2, 6, 23, 0.9)',
     }
   }
   // structure: diagonal cross-hatch.

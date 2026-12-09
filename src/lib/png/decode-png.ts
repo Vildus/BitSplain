@@ -653,7 +653,16 @@ function* remapIdatBits(
     const step = next.value
     const length = step.bitEnd - step.bitStart
     const bitStart = mapBit(step.bitStart)
-    yield { ...step, bitStart, bitEnd: bitStart + length }
+    // bitFields carry the same stream-relative positions — remap them
+    // too, or the Bit Stream view would show the legend but color the
+    // cells with the plain step highlight (fields never matching a
+    // displayed, file-absolute bit).
+    const bitFields = step.bitFields?.map((field) => {
+      const fieldLength = field.bitEnd - field.bitStart
+      const fieldStart = mapBit(field.bitStart)
+      return { ...field, bitStart: fieldStart, bitEnd: fieldStart + fieldLength }
+    })
+    yield { ...step, bitStart, bitEnd: bitStart + length, ...(bitFields ? { bitFields } : {}) }
     next = steps.next()
   }
   return next.value

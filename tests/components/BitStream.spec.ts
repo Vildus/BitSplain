@@ -97,10 +97,13 @@ describe('BitStream', () => {
     const codeStyle = cell(9).attributes('style') ?? ''
     expect(codeStyle).toContain('background-color: rgb(56, 189, 248)')
     expect(codeStyle).not.toContain('repeating-linear-gradient')
-    // Argument bits: the checkerboard pattern.
+    // Argument bits: the checkerboard pattern — fine 2px bars, with
+    // near-white text (the group color would vanish into the stripes).
     const argStyle = cell(11).attributes('style') ?? ''
     expect(argStyle).toContain('repeating-linear-gradient(45deg')
-    expect(argStyle).toContain('rgb(56, 189, 248)')
+    expect(argStyle).toContain('rgba(56, 189, 248')
+    expect(argStyle).toContain('0 2px, rgba(56, 189, 248')
+    expect(argStyle).toContain('color: rgb(248, 250, 252)')
     // The distance code gets the amber color.
     const distStyle = cell(14).attributes('style') ?? ''
     expect(distStyle).toContain('rgb(251, 191, 36)')
