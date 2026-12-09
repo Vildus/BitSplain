@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import type { StepBitField } from '@/lib/steps'
+import { bitFieldCellStyle } from '@/utils/bit-palette'
 import { hex } from '@/utils/format'
 
 const props = defineProps<{
@@ -18,6 +20,8 @@ const props = defineProps<{
    * rendering of the same orientation.
    */
   numbering?: 'lsb' | 'msb'
+  /** Per-field highlighting of the current step's bits, when annotated. */
+  fields?: StepBitField[]
 }>()
 
 const CONTEXT_BEFORE = 2
@@ -57,10 +61,34 @@ function isHighlighted(bitIndex: number): boolean {
   return bitIndex >= props.bitStart && bitIndex < props.bitEnd
 }
 
+/** The field that owns this bit, if the step carries annotations. */
+function fieldAt(bitIndex: number): StepBitField | undefined {
+  return props.fields?.find((f) => bitIndex >= f.bitStart && bitIndex < f.bitEnd)
+}
+
 function bitValue(byteOffset: number, bitInByte: number): number {
   // MSB-first reading takes bit 7 first; LSB-first takes bit 0 first.
   const position = props.msbFirst ? 7 - bitInByte : bitInByte
   return (props.bytes[byteOffset]! >>> position) & 1
+}
+
+/** Cell classes + inline styles: field-colored if annotated. */
+function cellClass(bitIndex: number): string {
+  if (fieldAt(bitIndex)) return 'rounded text-center font-bold ring-1'
+  return isHighlighted(bitIndex)
+    ? 'bg-sky-600 text-white ring-1 ring-sky-300 rounded text-center font-bold'
+    : 'bg-slate-900 text-slate-400 rounded text-center font-bold'
+}
+
+function cellStyle(bitIndex: number): Record<string, string> | undefined {
+  const field = fieldAt(bitIndex)
+  return field ? bitFieldCellStyle(field) : undefined
+}
+
+function cellTitle(byteOffset: number, bitInByte: number, bitIndex: number): string {
+  const field = fieldAt(bitIndex)
+  const base = `bit ${bitIndex} (byte ${byteOffset}, position ${bitInByte})`
+  return field ? `${base} — ${field.label}` : base
 }
 </script>
 
@@ -79,13 +107,11 @@ function bitValue(byteOffset: number, bitInByte: number): number {
           <td
             v-for="bitInByte in [...Array(8).keys()]"
             :key="bitInByte"
-            class="h-6 w-6 rounded text-center font-bold"
-            :class="
-              isHighlighted(absoluteBit(entry.offset, bitInByte))
-                ? 'bg-sky-600 text-white ring-1 ring-sky-300'
-                : 'bg-slate-900 text-slate-400'
-            "
-            :title="`bit ${absoluteBit(entry.offset, bitInByte)} (byte ${entry.offset}, position ${bitInByte})`"
+            :data-testid="`bit-cell-${absoluteBit(entry.offset, bitInByte)}`"
+            class="h-6 w-6"
+            :class="cellClass(absoluteBit(entry.offset, bitInByte))"
+            :style="cellStyle(absoluteBit(entry.offset, bitInByte))"
+            :title="cellTitle(entry.offset, bitInByte, absoluteBit(entry.offset, bitInByte))"
           >
             {{ bitValue(entry.offset, bitInByte) }}
           </td>

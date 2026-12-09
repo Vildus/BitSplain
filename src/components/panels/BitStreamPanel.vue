@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import BitLegend from '@/components/BitLegend.vue'
 import BitStream from '@/components/BitStream.vue'
 import HexView from '@/components/HexView.vue'
 import { useFileStore } from '@/stores/file-store'
@@ -52,6 +53,9 @@ const highlight = computed<[number, number]>(() => {
   if (!step || !bytes.value.length) return [0, 0]
   return [Math.floor(step.bitStart / 8), Math.ceil(step.bitEnd / 8)]
 })
+
+/** The current step's per-field annotations, when it carries any. */
+const bitFields = computed(() => currentStep.value?.bitFields ?? [])
 </script>
 
 <template>
@@ -64,14 +68,19 @@ const highlight = computed<[number, number]>(() => {
           {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
         </span>
       </h3>
-      <BitStream
-        :bytes="bytes"
-        :bit-start="currentStep?.bitStart ?? 0"
-        :bit-end="currentStep?.bitEnd ?? 0"
-        :msb-first="msbFirst"
-        :range-coder="scopeKind === 'lzma' || scopeKind === 'xz'"
-        :numbering="numbering"
-      />
+      <div class="flex items-start gap-3">
+        <BitStream
+          class="min-w-0 flex-1"
+          :bytes="bytes"
+          :bit-start="currentStep?.bitStart ?? 0"
+          :bit-end="currentStep?.bitEnd ?? 0"
+          :msb-first="msbFirst"
+          :range-coder="scopeKind === 'lzma' || scopeKind === 'xz'"
+          :numbering="numbering"
+          :fields="bitFields"
+        />
+        <BitLegend :fields="bitFields" />
+      </div>
     </section>
     <section>
       <h3 class="mb-2 text-sm font-bold text-slate-200">

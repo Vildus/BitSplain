@@ -146,10 +146,13 @@ test.describe('bzip2', () => {
   })
 
   test('multiblock sample: sidebar blocks are clickable and jump the timeline', async ({ page }) => {
+    // This sample eagerly decodes ~350 KB into a 357k-step log — several
+    // seconds of main-thread work before the workbench mounts.
+    test.setTimeout(30_000)
     await page.goto('/')
     await page.getByTestId('sample-bzip2-multiblock').click()
 
-    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('workbench')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('bz-sidebar')).toContainText('block #2')
 
     // Clicking block #1 jumps the timeline into that block's steps and

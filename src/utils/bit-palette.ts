@@ -1,0 +1,106 @@
+/**
+ * Palette + fills for the Bit Stream view's per-field highlighting.
+ *
+ * A step's `bitFields` describe which bits belong to what: `group` is the
+ * semantic owner (DEFLATE's length vs distance, zstd's three FSE state
+ * machines…), `role` is how those bits were read (entropy-coded through a
+ * table vs raw "+ n bits" arguments vs structural header bits). This
+ * module maps group → color and role → fill pattern, and renders the CSS
+ * for a bit cell.
+ */
+import type { StepBitField } from '@/lib/steps'
+
+/** group → base color (hex). */
+const GROUP_COLORS: Record<string, string> = {
+  // DEFLATE
+  length: '#38bdf8', // sky
+  distance: '#fbbf24', // amber
+  'block-header': '#94a3b8', // slate
+  'stored-length': '#38bdf8', // sky
+  'stored-check': '#94a3b8', // slate
+  'table-counts': '#94a3b8', // slate
+  'code-length-alphabet': '#2dd4bf', // teal
+  // zstd
+  literals: '#34d399', // emerald
+  'literal-length-state': '#38bdf8', // sky
+  'match-length-state': '#fbbf24', // amber
+  'offset-state': '#a78bfa', // violet
+}
+
+/** group → human name for the legend. */
+const GROUP_LABELS: Record<string, string> = {
+  length: 'literal/length',
+  distance: 'distance',
+  'block-header': 'block header',
+  'stored-length': 'stored LEN',
+  'stored-check': 'stored NLEN check',
+  'table-counts': 'table counts',
+  'code-length-alphabet': 'code-length alphabet',
+  literals: 'literals',
+  'literal-length-state': 'literal-length stream',
+  'match-length-state': 'match-length stream',
+  'offset-state': 'offset stream',
+}
+
+export const ROLE_LABELS: Record<StepBitField['role'], string> = {
+  code: 'code bits (table-coded)',
+  argument: 'extra bits (+ n)',
+  structure: 'structural bits',
+}
+
+/** One legend row: a distinct (group, role) pair of the current step. */
+export interface LegendEntry {
+  key: string
+  group: string
+  role: StepBitField['role']
+  /** Total bits this entry covers in the current step. */
+  bitCount: number
+  example: StepBitField
+}
+
+export function groupColor(group: string): string {
+  return GROUP_COLORS[group] ?? '#38bdf8'
+}
+
+export function groupLabel(group: string): string {
+  return GROUP_LABELS[group] ?? group
+}
+
+/**
+ * The CSS for a bit cell carrying this field: a solid fill for coded
+ * bits, a checkerboard for raw "+ n bits" arguments and a diagonal
+ * cross-hatch for structural header bits — so color (the owner) and
+ * pattern (how the bits were read) are two independent signals.
+ */
+export function bitFieldCellStyle(field: StepBitField): Record<string, string> {
+  const color = groupColor(field.group)
+  if (field.role === 'code') {
+    return {
+      backgroundColor: color,
+      backgroundImage: 'none',
+      color: '#041420',
+      boxShadow: `inset 0 0 0 1px ${color}`,
+    }
+  }
+  if (field.role === 'argument') {
+    // Checkerboard: the color over a dimmed tint of itself.
+    return {
+      backgroundColor: `${color}2b`,
+      backgroundImage: `repeating-linear-gradient(45deg, ${color}dd 0 3px, ${color}33 3px 6px)`,
+      color,
+      boxShadow: `inset 0 0 0 1px ${color}88`,
+    }
+  }
+  // structure: diagonal cross-hatch.
+  return {
+    backgroundColor: `${color}2b`,
+    backgroundImage: `repeating-linear-gradient(45deg, ${color}aa 0 2px, transparent 2px 6px), repeating-linear-gradient(-45deg, ${color}aa 0 2px, transparent 2px 6px)`,
+    color: '#cbd5e1',
+    boxShadow: `inset 0 0 0 1px ${color}88`,
+  }
+}
+
+/** A swatch's inline style for the legend (same fills as the cells). */
+export function bitFieldSwatchStyle(field: StepBitField): Record<string, string> {
+  return bitFieldCellStyle(field)
+}

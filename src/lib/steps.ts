@@ -34,6 +34,21 @@ export type StepCategory =
   | 'sequence'
   | 'error'
 
+/**
+ * A bit range inside a step, highlighted separately in the Bit Stream
+ * view: `group` picks the color (the semantic owner of the bits — e.g.
+ * DEFLATE's length vs distance, zstd's three FSE state machines), `role`
+ * picks the fill (entropy-coded bits read through a table vs raw "+ n
+ * bits" arguments vs structural header bits).
+ */
+export interface StepBitField {
+  group: string
+  role: 'code' | 'argument' | 'structure'
+  bitStart: number
+  bitEnd: number
+  label: string
+}
+
 export interface StepBase {
   category: StepCategory
   /** Bit range of the input file this step consumed (or covers). */
@@ -41,6 +56,12 @@ export interface StepBase {
   bitEnd: number
   /** Human-readable one-liner shown in the timeline and inspector. */
   description: string
+  /**
+   * Optional sub-ranges of [bitStart, bitEnd), each with its own color
+   * and fill in the Bit Stream view (code vs argument bits, per-field
+   * coloring). When absent, the whole range gets the standard highlight.
+   */
+  bitFields?: StepBitField[]
 }
 
 // ---------------------------------------------------------------------------

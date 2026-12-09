@@ -96,6 +96,7 @@ export function* decodeDeflateStream(
   while (!sawFinal) {
     const blockHeaderBitStart = reader.bitPosition
     const final = reader.readBit() === 1
+    const bfinalEnd = reader.bitPosition
     const blockType = reader.readBits(2) as 0 | 1 | 2 | 3
     yield {
       type: 'deflate:block-start',
@@ -106,6 +107,10 @@ export function* decodeDeflateStream(
       blockIndex,
       final,
       blockType,
+      bitFields: [
+        { group: 'block-header', role: 'structure', bitStart: blockHeaderBitStart, bitEnd: bfinalEnd, label: 'BFINAL (last block?)' },
+        { group: 'block-header', role: 'structure', bitStart: bfinalEnd, bitEnd: reader.bitPosition, label: `BTYPE=${blockType.toString(2).padStart(2, '0')} (${blockTypeName(blockType)})` },
+      ],
       description: `Block #${blockIndex}: BFINAL=${final ? 1 : 0}, BTYPE=${blockType.toString(2).padStart(2, '0')} (${blockTypeName(blockType)})`,
     }
     if (blockType === 3) {
@@ -136,6 +141,7 @@ export function* decodeDeflateStream(
       const len = (lenBytes[0]! | (lenBytes[1]! << 8)) >>> 0
       const nlen = (lenBytes[2]! | (lenBytes[3]! << 8)) >>> 0
       const ok = nlen === (~len & 0xffff)
+      const lenStart = reader.bitPosition - 32
       yield {
         type: 'deflate:stored-header',
         category: 'blockHeader',
@@ -145,6 +151,13 @@ export function* decodeDeflateStream(
         len,
         nlen,
         ok,
+        bitFields: [
+          // The padding bits between BTYPE and the byte boundary are not
+          // "read" — but they are part of this step's range; leave them
+          // unannotated so they keep the plain step highlight.
+          { group: 'stored-length', role: 'structure', bitStart: lenStart, bitEnd: lenStart + 16, label: `LEN = ${len}` },
+          { group: 'stored-check', role: 'structure', bitStart: lenStart + 16, bitEnd: lenStart + 32, label: `NLEN = ${nlen} (~LEN check ${ok ? 'passes' : 'FAILS'})` },
+        ],
         description: `Stored block: LEN=${len}, NLEN=${nlen} (${ok ? 'one\u2019s complement check passes' : 'NLEN is NOT the one\u2019s complement of LEN'})`,
       }
       if (!ok) {
@@ -185,10 +198,15 @@ export function* decodeDeflateStream(
         }
       } else {
         // ----- dynamic (BTYPE=10) -----
+        let hlit: number
+        let hdist: number
+        let hclen: number
         const countsBitStart = reader.bitPosition
-        const hlit = reader.readBits(5) + 257
-        const hdist = reader.readBits(5) + 1
-        const hclen = reader.readBits(4) + 4
+        hlit = reader.readBits(5) + 257
+        const hlitEnd = reader.bitPosition
+        hdist = reader.readBits(5) + 1
+        const hdistEnd = reader.bitPosition
+        hclen = reader.readBits(4) + 4
         yield {
           type: 'deflate:dynamic:counts',
           category: 'blockHeader',
@@ -198,6 +216,11 @@ export function* decodeDeflateStream(
           hlit,
           hdist,
           hclen,
+          bitFields: [
+            { group: 'table-counts', role: 'argument', bitStart: countsBitStart, bitEnd: hlitEnd, label: `HLIT = ${hlit} codes` },
+            { group: 'table-counts', role: 'argument', bitStart: hlitEnd, bitEnd: hdistEnd, label: `HDIST = ${hdist} codes` },
+            { group: 'table-counts', role: 'argument', bitStart: hdistEnd, bitEnd: reader.bitPosition, label: `HCLEN = ${hclen} codes` },
+          ],
           description: `Dynamic block: HLIT=${hlit} literal/length codes, HDIST=${hdist} distance codes, HCLEN=${hclen} code-length codes`,
         }
 
@@ -219,6 +242,9 @@ export function* decodeDeflateStream(
             readIndex: i,
             symbol,
             value,
+            bitFields: [
+              { group: 'code-length-alphabet', role: 'argument', bitStart: readBitStart, bitEnd: reader.bitPosition, label: `3 raw bits: symbol ${symbol} gets a ${value}-bit code` },
+            ],
             description: `CL length read ${i + 1}/${hclen}: 3 bits → symbol ${symbol} gets a ${value}-bit code (permuted position ${i})`,
           }
         }
@@ -261,6 +287,9 @@ export function* decodeDeflateStream(
               symbol: decoded.symbol,
               codeBinary: decoded.codeBinary,
               length: decoded.symbol,
+              bitFields: [
+                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.codeBinary} through the code-length table` },
+              ],
               description: `Code length for symbol #${lengths.length - 1}${lengths.length - 1 < hlit ? ` (literal/length)` : ` (distance #${lengths.length - 1 - hlit})`}: ${decoded.symbol} bits`,
             }
           } else {
@@ -301,6 +330,10 @@ export function* decodeDeflateStream(
               op: decoded.symbol as 16 | 17 | 18,
               repeat,
               extraBitsRaw,
+              bitFields: [
+                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.codeBinary} (repeat operator ${decoded.symbol})` },
+                { group: 'code-length-alphabet', role: 'argument', bitStart: decoded.bitEnd, bitEnd: reader.bitPosition, label: `+ raw bits: repeat count → ${repeat} lengths` },
+              ],
               description: `Code-length repeat: symbol ${decoded.symbol} → ${meaning}`,
             }
           }
@@ -365,6 +398,9 @@ export function* decodeDeflateStream(
             codeBinary: lit.codeBinary,
             byte: lit.symbol,
             outputStart,
+            bitFields: [
+              { group: 'length', role: 'code', bitStart: lit.bitStart, bitEnd: lit.bitEnd, label: `literal code ${lit.codeBinary}` },
+            ],
             description: `Literal ${printable} — Huffman code "${lit.codeBinary}" → output byte ${outputStart}`,
           }
         } else if (lit.symbol === 256) {
@@ -384,7 +420,9 @@ export function* decodeDeflateStream(
             throw new DecodeError(`invalid literal/length symbol ${lit.symbol}`, reader.bitPosition)
           }
           const lengthExtraCount = LENGTH_EXTRA[lenIdx]!
+          const lengthExtraStart = reader.bitPosition
           const lengthExtraRaw = lengthExtraCount > 0 ? reader.readBits(lengthExtraCount) : 0
+          const lengthExtraEnd = reader.bitPosition
           const length = LENGTH_BASE[lenIdx]! + lengthExtraRaw
 
           const dist = yield* decodeSymbol(distTable)
@@ -392,7 +430,9 @@ export function* decodeDeflateStream(
             throw new DecodeError(`invalid distance symbol ${dist.symbol}`, reader.bitPosition)
           }
           const distExtraCount = DIST_EXTRA[dist.symbol]!
+          const distExtraStart = reader.bitPosition
           const distExtraRaw = distExtraCount > 0 ? reader.readBits(distExtraCount) : 0
+          const distExtraEnd = reader.bitPosition
           const distance = DIST_BASE[dist.symbol]! + distExtraRaw
 
           if (distance > out.length - historyStart) {
@@ -424,6 +464,16 @@ export function* decodeDeflateStream(
             distExtraCount,
             distance,
             outputStart,
+            bitFields: [
+              { group: 'length', role: 'code', bitStart: lit.bitStart, bitEnd: lit.bitEnd, label: `length code ${lit.codeBinary} (symbol ${lit.symbol})` },
+              ...(lengthExtraCount > 0
+                ? [{ group: 'length', role: 'argument' as const, bitStart: lengthExtraStart, bitEnd: lengthExtraEnd, label: `+ ${lengthExtraCount} bits → length ${length}` }]
+                : []),
+              { group: 'distance', role: 'code', bitStart: dist.bitStart, bitEnd: dist.bitEnd, label: `distance code ${dist.codeBinary} (symbol ${dist.symbol})` },
+              ...(distExtraCount > 0
+                ? [{ group: 'distance', role: 'argument' as const, bitStart: distExtraStart, bitEnd: distExtraEnd, label: `+ ${distExtraCount} bits → distance ${distance}` }]
+                : []),
+            ],
             description: `Match: copy ${length} bytes from ${distance} back (len sym ${lit.symbol}+${lengthExtraCount} extra bits, dist sym ${dist.symbol}+${distExtraCount} extra bits)`,
           }
         }

@@ -76,4 +76,54 @@ describe('BitStream', () => {
       .filter((i) => i >= 0)
     expect(lsbHighlighted).toEqual([1, 2, 3])
   })
+
+  it('colors field bits with their group color and role pattern', () => {
+    // A DEFLATE-style match: code bits (solid), argument bits (checker),
+    // over bits 8..16 of byte 1+.
+    const wrapper = mount(BitStream, {
+      props: {
+        bytes,
+        bitStart: 8,
+        bitEnd: 16,
+        fields: [
+          { group: 'length', role: 'code', bitStart: 8, bitEnd: 11, label: 'length code' },
+          { group: 'length', role: 'argument', bitStart: 11, bitEnd: 13, label: '+ 2 bits' },
+          { group: 'distance', role: 'code', bitStart: 13, bitEnd: 16, label: 'distance code' },
+        ],
+      },
+    })
+    const cell = (bit: number) => wrapper.find(`[data-testid="bit-cell-${bit}"]`)
+    // Code bits: solid fill, no background-image.
+    const codeStyle = cell(9).attributes('style') ?? ''
+    expect(codeStyle).toContain('background-color: rgb(56, 189, 248)')
+    expect(codeStyle).not.toContain('repeating-linear-gradient')
+    // Argument bits: the checkerboard pattern.
+    const argStyle = cell(11).attributes('style') ?? ''
+    expect(argStyle).toContain('repeating-linear-gradient(45deg')
+    expect(argStyle).toContain('rgb(56, 189, 248)')
+    // The distance code gets the amber color.
+    const distStyle = cell(14).attributes('style') ?? ''
+    expect(distStyle).toContain('rgb(251, 191, 36)')
+    // Field bits never get the plain sky-600 highlight class.
+    expect(cell(9).classes().includes('bg-sky-600')).toBe(false)
+    // Unannotated bits inside the step keep the standard highlight.
+    expect(cell(4).classes().includes('bg-sky-600')).toBe(false) // outside the step
+    // Tooltips carry the field label.
+    expect(cell(9).attributes('title')).toContain('length code')
+    expect(cell(11).attributes('title')).toContain('+ 2 bits')
+  })
+
+  it('structural bits render with the cross-hatch pattern', () => {
+    const wrapper = mount(BitStream, {
+      props: {
+        bytes,
+        bitStart: 0,
+        bitEnd: 3,
+        fields: [{ group: 'block-header', role: 'structure', bitStart: 0, bitEnd: 3, label: 'BFINAL' }],
+      },
+    })
+    const style = wrapper.find('[data-testid="bit-cell-0"]').attributes('style') ?? ''
+    expect(style).toContain('repeating-linear-gradient(45deg')
+    expect(style).toContain('repeating-linear-gradient(-45deg')
+  })
 })

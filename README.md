@@ -103,6 +103,14 @@ doubles as a consistency check.
 - **Bit stream tab** — the exact bits the current step consumes, shown in
   DEFLATE's read order (LSB-first within bytes — a classic source of
   confusion, made visible), plus a hex dump that follows the timeline.
+  Annotated steps get **per-field coloring**: a DEFLATE match shows its
+  length code (blue solid), length extra bits (blue checkerboard),
+  distance code (amber solid) and distance extra bits (amber
+  checkerboard); a zstd sequence colors the three FSE state machines
+  (literal-length, match-length, offset) so the interleaved reads become
+  visible. Solid fill = table-coded bits, checker = raw "+ n" bits,
+  cross-hatch = structural bits — with a legend explaining the current
+  step's colors.
 - **Blocks & Codes tab (DEFLATE)** — the block-centric view: header bits
   (BFINAL / BTYPE), per-block stats, and for dynamic blocks the full
   three-stage table construction: the 19-symbol code-length alphabet
