@@ -699,6 +699,8 @@ export function buildOutputMeta(
       // words are both match-written (not decoded as literals).
       if (step.type === 'br:copy' || step.type === 'br:dictionary') byteIsMatch[byte] = 1
       if (step.type === 'lz4:match') byteIsMatch[byte] = 1
+      // LZMA matches (shared by .lzma, xz and 7z scopes).
+      if (step.type === 'lzma:match') byteIsMatch[byte] = 1
     }
   }
   return { byteStepIndex, byteIsMatch }

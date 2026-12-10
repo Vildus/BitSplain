@@ -151,10 +151,19 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
   const { bytes, startByte, endByte, out, state, outputStart } = options
   const rc = new RangeDecoder(bytes, startByte, endByte)
 
-  /** Build a step anchored at the last consumed byte. */
+  /**
+   * Anchor a step at the bytes the range coder actually pulled in since
+   * the previous anchored step — renormalization is the only input
+   * consumption. At least the last consumed byte is always highlighted,
+   * so every step shows something in the Bit Stream view (an empty
+   * [bit, bit) range highlighted nothing at all).
+   */
+  let lastAnchorConsumed = rc.bytesConsumed // past the 5 RC init bytes
   const anchorBits = (): { bitStart: number; bitEnd: number } => {
-    const bit = (rc.lastByteIndex + 1) * 8
-    return { bitStart: bit, bitEnd: bit }
+    const bitEnd = (rc.lastByteIndex + 1) * 8
+    const span = Math.max(rc.bytesConsumed - lastAnchorConsumed, 1)
+    lastAnchorConsumed = rc.bytesConsumed
+    return { bitStart: bitEnd - span * 8, bitEnd }
   }
 
   /** One context-coded binary decision, as a step-yielding generator. */
