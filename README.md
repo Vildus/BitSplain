@@ -89,7 +89,10 @@ doubles as a consistency check.
 - **Blocks & Codes tab (zstd)** — per block: literals section, the Huffman
   table with real codes, meanings and a tree view (both highlight the
   current literal's code; the row being weighed lights up during weight
-  decoding, along with the weight-compression FSE grid), and the three FSE
+  decoding, along with the weight-compression FSE table shown as TWO
+  stacked state grids — one per interleaved state stream, the live one
+  bright, the sibling parked at its last state — plus a region strip
+  showing what the tree description's header byte covers), and the three FSE
   tables as **state grids**: every state is a cell (symbol, nbBits,
   baseline) colored by symbol, the grid starts empty and fills in as the
   normalized counts are read step-by-step, and the live FSE states light

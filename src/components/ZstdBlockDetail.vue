@@ -213,6 +213,119 @@ const currentWeightStep = computed(() => {
   return null
 })
 
+/**
+ * The weights-decode walk: is the timeline currently inside the Huffman
+ * tree description (header byte, weights table description, two-state
+ * init, or the weight stream itself)?
+ */
+const inWeightsWalk = computed(() => {
+  const step = currentStepInBlock.value
+  if (!step) return false
+  if (step.type === 'zstd:huffman-weight' || step.type === 'zstd:huffman-weight-raw') return true
+  if (step.type === 'zstd:weights-init') return true
+  if (step.type === 'zstd:fse-count' && step.which === 'HUF') return true
+  if (step.type === 'zstd:huffman-header') return true
+  return false
+})
+
+/**
+ * How many weight-table symbols' probabilities have been read at the
+ * current timeline position ('all' once the description walk is past).
+ */
+const revealedWeights = computed<number | 'all'>(() => {
+  const steps = fileStore.timelineSteps
+  const current = timeline.current
+  let revealed: number | 'all' = 0
+  let sawCount = false
+  for (let i = props.block.stepStart; i < props.block.stepEnd && i <= current; i++) {
+    const step = steps[i]
+    if (!step) continue
+    if (step.type === 'zstd:fse-count' && step.which === 'HUF') {
+      sawCount = true
+      if (step.kind === 'count') revealed = (step.symbol ?? 0) + 1
+      else if (step.kind === 'zero-run') revealed = (step.symbol ?? 0) + (step.runLength ?? 0)
+    } else if (sawCount) {
+      // The walk is over (init/weight/… steps follow).
+      return 'all'
+    }
+  }
+  // No description walk in the stream (raw/reused) → fully known.
+  return sawCount ? revealed : 'all'
+})
+
+/**
+ * The two interleaved weight streams' states: the live one (whose weight
+ * is being decoded) highlighted, the sibling parked at its last state.
+ */
+const weightStreamStates = computed<{ live: 1 | 2 | null; states: Record<1 | 2, number[]>; parked: Record<1 | 2, number[]> }>(() => {
+  const live = currentWeightStep.value?.stateIndex ?? null
+  const steps = fileStore.timelineSteps
+  const current = timeline.current
+  const states: Record<1 | 2, number[]> = { 1: [], 2: [] }
+  const parked: Record<1 | 2, number[]> = { 1: [], 2: [] }
+  // Walk back for each stream's most recent state: the live stream's
+  // pre-state, the sibling's parked (post-)state.
+  for (let i = current; i >= props.block.stepStart; i--) {
+    const step = steps[i]
+    if (!step) continue
+    if (step.type === 'zstd:weights-init') {
+      if (!states[1].length) states[1] = [step.state1]
+      if (!states[2].length) states[2] = [step.state2]
+      break
+    }
+    if (step.type !== 'zstd:huffman-weight') continue
+    const stream = step.stateIndex
+    if (live === stream && !states[stream].length) {
+      states[stream] = [step.state]
+    } else if (live !== stream && !parked[stream].length) {
+      parked[stream] = [step.nextState]
+    }
+    if (states[1].length + parked[1].length > 0 && states[2].length + parked[2].length > 0) break
+  }
+  // On the init step itself: both streams show their initial state.
+  if (live === null && currentStepInBlock.value?.type === 'zstd:weights-init') {
+    const init = currentStepInBlock.value
+    if (init.type === 'zstd:weights-init') {
+      states[1] = [init.state1]
+      states[2] = [init.state2]
+    }
+  }
+  return { live, states, parked }
+})
+
+/**
+ * The tree description's region layout: header byte | table description |
+ * reverse bitstream — what the header byte's region size covers.
+ */
+const weightsRegion = computed<{ headerAt: number; desc: [number, number]; stream: [number, number]; total: number } | null>(() => {
+  const steps = fileStore.timelineSteps
+  let headerAt = -1
+  let descStart = -1
+  let descEnd = -1
+  let streamStart = -1
+  let streamEnd = -1
+  for (let i = props.block.stepStart; i < props.block.stepEnd; i++) {
+    const step = steps[i]
+    if (!step) continue
+    if (step.type === 'zstd:huffman-header' && headerAt < 0) {
+      headerAt = step.bitStart / 8
+    } else if (step.type === 'zstd:fse-count' && step.which === 'HUF') {
+      if (descStart < 0) descStart = step.bitStart / 8
+      descEnd = step.bitEnd / 8
+    } else if (step.type === 'zstd:weights-init' || step.type === 'zstd:huffman-weight') {
+      if (streamStart < 0) streamStart = step.bitStart / 8
+      streamEnd = step.bitEnd / 8
+    }
+  }
+  if (headerAt < 0 || descStart < 0 || streamStart < 0) return null
+  return {
+    headerAt,
+    desc: [descStart, descEnd],
+    stream: [streamStart, streamEnd],
+    total: streamEnd - headerAt,
+  }
+})
+
 // Literal meanings use the shared literalMeaning token (format.ts).
 
 /** The weight-compression FSE table (shown while decoding weights). */
@@ -428,33 +541,80 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
           :highlight-code="currentLiteral?.codeBinary"
         />
 
-        <!-- Weight-compression FSE table: visible while the weights decode. -->
+        <!-- Weight-compression FSE tables: TWO interleaved state streams
+             (state1 → weights #0, #2, #4…; state2 → #1, #3, #5…) over the
+             SAME table, shown stacked. The live stream's state is bright,
+             the sibling's parked state is dim-ringed. -->
         <div
-          v-if="currentWeightStep && weightsFseTable"
+          v-if="inWeightsWalk && weightsFseTable"
           class="rounded-xl border border-violet-900/50 bg-violet-950/20 p-4"
           data-testid="weight-fse-grid"
         >
           <header class="mb-2 flex flex-wrap items-center gap-2">
             <h5 class="font-mono text-xs font-bold text-violet-200">
-              weight-compression FSE table
+              weight-compression FSE table — two interleaved state streams
             </h5>
             <span class="text-[11px] text-slate-500">
               accuracy log {{ weightsFseTable.accuracyLog }} ·
               {{ weightsFseTable.states.length }} states
             </span>
-            <span class="text-[11px] text-violet-300">
+            <span v-if="currentWeightStep" class="text-[11px] text-violet-300">
               state{{ currentWeightStep.stateIndex }} = {{ currentWeightStep.state }} → weight
               {{ currentWeightStep.symbol }} → state {{ currentWeightStep.nextState }}
             </span>
           </header>
-          <FseStateGrid
-            :table="weightsFseTable"
-            revealed-symbols="all"
-            :active-states="[currentWeightStep.state]"
-          />
+
+          <!-- The region layout: what the header byte's size covers. -->
+          <div
+            v-if="weightsRegion"
+            class="mb-3 flex h-6 overflow-hidden rounded border border-violet-900/50 text-[9px] font-mono leading-6"
+            data-testid="weights-region-strip"
+          >
+            <div
+              class="shrink-0 bg-slate-600 text-center text-slate-100"
+              :style="{ width: '28px' }"
+              :title="`the header byte at 0x${weightsRegion.headerAt.toString(16)} — its value is the byte size of everything to its right`"
+            >
+              hdr
+            </div>
+            <div
+              class="bg-teal-800/70 text-center text-teal-100"
+              :style="{ flexGrow: Math.max(weightsRegion.desc[1] - weightsRegion.desc[0], 1) }"
+              :title="`table description, read forward: bytes ${weightsRegion.desc[0]}–${weightsRegion.desc[1]} (${weightsRegion.desc[1] - weightsRegion.desc[0]} bytes — accuracy log + normalized counts)`"
+            >
+              table {{ weightsRegion.desc[1] - weightsRegion.desc[0] }}B
+            </div>
+            <div
+              class="bg-violet-800/70 text-center text-violet-100"
+              :style="{ flexGrow: Math.max(weightsRegion.stream[1] - weightsRegion.stream[0], 1) }"
+              :title="`weights bitstream, read BACKWARD from its end: bytes ${weightsRegion.stream[0]}–${weightsRegion.stream[1]} (${weightsRegion.stream[1] - weightsRegion.stream[0]} bytes)`"
+            >
+              bitstream {{ weightsRegion.stream[1] - weightsRegion.stream[0] }}B
+            </div>
+          </div>
+
+          <div class="grid gap-2 lg:grid-cols-1">
+            <div v-for="stream of [1, 2] as const" :key="stream" :data-testid="`weight-stream-${stream}`">
+              <p class="mb-1 text-[11px] font-semibold" :class="weightStreamStates.live === stream ? 'text-violet-200' : 'text-slate-500'">
+                state{{ stream }} stream — weights #{{ stream === 1 ? '0, 2, 4…' : '1, 3, 5…' }}
+                <span v-if="weightStreamStates.live === stream" class="text-amber-300"> ◀ decoding now</span>
+                <span v-else-if="weightStreamStates.parked[stream].length" class="text-slate-600">
+                  parked at state {{ weightStreamStates.parked[stream][0] }}
+                </span>
+              </p>
+              <FseStateGrid
+                :table="weightsFseTable"
+                :revealed-symbols="revealedWeights"
+                :active-states="weightStreamStates.live === stream ? weightStreamStates.states[stream] : []"
+                :parked-states="weightStreamStates.live === stream ? [] : weightStreamStates.parked[stream]"
+              />
+            </div>
+          </div>
           <p class="mt-2 text-[11px] text-slate-500">
-            The two interleaved states (state1, state2) take turns producing weights for symbols
-            0, 1, 2… — the highlighted cell is the live state.
+            The two states take turns over the SAME table (read backward from the bitstream's
+            end): state1 decodes weights for symbols 0, 2, 4…; state2 for symbols 1, 3, 5…
+            The bright cell is the live state; the amber-ringed one is where the sibling is
+            parked.
           </p>
         </div>
       </section>

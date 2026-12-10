@@ -97,10 +97,23 @@ describe('zstd: FSE count + init + state tracking steps', () => {
     const groups = new Map<string, { total: number; states: number }>()
     for (const step of counts) {
       const key = `${step.blockIndex}:${step.which}`
-      const info = model.steps.find(
-        (s) => s.type === 'zstd:fse-table' && s.blockIndex === step.blockIndex && s.which === step.which,
-      )
-      const states = info && info.type === 'zstd:fse-table' ? info.table!.states.length : 0
+      // The sequence tables (LL/OF/ML) resolve against their zstd:fse-table
+      // step; the Huffman-weights table ('HUF') against the huffman-table
+      // step's weightsTable.
+      const info =
+        step.which === 'HUF'
+          ? model.steps.find(
+              (s) => s.type === 'zstd:huffman-table' && s.blockIndex === step.blockIndex,
+            )
+          : model.steps.find(
+              (s) => s.type === 'zstd:fse-table' && s.blockIndex === step.blockIndex && s.which === step.which,
+            )
+      const states =
+        info && info.type === 'zstd:fse-table'
+          ? info.table!.states.length
+          : info && info.type === 'zstd:huffman-table'
+            ? (info.weightsTable?.states.length ?? 0)
+            : 0
       const group = groups.get(key) ?? { total: 0, states }
       if (step.kind === 'count') {
         group.total += step.count === -1 ? 1 : step.count!
@@ -377,5 +390,95 @@ describe('zstd: literal steps anchor to the exact code bits', () => {
       }
     }
     expect(checked).toBeGreaterThan(50)
+  })
+})
+
+describe('zstd: Huffman tree description walked step by step', () => {
+  const model = decodeZstd(getSampleBytes('zstd-dynamic')!, 't.zst')
+  const steps = model.steps
+
+  it('explains the header byte (the region size / weight count)', () => {
+    const headers = steps.filter((s) => s.type === 'zstd:huffman-header')
+    expect(headers.length).toBeGreaterThan(0)
+    for (const step of headers) {
+      if (step.type !== 'zstd:huffman-header') continue
+      expect(step.bitEnd - step.bitStart).toBe(8) // exactly one byte
+      if (step.mode === 'fse') {
+        expect(step.value).toBeLessThan(128)
+        expect(step.regionSize).toBe(step.value)
+        // The [table description + bitstream] region the size covers.
+        const aggregate = steps.find(
+          (s) => s.type === 'zstd:huffman-table' && s.blockIndex === step.blockIndex,
+        )
+        if (aggregate?.type === 'zstd:huffman-table') {
+          expect(aggregate.bitEnd / 8 - step.bitStart / 8).toBe(step.value + 1)
+        }
+      } else {
+        expect(step.value).toBeGreaterThanOrEqual(128)
+        expect(step.weightCount).toBe(step.value - 127)
+      }
+    }
+  })
+
+  it('walks the weights table description with fse-count steps', () => {
+    const counts = steps.filter((s): s is ZstdFseCountStep => s.type === 'zstd:fse-count' && s.which === 'HUF')
+    expect(counts.length).toBeGreaterThan(1)
+    // Contiguous, in order — one read after another, no gaps.
+    let previousEnd = counts[0]!.bitStart
+    for (const step of counts) {
+      expect(step.bitStart).toBe(previousEnd)
+      previousEnd = step.bitEnd
+    }
+  })
+
+  it('initializes both interleaved states before the first weight', () => {
+    const init = steps.find((s) => s.type === 'zstd:weights-init')
+    expect(init).toBeDefined()
+    const firstWeight = steps.find((s) => s.type === 'zstd:huffman-weight')
+    expect(firstWeight).toBeDefined()
+    expect(steps.indexOf(init!)).toBeLessThan(steps.indexOf(firstWeight!))
+    if (init?.type !== 'zstd:weights-init') return
+    // The init reads sit at the END of the weight bitstream (reverse reading).
+    if (firstWeight?.type === 'zstd:huffman-weight') {
+      expect(init.bitEnd).toBeGreaterThanOrEqual(firstWeight.bitEnd)
+    }
+    // Both streams produce weights, alternating.
+    const weights = steps.filter((s) => s.type === 'zstd:huffman-weight')
+    expect(weights[0]?.type === 'zstd:huffman-weight' && weights[0].stateIndex).toBe(1)
+    expect(weights[1]?.type === 'zstd:huffman-weight' && weights[1].stateIndex).toBe(2)
+  })
+
+  it('raw-weight files emit per-nibble steps that tile the nibble region', () => {
+    // Find a corpus/sample file whose tree description uses raw weights
+    // (header byte ≥ 128) — small inputs pick this mode.
+    let checked = false
+    for (const name of ['tiny.l3.zst', 'text.l1.zst', 'rle.l3.zst']) {
+      let bytes: Uint8Array
+      try {
+        bytes = load(name)
+      } catch {
+        continue
+      }
+      const m = decodeZstd(bytes, name)
+      const header = m.steps.find((s) => s.type === 'zstd:huffman-header')
+      if (!header || header.type !== 'zstd:huffman-header' || header.mode !== 'raw') continue
+      const nibbles = m.steps.filter((s) => s.type === 'zstd:huffman-weight-raw')
+      expect(nibbles.length, name).toBe(header.weightCount!)
+      let previousEnd = header.bitEnd
+      for (const step of nibbles) {
+        if (step.type !== 'zstd:huffman-weight-raw') continue
+        expect(step.bitStart, name).toBe(previousEnd)
+        expect(step.bitEnd - step.bitStart).toBe(4)
+        previousEnd = step.bitEnd
+      }
+      checked = true
+      break
+    }
+    // Whichever small file uses raw mode, its nibbles tile; if none of the
+    // three candidates does, the FSE-mode tests above still cover the walk.
+    if (!checked) {
+      // eslint-disable-next-line no-console
+      console.log('no raw-weights fixture among the candidates — skipped')
+    }
   })
 })

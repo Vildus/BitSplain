@@ -569,7 +569,7 @@ export interface ZstdFseCountStep extends StepBase {
   type: 'zstd:fse-count'
   frameIndex: number
   blockIndex: number
-  which: ZstdFseWhich
+  which: ZstdFseCountWhich
   /** 'accuracy' = the accuracy-log read, 'count' = one symbol's probability, 'zero-run' = a run of zero probabilities. */
   kind: 'accuracy' | 'count' | 'zero-run'
   symbol?: number
@@ -617,7 +617,55 @@ export interface ZstdHuffmanTableStep extends StepBase {
   weightsTable?: FseTableInfo
 }
 
+/**
+ * The Huffman tree description's header byte (RFC 8878 §4.2.1.1): below 128
+ * it is the byte size of the [FSE table description + reverse bitstream]
+ * region that follows; 128 or more switches to raw 4-bit weights and
+ * encodes their count (value − 127).
+ */
+export interface ZstdHuffmanHeaderStep extends StepBase {
+  type: 'zstd:huffman-header'
+  frameIndex: number
+  blockIndex: number
+  mode: 'fse' | 'raw'
+  /** The raw header byte. */
+  value: number
+  /** FSE mode: the byte size of the region that follows. */
+  regionSize?: number
+  /** Raw mode: the number of 4-bit weights that follow. */
+  weightCount?: number
+}
+
+/**
+ * The two interleaved FSE states that decode the Huffman weights,
+ * initialized from the END of the weights bitstream (reverse reading).
+ * State1 produces weights #0, #2, #4…; state2 produces #1, #3, #5…
+ */
+export interface ZstdWeightsInitStep extends StepBase {
+  type: 'zstd:weights-init'
+  frameIndex: number
+  blockIndex: number
+  state1: number
+  state2: number
+  /** The first weight each state will produce (its current symbol). */
+  symbol1: number
+  symbol2: number
+}
+
+/** One 4-bit raw weight (the header byte ≥ 128 mode), high nibble first. */
+export interface ZstdHuffmanWeightRawStep extends StepBase {
+  type: 'zstd:huffman-weight-raw'
+  frameIndex: number
+  blockIndex: number
+  /** Index in the weights array = the literal symbol this weight belongs to. */
+  weightIndex: number
+  value: number
+}
+
 export type ZstdFseWhich = 'LL' | 'OF' | 'ML'
+
+/** The fse-count steps also cover the Huffman-weights table ('HUF'). */
+export type ZstdFseCountWhich = ZstdFseWhich | 'HUF'
 
 export interface ZstdFseTableStep extends StepBase {
   type: 'zstd:fse-table'
@@ -1978,8 +2026,11 @@ export type DecodeStep =
   | ZstdRleBlockStep
   | ZstdLiteralsSectionStep
   | ZstdLiteralStep
+  | ZstdHuffmanHeaderStep
   | ZstdHuffmanTableStep
   | ZstdHuffmanWeightStep
+  | ZstdHuffmanWeightRawStep
+  | ZstdWeightsInitStep
   | ZstdFseTableStep
   | ZstdFseCountStep
   | ZstdFseInitStep

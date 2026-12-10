@@ -197,16 +197,31 @@ describe('ZstdBlockDetail (grid + huffman views)', () => {
       global: { plugins: [pinia] },
     })
     await nextTick()
-    // The weight compression FSE grid appears only during weight decoding.
+    // The weight compression FSE grids appear only during weight decoding.
     expect(wrapper.find('[data-testid="weight-fse-grid"]').exists()).toBe(true)
     const step = fileStore.timelineSteps[weightIndex]!
     if (step.type !== 'zstd:huffman-weight') throw new Error('unreachable')
-    // The live state cell is highlighted in the weight grid.
-    const cell = wrapper.find(
-      `[data-testid="weight-fse-grid"] [data-testid="fse-cell-${step.state}"]`,
+    // TWO stacked grids — one per interleaved state stream.
+    expect(wrapper.find('[data-testid="weight-stream-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="weight-stream-2"]').exists()).toBe(true)
+    // The live state cell is highlighted in the LIVE stream's grid.
+    const liveGrid = wrapper.find(`[data-testid="weight-stream-${step.stateIndex}"]`)
+    const cell = liveGrid.find(
+      `[data-testid="fse-cell-${step.state}"]`,
     )
     expect(cell.exists()).toBe(true)
     expect(cell.classes()).toContain('ring-2')
+    // The sibling stream's grid shows its parked state (amber ring).
+    const sibling = step.stateIndex === 1 ? 2 : 1
+    const siblingGrid = wrapper.find(`[data-testid="weight-stream-${sibling}"]`)
+    const parkedCells = siblingGrid
+      .findAll('[data-testid^="fse-cell-"]')
+      .filter((c) => c.classes().includes('ring-amber-400/50'))
+    expect(parkedCells.length).toBeGreaterThan(0)
+    // The region strip visualizes what the header byte covers.
+    expect(wrapper.find('[data-testid="weights-region-strip"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('table ')
+    expect(wrapper.text()).toContain('bitstream ')
     // The Huffman table row for the symbol being weighed lights up.
     const row = wrapper.find(`[data-testid="zstd-huffman-row-${step.weightIndex}"]`)
     expect(row.exists()).toBe(true)

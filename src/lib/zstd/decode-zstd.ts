@@ -19,12 +19,14 @@ import {
   type FseCountRecord,
   type FseStreamRecord,
   type FseTableInfo,
+  type TwoStateInitRecord,
 } from './fse'
 import {
   decodeHuffmanStream,
   readHuffmanTable,
   ZstdHuffmanTable,
   ZstdHuffmanError,
+  type RawWeightRecord,
 } from './huffman-zstd'
 import { ReverseBitReader } from './reverse-bit-reader'
 import {
@@ -420,6 +422,12 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             weights?: FseStreamRecord[]
             weightsFseTable?: FseTableInfo
             reused: boolean
+            headerByte?: number
+            countRecords?: FseCountRecord[]
+            initRecord?: TwoStateInitRecord
+            rawWeightRecords?: RawWeightRecord[]
+            tableDescSpan?: { start: number; end: number }
+            bitstreamSpan?: { start: number; end: number }
           } | null = null
           /** Per-literal decode records (Huffman literals only). */
           const literalRecords: {
@@ -451,6 +459,12 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 weights: description.weightRecords,
                 weightsFseTable: description.weightsFseTable,
                 reused: false,
+                headerByte: description.headerByte,
+                countRecords: description.countRecords,
+                initRecord: description.initRecord,
+                rawWeightRecords: description.rawWeightRecords,
+                tableDescSpan: description.tableDescSpan,
+                bitstreamSpan: description.bitstreamSpan,
               }
             } else {
               if (!huffmanTable) {
@@ -559,6 +573,109 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               : headerByte >= 128
                 ? 'raw'
                 : 'fse'
+
+            // ---- the tree description, walked read by read ----
+            // (the aggregate huffman-table step follows at the end)
+            if (!huffmanStep.reused) {
+              const headerAt = blockStart + headerSize
+              yield {
+                type: 'zstd:huffman-header',
+                category: 'table',
+                bitStart: headerAt * 8,
+                bitEnd: (headerAt + 1) * 8,
+                frameIndex,
+                blockIndex,
+                mode: weightsEncoding === 'raw' ? 'raw' : 'fse',
+                value: headerByte,
+                ...(weightsEncoding === 'raw'
+                  ? { weightCount: headerByte - 127 }
+                  : { regionSize: headerByte }),
+                description:
+                  weightsEncoding === 'raw'
+                    ? `Huffman tree description header: 0x${headerByte.toString(16)} ≥ 128 → raw weights, ${headerByte - 127} 4-bit weights follow`
+                    : `Huffman tree description header: 0x${headerByte.toString(16)} < 128 → FSE-compressed weights, the next ${headerByte} bytes are the whole description (table + reverse bitstream)`,
+              }
+            }
+
+            // The weights table description, read by read (FSE mode).
+            for (const record of huffmanStep.countRecords ?? []) {
+              if (record.kind === 'accuracy') {
+                yield {
+                  type: 'zstd:fse-count',
+                  category: 'table',
+                  bitStart: record.bitStart,
+                  bitEnd: record.bitEnd,
+                  frameIndex,
+                  blockIndex,
+                  which: 'HUF',
+                  kind: 'accuracy',
+                  description: `Weights table description: read 4 bits → accuracy log ${huffmanStep.weightsFseTable?.accuracyLog} = ${huffmanStep.weightsFseTable?.states.length} states`,
+                }
+              } else if (record.kind === 'zero-run') {
+                yield {
+                  type: 'zstd:fse-count',
+                  category: 'table',
+                  bitStart: record.bitStart,
+                  bitEnd: record.bitEnd,
+                  frameIndex,
+                  blockIndex,
+                  which: 'HUF',
+                  kind: 'zero-run',
+                  symbol: record.symbol,
+                  runLength: record.runLength,
+                  description: `Weights table description: zero run — symbols ${record.symbol}..${record.symbol! + record.runLength! - 1} get probability 0 (2-bit repeat flags)`,
+                }
+              } else {
+                yield {
+                  type: 'zstd:fse-count',
+                  category: 'table',
+                  bitStart: record.bitStart,
+                  bitEnd: record.bitEnd,
+                  frameIndex,
+                  blockIndex,
+                  which: 'HUF',
+                  kind: 'count',
+                  symbol: record.symbol,
+                  count: record.count,
+                  description: `Weights table description: symbol ${record.symbol} gets probability ${record.count === -1 ? '−1 ("less than one" — a single cell at the end)' : `${record.count}/${huffmanStep.weightsFseTable?.states.length}`}`,
+                }
+              }
+            }
+
+            // The two interleaved states, initialized from the END of the
+            // weights bitstream (reverse reading) — FSE mode.
+            if (huffmanStep.initRecord) {
+              const init = huffmanStep.initRecord
+              yield {
+                type: 'zstd:weights-init',
+                category: 'table',
+                bitStart: init.bitStart,
+                bitEnd: init.bitEnd,
+                frameIndex,
+                blockIndex,
+                state1: init.state1,
+                state2: init.state2,
+                symbol1: init.symbol1,
+                symbol2: init.symbol2,
+                description: `Initialize the two weight-decoding FSE states from the end of the bitstream: state1 = ${init.state1} (first weight: ${init.symbol1 === 0 ? 'absent' : init.symbol1}), state2 = ${init.state2} (weight: ${init.symbol2 === 0 ? 'absent' : init.symbol2})`,
+              }
+            }
+
+            // Raw mode: one step per 4-bit weight nibble.
+            for (const record of huffmanStep.rawWeightRecords ?? []) {
+              yield {
+                type: 'zstd:huffman-weight-raw',
+                category: 'table',
+                bitStart: record.bitStart,
+                bitEnd: record.bitEnd,
+                frameIndex,
+                blockIndex,
+                weightIndex: record.weightIndex,
+                value: record.value,
+                description: `Raw weight #${record.weightIndex} (for symbol ${record.weightIndex}): 4 bits = ${record.value}${record.value === 0 ? ' (absent symbol)' : ''}`,
+              }
+            }
+
             yield {
               type: 'zstd:huffman-table',
               category: 'table',

@@ -11,10 +11,13 @@ const props = defineProps<{
   activeStates: number[]
   /** Extra hint: symbols that produced the current sequence. */
   activeSymbols?: number[]
+  /** Parked states: alive but not currently decoding (the interleaved sibling stream). */
+  parkedStates?: number[]
 }>()
 
 const activeSet = computed(() => new Set(props.activeStates))
 const activeSymbolSet = computed(() => new Set(props.activeSymbols ?? []))
+const parkedSet = computed(() => new Set(props.parkedStates ?? []))
 
 /** A cell is filled once its symbol's probability has been read. */
 function isRevealed(symbol: number): boolean {
@@ -29,9 +32,12 @@ function cellClasses(stateIndex: number, symbol: number): string[] {
     return classes
   }
   const isActive = activeSet.value.has(stateIndex)
+  const isParked = parkedSet.value.has(stateIndex)
   const isCurrentSymbol = activeSymbolSet.value.has(symbol)
   if (isActive) {
     classes.push('border-sky-200', 'ring-2', 'ring-sky-400', 'z-10')
+  } else if (isParked) {
+    classes.push('border-amber-300/70', 'ring-1', 'ring-amber-400/50')
   } else if (isCurrentSymbol) {
     classes.push('border-sky-600/60')
   } else {
@@ -44,14 +50,17 @@ function cellStyle(stateIndex: number, symbol: number): Record<string, string> {
   const hue = (symbol * 137.508) % 360
   if (!isRevealed(symbol)) return {}
   const isActive = activeSet.value.has(stateIndex)
+  const isParked = parkedSet.value.has(stateIndex)
   const isCurrentSymbol = activeSymbolSet.value.has(symbol)
   return {
     backgroundColor: isActive
       ? `hsl(${hue}, 75%, 42%)`
-      : isCurrentSymbol
-        ? `hsl(${hue}, 55%, 26%)`
-        : `hsl(${hue}, 45%, 17%)`,
-    color: `hsl(${hue}, 80%, ${isActive ? 96 : 78}%)`,
+      : isParked
+        ? `hsl(${hue}, 55%, 32%)`
+        : isCurrentSymbol
+          ? `hsl(${hue}, 55%, 26%)`
+          : `hsl(${hue}, 45%, 17%)`,
+    color: `hsl(${hue}, 80%, ${isActive || isParked ? 90 : 78}%)`,
   }
 }
 </script>

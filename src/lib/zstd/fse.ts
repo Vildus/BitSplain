@@ -86,8 +86,7 @@ export interface FseCountRecord {
 }
 
 /** One recorded symbol decode + state update from an FSE stream. */
-export interface FseStreamRecord {
-  stateIndex: 1 | 2
+export interface FseStreamRecord {  stateIndex: 1 | 2
   /** The FSE state value before the update. */
   state: number
   symbol: number
@@ -378,15 +377,36 @@ export class FseState {
  * distribution. Terminates on bitstream exhaustion (zero-padded reads),
  * emitting one final symbol from the other state.
  */
+/** The two states' initialization of a two-state FSE stream. */
+export interface TwoStateInitRecord {
+  state1: number
+  state2: number
+  symbol1: number
+  symbol2: number
+  bitStart: number
+  bitEnd: number
+}
+
 export function decodeTwoStateFseStream(
   table: FseTable,
   reader: ReverseBitReader,
   maxSymbols: number,
   onSymbol?: (record: FseStreamRecord) => void,
+  onInit?: (record: TwoStateInitRecord) => void,
 ): number[] {
   const output: number[] = []
+  const initBitEnd = reader.absoluteBitPosition
   const state1 = new FseState(table, reader)
   const state2 = new FseState(table, reader)
+  const init: TwoStateInitRecord = {
+    state1: state1.state,
+    state2: state2.state,
+    symbol1: state1.symbol,
+    symbol2: state2.symbol,
+    bitStart: reader.absoluteBitPosition,
+    bitEnd: initBitEnd,
+  }
+  onInit?.(init)
 
   const update = (state: FseState, stateIndex: 1 | 2): number => {
     const entry = table.states[state.state]!

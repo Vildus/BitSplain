@@ -203,6 +203,61 @@ test.describe('zstd interactive decoding', () => {
     await expect(page.getByTestId('weight-fse-grid')).toBeVisible()
     await expect(page.locator('[data-testid="weight-fse-grid"] .ring-sky-400').first()).toBeVisible()
 
+    // The full tree-description walk is on the timeline: the header byte
+    // explains itself, the table description is walked count by count,
+    // and the region strip shows what the header byte's size covers.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:huffman-header'))
+    })
+    await expect(page.getByTestId('step-description')).toContainText('Huffman tree description header')
+    await expect(page.getByTestId('step-description')).toContainText('bytes are the whole description')
+
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(
+        timeline.steps.findIndex(
+          (s: { type: string; which?: string }) => s.type === 'zstd:fse-count' && s.which === 'HUF',
+        ),
+      )
+    })
+    await expect(page.getByTestId('step-description')).toContainText('Weights table description')
+    // The grid is only partially revealed during the walk.
+    await expect(page.getByTestId('weight-fse-grid')).toBeVisible()
+
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:weights-init'))
+    })
+    await expect(page.getByTestId('step-description')).toContainText('Initialize the two weight-decoding FSE states')
+
+    // Back on a weight step: both streams render, the sibling parked.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'zstd:huffman-weight'))
+    })
+    await expect(page.getByTestId('weight-stream-1')).toBeVisible()
+    await expect(page.getByTestId('weight-stream-2')).toBeVisible()
+    await expect(page.getByTestId('weights-region-strip')).toBeVisible()
+    await expect(page.getByTestId('weights-region-strip')).toContainText('table ')
+    await expect(page.getByTestId('weights-region-strip')).toContainText('bitstream ')
+
     // Away from the weight steps it disappears.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {

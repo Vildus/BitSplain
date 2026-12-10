@@ -9,8 +9,10 @@ import {
   LsbForwardReader,
   readNormalizedCounts,
   decodeTwoStateFseStream,
+  type FseCountRecord,
   type FseStreamRecord,
   type FseTableInfo,
+  type TwoStateInitRecord,
 } from './fse'
 import { ReverseBitReader } from './reverse-bit-reader'
 
@@ -156,6 +158,17 @@ export class ZstdHuffmanTable {
   }
 }
 
+/** The two states' initialization, for the weights-init step. */
+export type WeightsInitRecord = TwoStateInitRecord
+
+/** One 4-bit raw weight nibble (header byte ≥ 128 mode). */
+export interface RawWeightRecord {
+  weightIndex: number
+  value: number
+  bitStart: number
+  bitEnd: number
+}
+
 export interface HuffmanDescriptionResult {
   table: ZstdHuffmanTable
   /** Total bytes consumed by the tree description. */
@@ -164,6 +177,18 @@ export interface HuffmanDescriptionResult {
   weightRecords?: FseStreamRecord[]
   /** The FSE table used to compress the weights (FSE-compressed weights only). */
   weightsFseTable?: FseTableInfo
+  /** The header byte every tree description starts with. */
+  headerByte: number
+  /** The table-description reads, walked step by step (FSE mode only). */
+  countRecords?: FseCountRecord[]
+  /** The two interleaved states' initialization (FSE mode only). */
+  initRecord?: WeightsInitRecord
+  /** Byte span of the FSE table description within the file (FSE mode). */
+  tableDescSpan?: { start: number; end: number }
+  /** Byte span of the reverse weights bitstream within the file (FSE mode). */
+  bitstreamSpan?: { start: number; end: number }
+  /** The raw 4-bit weights (header byte ≥ 128 mode). */
+  rawWeightRecords?: RawWeightRecord[]
 }
 
 /**
@@ -182,13 +207,22 @@ export function readHuffmanTable(
     const weightCount = headerByte - 127
     const weights: number[] = []
     const byteCount = (weightCount + 1) >>> 1
+    const rawWeightRecords: RawWeightRecord[] = []
     for (let i = 0; i < byteCount; i++) {
       const byte = bytes[start + 1 + i]!
       weights.push(byte >>> 4)
       weights.push(byte & 0xf)
     }
     weights.length = weightCount
-    return { table: completeAndBuild(weights), bytesConsumed: 1 + byteCount }
+    for (let i = 0; i < weightCount; i++) {
+      rawWeightRecords.push({
+        weightIndex: i,
+        value: weights[i]!,
+        bitStart: (start + 1) * 8 + i * 4,
+        bitEnd: (start + 1) * 8 + (i + 1) * 4,
+      })
+    }
+    return { table: completeAndBuild(weights), bytesConsumed: 1 + byteCount, headerByte, rawWeightRecords }
   }
 
   // FSE-compressed weights: headerByte is the compressed size of the
@@ -200,7 +234,13 @@ export function readHuffmanTable(
   }
   // The table description is read forward…
   const headerReader = new LsbForwardReader(bytes, region.start, region.end)
-  const normalized = readNormalizedCounts(headerReader, HUF_WEIGHT_FSE_MAX_SYMBOL, HUF_WEIGHT_FSE_MAX_ACCURACY)
+  const countRecords: FseCountRecord[] = []
+  const normalized = readNormalizedCounts(
+    headerReader,
+    HUF_WEIGHT_FSE_MAX_SYMBOL,
+    HUF_WEIGHT_FSE_MAX_ACCURACY,
+    (record) => countRecords.push(record),
+  )
   const tableDescBytes = headerReader.bytesConsumed
   // …and the weight symbols come from the remainder, read backward.
   const fseTable = FseTable.fromCounts(
@@ -214,14 +254,24 @@ export function readHuffmanTable(
     region.end,
   )
   const weightRecords: FseStreamRecord[] = []
-  const weights = decodeTwoStateFseStream(fseTable, bitReader, 255, (record) =>
-    weightRecords.push(record),
+  let initRecord: WeightsInitRecord | undefined
+  const weights = decodeTwoStateFseStream(
+    fseTable,
+    bitReader,
+    255,
+    (record) => weightRecords.push(record),
+    (record) => (initRecord = record),
   )
   return {
     table: completeAndBuild(weights),
     bytesConsumed: 1 + regionSize,
+    headerByte,
     weightRecords,
     weightsFseTable: fseTable.toInfo(),
+    countRecords,
+    initRecord,
+    tableDescSpan: { start: region.start, end: region.start + tableDescBytes },
+    bitstreamSpan: { start: region.start + tableDescBytes, end: region.end },
   }
 }
 
