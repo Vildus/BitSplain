@@ -61,6 +61,8 @@ const GROUP_LABELS: Record<string, string> = {
   'last-block': 'last block flag',
   'block-type': 'block type',
   'block-size': 'block size',
+  'weights-state1': 'state1 (weights #0, #2, …)',
+  'weights-state2': 'state2 (weights #1, #3, …)',
   'fse-table-description': 'FSE table description',
   'huffman-weight': 'Huffman weight',
   'jpeg-dc': 'DC coefficient',

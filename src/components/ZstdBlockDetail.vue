@@ -293,39 +293,6 @@ const weightStreamStates = computed<{ live: 1 | 2 | null; states: Record<1 | 2, 
   return { live, states, parked }
 })
 
-/**
- * The tree description's region layout: header byte | table description |
- * reverse bitstream — what the header byte's region size covers.
- */
-const weightsRegion = computed<{ headerAt: number; desc: [number, number]; stream: [number, number]; total: number } | null>(() => {
-  const steps = fileStore.timelineSteps
-  let headerAt = -1
-  let descStart = -1
-  let descEnd = -1
-  let streamStart = -1
-  let streamEnd = -1
-  for (let i = props.block.stepStart; i < props.block.stepEnd; i++) {
-    const step = steps[i]
-    if (!step) continue
-    if (step.type === 'zstd:huffman-header' && headerAt < 0) {
-      headerAt = step.bitStart / 8
-    } else if (step.type === 'zstd:fse-count' && step.which === 'HUF') {
-      if (descStart < 0) descStart = step.bitStart / 8
-      descEnd = step.bitEnd / 8
-    } else if (step.type === 'zstd:weights-init' || step.type === 'zstd:huffman-weight') {
-      if (streamStart < 0) streamStart = step.bitStart / 8
-      streamEnd = step.bitEnd / 8
-    }
-  }
-  if (headerAt < 0 || descStart < 0 || streamStart < 0) return null
-  return {
-    headerAt,
-    desc: [descStart, descEnd],
-    stream: [streamStart, streamEnd],
-    total: streamEnd - headerAt,
-  }
-})
-
 // Literal meanings use the shared literalMeaning token (format.ts).
 
 /** The weight-compression FSE table (shown while decoding weights). */
@@ -563,35 +530,6 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
               {{ currentWeightStep.symbol }} → state {{ currentWeightStep.nextState }}
             </span>
           </header>
-
-          <!-- The region layout: what the header byte's size covers. -->
-          <div
-            v-if="weightsRegion"
-            class="mb-3 flex h-6 overflow-hidden rounded border border-violet-900/50 text-[9px] font-mono leading-6"
-            data-testid="weights-region-strip"
-          >
-            <div
-              class="shrink-0 bg-slate-600 text-center text-slate-100"
-              :style="{ width: '28px' }"
-              :title="`the header byte at 0x${weightsRegion.headerAt.toString(16)} — its value is the byte size of everything to its right`"
-            >
-              hdr
-            </div>
-            <div
-              class="bg-teal-800/70 text-center text-teal-100"
-              :style="{ flexGrow: Math.max(weightsRegion.desc[1] - weightsRegion.desc[0], 1) }"
-              :title="`table description, read forward: bytes ${weightsRegion.desc[0]}–${weightsRegion.desc[1]} (${weightsRegion.desc[1] - weightsRegion.desc[0]} bytes — accuracy log + normalized counts)`"
-            >
-              table {{ weightsRegion.desc[1] - weightsRegion.desc[0] }}B
-            </div>
-            <div
-              class="bg-violet-800/70 text-center text-violet-100"
-              :style="{ flexGrow: Math.max(weightsRegion.stream[1] - weightsRegion.stream[0], 1) }"
-              :title="`weights bitstream, read BACKWARD from its end: bytes ${weightsRegion.stream[0]}–${weightsRegion.stream[1]} (${weightsRegion.stream[1] - weightsRegion.stream[0]} bytes)`"
-            >
-              bitstream {{ weightsRegion.stream[1] - weightsRegion.stream[0] }}B
-            </div>
-          </div>
 
           <div class="grid gap-2 lg:grid-cols-1">
             <div v-for="stream of [1, 2] as const" :key="stream" :data-testid="`weight-stream-${stream}`">

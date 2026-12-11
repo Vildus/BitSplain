@@ -634,6 +634,10 @@ export interface ZstdHuffmanHeaderStep extends StepBase {
   regionSize?: number
   /** Raw mode: the number of 4-bit weights that follow. */
   weightCount?: number
+  /** The built Huffman table (the model reads it from here). */
+  table?: ZstdHuffmanTableInfo
+  /** The FSE table used to compress the weights (FSE mode). */
+  weightsTable?: FseTableInfo
 }
 
 /**

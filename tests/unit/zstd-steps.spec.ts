@@ -24,9 +24,11 @@ describe('zstd: per-literal step emission', () => {
     expect(literals.length).toBeGreaterThan(0)
     // The literals sections' regenerated sizes must equal the literal step counts.
     let expected = 0
+    // Huffman blocks decode symbol by symbol (no aggregate section
+    // step); raw/RLE blocks keep theirs.
     for (const step of model.steps) {
-      // Both Huffman and treeless literals decode symbol-by-symbol.
-      if (step.type === 'zstd:literals-section' && (step.literalsType === 2 || step.literalsType === 3)) {
+      if (step.type === 'zstd:literal') expected++
+      else if (step.type === 'zstd:literals-section' && (step.literalsType === 2 || step.literalsType === 3)) {
         expected += step.regeneratedSize
       }
     }
@@ -34,30 +36,32 @@ describe('zstd: per-literal step emission', () => {
   })
 
   it('literal steps carry codes and positions consistent with the buffers', () => {
-    // Walk the log linearly: literal steps follow their literals-section in
-    // emission order, with positions 0..regeneratedSize-1 (streams are
-    // concatenated by the decoder).
-    let currentBuffer: Uint8Array | null = null
-    let expectedPosition = 0
-    let currentSectionRegen = 0
-    let checked = 0
+    // Huffman blocks have no aggregate section step — the buffer is the
+    // literal steps themselves (positions are absolute across the
+    // interleaved streams). Reassemble per block and check dense
+    // coverage; the sequences' literal ranges must sit inside it.
+    const perBlock = new Map<number, number[]>()
     for (const step of model.steps) {
-      if (step.type === 'zstd:literals-section' && (step.literalsType === 2 || step.literalsType === 3)) {
-        // The previous section must be fully covered.
-        expect(expectedPosition, 'section literal coverage').toBe(currentSectionRegen)
-        currentBuffer = step.literals ?? null
-        expectedPosition = 0
-        currentSectionRegen = step.regeneratedSize
-      } else if (step.type === 'zstd:literal') {
-        expect(currentBuffer, 'literal after its section').not.toBeNull()
-        expect(step.position, 'dense positions').toBe(expectedPosition)
-        expect(currentBuffer![step.position], 'symbol matches buffer').toBe(step.symbol)
-        expectedPosition++
-        checked++
+      if (step.type !== 'zstd:literal') continue
+      const buffer = perBlock.get(step.blockIndex) ?? []
+      buffer[step.position] = step.symbol
+      perBlock.set(step.blockIndex, buffer)
+    }
+    expect(perBlock.size).toBeGreaterThan(0)
+    for (const [blockIndex, buffer] of perBlock) {
+      // Dense: no holes (every position written).
+      for (let i = 0; i < buffer.length; i++) {
+        expect(buffer[i], `block ${blockIndex} position ${i}`).toBeDefined()
       }
     }
-    expect(expectedPosition).toBe(currentSectionRegen)
-    expect(checked).toBeGreaterThan(0)
+    // Sequences read literal ranges inside their block's buffer (Huffman
+    // blocks; raw/RLE blocks carry their literals on the section step).
+    for (const step of model.steps) {
+      if (step.type !== 'zstd:sequence') continue
+      const buffer = perBlock.get(step.blockIndex)
+      if (!buffer) continue
+      expect(step.literalStart + step.literalsLength).toBeLessThanOrEqual(buffer.length)
+    }
   })
 
   it('literal step codes are valid for the Huffman table (they decode back to the symbol)', () => {
@@ -103,7 +107,7 @@ describe('zstd: FSE count + init + state tracking steps', () => {
       const info =
         step.which === 'HUF'
           ? model.steps.find(
-              (s) => s.type === 'zstd:huffman-table' && s.blockIndex === step.blockIndex,
+              (s) => s.type === 'zstd:huffman-header' && s.blockIndex === step.blockIndex,
             )
           : model.steps.find(
               (s) => s.type === 'zstd:fse-table' && s.blockIndex === step.blockIndex && s.which === step.which,
@@ -111,7 +115,7 @@ describe('zstd: FSE count + init + state tracking steps', () => {
       const states =
         info && info.type === 'zstd:fse-table'
           ? info.table!.states.length
-          : info && info.type === 'zstd:huffman-table'
+          : info && info.type === 'zstd:huffman-header'
             ? (info.weightsTable?.states.length ?? 0)
             : 0
       const group = groups.get(key) ?? { total: 0, states }
@@ -260,19 +264,24 @@ describe('zstd: literal/sequence categories and weight plumbing', () => {
     expect(perBlock.size).toBeGreaterThan(0)
   })
 
-  it('the huffman-table step carries the weight FSE table when weights are FSE-compressed', () => {
-    const fseTables = model.steps.filter(
-      (s) => s.type === 'zstd:huffman-table' && s.weightsEncoding === 'fse',
+  it('the huffman-header step carries the weight FSE table when weights are FSE-compressed', () => {
+    // Fresh FSE tables: the header byte step carries the built tables (the
+    // aggregate huffman-table step only exists for reused tables).
+    const headers = model.steps.filter(
+      (s) => s.type === 'zstd:huffman-header' && s.mode === 'fse',
     )
-    expect(fseTables.length).toBeGreaterThan(0)
-    for (const step of fseTables) {
-      if (step.type !== 'zstd:huffman-table') continue
+    expect(headers.length).toBeGreaterThan(0)
+    for (const step of headers) {
+      if (step.type !== 'zstd:huffman-header') continue
       expect(step.weightsTable).toBeDefined()
       expect(step.weightsTable!.states.length).toBeGreaterThan(0)
+      expect(step.table).toBeDefined()
     }
-    // Raw/reused encodings carry no weight table.
+    // Reused tables keep their aggregate step (the only explanation for a
+    // treeless block) and carry no weight table.
     for (const step of model.steps) {
-      if (step.type !== 'zstd:huffman-table' || step.weightsEncoding === 'fse') continue
+      if (step.type !== 'zstd:huffman-table') continue
+      expect(step.weightsEncoding).toBe('reused')
       expect(step.weightsTable).toBeUndefined()
     }
   })
@@ -295,19 +304,20 @@ describe('zstd: literal/sequence categories and weight plumbing', () => {
 })
 
 describe('zstd: step log ordering invariants with the new steps', () => {
-  it('literal steps sit between the literals-section and the first sequence of their block', () => {
+  it('literal steps sit after their block\'s tree walk and before its first sequence', () => {
     const steps = [...decodeZstdSteps(load(FSE_FILE))]
-    // Single pass: track the latest literals-section index per block.
-    const sectionIndexByBlock = new Map<number, number>()
+    // Single pass: track the latest tree-description anchor (header byte
+    // or the last weight step) per block.
+    const walkEndByBlock = new Map<number, number>()
     let lastLiteralIndex = -1
     let lastLiteralBlock = -1
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i]!
-      if (step.type === 'zstd:literals-section') {
-        sectionIndexByBlock.set(step.blockIndex, i)
+      if (step.type === 'zstd:huffman-header' || step.type === 'zstd:huffman-weight' || step.type === 'zstd:huffman-weight-raw') {
+        walkEndByBlock.set(step.blockIndex, i)
       } else if (step.type === 'zstd:literal') {
-        expect(sectionIndexByBlock.has(step.blockIndex), `literal at ${i}`).toBe(true)
-        expect(i).toBeGreaterThan(sectionIndexByBlock.get(step.blockIndex)!)
+        expect(walkEndByBlock.has(step.blockIndex), `literal at ${i}`).toBe(true)
+        expect(i).toBeGreaterThan(walkEndByBlock.get(step.blockIndex)!)
         lastLiteralIndex = i
         lastLiteralBlock = step.blockIndex
       } else if (step.type === 'zstd:sequence' && step.blockIndex === lastLiteralBlock) {
@@ -406,12 +416,17 @@ describe('zstd: Huffman tree description walked step by step', () => {
       if (step.mode === 'fse') {
         expect(step.value).toBeLessThan(128)
         expect(step.regionSize).toBe(step.value)
-        // The [table description + bitstream] region the size covers.
-        const aggregate = steps.find(
-          (s) => s.type === 'zstd:huffman-table' && s.blockIndex === step.blockIndex,
+        // The [table description + bitstream] region the size covers: the
+        // two-state init reads sit at its end (the bitstream's last
+        // byte, minus the zero padding + marker bit the reverse reader
+        // skips — so bounds, not an exact byte).
+        const init = steps.find(
+          (s) => s.type === 'zstd:weights-init' && s.blockIndex === step.blockIndex,
         )
-        if (aggregate?.type === 'zstd:huffman-table') {
-          expect(aggregate.bitEnd / 8 - step.bitStart / 8).toBe(step.value + 1)
+        if (init?.type === 'zstd:weights-init') {
+          const regionEnd = step.bitStart / 8 + 1 + step.value
+          expect(init.bitEnd / 8).toBeLessThanOrEqual(regionEnd)
+          expect(init.bitEnd / 8).toBeGreaterThan(step.bitStart / 8 + 1)
         }
       } else {
         expect(step.value).toBeGreaterThanOrEqual(128)

@@ -119,6 +119,21 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
   let out = new Uint8Array(estimateOutputLength(steps))
   let len = 0
   let currentLiterals: Uint8Array | null = null
+  /**
+   * zstd Huffman literals: the aggregate literals-section step only
+   * exists for raw/RLE blocks — Huffman blocks decode symbol by symbol,
+   * so the literals buffer is reassembled from the per-literal steps
+   * (each carries its absolute position in the buffer, across the
+   * interleaved streams) and materialized when a sequence reads it.
+   */
+  let assembledLiterals: number[] | null = null
+  let assembledDirty = false
+  const materializeLiterals = () => {
+    if (assembledDirty && assembledLiterals) {
+      currentLiterals = new Uint8Array(assembledLiterals)
+      assembledDirty = false
+    }
+  }
   /** GIF: interlace map of the frame whose code steps are being replayed. */
   let gifInterlace: Int32Array | null = null
   const pushByte = (b: number) => {
@@ -156,6 +171,16 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
       case 'zstd:literals-section':
         currentLiterals = step.literals ?? null
         break
+      case 'zstd:block-header':
+        // A new block's literals buffer starts fresh.
+        assembledLiterals = null
+        assembledDirty = false
+        break
+      case 'zstd:literal':
+        assembledLiterals ??= []
+        assembledLiterals[step.position] = step.symbol
+        assembledDirty = true
+        break
       case 'zstd:raw-block': {
         const src = bytes.subarray(step.byteOffset, step.byteOffset + step.length)
         grow(src.length)
@@ -170,6 +195,7 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         break
       }
       case 'zstd:sequence': {
+        materializeLiterals()
         if (currentLiterals) {
           const lit = currentLiterals.subarray(
             step.literalStart,
@@ -189,6 +215,7 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         break
       }
       case 'zstd:trailing-literals': {
+        materializeLiterals()
         if (currentLiterals) {
           const lit = currentLiterals.subarray(step.literalStart, step.literalStart + step.length)
           grow(lit.length)

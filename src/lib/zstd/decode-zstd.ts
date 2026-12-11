@@ -550,20 +550,27 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             literalsSectionEnd = streamsEnd
           }
 
-          yield {
-            type: 'zstd:literals-section',
-            category: 'zstdContainer',
-            bitStart: blockStart * 8,
-            bitEnd: literalsSectionEnd * 8,
-            frameIndex,
-            blockIndex,
-            literalsType,
-            regeneratedSize,
-            compressedSize,
-            streamCount,
-            streamSizes,
-            literals,
-            description: `Literals section: ${literalsTypeName(literalsType)}, ${regeneratedSize.toLocaleString()} literals${compressedSize !== undefined ? ` (${compressedSize.toLocaleString()} bytes compressed${streamCount > 1 ? `, ${streamCount} streams` : ''})` : ''}`,
+          // The literals-section aggregate step is only emitted where it
+          // IS the decode: raw literals (a verbatim copy) and RLE (the
+          // expansion). Huffman literals decode symbol by symbol — their
+          // zstd:literal steps are the decode, and the aggregate added
+          // nothing but a duplicate timeline entry.
+          if (literalsType === LITERALS_RAW || literalsType === LITERALS_RLE) {
+            yield {
+              type: 'zstd:literals-section',
+              category: 'zstdContainer',
+              bitStart: blockStart * 8,
+              bitEnd: literalsSectionEnd * 8,
+              frameIndex,
+              blockIndex,
+              literalsType,
+              regeneratedSize,
+              compressedSize,
+              streamCount,
+              streamSizes,
+              literals,
+              description: `Literals section: ${literalsTypeName(literalsType)}, ${regeneratedSize.toLocaleString()} literals${compressedSize !== undefined ? ` (${compressedSize.toLocaleString()} bytes compressed${streamCount > 1 ? `, ${streamCount} streams` : ''})` : ''}`,
+            }
           }
 
           if (huffmanStep) {
@@ -575,7 +582,6 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 : 'fse'
 
             // ---- the tree description, walked read by read ----
-            // (the aggregate huffman-table step follows at the end)
             if (!huffmanStep.reused) {
               const headerAt = blockStart + headerSize
               yield {
@@ -590,6 +596,12 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 ...(weightsEncoding === 'raw'
                   ? { weightCount: headerByte - 127 }
                   : { regionSize: headerByte }),
+                // The built tables ride here (the aggregate huffman-table
+                // step is only emitted for reused tables, where it IS
+                // the explanation — a fresh table is fully walked by the
+                // header/count/init/weight steps).
+                table: huffmanStep.table.toInfo(),
+                weightsTable: huffmanStep.weightsFseTable,
                 description:
                   weightsEncoding === 'raw'
                     ? `Huffman tree description header: 0x${headerByte.toString(16)} ≥ 128 → raw weights, ${headerByte - 127} 4-bit weights follow`
@@ -646,6 +658,7 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
             // weights bitstream (reverse reading) — FSE mode.
             if (huffmanStep.initRecord) {
               const init = huffmanStep.initRecord
+              const state1End = init.bitEnd - init.initBits
               yield {
                 type: 'zstd:weights-init',
                 category: 'table',
@@ -657,6 +670,15 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 state2: init.state2,
                 symbol1: init.symbol1,
                 symbol2: init.symbol2,
+                localFieldColors: true,
+                bitFields: [
+                  ...(init.bitEnd > state1End
+                    ? [{ group: 'weights-state1', role: 'code' as const, bitStart: state1End, bitEnd: init.bitEnd, label: `state1 init (→ state ${init.state1}, first weight: ${init.symbol1 === 0 ? 'absent' : init.symbol1})` }]
+                    : []),
+                  ...(state1End > init.bitStart
+                    ? [{ group: 'weights-state2', role: 'code' as const, bitStart: init.bitStart, bitEnd: state1End, label: `state2 init (→ state ${init.state2}, weight: ${init.symbol2 === 0 ? 'absent' : init.symbol2})` }]
+                    : []),
+                ],
                 description: `Initialize the two weight-decoding FSE states from the end of the bitstream: state1 = ${init.state1} (first weight: ${init.symbol1 === 0 ? 'absent' : init.symbol1}), state2 = ${init.state2} (weight: ${init.symbol2 === 0 ? 'absent' : init.symbol2})`,
               }
             }
@@ -676,19 +698,23 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               }
             }
 
-            yield {
-              type: 'zstd:huffman-table',
-              category: 'table',
-              bitStart: (blockStart + headerSize) * 8,
-              bitEnd: (blockStart + headerSize + huffmanStep.bytes) * 8,
-              frameIndex,
-              blockIndex,
-              weightsEncoding,
-              table: huffmanStep.table.toInfo(),
-              weightsTable: huffmanStep.weightsFseTable,
-              description: huffmanStep.reused
-                ? `Huffman table for literals: reused from the previous compressed block (${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols) — no tree description in the stream`
-                : `Huffman table for literals: ${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols (weights ${headerByte >= 128 ? 'raw 4-bit' : 'FSE-compressed'})`,
+            // The aggregate step only appears for REUSED tables (treeless
+            // blocks): there it is the explanation — "no description in
+            // the stream". Fresh tables are fully walked by the header /
+            // count / init / weight steps.
+            if (huffmanStep.reused) {
+              yield {
+                type: 'zstd:huffman-table',
+                category: 'table',
+                bitStart: (blockStart + headerSize) * 8,
+                bitEnd: (blockStart + headerSize + huffmanStep.bytes) * 8,
+                frameIndex,
+                blockIndex,
+                weightsEncoding,
+                table: huffmanStep.table.toInfo(),
+                weightsTable: huffmanStep.weightsFseTable,
+                description: `Huffman table for literals: reused from the previous compressed block (${huffmanStep.table.maxBits} max bits, ${huffmanStep.table.weights.filter((w) => w > 0).length} symbols) — no tree description in the stream`,
+              }
             }
 
             // Per-weight decode steps (FSE-compressed weights only). The

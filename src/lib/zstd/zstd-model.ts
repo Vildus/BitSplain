@@ -3,6 +3,7 @@
  * frames → blocks, mirroring the gzip member → block tree.
  */
 import { replayOutput } from '../model'
+import { LITERALS_COMPRESSED, LITERALS_TREELESS } from './constants'
 import type { FseTableInfo } from './fse'
 import type { ZstdHuffmanTableInfo } from './huffman-zstd'
 import type { DecodeStep, ZstdFseWhich } from '../steps'
@@ -150,8 +151,28 @@ export function buildZstdModel(
         block.stats.literalBytes = step.regeneratedSize
         break
       }
+      case 'zstd:huffman-header': {
+        // A fresh tree description: the header byte anchors the walk,
+        // and the built tables ride here (the aggregate huffman-table
+        // step only exists for reused tables).
+        const block = currentBlock
+        if (!block) break
+        block.tables.literalsType = LITERALS_COMPRESSED
+        block.tables.huffman = step.table
+        block.tables.huffmanWeightsFse = step.weightsTable
+        break
+      }
+      case 'zstd:literal': {
+        // Huffman literals decode symbol by symbol — the per-literal
+        // steps ARE the decode (no aggregate literals-section step).
+        const block = currentBlock
+        if (block) block.stats.literalBytes++
+        break
+      }
       case 'zstd:huffman-table': {
+        // Only reused (treeless) tables emit this step.
         if (currentBlock) {
+          currentBlock.tables.literalsType = LITERALS_TREELESS
           currentBlock.tables.huffman = step.table
           currentBlock.tables.huffmanWeightsFse = step.weightsTable
         }

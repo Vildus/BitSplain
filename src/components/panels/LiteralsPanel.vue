@@ -16,12 +16,19 @@ const literals = computed<Uint8Array>(() => {
   if (!block || !('frameIndex' in block) || !('tables' in block)) return new Uint8Array(0)
   const model = fileStore.scopeModel
   if (model?.kind !== 'zstd') return new Uint8Array(0)
-  // The literals live on the block's literals-section step.
+  // Huffman blocks decode symbol by symbol — the buffer is reassembled
+  // from the per-literal steps (each carries its absolute buffer
+  // position). Raw/RLE blocks keep their literals-section step.
+  let assembled: number[] | null = null
   for (let i = block.stepStart; i < block.stepEnd && i < model.steps.length; i++) {
     const step = model.steps[i]
     if (step?.type === 'zstd:literals-section') return step.literals ?? new Uint8Array(0)
+    if (step?.type === 'zstd:literal') {
+      assembled ??= []
+      assembled[step.position] = step.symbol
+    }
   }
-  return new Uint8Array(0)
+  return assembled ? new Uint8Array(assembled) : new Uint8Array(0)
 })
 
 /** The current step if it belongs to this block. */

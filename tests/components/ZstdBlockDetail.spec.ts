@@ -218,10 +218,6 @@ describe('ZstdBlockDetail (grid + huffman views)', () => {
       .findAll('[data-testid^="fse-cell-"]')
       .filter((c) => c.classes().includes('ring-amber-400/50'))
     expect(parkedCells.length).toBeGreaterThan(0)
-    // The region strip visualizes what the header byte covers.
-    expect(wrapper.find('[data-testid="weights-region-strip"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('table ')
-    expect(wrapper.text()).toContain('bitstream ')
     // The Huffman table row for the symbol being weighed lights up.
     const row = wrapper.find(`[data-testid="zstd-huffman-row-${step.weightIndex}"]`)
     expect(row.exists()).toBe(true)

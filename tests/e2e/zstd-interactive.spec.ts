@@ -254,9 +254,6 @@ test.describe('zstd interactive decoding', () => {
     })
     await expect(page.getByTestId('weight-stream-1')).toBeVisible()
     await expect(page.getByTestId('weight-stream-2')).toBeVisible()
-    await expect(page.getByTestId('weights-region-strip')).toBeVisible()
-    await expect(page.getByTestId('weights-region-strip')).toContainText('table ')
-    await expect(page.getByTestId('weights-region-strip')).toContainText('bitstream ')
 
     // Away from the weight steps it disappears.
     await page.evaluate(() => {

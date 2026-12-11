@@ -385,6 +385,8 @@ export interface TwoStateInitRecord {
   symbol2: number
   bitStart: number
   bitEnd: number
+  /** Bits each state's init read (the table's accuracy log). */
+  initBits: number
 }
 
 export function decodeTwoStateFseStream(
@@ -405,6 +407,7 @@ export function decodeTwoStateFseStream(
     symbol2: state2.symbol,
     bitStart: reader.absoluteBitPosition,
     bitEnd: initBitEnd,
+    initBits: table.accuracyLog,
   }
   onInit?.(init)
 
