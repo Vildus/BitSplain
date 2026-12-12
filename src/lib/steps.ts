@@ -24,6 +24,7 @@ export type StepCategory =
   | 'gifContainer'
   | '7zContainer'
   | 'jpegContainer'
+  | 'oggContainer'
   | 'brContainer'
   | 'lz4Container'
   | 'structure'
@@ -1765,6 +1766,70 @@ export interface Lz4SkippableStep extends StepBase {
 }
 
 // ---------------------------------------------------------------------------
+// Ogg framing + Opus container steps (RFC 3533 + RFC 7845)
+// ---------------------------------------------------------------------------
+
+/** One Ogg page: the 27-byte header + segment table (framing only). */
+export interface OggPageStep extends StepBase {
+  type: 'ogg:page'
+  pageIndex: number
+  /** Header type flags: continued packet, beginning/end of stream. */
+  continued: boolean
+  bos: boolean
+  eos: boolean
+  /** Sample position the page's data ends at (-1 = none). */
+  granulepos: number
+  serial: number
+  sequence: number
+  crcOk: boolean
+  segmentCount: number
+  payloadSize: number
+  /** File offset just past the segment table (payload start). */
+  payloadOffset: number
+}
+
+/** One OpusHead field (RFC 7845 §5.1). */
+export type OpusHeadField =
+  | 'magic'
+  | 'version'
+  | 'channels'
+  | 'pre-skip'
+  | 'sample-rate'
+  | 'gain'
+  | 'mapping-family'
+  | 'stream-count'
+  | 'coupled-count'
+  | 'channel-mapping'
+
+export interface OpusHeadFieldStep extends StepBase {
+  type: 'opus:head-field'
+  field: OpusHeadField
+  raw: number[]
+  value?: number | string
+  meaning: string
+}
+
+/** One OpusTags element: vendor string or a comment. */
+export interface OpusTagsStep extends StepBase {
+  type: 'opus:tags'
+  field: 'magic' | 'vendor-length' | 'vendor' | 'comment-count' | 'comment'
+  /** Index of the comment (field = 'comment' only). */
+  commentIndex?: number
+  value?: string
+  byteLength?: number
+}
+
+/** One data packet, as assembled from the pages' lacing values. */
+export interface OggPacketStep extends StepBase {
+  type: 'ogg:packet'
+  packetIndex: number
+  size: number
+  /** Pages this packet spans (1 entry = same-page packet). */
+  pageSpan: [number, number]
+  complete: boolean
+}
+
+// ---------------------------------------------------------------------------
 // Brotli steps (RFC 7932)
 // ---------------------------------------------------------------------------
 
@@ -2154,6 +2219,10 @@ export type DecodeStep =
   | Lz4BlockChecksumStep
   | Lz4ContentChecksumStep
   | Lz4SkippableStep
+  | OggPageStep
+  | OpusHeadFieldStep
+  | OpusTagsStep
+  | OggPacketStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -2170,6 +2239,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'bzContainer', label: 'bzip2 container' },
   { id: 'gifContainer', label: 'gif container' },
   { id: '7zContainer', label: '7z container' },
+  { id: 'oggContainer', label: 'ogg container' },
   { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'brContainer', label: 'brotli container' },
   { id: 'lz4Container', label: 'lz4 container' },

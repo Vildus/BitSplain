@@ -127,7 +127,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'opus') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -150,6 +150,7 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') return m.output
+    if (m.kind === 'opus') return new Uint8Array(0)
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)

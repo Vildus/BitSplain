@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+
+const model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'opus' ? m : null
+})
+
+const duration = computed(() => {
+  const samples = model.value?.container.totalSamples ?? 0
+  return samples / 48000
+})
+
+/** The page the current step belongs to (for the ◀ here marker). */
+const currentPage = computed<number | null>(() => {
+  const m = model.value
+  if (!m) return null
+  const current = timeline.current
+  for (const page of m.container.pages) {
+    // The page's steps live between its ogg:page step and the next page's.
+    if (current < page.end * 8) return page.index
+  }
+  return null
+})
+
+function goToPage(pageIndex: number): void {
+  const m = model.value
+  if (!m) return
+  const page = m.container.pages[pageIndex]
+  if (!page) return
+  const stepIndex = m.steps.findIndex((s) => s.type === 'ogg:page' && s.pageIndex === pageIndex)
+  if (stepIndex >= 0) timeline.goTo(stepIndex)
+}
+</script>
+
+<template>
+  <nav data-testid="opus-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
+    <template v-if="model">
+      <header>
+        <h3 class="font-bold text-slate-300">Ogg Opus stream</h3>
+        <p class="mt-1 text-[11px] text-slate-500">
+          {{ model.container.head.channels }} channel{{ model.container.head.channels === 1 ? '' : 's' }} ·
+          {{ duration.toFixed(2) }} s at 48 kHz ·
+          {{ model.container.audioPackets.length.toLocaleString() }} audio packets
+        </p>
+        <p class="text-[11px] text-slate-600">
+          pre-skip {{ model.container.head.preSkip.toLocaleString() }} samples ·
+          gain {{ (model.container.head.outputGain / 256).toFixed(2) }} dB
+        </p>
+        <p v-if="model.error" class="mt-1 rounded bg-red-950 px-1.5 py-0.5 text-[10px] text-red-400">
+          {{ model.error }}
+        </p>
+      </header>
+
+      <section>
+        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Ogg pages ({{ model.container.pages.length.toLocaleString() }})
+        </h4>
+        <ul class="space-y-1">
+          <li v-for="page in model.container.pages.slice(0, 200)" :key="page.index">
+            <button
+              type="button"
+              :data-testid="`opus-page-${page.index}`"
+              class="w-full rounded-lg border px-2 py-1.5 text-left transition-colors"
+              :class="[
+                page.crcOk
+                  ? 'border-slate-800 bg-slate-900/60 hover:bg-slate-900'
+                  : 'border-red-900 bg-red-950/40',
+                currentPage === page.index ? 'ring-1 ring-amber-400' : '',
+              ]"
+              :title="`bytes ${page.offset.toLocaleString()}–${page.end.toLocaleString()} · ${page.segmentCount} segments · ${page.payloadSize.toLocaleString()} payload bytes`"
+              @click="goToPage(page.index)"
+            >
+              <span class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-300">page #{{ page.index }}</span>
+                <span class="text-[10px]" :class="page.crcOk ? 'text-emerald-500' : 'font-bold text-red-400'">
+                  {{ page.crcOk ? 'CRC ✓' : 'CRC ✗' }}
+                </span>
+              </span>
+              <span class="mt-0.5 block text-[10px] text-slate-500">
+                {{ page.bos ? 'BOS ' : '' }}{{ page.eos ? 'EOS ' : '' }}{{ page.continued ? 'continued ' : '' }}
+                {{ page.granulepos >= 0 ? `t=${(page.granulepos / 48000).toFixed(2)}s` : 'no granulepos' }} ·
+                {{ page.payloadSize.toLocaleString() }} B
+              </span>
+            </button>
+          </li>
+        </ul>
+        <p v-if="model.container.pages.length > 200" class="mt-1 text-[10px] text-slate-600">
+          + {{ (model.container.pages.length - 200).toLocaleString() }} more pages…
+        </p>
+      </section>
+    </template>
+  </nav>
+</template>

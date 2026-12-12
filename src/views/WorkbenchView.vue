@@ -19,6 +19,7 @@ import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
+import OpusSidebar from '@/components/OpusSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -86,6 +87,8 @@ const visibleTabs = computed(() =>
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac) &&
+      (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
+      (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' ||
         (scopeKind.value !== 'flac' &&
           scopeKind.value !== 'bzip2' &&
@@ -183,6 +186,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <JpegSidebar v-else-if="fileStore.isJpeg" />
         <BrSidebar v-else-if="fileStore.isBrotli" />
         <Lz4Sidebar v-else-if="fileStore.isLz4" />
+        <OpusSidebar v-else-if="scopeKind === 'opus'" />
         <MemberTree
           v-else
           :members="gzipMembers"

@@ -58,6 +58,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['FTEXT', 'FHCRC', 'FEXTRA', 'FNAME', 'FCOMMENT'],
   },
   {
+    id: 'opus-tone',
+    fileName: 'sample-tone.opus',
+    title: 'Ogg Opus (CELT)',
+    description:
+      'A 3-second 440 Hz + 1320 Hz tone, encoded by ffmpeg\u2019s libopus (the reference) in restricted-lowdelay mode — pure CELT packets. Every Ogg page, the OpusHead/OpusTags fields and the packet index are scrubbable; the audio machinery decodes packet by packet.',
+    tags: ['opus', 'CELT', 'Ogg'],
+  },
+  {
     id: 'zip-mixed',
     fileName: 'sample-mixed.zip',
     title: 'ZIP archive (mixed)',

@@ -13,6 +13,7 @@ import { decodeLzma } from '@/lib/lzma/lzma-model'
 import { decodeXz } from '@/lib/xz/xz-model'
 import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
 import { decodeFlac } from '@/lib/flac/flac-model'
+import { decodeOpus } from '@/lib/opus/opus-model'
 import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
 import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
 import { decodeGif } from '@/lib/gif/gif-model'
@@ -121,6 +122,18 @@ export const lzmaFormat: FormatPlugin = {
     ) {
       return false
     }
+    // Ogg files (Opus/Vorbis/FLAC-in-Ogg): 'O' (0x4f) is a valid
+    // properties byte and the OpusHead packet's payload routinely zeros
+    // byte 13.
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x4f &&
+      bytes[1] === 0x67 &&
+      bytes[2] === 0x67 &&
+      bytes[3] === 0x53
+    ) {
+      return false
+    }
     if (
       bytes.length >= 4 &&
       bytes[0] === 0x47 &&
@@ -182,6 +195,37 @@ export const flacFormat: FormatPlugin = {
   },
   decode(bytes, fileName) {
     return decodeFlac(bytes, fileName)
+  },
+}
+
+export const opusFormat: FormatPlugin = {
+  id: 'opus',
+  name: 'Ogg Opus (RFC 7845 — CELT)',
+  extensions: ['opus'],
+  detect(bytes) {
+    // "OggS" page + the first packet must start with "OpusHead"
+    return (
+      bytes.length >= 27 + 8 &&
+      bytes[0] === 0x4f &&
+      bytes[1] === 0x67 &&
+      bytes[2] === 0x67 &&
+      bytes[3] === 0x53 &&
+      // Segment table: the first lacing value must cover ≥ the 19-byte
+      // OpusHead (19 = exactly the header, 255 = packet continues).
+      bytes[26]! >= 1 &&
+      bytes[27]! >= 19 &&
+      bytes[28] === 0x4f &&
+      bytes[29] === 0x70 &&
+      bytes[30] === 0x75 &&
+      bytes[31] === 0x73 &&
+      bytes[32] === 0x48 &&
+      bytes[33] === 0x65 &&
+      bytes[34] === 0x61 &&
+      bytes[35] === 0x64
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeOpus(bytes, fileName)
   },
 }
 
@@ -319,6 +363,7 @@ export const registry: FormatPlugin[] = [
   jpegFormat,
   brotliFormat,
   lz4Format,
+  opusFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

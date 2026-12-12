@@ -38,6 +38,7 @@ decompression.
 | **7z** | `.7z` | Encoded headers, folder coder chains, substream slicing, Delta/BCJ filters |
 | **JPEG** | `.jpg` `.jpeg` | Baseline + progressive scans, DQT/DHT markers, MCUs, the IDCT |
 | **Brotli** | `.br` | Context maps, meta-blocks, the static 122 KB dictionary + word transforms |
+| **Ogg Opus** | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags fields, the packet index from the lacing table — the CELT audio machinery lands stage by stage |
 | **LZ4** | `.lz4` | Frame + block format, token literals/lengths, xxhash32 verification |
 
 Every decoder is an independent from-scratch implementation, **verified

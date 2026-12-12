@@ -106,6 +106,7 @@ export type LoadedFileModel =
   | import('./jpeg/jpeg-model').JpegFileModel
   | import('./brotli/brotli-model').BrotliFileModel
   | import('./lz4/lz4-model').Lz4FileModel
+  | import('./opus/opus-model').OpusFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */

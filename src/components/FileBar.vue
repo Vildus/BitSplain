@@ -133,6 +133,17 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'opus') {
+    const packets = model.container.audioPackets.length
+    return {
+      compressed: model.fileSize,
+      output: model.container.totalSamples,
+      members: packets,
+      membersLabel: packets === 1 ? '1 packet' : `${packets.toLocaleString()} packets`,
+      blocks: model.container.pages.length,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

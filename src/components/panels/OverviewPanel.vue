@@ -45,6 +45,11 @@ const gifModel = computed(() => {
   return m?.kind === 'gif' ? m : null
 })
 
+const opusModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'opus' ? m : null
+})
+
 const sevenzModel = computed(() => {
   const m = fileStore.model
   return m?.kind === '7z' ? m : null
@@ -629,6 +634,45 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
     </template>
 
     <!-- ============ gif ============ -->
+    <template v-else-if="opusModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎵 {{ opusModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            Ogg Opus — {{ opusModel.container.head.channels }} channel{{
+              opusModel.container.head.channels === 1 ? '' : 's'
+            }}, {{ opusModel.fileSize.toLocaleString() }} bytes,
+            {{ opusModel.container.pages.length.toLocaleString() }} Ogg pages
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">stream</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ (opusModel.container.totalSamples / 48000).toFixed(2) }} s
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ opusModel.container.audioPackets.length.toLocaleString() }} audio packets ·
+            pre-skip {{ opusModel.container.head.preSkip.toLocaleString() }} samples ·
+            gain {{ (opusModel.container.head.outputGain / 256).toFixed(2) }} dB
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">integrity</p>
+          <p class="mt-1 font-mono text-sm" :class="opusModel.container.pages.every((p) => p.crcOk) ? 'text-emerald-300' : 'text-red-400'">
+            {{ opusModel.container.pages.filter((p) => p.crcOk).length }}/{{
+              opusModel.container.pages.length
+            }}
+            page CRCs OK
+          </p>
+          <p class="text-xs text-slate-500">
+            vendor "{{ opusModel.container.vendor.slice(0, 40) }}" ·
+            {{ opusModel.container.comments.length }} comments
+          </p>
+        </div>
+      </section>
+    </template>
+
     <template v-else-if="gifModel">
       <section class="grid gap-3 sm:grid-cols-3">
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">

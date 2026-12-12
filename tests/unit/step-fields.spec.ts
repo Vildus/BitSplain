@@ -65,6 +65,7 @@ describe('stepFields', () => {
         'zstdContainer',
         'pngContainer',
         'lzmaHeader',
+        'oggContainer',
         'xzContainer',
         'probability',
         'flacContainer',

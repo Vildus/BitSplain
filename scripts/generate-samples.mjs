@@ -146,6 +146,26 @@ function makeStreamedZip() {
   return Buffer.concat([local, deflated, descriptor, cd, eocd])
 }
 
+// --- opus sample (ffmpeg's libopus — the reference implementation; a
+// CELT-only stream via restricted-lowdelay) ---
+const opusSamplePath = join(here, 'make-opus-sample.py.opus.tmp')
+execFileSync(
+  'ffmpeg',
+  [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=48000',
+    '-c:a', 'libopus',
+    '-application', 'lowdelay',
+    '-b:a', '96k',
+    '-f', 'opus',
+    opusSamplePath,
+  ],
+  { stdio: 'pipe', maxBuffer: 1 << 24 },
+)
+const opusSamples = {
+  'opus-tone': readFileSync(opusSamplePath),
+}
+
 // --- gzip samples ---
 const samples = {
   stored: makeGz(STORED_TEXT, { level: 0 }),
@@ -531,7 +551,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,
