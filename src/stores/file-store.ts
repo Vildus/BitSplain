@@ -19,6 +19,7 @@ import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
+import { openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
@@ -58,6 +59,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** JPEG only: the currently decoded scan (null = none yet). */
   const activeJpegScan = ref<JpegScanModel | null>(null)
+  const activeOpusPacket = ref<OpusPacketModel | null>(null)
 
   const isZip = computed(() => model.value?.kind === 'zip')
 
@@ -127,7 +129,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'opus') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -141,6 +143,9 @@ export const useFileStore = defineStore('file', () => {
     }
     if (m.kind === 'jpeg') {
       return activeJpegScan.value ? [...m.steps, ...activeJpegScan.value.steps] : m.steps
+    }
+    if (m.kind === 'opus') {
+      return activeOpusPacket.value ? [...m.steps, ...activeOpusPacket.value.steps] : m.steps
     }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
@@ -320,6 +325,16 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * Opus only: decode (or fetch from cache) one audio packet and make
+   * it the timeline scope.
+   */
+  function openOpusPacketAt(packetIndex: number): void {
+    const m = model.value
+    if (m?.kind !== 'opus') return
+    activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex)
+  }
+
+  /**
    * FLAC only: decode (or fetch from cache) the segment containing the
    * given frame index and make it the timeline scope.
    */
@@ -427,6 +442,8 @@ export const useFileStore = defineStore('file', () => {
     openSevenzFolderAt,
     activeJpegScan,
     openJpegScanAt,
+    activeOpusPacket,
+    openOpusPacketAt,
     activeZipEntry,
     scopeModel,
     scopeKind,

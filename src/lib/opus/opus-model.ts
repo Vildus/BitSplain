@@ -5,6 +5,7 @@
  */
 import type { DecodeStep } from '../steps'
 import { parseOpusContainer, type OpusContainer } from './decode-opus'
+import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 
 export interface OpusFileModel {
   kind: 'opus'
@@ -15,6 +16,18 @@ export interface OpusFileModel {
   container: OpusContainer
   error?: string
 }
+
+/** One lazily decoded audio packet (the TOC + frame packing). */
+export interface OpusPacketModel {
+  /** Audio packet index (0 = first audio packet). */
+  index: number
+  steps: DecodeStep[]
+  toc: OpusPacketToc | null
+  error?: string
+}
+
+/** Bounded cache of decoded packets (steps are heavy on big files). */
+const PACKET_CACHE_LIMIT = 8
 
 /** Decode the container (cheap — no audio decoding). */
 export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {
@@ -63,3 +76,64 @@ export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {
     error: globalError ?? (errorStep && errorStep.type === 'decode:error' ? errorStep.message : undefined),
   }
 }
+
+/**
+ * Decode one audio packet on demand (idempotent — cached, bounded).
+ * Even failed parses keep their steps for inspection.
+ */
+export function openOpusPacket(
+  bytes: Uint8Array,
+  model: OpusFileModel,
+  packetIndex: number,
+): OpusPacketModel | null {
+  const packets = model.container.audioPackets
+  if (packets.length === 0) return null
+  const index = Math.max(0, Math.min(packetIndex, packets.length - 1))
+  const cached = packetCache.get(model)
+  if (cached) {
+    const hit = cached.get(index)
+    if (hit) return hit
+  }
+
+  const steps: DecodeStep[] = []
+  let result: { toc: OpusPacketToc | null } = { toc: null }
+  let error: string | undefined
+  try {
+    const gen = parseOpusPacket(bytes, packets[index]!)
+    let next = gen.next()
+    while (!next.done) {
+      steps.push(next.value)
+      next = gen.next()
+    }
+    result = next.value
+    const errorStep = steps.find((s) => s.type === 'decode:error')
+    if (errorStep && errorStep.type === 'decode:error') error = errorStep.message
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : String(caught)
+    steps.push({
+      type: 'decode:error',
+      category: 'error',
+      bitStart: packets[index]!.start * 8,
+      bitEnd: packets[index]!.end * 8,
+      stage: 'opus packet',
+      message: error,
+      description: `Opus packet error: ${error}`,
+    })
+  }
+
+  const entry: OpusPacketModel = { index, steps, toc: result.toc, error }
+  let map = packetCache.get(model)
+  if (!map) {
+    map = new Map()
+    packetCache.set(model, map)
+  }
+  if (map.size >= PACKET_CACHE_LIMIT && !map.has(index)) {
+    // Drop the oldest entry (Map preserves insertion order).
+    map.delete(map.keys().next().value as number)
+  }
+  map.set(index, entry)
+  return entry
+}
+
+/** One cache per model — a WeakMap keeps it garbage-collected with the model. */
+const packetCache = new WeakMap<OpusFileModel, Map<number, OpusPacketModel>>()

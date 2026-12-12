@@ -37,6 +37,17 @@ function goToPage(pageIndex: number): void {
   const stepIndex = m.steps.findIndex((s) => s.type === 'ogg:page' && s.pageIndex === pageIndex)
   if (stepIndex >= 0) timeline.goTo(stepIndex)
 }
+
+const activePacket = computed(() => fileStore.activeOpusPacket)
+
+function openPacket(packetIndex: number): void {
+  fileStore.openOpusPacketAt(packetIndex)
+}
+
+/** Duration formatting for packet durations. */
+function ms(value: number): string {
+  return value % 1 === 0 ? `${value} ms` : `${value} ms`
+}
 </script>
 
 <template>
@@ -93,6 +104,45 @@ function goToPage(pageIndex: number): void {
         </ul>
         <p v-if="model.container.pages.length > 200" class="mt-1 text-[10px] text-slate-600">
           + {{ (model.container.pages.length - 200).toLocaleString() }} more pages…
+        </p>
+      </section>
+
+      <section>
+        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Audio packets — decode on demand
+        </h4>
+        <p v-if="activePacket" class="mb-2 rounded-lg border border-amber-900/60 bg-amber-950/20 px-2 py-1.5 text-[10px] leading-relaxed text-amber-200">
+          packet #{{ activePacket.index }} open —
+          <template v-if="activePacket.toc">
+            {{ activePacket.toc.mode }} {{ activePacket.toc.bandwidth }},
+            {{ ms(activePacket.toc.frameDurationMs) }} frames ×
+            {{ activePacket.toc.frameCount }},
+            {{ activePacket.toc.stereo ? 'stereo' : 'mono' }}
+          </template>
+          <template v-else>parse error</template>
+        </p>
+        <ul class="space-y-1">
+          <li
+            v-for="(packet, position) in model.container.audioPackets.slice(0, 100)"
+            :key="packet.index"
+          >
+            <button
+              type="button"
+              :data-testid="`opus-packet-${position}`"
+              class="w-full rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
+              :class="{ 'ring-1 ring-amber-400': activePacket?.index === position }"
+              :title="`audio packet #${position}: ${packet.size.toLocaleString()} bytes, bytes ${packet.start.toLocaleString()}–${packet.end.toLocaleString()} (Ogg packet ${packet.index})`"
+              @click="openPacket(position)"
+            >
+              <span class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-300">packet #{{ position }}</span>
+                <span class="text-[10px] text-slate-500">{{ packet.size.toLocaleString() }} B</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <p v-if="model.container.audioPackets.length > 100" class="mt-1 text-[10px] text-slate-600">
+          + {{ (model.container.audioPackets.length - 100).toLocaleString() }} more packets…
         </p>
       </section>
     </template>

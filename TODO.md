@@ -2,12 +2,13 @@
 
 ## Opus: staged build-out (CELT)
 
-**Status:** stage 1 is in — the Ogg Opus *container* decodes fully and
-step-by-step: pages (flags, granulepos, serial, sequence, CRC-32
-verification with the Ogg polynomial, lacing), OpusHead/OpusTags
-fields, and the packet index (packets assembled across page
-boundaries). Detection is `OggS` + OpusHead; the lzma detector gained
-the Ogg exclusion ('O' is a valid lzma props byte).
+**Status:** stages 1–2 are in — the Ogg Opus *container* decodes fully
+and step-by-step (pages with CRC-32 verification, lacing, OpusHead/
+OpusTags fields, packet index), and the *packet layer* (TOC byte with
+bit-field coloring, frame packing codes 0–3 incl. Opus padding, the
+two-byte length form, DTX zero-frames, the 120 ms limit) decodes lazily
+per packet with a bounded LRU. The VBR layout follows libopus exactly:
+all M-1 frame lengths contiguous, then all frames.
 
 The plan (agreed): full RFC 6716 **CELT** decode — TOC/packet layer,
 the EC range coder, band energies, PVQ, stereo, transients, synthesis

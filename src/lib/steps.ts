@@ -1829,6 +1829,39 @@ export interface OggPacketStep extends StepBase {
   complete: boolean
 }
 
+/** The TOC byte starting an Opus packet (RFC 6716 §3.1). */
+export interface OpusTocStep extends StepBase {
+  type: 'opus:toc'
+  packetIndex: number
+  /** Configuration number (mode + bandwidth + frame duration). */
+  config: number
+  mode: 'silk' | 'hybrid' | 'celt'
+  bandwidth: 'NB' | 'MB' | 'WB' | 'SWB' | 'FB'
+  /** Frame duration in ms. */
+  frameDurationMs: number
+  stereo: boolean
+  code: 0 | 1 | 2 | 3
+}
+
+/** A one- or two-byte frame length (VBR frame packing). */
+export interface OpusFrameSizeStep extends StepBase {
+  type: 'opus:frame-size'
+  packetIndex: number
+  frameIndex: number
+  length: number
+  /** True when the two-byte form was used (first byte 252-255). */
+  twoByte: boolean
+}
+
+/** The Opus-padding length bytes + the padding itself (code 3, p=1). */
+export interface OpusPaddingStep extends StepBase {
+  type: 'opus:padding'
+  packetIndex: number
+  headerBytes: number
+  paddingBytes: number
+  zeroOk: boolean
+}
+
 // ---------------------------------------------------------------------------
 // Brotli steps (RFC 7932)
 // ---------------------------------------------------------------------------
@@ -2223,6 +2256,9 @@ export type DecodeStep =
   | OpusHeadFieldStep
   | OpusTagsStep
   | OggPacketStep
+  | OpusTocStep
+  | OpusFrameSizeStep
+  | OpusPaddingStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */

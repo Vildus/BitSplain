@@ -39,6 +39,10 @@ const GROUP_COLORS: Record<string, string> = {
   'rice-remainder': '#fbbf24', // amber
   // Brotli
   'br-distance': '#fbbf24', // amber
+  // Opus
+  'opus-config': '#38bdf8', // sky
+  'opus-stereo': '#fbbf24', // amber
+  'opus-code': '#a78bfa', // violet
 }
 
 /** group → human name for the legend. */
@@ -73,6 +77,9 @@ const GROUP_LABELS: Record<string, string> = {
   'rice-quotient': 'Rice quotient (unary)',
   'rice-remainder': 'Rice remainder',
   'br-distance': 'distance',
+  'opus-config': 'config (mode + bandwidth + duration)',
+  'opus-stereo': 'stereo flag',
+  'opus-code': 'frame count code',
 }
 
 export const ROLE_LABELS: Record<StepBitField['role'], string> = {
