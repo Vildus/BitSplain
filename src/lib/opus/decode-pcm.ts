@@ -8,6 +8,7 @@
  * silence (kept for sample alignment); the corpus is CELT-only.
  */
 import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
+import type { DecodeStep } from '../steps'
 import type { OpusContainer, OpusPacketInfo } from './decode-opus'
 import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/frame'
 
@@ -71,6 +72,9 @@ export interface OpusSegment {
   sampleOffset: number
   /** Per-packet decode info (energies for the map). */
   perPacket: OpusPcmPacket[]
+  /** The stream state at the segment's first packet — re-decoding any
+   *  packet in this segment starts here (a clone). */
+  entryState: CeltStreamState
 }
 
 /** An incrementally decoded stream: contiguous segments from packet 0. */
@@ -118,6 +122,7 @@ export function decodeOpusSegments(
   while (decode.segments.length <= through && decode.segments.length * size < packets.length) {
     const start = decode.segments.length * size
     const end = Math.min(start + size, packets.length)
+    const entryState = decode.state.clone()
     const chunks: Int16Array[] = []
     const perPacket: OpusPcmPacket[] = []
     const segRawStart = decode.rawSamples
@@ -171,6 +176,7 @@ export function decodeOpusSegments(
       pcm,
       sampleOffset: trimmed(container, segRawStart),
       perPacket,
+      entryState,
     }
     decode.segments.push(segment)
     decode.perPacket.push(...perPacket)
@@ -180,6 +186,55 @@ export function decodeOpusSegments(
 /** The trimmed-stream sample count the decode has reached so far. */
 export function opusDecodeProgress(decode: OpusStreamDecode, container: OpusContainer): number {
   return trimmed(container, decode.rawSamples)
+}
+
+/** One packet's decode with its steps and results, threaded correctly. */
+export interface OpusPacketDecode {
+  /** The decode steps (opening + bands + synthesis). */
+  steps: DecodeStep[]
+  /** The frame results (PCM, energies, norms, collapse masks). */
+  frames: CeltFrameResult[]
+}
+
+/**
+ * Decode one packet's CELT frames WITH steps, using the true threaded
+ * state: the packet's segment must already be decoded (decodeOpusSegments
+ * reached it); we replay from the segment's entry state — decoding the
+ * packets from the segment start up to (not including) the target, then
+ * keeping the target's steps. At segment size 20 that replays at most 19
+ * frames (~10 ms) for a fully correct, in-stream decode.
+ */
+export function decodeOpusPacketSteps(
+  bytes: Uint8Array,
+  container: OpusContainer,
+  decode: OpusStreamDecode,
+  position: number,
+): OpusPacketDecode {
+  const segment = decode.segments.find((s) => position >= s.packetStart && position < s.packetEnd)
+  if (!segment) throw new Error(`packet ${position} is outside the decoded stream`)
+  const state = segment.entryState.clone()
+  const steps: DecodeStep[] = []
+  const frames: CeltFrameResult[] = []
+  const packets = container.audioPackets
+  for (let p = segment.packetStart; p <= position; p++) {
+    const packet = packets[p]!
+    const { toc } = tocOf(bytes, packet)
+    if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) continue
+    const c = toc.stereo ? 2 : 1
+    const endBand = endBandOf(toc.bandwidth)
+    const lm = lmOf(toc.frameDurationMs)
+    for (const frame of toc.frames) {
+      if (lm < 0 || !frame.present || frame.end <= frame.start) continue
+      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
+      let next = gen.next()
+      while (!next.done) {
+        if (p === position) steps.push(next.value)
+        next = gen.next()
+      }
+      if (p === position) frames.push(next.value)
+    }
+  }
+  return { steps, frames }
 }
 
 /**

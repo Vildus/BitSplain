@@ -60,7 +60,7 @@ export class EcDecoder {
     readonly startByte: number,
     /** End of the frame (exclusive, absolute file offset). */
     readonly endByte: number,
-    private readonly packetIndex: number,
+    readonly packetIndex: number,
   ) {
     this.offs = startByte
     const b0 = this.readByte()
@@ -89,6 +89,13 @@ export class EcDecoder {
     // directly. The init renormalization's 3 shifts are included in
     // `renorms`, giving the encoder-matching 33 before any symbol.
     return 9 + 8 * this.renorms - ecIlog(this.rng) + this.endBits + this.tellBias
+  }
+
+  /** The approximate absolute bit position of the decoder in the file —
+   *  for anchoring the band/synthesis steps (the tell's +9 base and the
+   *  raw-bits offset are constant enough for visualization). */
+  bitPos(): number {
+    return this.startByte * 8 + this.tell
   }
 
   /** True when the decoder has read past the end (zero-filled). */

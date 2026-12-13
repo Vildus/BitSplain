@@ -240,12 +240,12 @@ export function* decodePulses(
   k: number,
   dec: EcDecoder,
   context: string,
-): Generator<DecodeStep, { yy: number; iy: number[] }> {
+): Generator<DecodeStep, { yy: number; iy: number[]; ft: number; index: number }> {
   const ft = pvqU(n, k) + pvqU(n, k + 1)
   const i = yield* dec.decodeUint(ft, context)
   const iy = new Array<number>(n).fill(0)
   const yy = cwrsi(n, k, i, iy)
-  return { yy, iy }
+  return { yy, iy, ft, index: i }
 }
 
 /* ------------------------------------------------------------------ *
@@ -348,9 +348,25 @@ export function* algUnquant(
   gain: number,
   context: string,
 ): Generator<DecodeStep, number> {
-  const { yy, iy } = yield* decodePulses(n, k, dec, context)
+  const { yy, iy, ft, index } = yield* decodePulses(n, k, dec, context)
   normaliseResidual(iy, x, n, yy, gain)
   expRotation(x, n, -1, b, k, spread)
+  const pos = dec.bitPos()
+  yield {
+    type: 'celt:pvq',
+    category: 'celt',
+    bitStart: pos,
+    bitEnd: pos, // the codeword's bytes were the EC step's to highlight
+    packetIndex: dec.packetIndex,
+    n,
+    k,
+    ft,
+    index,
+    iy: [...iy],
+    yy,
+    spread,
+    description: `PVQ ${context}: n=${n} k=${k}, codeword ${index} of ${ft} → ${iy.filter((v) => v !== 0).length} non-zero pulses`,
+  }
   return extractCollapseMask(iy, n, b)
 }
 

@@ -686,6 +686,7 @@ export function* quantAllBands(
     const x = xChannels[0]!.slice(bandStart, bandEnd)
     const y = channels === 2 ? xChannels[1]!.slice(bandStart, bandEnd) : null
     const tell = dec.tellFrac
+    const bandBitStart = dec.bitPos()
 
     if (i !== start) balance -= tell
     const remainingBits = totalBits - tell - 1
@@ -775,6 +776,21 @@ export function* quantAllBands(
     balance += pulses[i]! + tell
 
     updateLowband = bandBits > (n << BITRES) ? 1 : 0
+
+    // One step per band: the decoded unit-norm slices land in the spectrum.
+    yield {
+      type: 'celt:band',
+      category: 'celt',
+      bitStart: bandBitStart,
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      band: i,
+      width: n,
+      bits: bandBits,
+      norms: y ? [x.slice(0, n), y.slice(0, n)] : [x.slice(0, n)],
+      collapseMask: collapseMasks[i * channels]! | (y ? collapseMasks[i * channels + 1]! : 0),
+      description: `Band ${i} (${(eband5ms[i]! * 200 / 1000).toFixed(1)} kHz): ${bandBits >> 3} bits, mask ${collapseMasks[i * channels]! | (y ? collapseMasks[i * channels + 1]! : 0)} — the shape lands in the spectrum`,
+    }
 
     // Store the decoded band + its folding copy back.
     for (let j = 0; j < n; j++) xChannels[0]![bandStart + j] = x[j]!

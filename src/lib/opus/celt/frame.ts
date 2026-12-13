@@ -57,6 +57,24 @@ export class CeltStreamState {
     this.preemphMem = new Array<number>(channels).fill(0)
   }
 
+  /** A deep copy — snapshots for re-decoding from a mid-stream point. */
+  clone(): CeltStreamState {
+    const copy = new CeltStreamState(this.channels)
+    for (let c = 0; c < this.channels; c++) copy.decodeMem[c]!.set(this.decodeMem[c]!)
+    copy.oldBandE.set(this.oldBandE)
+    copy.oldLogE.set(this.oldLogE)
+    copy.oldLogE2.set(this.oldLogE2)
+    copy.preemphMem = [...this.preemphMem]
+    copy.rng = this.rng
+    copy.pfPeriod = this.pfPeriod
+    copy.pfGain = this.pfGain
+    copy.pfTapset = this.pfTapset
+    copy.pfPeriodOld = this.pfPeriodOld
+    copy.pfGainOld = this.pfGainOld
+    copy.pfTapsetOld = this.pfTapsetOld
+    return copy
+  }
+
   /** The energy state the opening reads (views, not copies). */
   energyState(): CeltEnergyState {
     return {
@@ -273,13 +291,32 @@ export function* decodeCeltFrame(
   }
 
   const freq = new Array<number>(n).fill(0)
+  /** Emit a synthesis step. These stages consume no bitstream bytes (the
+   *  spectrum and time samples derive from what the EC reads produced),
+   *  so they anchor at the frame's end. */
+  const emitSyn = (stage: 'denormalise' | 'imdct', channel: number, values: number[]): DecodeStep => ({
+    type: 'celt:synthesis',
+    category: 'celt',
+    bitStart: frameEnd * 8,
+    bitEnd: frameEnd * 8,
+    packetIndex,
+    stage,
+    channel,
+    values: [...values],
+    description:
+      stage === 'denormalise'
+        ? `Synthesis: the band gains turn channel ${channel}'s unit norms into the MDCT spectrum`
+        : `Synthesis: the inverse MDCT turns channel ${channel}'s spectrum into ${n} time samples (overlap-add included)`,
+  })
   if (cc === 2 && c === 1) {
     // Mono → stereo: decode once, synthesise both channels.
     denormaliseBands(xChannels[0]!, freq, state.oldBandE, 0, end, m, SHORT_MDCT_SIZE, silence)
+    yield emitSyn('denormalise', 0, freq)
     for (let ch = 0; ch < cc; ch++) {
       for (let blk = 0; blk < b; blk++) {
         cltMdctBackward(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b)
       }
+      yield emitSyn('imdct', ch, Array.from(outSyn[ch]!.subarray(0, n)))
     }
   } else if (cc === 1 && c === 2) {
     // Stereo → mono: downmix in the frequency domain.
@@ -287,17 +324,21 @@ export function* decodeCeltFrame(
     denormaliseBands(xChannels[0]!, freq, state.oldBandE, 0, end, m, SHORT_MDCT_SIZE, silence)
     denormaliseBands(xChannels[1]!, freq2, state.oldBandE.subarray(NB_EBANDS), 0, end, m, SHORT_MDCT_SIZE, silence)
     for (let i = 0; i < n; i++) freq[i] = (freq[i]! + freq2[i]!) / 2
+    yield emitSyn('denormalise', 0, freq)
     for (let blk = 0; blk < b; blk++) {
       cltMdctBackward(freq, blk, outSyn[0]!.subarray(nb * blk), shift, b)
     }
+    yield emitSyn('imdct', 0, Array.from(outSyn[0]!.subarray(0, n)))
   } else {
     for (let ch = 0; ch < cc; ch++) {
       denormaliseBands(
         xChannels[ch]!, freq, state.oldBandE.subarray(ch * NB_EBANDS), 0, end, m, SHORT_MDCT_SIZE, silence,
       )
+      yield emitSyn('denormalise', ch, freq)
       for (let blk = 0; blk < b; blk++) {
         cltMdctBackward(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b)
       }
+      yield emitSyn('imdct', ch, Array.from(outSyn[ch]!.subarray(0, n)))
     }
   }
   
@@ -374,6 +415,19 @@ export function* decodeCeltFrame(
       pcm[i * cc + ch] = float2int16(tmp)
     }
     state.preemphMem[ch] = memI
+    const channelPcm: number[] = []
+    for (let i = 0; i < n; i++) channelPcm.push(pcm[i * cc + ch]!)
+    yield {
+      type: 'celt:synthesis',
+      category: 'celt',
+      bitStart: frameEnd * 8,
+      bitEnd: frameEnd * 8,
+      packetIndex,
+      stage: 'pcm',
+      channel: ch,
+      values: channelPcm,
+      description: `Synthesis: the de-emphasis filter produces channel ${ch}'s ${n} output samples`,
+    }
   }
 
   return {

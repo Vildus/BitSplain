@@ -19,10 +19,11 @@ import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
-import { openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
+import { cachedOpusPacket, openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
 import {
   startOpusStreamDecode,
   decodeOpusSegments,
+  decodeOpusPacketSteps,
   opusDecodeProgress,
   type OpusSegment,
   type OpusStreamDecode,
@@ -355,12 +356,32 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
-   * Opus only: decode (or fetch from cache) one audio packet and make
-   * it the timeline scope.
+   * Opus only: decode (or fetch from cache) one audio packet — with the
+   * TRUE threaded state (replayed from its segment's snapshot) — and
+   * make its steps the timeline scope.
    */
   function openOpusPacketAt(packetIndex: number): void {
     const m = model.value
     if (m?.kind !== 'opus') return
+    const cached = cachedOpusPacket(m, packetIndex)
+    if (cached) {
+      activeOpusPacket.value = cached
+      return
+    }
+    try {
+      // The segment containing the packet must be decoded first (the
+      // state threads through it); this also grows the audio decode.
+      openOpusSegmentAt(packetIndex)
+      const decode = opusDecode.value
+      if (decode) {
+        const decoded = decodeOpusPacketSteps(bytes.value!, m.container, decode, packetIndex)
+        activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex, decoded)
+        return
+      }
+    } catch (error) {
+      m.error = error instanceof Error ? error.message : String(error)
+    }
+    // Fallback: the TOC + packing steps alone.
     activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex)
   }
 

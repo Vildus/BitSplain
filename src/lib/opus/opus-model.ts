@@ -5,7 +5,8 @@
  */
 import type { DecodeStep } from '../steps'
 import { parseOpusContainer, type OpusContainer } from './decode-opus'
-import { parseOpusPacket, decodeCeltFrameOpening, type OpusPacketToc } from './decode-packet'
+import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
+import type { CeltFrameResult } from './celt/frame'
 
 export interface OpusFileModel {
   kind: 'opus'
@@ -17,12 +18,15 @@ export interface OpusFileModel {
   error?: string
 }
 
-/** One lazily decoded audio packet (the TOC + frame packing). */
+/** One lazily decoded audio packet: the TOC + frame packing + (when the
+ *  audio decode reached it) the full threaded CELT frame decode. */
 export interface OpusPacketModel {
   /** Audio packet index (0 = first audio packet). */
   index: number
   steps: DecodeStep[]
   toc: OpusPacketToc | null
+  /** The threaded CELT frame results, when decoded (PCM, energies, norms). */
+  frames: CeltFrameResult[]
   error?: string
 }
 
@@ -81,10 +85,17 @@ export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {
  * Decode one audio packet on demand (idempotent — cached, bounded).
  * Even failed parses keep their steps for inspection.
  */
+/** The cached packet model for this index, if one exists. */
+export function cachedOpusPacket(model: OpusFileModel, packetIndex: number): OpusPacketModel | null {
+  const cached = packetCache.get(model)
+  return cached?.get(packetIndex) ?? null
+}
+
 export function openOpusPacket(
   bytes: Uint8Array,
   model: OpusFileModel,
   packetIndex: number,
+  decoded?: { steps: DecodeStep[]; frames: CeltFrameResult[] },
 ): OpusPacketModel | null {
   const packets = model.container.audioPackets
   if (packets.length === 0) return null
@@ -106,15 +117,10 @@ export function openOpusPacket(
       next = gen.next()
     }
     result = next.value
-    // The CELT opening (energy envelope) of the first frame, when the
-    // packet is a CELT packet — its steps join the packet's scope.
-    if (result.toc) {
-      const openingGen = decodeCeltFrameOpening(bytes, packets[index]!, result.toc)
-      let onext = openingGen.next()
-      while (!onext.done) {
-        steps.push(onext.value)
-        onext = openingGen.next()
-      }
+    if (decoded) {
+      // The pre-decoded, correctly-threaded frames: their steps (opening
+      // + bands + synthesis) join the packet's scope after the packing.
+      steps.push(...decoded.steps)
     }
     const errorStep = steps.find((s) => s.type === 'decode:error')
     if (errorStep && errorStep.type === 'decode:error') error = errorStep.message
@@ -131,7 +137,13 @@ export function openOpusPacket(
     })
   }
 
-  const entry: OpusPacketModel = { index, steps, toc: result.toc, error }
+  const entry: OpusPacketModel = {
+    index,
+    steps,
+    toc: result.toc,
+    frames: decoded?.frames ?? [],
+    error,
+  }
   let map = packetCache.get(model)
   if (!map) {
     map = new Map()

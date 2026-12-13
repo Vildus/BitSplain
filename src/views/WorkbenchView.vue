@@ -26,6 +26,7 @@ import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
 import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
+import CeltPanel from '@/components/panels/CeltPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import BwtPanel from '@/components/panels/BwtPanel.vue'
@@ -53,6 +54,7 @@ const panels = {
   model: LzmaModelPanel,
   image: ImagePanel,
   audio: AudioPanel,
+  celt: CeltPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
   bwt: BwtPanel,
@@ -90,6 +92,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus) &&
+      (tab.id !== 'celt' || scopeKind.value === 'opus') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' ||

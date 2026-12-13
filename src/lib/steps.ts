@@ -1884,6 +1884,50 @@ export interface CeltEcInitStep extends StepBase {
   bytesConsumed: number
 }
 
+/** One band's PVQ shape decode: the unit-norm spectrum slice lands. */
+export interface CeltBandStep extends StepBase {
+  type: 'celt:band'
+  packetIndex: number
+  band: number
+  /** The band's width in MDCT bins. */
+  width: number
+  /** Bits spent on this band (Q3 units). */
+  bits: number
+  /** The decoded unit-norm shape per channel, this band's slice. */
+  norms: number[][]
+  /** The collapse mask (which time blocks are non-zero). */
+  collapseMask: number
+}
+
+/** One PVQ codeword decode: the pulse vector, before the rotation. */
+export interface CeltPvqStep extends StepBase {
+  type: 'celt:pvq'
+  packetIndex: number
+  /** Leaf dimensions (n) and pulse count (k). */
+  n: number
+  k: number
+  /** The codeword alphabet size and decoded index. */
+  ft: number
+  index: number
+  /** The signed pulse vector (the unit-norm shape up to scaling). */
+  iy: number[]
+  /** The pulse energy the normalisation divides out. */
+  yy: number
+  /** The spread mode's rotation, if any was applied. */
+  spread: number
+}
+
+/** One synthesis stage: the spectrum and the time samples it produces. */
+export interface CeltSynthesisStep extends StepBase {
+  type: 'celt:synthesis'
+  packetIndex: number
+  stage: 'denormalise' | 'imdct' | 'pcm'
+  channel: number
+  /** Denormalise: the band-amplitude spectrum; IMDCT: the block's time
+   *  samples; PCM: the de-emphasised output. */
+  values: number[]
+}
+
 // ---------------------------------------------------------------------------
 // Brotli steps (RFC 7932)
 // ---------------------------------------------------------------------------
@@ -2283,6 +2327,9 @@ export type DecodeStep =
   | OpusPaddingStep
   | CeltEcStep
   | CeltEcInitStep
+  | CeltBandStep
+  | CeltPvqStep
+  | CeltSynthesisStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
