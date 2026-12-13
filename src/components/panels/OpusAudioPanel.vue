@@ -172,7 +172,11 @@ const paintedSamples = computed(() => {
   if (!scope || scope.segment !== seg) return Math.floor(seg.pcm.length / channels.value)
   const cursor = Math.min(timeline.current, scope.steps.length - 1)
   const packet = opusScopeCursorPacket(scope, cursor)
-  const through = packet ? packet.localIndex + 1 : 0
+  // The packet under the cursor is still being decoded — its audio is
+  // NOT painted yet. It counts as decoded only once the timeline reaches
+  // its last step (the PCM synthesis is the final act).
+  const finished = packet ? cursor >= scope.steps.length - 1 || cursor >= (scope.packetStepIndex[packet.localIndex + 1] ?? scope.steps.length) - 1 : false
+  const through = packet ? packet.localIndex + (finished ? 1 : 0) : 0
   let samples = 0
   for (let i = 0; i < through && i < seg.perPacket.length; i++) {
     for (const frame of seg.perPacket[i]!.frames) samples += frame.pcm.length
@@ -287,7 +291,8 @@ function drawWave(): void {
     ctx.stroke()
   }
 
-  // The opened packet's span within this segment, in view space.
+  // The packet being decoded: its span in the waveform — where its audio
+  // will land once the timeline finishes walking its steps.
   const openPos = openPacketPosition.value
   if (openPos != null && openPos >= seg.packetStart && openPos < seg.packetEnd) {
     const entry = seg.perPacket[openPos - seg.packetStart]
@@ -297,7 +302,7 @@ function drawWave(): void {
       const s1 = (next - seg.sampleOffset) * cc
       const x0 = pixelOfSample(v, s0, w)
       const x1 = pixelOfSample(v, s1, w)
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.12)'
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.18)'
       ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h)
       ctx.strokeStyle = '#f59e0b'
       ctx.lineWidth = 1.5
