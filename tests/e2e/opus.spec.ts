@@ -35,25 +35,31 @@ test.describe('Ogg Opus container', () => {
     await page.getByTestId('opus-page-1').click()
     await expect(page.getByTestId('step-description')).toContainText('Ogg page #1')
 
-    // Clicking a packet lazily decodes it: the TOC steps join the
-    // timeline (the scope rewinds to its start, then walks forward).
+    // Clicking a packet lazily decodes it AND jumps straight to its first
+    // step — the TOC byte, with its bit fields in the Bit Stream view.
     await page.getByTestId('opus-packet-0').click()
+    await expect(page.getByTestId('step-description')).toContainText('TOC')
+    await expect(page.getByTestId('step-description')).toContainText('celt FB')
+    await expect(page.getByTestId('bit-legend')).toBeVisible()
+    await expect(page.getByTestId('legend-opus-config-argument')).toContainText('config')
+    await expect(page.getByTestId('legend-opus-code-structure')).toContainText('frame count code')
+
+    // Stepping through the packet's steps keeps the sidebar in sync: the
+    // page containing the current step's bytes highlights, and the open
+    // packet carries the ◀ here marker.
+    for (let i = 0; i < 6; i++) await page.getByTestId('next-step').click()
+    await expect(page.getByTestId('opus-packet-0')).toContainText('◀ here')
+
+    // Stepping back into the container scope clears the packet marker and
+    // highlights the page the timeline is on.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
       }
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
-      timeline.goTo(
-        timeline.steps.findIndex((s: { type: string }) => s.type === 'opus:toc'),
-      )
+      timeline.goTo(0)
     })
-    await expect(page.getByTestId('step-description')).toContainText('TOC')
-    await expect(page.getByTestId('step-description')).toContainText('celt FB')
-
-    // The TOC's bit fields appear in the Bit Stream view with a legend.
-    await expect(page.getByTestId('bit-legend')).toBeVisible()
-    await expect(page.getByTestId('legend-opus-config-argument')).toContainText('config')
-    await expect(page.getByTestId('legend-opus-code-structure')).toContainText('frame count code')
+    await expect(page.getByTestId('opus-page-0')).toContainText('BOS')
   })
 })

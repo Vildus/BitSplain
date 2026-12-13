@@ -17,14 +17,20 @@ const duration = computed(() => {
   return samples / 48000
 })
 
-/** The page the current step belongs to (for the ◀ here marker). */
+/**
+ * The page containing the current step: every step carries absolute bit
+ * positions, so map the step's byte into the page ranges — always in
+ * sync, in the container scope and the packet scope alike.
+ */
 const currentPage = computed<number | null>(() => {
   const m = model.value
   if (!m) return null
-  const current = timeline.current
+  const steps = fileStore.timelineSteps
+  const step = steps[Math.min(timeline.current, steps.length - 1)]
+  if (!step) return null
+  const byte = step.bitStart / 8
   for (const page of m.container.pages) {
-    // The page's steps live between its ogg:page step and the next page's.
-    if (current < page.end * 8) return page.index
+    if (byte >= page.offset && byte < page.end) return page.index
   }
   return null
 })
@@ -40,8 +46,20 @@ function goToPage(pageIndex: number): void {
 
 const activePacket = computed(() => fileStore.activeOpusPacket)
 
-function openPacket(packetIndex: number): void {
-  fileStore.openOpusPacketAt(packetIndex)
+/** Container step count — the packet's steps start right after it. */
+const containerStepCount = computed(() => model.value?.steps.length ?? 0)
+
+/** True when the timeline currently sits inside the open packet's steps. */
+const inPacketSteps = computed(
+  () => activePacket.value !== null && timeline.current >= containerStepCount.value,
+)
+
+function selectPacket(position: number): void {
+  timeline.pause()
+  fileStore.openOpusPacketAt(position)
+  // Jump the timeline to the packet's first step — the TOC byte, whose
+  // bit fields are right there in the Bit Stream view.
+  if (fileStore.activeOpusPacket) timeline.goTo(containerStepCount.value)
 }
 
 /** Duration formatting for packet durations. */
@@ -132,10 +150,13 @@ function ms(value: number): string {
               class="w-full rounded-lg border border-slate-800 bg-slate-900/60 px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
               :class="{ 'ring-1 ring-amber-400': activePacket?.index === position }"
               :title="`audio packet #${position}: ${packet.size.toLocaleString()} bytes, bytes ${packet.start.toLocaleString()}–${packet.end.toLocaleString()} (Ogg packet ${packet.index})`"
-              @click="openPacket(position)"
+              @click="selectPacket(position)"
             >
               <span class="flex items-center justify-between gap-2">
-                <span class="font-semibold text-slate-300">packet #{{ position }}</span>
+                <span class="font-semibold text-slate-300">
+                  packet #{{ position }}
+                  <span v-if="inPacketSteps && activePacket?.index === position" class="text-amber-400">◀ here</span>
+                </span>
                 <span class="text-[10px] text-slate-500">{{ packet.size.toLocaleString() }} B</span>
               </span>
             </button>

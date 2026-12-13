@@ -148,11 +148,12 @@ export const useTimelineStore = defineStore('timeline', () => {
     current.value = 0
   }
 
-  // New file loaded → rewind to the start. A scope change (opening a zip
-  // entry, an opus packet, a flac/gif/jpeg scope) rewinds too — each
-  // scope starts its walk from the beginning.
+  // New file loaded → rewind to the start. A zip scope change (opening an
+  // entry) rewinds too. Payload scopes (opus packets, flac/gif/jpeg)
+  // deliberately do NOT rewind — their sidebar clicks position the
+  // timeline at the payload's first step instead.
   watch(
-    () => [fileStore.model, fileStore.activeEntry, fileStore.activeOpusPacket],
+    () => [fileStore.model, fileStore.activeEntry],
     () => {
       stopPlayback()
       current.value = 0
