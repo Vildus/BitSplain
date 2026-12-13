@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
 import {
   startOpusStreamDecode,
-  decodeOpusSegments,
+  decodeOpusSegment,
   decodeOpusPacketSteps,
 } from '@/lib/opus/decode-pcm'
 
@@ -28,7 +28,7 @@ function corpusAvailable(): boolean {
 /** Open a packet the way the UI does: threaded through its segment. */
 function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, position: number) {
   const decode = startOpusStreamDecode(model.container)
-  decodeOpusSegments(decode, bytes, model.container, Math.floor(position / 20), 20)
+  decodeOpusSegment(decode, bytes, model.container, Math.floor(position / 20), 20)
   const decoded = decodeOpusPacketSteps(bytes, model.container, decode, position)
   return openOpusPacket(bytes, model, position, decoded)
 }

@@ -24,6 +24,12 @@ const decode = computed(() => {
   void fileStore.opusDecodeVersion // re-run when the decode grows
   return fileStore.opusDecode
 })
+
+/** Every decoded segment, index order (the energy map + coverage). */
+const decodedSegments = computed(() => (decode.value ? fileStore.opusDecoded : []))
+
+/** A flat per-packet view over the decoded segments (for lookups). */
+const decodedPackets = computed(() => decodedSegments.value.flatMap((s) => s.perPacket))
 const segment = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.activeOpusSegment : null))
 
 /** Decode segment 0 once, on first mount of this tab. */
@@ -65,7 +71,7 @@ const currentPacket = computed<number | null>(() => {
   const byte = currentByte.value
   if (!m || !d || byte === null) return null
   const packets = m.container.audioPackets
-  for (let i = Math.min(d.perPacket.length, packets.length) - 1; i >= 0; i--) {
+  for (let i = Math.min(decodedPackets.value.length, packets.length) - 1; i >= 0; i--) {
     if (byte >= packets[i]!.start) return i
   }
   return null
@@ -148,10 +154,9 @@ function energyColor(e: number): [number, number, number] {
 
 /** The opened packet's position within the decoded packets, if any. */
 const openPacketPosition = computed<number | null>(() => {
-  const d = decode.value
   const open = fileStore.activeOpusPacket
-  if (!d || !open) return null
-  return d.perPacket.findIndex((p) => p.packetIndex === open.index)
+  if (!open) return null
+  return decodedPackets.value.findIndex((p) => p.packetIndex === open.index)
 })
 
 /** The static waveform layer — the active segment's min/max envelope. */
@@ -264,14 +269,12 @@ function drawWave(): void {
   }
 }
 
-/** The segment's last sample offset in the trimmed stream. */
+/** The segment's end offset in the trimmed stream. */
 function opusSegmentEnd(seg: NonNullable<typeof segment.value>): number {
-  const d = decode.value
-  const total = totalSamples.value
-  if (!d) return total
-  const next = d.segments[seg.index + 1]
-  if (next) return next.sampleOffset
-  return Math.max(seg.sampleOffset, Math.min(fileStore.opusProgress, total))
+  return Math.min(
+    totalSamples.value,
+    seg.sampleOffset + Math.floor(seg.pcm.length / channels.value),
+  )
 }
 
 /** The overlay layer — the audio playhead + the timeline's packet marker.
@@ -343,10 +346,11 @@ function drawMap(): void {
   if (total === 0) return
 
   const cc = channels.value
-  let previousOffset = 0
-  for (let pi = 0; pi < d.perPacket.length; pi++) {
-    const entry = d.perPacket[pi]!
-    const nextOffset = d.perPacket[pi + 1]?.sampleOffset ?? Math.max(entry.sampleOffset, fileStore.opusProgress)
+  for (let pi = 0; pi < decodedPackets.value.length; pi++) {
+    const entry = decodedPackets.value[pi]!
+    const nextOffset =
+      decodedPackets.value[pi + 1]?.sampleOffset ??
+      Math.max(entry.sampleOffset, entry.sampleOffset + (entry.frames.at(-1)?.pcm.length ?? 0) / cc)
     const x0 = (entry.sampleOffset / total) * w
     const x1 = Math.max(x0 + 0.5, (nextOffset / total) * w)
     const colW = x1 - x0
@@ -364,7 +368,6 @@ function drawMap(): void {
         ctx.fillRect(fx0, ((NB_EBANDS - 1 - band) / NB_EBANDS) * h, fw, h / NB_EBANDS + 1)
       }
     }
-    previousOffset = nextOffset
   }
   // The active segment's extent + the opened packet's column.
   const seg = segment.value
@@ -376,8 +379,8 @@ function drawMap(): void {
     ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
   }
   const openPos = openPacketPosition.value
-  if (openPos != null && d.perPacket[openPos] && openPos < d.perPacket.length) {
-    const x = (d.perPacket[openPos]!.sampleOffset / total) * w
+  if (openPos != null && decodedPackets.value[openPos]) {
+    const x = (decodedPackets.value[openPos]!.sampleOffset / total) * w
     ctx.strokeStyle = '#f59e0b'
     ctx.lineWidth = 1.5
     ctx.beginPath()
@@ -385,7 +388,6 @@ function drawMap(): void {
     ctx.lineTo(x + 0.5, h)
     ctx.stroke()
   }
-  void previousOffset
 }
 
 /** The overview strip — the whole stream: decoded coverage + the segment. */
@@ -404,15 +406,17 @@ function drawOverview(): void {
   ctx.fillRect(0, 0, w, h)
   const total = totalSamples.value
   if (total === 0) return
-  // Decoded coverage: a subtle sky bar along the bottom.
-  const progress = Math.min(fileStore.opusProgress, total)
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.35)'
-  ctx.fillRect(0, h - 3, (progress / total) * w, 3)
+  // Decoded coverage: a subtle sky bar per decoded segment span.
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.45)'
+  for (const seg of decodedSegments.value) {
+    const x0 = (seg.sampleOffset / total) * w
+    const x1 = (opusSegmentEnd(seg) / total) * w
+    ctx.fillRect(x0, h - 3, Math.max(1, x1 - x0), 3)
+  }
   // Per-packet tick marks (packet sizes → ink density).
   ctx.fillStyle = '#334155'
-  for (let pi = 0; pi < d.perPacket.length; pi++) {
-    const entry = d.perPacket[pi]!
-    const x = (entry.sampleOffset / total) * w
+  for (const seg of decodedSegments.value) {
+    const x = (seg.sampleOffset / total) * w
     ctx.fillRect(x, 2, 1, h - 6)
   }
   // The active segment's rect.
@@ -490,8 +494,8 @@ function onMapHover(event: PointerEvent): void {
   const band = NB_EBANDS - 1 - bandRow
   // The last packet starting at or before t.
   let found = -1
-  for (let i = d.perPacket.length - 1; i >= 0; i--) {
-    if (d.perPacket[i]!.sampleOffset <= t) {
+  for (let i = decodedPackets.value.length - 1; i >= 0; i--) {
+    if (decodedPackets.value[i]!.sampleOffset <= t) {
       found = i
       break
     }
@@ -500,7 +504,7 @@ function onMapHover(event: PointerEvent): void {
     mapHover.value = null
     return
   }
-  const entry = d.perPacket[found]!
+  const entry = decodedPackets.value[found]!
   const frame = entry.frames[entry.frames.length - 1]
   mapHover.value = frame
     ? { packet: found, band, energy: frame.energies[band] ?? -28 }
@@ -549,19 +553,29 @@ function onOverviewClick(event: MouseEvent): void {
  *  decoded range this is exact; beyond it, extrapolate by the average
  *  packet duration (navigation only — the decode corrects the offsets). */
 function packetPositionAtTime(t: number): number {
-  const d = decode.value
   const m = model.value
-  if (!d || !m || d.perPacket.length === 0) return -1
-  const progress = fileStore.opusProgress
-  if (t >= progress) {
-    // Beyond the decoded range: extrapolate by the average packet duration.
-    const avg = Math.max(1, progress / d.perPacket.length)
-    return Math.min(m.container.audioPackets.length - 1, Math.floor(t / avg))
+  const list = decodedPackets.value
+  if (!m || list.length === 0) return -1
+  // Beyond every decoded segment: extrapolate by the stream's average
+  // packet duration (navigation only — the decode computes real offsets).
+  const decodedEnd = Math.max(...decodedSegments.value.map((s) => opusSegmentEnd(s)))
+  if (t >= decodedEnd) {
+    const count = m.container.audioPackets.length
+    const avg = Math.max(1, m.container.totalSamples / count)
+    return Math.min(count - 1, Math.floor(t / avg))
   }
-  for (let i = d.perPacket.length - 1; i >= 0; i--) {
-    if (d.perPacket[i]!.sampleOffset <= t) return i
+  // Within the decoded range: the exact packet.
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.sampleOffset <= t) return decodedPacketsToPosition(list[i]!)
   }
   return 0
+}
+
+/** Map a perPacket entry back to its audio-packet position. */
+function decodedPacketsToPosition(entry: { packetIndex: number }): number {
+  const m = model.value
+  if (!m) return 0
+  return Math.max(0, entry.packetIndex - m.container.audioPackets[0]!.index)
 }
 
 /** Open a packet and jump the timeline to its first step (the TOC). */
@@ -696,7 +710,14 @@ function drawPlayheadFrame(): void {
       <span v-if="decode" class="font-mono text-[11px] text-slate-400">
         48 kHz · {{ channels }} channel{{ channels === 1 ? '' : 's' }} ·
         {{ decodedLabel }} s of {{ (totalSamples / SAMPLE_RATE).toFixed(2) }} s decoded ·
-        {{ decode.perPacket.length.toLocaleString() }} packets
+        {{ decodedPackets.length.toLocaleString() }} packets in {{ decodedSegments.length }} segment{{ decodedSegments.length === 1 ? '' : 's' }}
+        <span
+          v-if="segment?.approximate"
+          class="ml-1 rounded bg-amber-950/60 px-1 text-amber-300"
+          title="This segment decoded from a fresh state (a seek): its first ~1–2 frames' energies are approximate until the prediction converges — exactly what libopus does when you seek."
+        >
+          ≈ seek
+        </span>
       </span>
       <span v-else class="text-[11px] text-slate-500">decoding…</span>
       <span class="flex items-center gap-2 text-[10px] text-slate-500">

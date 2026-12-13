@@ -22,9 +22,10 @@ import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import { cachedOpusPacket, openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
 import {
   startOpusStreamDecode,
-  decodeOpusSegments,
+  decodeOpusSegment,
   decodeOpusPacketSteps,
-  opusDecodeProgress,
+  opusDecodedSamples,
+  opusDecodedSegments,
   type OpusSegment,
   type OpusStreamDecode,
 } from '@/lib/opus/decode-pcm'
@@ -104,12 +105,18 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is an Ogg Opus stream. */
   const isOpus = computed(() => model.value?.kind === 'opus')
 
-  /** Opus only: how far the incremental decode has reached (trimmed samples). */
+  /** Opus only: total decoded samples across segments (the coverage). */
   const opusProgress = computed(() => {
     void opusDecodeVersion.value // re-run when the decode grows
-    const m = model.value
     const d = opusDecode.value
-    return m?.kind === 'opus' && d ? opusDecodeProgress(d, m.container) : 0
+    return d ? opusDecodedSamples(d) : 0
+  })
+
+  /** Opus only: every decoded segment, in index order. */
+  const opusDecoded = computed(() => {
+    void opusDecodeVersion.value
+    const d = opusDecode.value
+    return d ? opusDecodedSegments(d) : []
   })
 
   /** True when the loaded file is a bzip2 stream. */
@@ -388,7 +395,7 @@ export const useFileStore = defineStore('file', () => {
       openOpusSegmentAt(packetIndex)
       if (decode ?? opusDecode.value) {
         const d = opusDecode.value!
-        const cacheKey = `${m.fileName}:${d.segments.length}:${opusSegmentSize.value}:${packetIndex}`
+        const cacheKey = `${m.fileName}:${d.segments.size}:${opusSegmentSize.value}:${packetIndex}`
         const decoded =
           opusPacketStepsCache.get(cacheKey) ??
           decodeOpusPacketSteps(bytes.value!, m.container, d, packetIndex)
@@ -423,9 +430,12 @@ export const useFileStore = defineStore('file', () => {
     if (m?.kind !== 'opus') return
     try {
       opusDecode.value ??= startOpusStreamDecode(m.container)
-      decodeOpusSegments(opusDecode.value, bytes.value!, m.container, 0, opusSegmentSize.value)
       opusDecodeVersion.value++
-      if (!activeOpusSegment.value) activeOpusSegment.value = opusDecode.value.segments[0] ?? null
+      if (!activeOpusSegment.value) {
+        activeOpusSegment.value = decodeOpusSegment(
+          opusDecode.value, bytes.value!, m.container, 0, opusSegmentSize.value,
+        )
+      }
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
     }
@@ -442,9 +452,10 @@ export const useFileStore = defineStore('file', () => {
       opusDecode.value ??= startOpusStreamDecode(m.container)
       const size = opusSegmentSize.value
       const index = Math.max(0, Math.floor(packetPosition / size))
-      decodeOpusSegments(opusDecode.value, bytes.value!, m.container, index, size)
       opusDecodeVersion.value++
-      activeOpusSegment.value = opusDecode.value.segments[index] ?? null
+      activeOpusSegment.value = decodeOpusSegment(
+        opusDecode.value, bytes.value!, m.container, index, size,
+      )
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
     }
@@ -582,6 +593,7 @@ export const useFileStore = defineStore('file', () => {
     opusSegmentSize,
     activeOpusSegment,
     opusProgress,
+    opusDecoded,
 
     ensureOpusAudio,
     openOpusSegmentAt,

@@ -106,9 +106,12 @@ test.describe('Ogg Opus audio', () => {
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       return pinia._s.get('timeline').current
     })
-    // The overview spans the WHOLE stream: clicking deep into it decodes
-    // through to that segment.
-    await page.getByTestId('opus-overview').click({ position: { x: 250, y: 18 } })
+    // The overview spans the WHOLE stream: clicking 60% into it seeks to
+    // that segment (a fresh-state decode — uniform cost, no decode-through).
+    const box = await page.getByTestId('opus-overview').boundingBox()
+    await page.getByTestId('opus-overview').click({
+      position: { x: Math.floor((box?.width ?? 400) * 0.6), y: 18 },
+    })
     await page.waitForTimeout(400)
     const after = await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
@@ -116,11 +119,19 @@ test.describe('Ogg Opus audio', () => {
       }
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const file = pinia._s.get('file')
-      return { current: pinia._s.get('timeline').current, packets: file.opusDecode?.perPacket.length ?? 0 }
+      const decoded = [...(file.opusDecode?.segments?.values() ?? [])]
+      const packets = decoded.reduce((n: number, s: { perPacket: unknown[] }) => n + s.perPacket.length, 0)
+      return {
+        current: pinia._s.get('timeline').current,
+        packets,
+        approximate: decoded.some((s: { approximate?: boolean }) => s.approximate),
+      }
     })
     expect(after.current).toBe(timelineBefore)
     // The sample is 3 s ≈ 144 packets at 20 ms — clicking deep decodes
-    // well past the first segment's 20 packets.
-    expect(after.packets).toBeGreaterThan(40)
+    // the target segment immediately (uniform cost) — marked approximate
+    // (a fresh-state seek, not a decode-through).
+    expect(after.packets).toBeGreaterThan(20)
+    expect(after.approximate).toBe(true)
   })
 })
