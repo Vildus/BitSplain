@@ -92,12 +92,15 @@ const opusCurrentPacket = computed<number | null>(() => {
   return null
 })
 
-/** Open a packet — its decode steps become the timeline. */
+/** Open a packet — its segment's decode steps become the timeline,
+ *  positioned at the packet's first step. */
 function openOpusPacket(position: number): void {
-  const m = opusModel.value
-  if (!m) return
   fileStore.openOpusPacketAt(position)
-  timeline.goTo(0)
+  const scope = fileStore.activeOpusScope
+  if (scope) {
+    const local = Math.max(0, position - scope.segment.packetStart)
+    timeline.goTo(scope.packetStepIndex[local] ?? 0)
+  }
 }
 
 const sevenzModel = computed(() => {
@@ -758,7 +761,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             :data-testid="`opus-packet-${opusPacketPage * PACKETS_PER_PAGE + i}`"
             class="rounded-lg border px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
             :class="[
-              fileStore.activeOpusPacket?.index === opusPacketPage * PACKETS_PER_PAGE + i
+              fileStore.activeOpusScope !== null && fileStore.activeOpusScope.segment.packetStart <= opusPacketPage * PACKETS_PER_PAGE + i && fileStore.activeOpusScope.segment.packetEnd > opusPacketPage * PACKETS_PER_PAGE + i
                 ? 'border-amber-500 bg-amber-950/30'
                 : opusCurrentPacket === opusPacketPage * PACKETS_PER_PAGE + i
                   ? 'border-sky-700 bg-sky-950/30'
@@ -770,7 +773,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             <span class="flex items-center justify-between gap-2">
               <span class="font-semibold text-slate-300">
                 #{{ packet.index }}
-                <span v-if="fileStore.activeOpusPacket?.index === opusPacketPage * PACKETS_PER_PAGE + i" class="text-amber-400">◀ open</span>
+                <span v-if="fileStore.activeOpusScope !== null && fileStore.activeOpusScope.segment.packetStart <= opusPacketPage * PACKETS_PER_PAGE + i && fileStore.activeOpusScope.segment.packetEnd > opusPacketPage * PACKETS_PER_PAGE + i" class="text-amber-400">◀ open</span>
                 <span v-else-if="opusCurrentPacket === opusPacketPage * PACKETS_PER_PAGE + i" class="text-sky-400">◀ here</span>
               </span>
               <span class="text-[10px] text-slate-500">{{ packet.size.toLocaleString() }} B</span>

@@ -4,6 +4,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
+import { opusConfig } from '@/lib/opus/decode-packet'
+import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 import {
   clampView,
   fitView,
@@ -152,11 +154,30 @@ function energyColor(e: number): [number, number, number] {
   return [Math.round(2 + u * (251 - 2)), Math.round(132 + u * (191 - 132)), Math.round(204 + u * (36 - 204))]
 }
 
-/** The opened packet's position within the decoded packets, if any. */
+/** The cursor packet's position within the active segment, if any. */
 const openPacketPosition = computed<number | null>(() => {
-  const open = fileStore.activeOpusPacket
-  if (!open) return null
-  return decodedPackets.value.findIndex((p) => p.packetIndex === open.index)
+  const seg = segment.value
+  const position = currentPacket.value
+  if (!seg || position == null || position < seg.packetStart || position >= seg.packetEnd) return null
+  return position
+})
+
+/** How many interchannel samples are "decoded" at the timeline cursor:
+ *  when the timeline walks THIS segment's scope, only the packets up to
+ *  the cursor exist — the waveform fills in as the decode progresses. */
+const paintedSamples = computed(() => {
+  const seg = segment.value
+  if (!seg) return 0
+  const scope = fileStore.activeOpusScope
+  if (!scope || scope.segment !== seg) return Math.floor(seg.pcm.length / channels.value)
+  const cursor = Math.min(timeline.current, scope.steps.length - 1)
+  const packet = opusScopeCursorPacket(scope, cursor)
+  const through = packet ? packet.localIndex + 1 : 0
+  let samples = 0
+  for (let i = 0; i < through && i < seg.perPacket.length; i++) {
+    for (const frame of seg.perPacket[i]!.frames) samples += frame.pcm.length
+  }
+  return Math.floor(samples / channels.value)
 })
 
 /** The static waveform layer — the active segment's min/max envelope. */
@@ -198,7 +219,7 @@ function drawWave(): void {
       // Audacity-style stems from the center line + one dot per sample.
       // i iterates interchannel positions; pcm[i·cc+ch] is channel ch.
       const first = Math.max(0, Math.floor(v.start))
-      const last = Math.min(count, Math.ceil(v.start + v.visible))
+      const last = Math.min(count, paintedSamples.value, Math.ceil(v.start + v.visible))
       ctx.strokeStyle = ch === 0 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(192, 132, 252, 0.55)'
       ctx.lineWidth = 1
       ctx.beginPath()
@@ -220,7 +241,8 @@ function drawWave(): void {
       ctx.beginPath()
       let started = false
       for (let col = 0; col < w; col++) {
-        const i = Math.min(count - 1, Math.floor(v.start + (col + 0.5) * spp))
+        const i = Math.min(paintedSamples.value - 1, Math.floor(v.start + (col + 0.5) * spp))
+        if (i < 0) break
         const x = col
         const y = yOf(ch, seg.pcm[i * cc + ch]!)
         if (!started) {
@@ -230,11 +252,12 @@ function drawWave(): void {
       }
       ctx.stroke()
     } else {
-      // Min/max envelope per pixel column.
+      // Min/max envelope per pixel column, up to the painted boundary.
+      const painted = paintedSamples.value
       for (let col = 0; col < w; col++) {
         const start = Math.floor(v.start + col * spp)
-        const end = Math.min(count, Math.floor(v.start + (col + 1) * spp) + 1)
-        if (start >= end) break
+        const end = Math.min(count, painted, Math.floor(v.start + (col + 1) * spp) + 1)
+        if (start >= end) continue
         let min = 32767
         let max = -32768
         for (let i = start; i < end; i++) {
@@ -248,6 +271,20 @@ function drawWave(): void {
         ctx.fillRect(col, y1, 1, Math.max(1, y2 - y1))
       }
     }
+  }
+  // The undecoded remainder: a dim hatch (the decode will fill it in).
+  const painted = paintedSamples.value
+  if (painted < count) {
+    const x = pixelOfSample(v, painted, w)
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.08)'
+    ctx.fillRect(x, 0, w - x, h)
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
+    ctx.beginPath()
+    for (let hx = x; hx < w; hx += 8) {
+      ctx.moveTo(hx, 0)
+      ctx.lineTo(hx - 6, h)
+    }
+    ctx.stroke()
   }
 
   // The opened packet's span within this segment, in view space.
@@ -460,7 +497,10 @@ onBeforeUnmount(() => {
 // Static layers react to data/selection/view changes — NOT to timeline
 // steps (the playhead overlay handles those, cheaply).
 watch([decode, segment, view], redrawStatic)
-watch(currentPacket, drawPlayhead)
+watch([currentPacket, paintedSamples], () => {
+  drawWave()
+  drawPlayhead()
+})
 
 // ---- hover ----
 
@@ -580,22 +620,33 @@ function decodedPacketsToPosition(entry: { packetIndex: number }): number {
 
 /** Open a packet and jump the timeline to its first step (the TOC). */
 function openPacket(pi: number): void {
-  const m = model.value
-  if (!m || pi < 0 || pi >= m.container.audioPackets.length) return
   fileStore.openOpusPacketAt(pi)
-  timeline.goTo(0)
+  const scope = fileStore.activeOpusScope
+  if (scope) {
+    const local = Math.max(0, pi - scope.segment.packetStart)
+    timeline.goTo(scope.packetStepIndex[local] ?? 0)
+  }
 }
 
-/** The opened packet's frames, for the detail strip (within the segment). */
+/** The cursor packet's frames, for the detail strip. */
 const openFrames = computed(() => {
   const seg = segment.value
-  const open = fileStore.activeOpusPacket
-  if (!seg || !open) return null
-  const pi = seg.perPacket.findIndex((e) => e.packetIndex === open.index)
-  return pi >= 0 ? seg.perPacket[pi]! : null
+  const position = currentPacket.value
+  if (!seg || position == null || position < seg.packetStart || position >= seg.packetEnd) return null
+  return seg.perPacket[position - seg.packetStart] ?? null
 })
 
-const openToc = computed(() => fileStore.activeOpusPacket?.toc ?? null)
+const openToc = computed(() => {
+  const m = model.value
+  const position = currentPacket.value
+  if (!m || position == null) return null
+  const packet = m.container.audioPackets[position]
+  if (!packet) return null
+  const tocByte = fileStore.bytes?.[packet.start]
+  if (tocByte === undefined) return null
+  const { mode, bandwidth, frameDurationMs } = opusConfig(tocByte >> 3)
+  return { mode, bandwidth, frameDurationMs, stereo: m.container.head.channels === 2 }
+})
 
 /** Band-edge labels for the energy map's y axis. */
 const bandLabels = [0, 4, 8, 12, 16, 19].map((b) => ({ band: b, hz: bandHz(b) }))

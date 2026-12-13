@@ -48,9 +48,9 @@ test.describe('Ogg Opus container', () => {
 
     // The packet's steps are the WHOLE timeline now: the breadcrumb shows
     // the scope, and stepping stays inside the packet.
-    await expect(page.getByTestId('scope-breadcrumb')).toContainText('packet #0')
+    await expect(page.getByTestId('scope-breadcrumb')).toContainText('segment 0 — packets 0–19')
     for (let i = 0; i < 6; i++) await page.getByTestId('next-step').click()
-    await expect(page.getByTestId('scope-breadcrumb')).toContainText('CELT decode steps')
+    await expect(page.getByTestId('scope-breadcrumb')).toContainText('walk the decode')
 
     // The breadcrumb returns to the container scope: its steps (Ogg pages,
     // OpusHead) are back and the packet grid highlights where the timeline

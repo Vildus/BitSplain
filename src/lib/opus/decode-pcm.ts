@@ -242,6 +242,89 @@ export interface OpusPacketDecode {
   frames: CeltFrameResult[]
 }
 
+/** A segment as the timeline scope: every packet's steps, in order. */
+export interface OpusSegmentScope {
+  segment: OpusSegment
+  /** All packets' steps concatenated: TOC + decode, packet by packet. */
+  steps: DecodeStep[]
+  /** The index into `steps` where each packet's steps start. */
+  packetStepIndex: number[]
+}
+
+/** The packet a timeline position sits in, within a segment scope. */
+export function opusScopeCursorPacket(
+  scope: OpusSegmentScope,
+  stepIndex: number,
+): {
+  /** The packet's index within the segment (0-based). */
+  localIndex: number
+  /** The packet's steps (TOC + decode), a slice of the scope's. */
+  steps: DecodeStep[]
+  /** The packet's decode info (frames, sample offset). */
+  entry: OpusPcmPacket
+} | null {
+  const { packetStepIndex, steps, segment } = scope
+  if (packetStepIndex.length === 0) return null
+  let local = 0
+  for (let i = packetStepIndex.length - 1; i >= 0; i--) {
+    if (stepIndex >= packetStepIndex[i]!) {
+      local = i
+      break
+    }
+  }
+  const from = packetStepIndex[local]!
+  const to = packetStepIndex[local + 1] ?? steps.length
+  const entry = segment.perPacket[local]
+  if (!entry) return null
+  return { localIndex: local, steps: steps.slice(from, to), entry }
+}
+
+/**
+ * Generate a segment's timeline steps — the TOC + full decode of every
+ * packet, replayed from the segment's entry snapshot (the same state the
+ * audio decode used, so the steps match the waveform exactly). Cached by
+ * the caller (steps are ~500/packet).
+ */
+export function decodeOpusSegmentSteps(
+  decode: OpusStreamDecode,
+  bytes: Uint8Array,
+  container: OpusContainer,
+  index: number,
+): OpusSegmentScope | null {
+  const segment = decode.segments.get(index)
+  if (!segment) return null
+  const packets = container.audioPackets
+  const state = segment.entryState.clone()
+  const steps: DecodeStep[] = []
+  const packetStepIndex: number[] = []
+  for (let p = segment.packetStart; p < segment.packetEnd; p++) {
+    const packet = packets[p]!
+    packetStepIndex.push(steps.length)
+    // The packing steps (TOC + frame table).
+    const parseGen = parseOpusPacket(bytes, packet)
+    let pn = parseGen.next()
+    while (!pn.done) {
+      steps.push(pn.value)
+      pn = parseGen.next()
+    }
+    const toc = pn.value.toc
+    if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) continue
+    const c = toc.stereo ? 2 : 1
+    const endBand = endBandOf(toc.bandwidth)
+    const lm = lmOf(toc.frameDurationMs)
+    for (const frame of toc.frames) {
+      if (lm < 0 || !frame.present || frame.end <= frame.start) continue
+      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
+      let next = gen.next()
+      while (!next.done) {
+        steps.push(next.value)
+        next = gen.next()
+      }
+    }
+  }
+  return { segment, steps, packetStepIndex }
+}
+
 /**
  * Decode one packet's CELT frames WITH steps, using the true threaded
  * state: the packet's segment must already be decoded (decodeOpusSegments

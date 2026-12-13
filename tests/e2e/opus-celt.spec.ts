@@ -8,7 +8,7 @@ test.describe('Ogg Opus CELT decode visualization', () => {
 
     // Open a packet — its decode steps are the timeline.
     await page.getByTestId('opus-packet-0').click()
-    await expect(page.getByTestId('scope-breadcrumb')).toContainText('packet #0')
+    await expect(page.getByTestId('scope-breadcrumb')).toContainText('segment 0 — packets 0–19')
 
     // The CELT tab shows the empty state before any band decodes.
     await page.getByTestId('tab-celt').click()
@@ -42,7 +42,7 @@ test.describe('Ogg Opus CELT decode visualization', () => {
           const pinia = app.__vue_app__.config.globalProperties.$pinia
           const timeline = pinia._s.get('timeline')
           const file = pinia._s.get('file')
-          const steps = file.activeOpusPacket.steps
+          const steps = file.activeOpusScope.steps
           let seen = 0
           const idx = steps.findIndex((s: { type: string }) => {
             if (s.type === stepType) seen++

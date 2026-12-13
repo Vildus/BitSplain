@@ -5,22 +5,32 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
 import type { CeltBandStep, CeltPvqStep, CeltSynthesisStep } from '@/lib/steps'
+import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const packet = computed(() => {
-  const p = fileStore.activeOpusPacket
-  return fileStore.scopeKind === 'opus' ? p : null
+const scope = computed(() => {
+  const s = fileStore.activeOpusScope
+  return fileStore.scopeKind === 'opus' ? s : null
 })
 
-/** The packet's steps up to (and including) the timeline cursor — the
- *  decode state to visualize. */
+/** The packet under the timeline cursor (its steps are a slice of the
+ *  segment scope's). */
+const packet = computed(() => {
+  const s = scope.value
+  if (!s) return null
+  return opusScopeCursorPacket(s, Math.min(timeline.current, s.steps.length - 1))
+})
+
+/** The cursor packet's steps up to (and including) the timeline cursor —
+ *  the decode state to visualize. */
 const stepsSoFar = computed(() => {
   const p = packet.value
   if (!p) return []
-  const idx = Math.min(timeline.current, p.steps.length - 1)
-  return p.steps.slice(0, idx + 1)
+  const scopeStart = scope.value!.packetStepIndex[p.localIndex]!
+  const inPacket = Math.min(timeline.current, scope.value!.steps.length - 1) - scopeStart
+  return p.steps.slice(0, Math.max(0, inPacket + 1))
 })
 
 const bandsDone = computed(() =>
@@ -284,7 +294,7 @@ const progressLabel = computed(() => {
         <h3 class="text-sm font-bold text-slate-200">
           CELT decode
           <span class="ml-2 text-[11px] font-normal text-slate-500">
-            packet #{{ packet.index }} — the spectrum builds band by band as the timeline walks the decode
+            packet #{{ packet.entry.packetIndex }} — the spectrum builds band by band as the timeline walks the decode
           </span>
         </h3>
         <span class="font-mono text-[11px] text-slate-400">{{ progressLabel }}</span>

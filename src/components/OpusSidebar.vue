@@ -2,8 +2,11 @@
 import { computed } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 
 const fileStore = useFileStore()
+const timeline = useTimelineStore()
 
 const model = computed(() => {
   const m = fileStore.model
@@ -15,15 +18,35 @@ const duration = computed(() => {
   return samples / 48000
 })
 
-const activePacket = computed(() => fileStore.activeOpusPacket)
+const scope = computed(() => (model.value ? fileStore.activeOpusScope : null))
+const segment = computed(() => scope.value?.segment ?? null)
 
-/** Duration formatting for packet durations. */
-function ms(value: number): string {
-  return `${value} ms`
+/** The packet the timeline cursor sits in, within the scope. */
+const cursorPacket = computed(() => {
+  const s = scope.value
+  if (!s) return null
+  return opusScopeCursorPacket(s, Math.min(timeline.current, s.steps.length - 1))
+})
+
+/** Step within the scope → the neighboring segments. */
+function openSegmentIndex(index: number): void {
+  const m = model.value
+  if (!m) return
+  const size = fileStore.opusSegmentSize
+  const position = Math.min(index * size, m.container.audioPackets.length - 1)
+  fileStore.openOpusPacketAt(position)
+  const s = fileStore.activeOpusScope
+  if (s) timeline.goTo(0)
 }
 
-/** Close the open packet — back to the container steps. */
-function closePacket(): void {
+const segmentCount = computed(() => {
+  const m = model.value
+  if (!m) return 0
+  return Math.ceil(m.container.audioPackets.length / Math.max(1, fileStore.opusSegmentSize))
+})
+
+/** Close the scope — back to the container steps. */
+function closeScope(): void {
   fileStore.closeOpusPacket()
 }
 </script>
@@ -57,41 +80,89 @@ function closePacket(): void {
         </p>
       </header>
 
-      <!-- The open packet: what the timeline shows, and the way back. -->
-      <section v-if="activePacket">
-        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          Open packet
-        </h4>
-        <div
-          class="rounded-lg border border-amber-900/60 bg-amber-950/20 px-2 py-1.5 text-[10px] leading-relaxed text-amber-200"
-        >
-          <p class="font-semibold">
-            packet #{{ activePacket.index }} open — its decode steps are the timeline
+      <template v-if="segment">
+        <!-- The open segment: its packets ARE the timeline. -->
+        <section>
+          <div class="mb-1 flex items-baseline justify-between">
+            <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Segment {{ segment.index }} — packets {{ segment.packetStart }}–{{
+                segment.packetEnd - 1
+              }}
+            </h4>
+            <span class="flex gap-1">
+              <button
+                type="button"
+                data-testid="opus-segment-prev"
+                class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700 disabled:opacity-30"
+                :disabled="segment.index === 0"
+                title="the previous segment (decoded from its end state — exact threading)"
+                @click="openSegmentIndex(segment.index - 1)"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                data-testid="opus-segment-next"
+                class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700 disabled:opacity-30"
+                :disabled="segment.index >= segmentCount - 1"
+                title="the next segment (continues from this one's exit state)"
+                @click="openSegmentIndex(segment.index + 1)"
+              >
+                →
+              </button>
+            </span>
+          </div>
+          <p
+            v-if="segment.approximate"
+            class="mb-1 rounded border border-amber-900/60 bg-amber-950/20 px-1.5 py-1 text-[10px] leading-relaxed text-amber-200"
+            title="This segment decoded from a fresh state (a seek): its first ~1–2 frames' energies are approximate until the prediction converges — what libopus does when seeking."
+          >
+            ≈ seek segment — first frames' energies approximate
           </p>
-          <p v-if="activePacket.toc">
-            {{ activePacket.toc.mode }} {{ activePacket.toc.bandwidth }},
-            {{ ms(activePacket.toc.frameDurationMs) }} frames ×
-            {{ activePacket.toc.frameCount }},
-            {{ activePacket.toc.stereo ? 'stereo' : 'mono' }}
-          </p>
-          <p v-else>parse error</p>
+          <ul class="max-h-96 space-y-1 overflow-y-auto">
+            <li v-for="(entry, i) in segment.perPacket" :key="entry.packetIndex">
+              <button
+                type="button"
+                :data-testid="`opus-scope-packet-${entry.packetIndex}`"
+                class="w-full rounded-lg border px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
+                :class="[
+                  cursorPacket?.localIndex === i
+                    ? 'border-sky-600 bg-sky-950/30'
+                    : 'border-slate-800 bg-slate-900/60',
+                ]"
+                :title="`jump to packet #${entry.packetIndex}'s decode steps`"
+                @click="timeline.goTo(scope?.packetStepIndex[i] ?? 0)"
+              >
+                <span class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-slate-300">
+                    packet #{{ entry.packetIndex }}
+                    <span v-if="cursorPacket?.localIndex === i" class="text-sky-400">◀ here</span>
+                  </span>
+                  <span class="text-[10px] text-slate-500">
+                    {{ entry.frames.length }} frame{{ entry.frames.length === 1 ? '' : 's' }}
+                  </span>
+                </span>
+              </button>
+            </li>
+          </ul>
           <button
             type="button"
             data-testid="opus-close-packet"
-            class="mt-1.5 rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-200 hover:bg-slate-700"
-            @click="closePacket"
+            class="mt-2 w-full rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+            @click="closeScope"
           >
             ← back to container
           </button>
-        </div>
-      </section>
+        </section>
+      </template>
 
       <section v-else class="rounded-lg border border-slate-800 bg-slate-900/40 p-2 text-[10px] leading-relaxed text-slate-500">
         <p class="font-semibold text-slate-400">No packet open</p>
         <p class="mt-0.5">
           Packets decode on demand from the
           <span class="text-sky-400">Overview</span> tab (packet grid) or by clicking the
-          Audio tab's waveform and energy map.
+          Audio tab's waveform and energy map. Opening one puts its whole segment on the
+          timeline.
         </p>
       </section>
     </template>

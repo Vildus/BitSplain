@@ -16,8 +16,8 @@ const codecLabel = computed(() => {
   return entry ? methodName(entry.method).replace(' (no compression)', '') : ''
 })
 
-/** Opus only: the currently open audio packet, if any. */
-const openPacketIndex = computed(() => fileStore.activeOpusPacket?.index ?? null)
+/** Opus only: the open segment scope, if any. */
+const opusScope = computed(() => fileStore.activeOpusScope)
 
 /** Back to the container steps (zip: entry listing, opus: the packet list). */
 function returnToContainer(): void {
@@ -31,7 +31,7 @@ function returnToContainer(): void {
 
 <template>
   <nav
-    v-if="fileStore.isZip || openPacketIndex !== null"
+    v-if="fileStore.isZip || opusScope !== null"
     data-testid="scope-breadcrumb"
     class="flex items-center gap-2 border-b border-slate-800 bg-slate-950 px-4 py-1.5 text-xs"
     aria-label="Timeline scope"
@@ -53,7 +53,7 @@ function returnToContainer(): void {
       <span class="truncate font-semibold text-amber-300">📄 {{ entryName }}</span>
       <span class="text-slate-600">— {{ codecLabel }} decode steps</span>
     </template>
-    <template v-else>
+    <template v-else-if="opusScope">
       <button
         type="button"
         class="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
@@ -64,9 +64,10 @@ function returnToContainer(): void {
       </button>
       <span class="text-slate-600">›</span>
       <span class="truncate font-semibold text-amber-300">
-        🎵 packet #{{ openPacketIndex }}
+        🎵 segment {{ opusScope.segment.index }} — packets
+        {{ opusScope.segment.packetStart }}–{{ opusScope.segment.packetEnd - 1 }}
       </span>
-      <span class="text-slate-600">— CELT decode steps</span>
+      <span class="text-slate-600">— walk the decode, packet by packet</span>
     </template>
   </nav>
 </template>

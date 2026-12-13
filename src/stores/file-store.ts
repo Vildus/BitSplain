@@ -19,14 +19,15 @@ import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
-import { cachedOpusPacket, openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
+import type { OpusPacketModel } from '@/lib/opus/opus-model'
 import {
   startOpusStreamDecode,
   decodeOpusSegment,
-  decodeOpusPacketSteps,
+  decodeOpusSegmentSteps,
   opusDecodedSamples,
   opusDecodedSegments,
   type OpusSegment,
+  type OpusSegmentScope,
   type OpusStreamDecode,
 } from '@/lib/opus/decode-pcm'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
@@ -37,7 +38,6 @@ import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 const FLAC_MAX_BYTES = 64 * 1024 * 1024
 const GIF_MAX_BYTES = FLAC_MAX_BYTES
 import type { DecodeStep } from '@/lib/steps'
-import type { CeltFrameResult } from '@/lib/opus/celt/frame'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
 import { fetchSampleBytes, getSample } from '@/samples'
@@ -84,6 +84,12 @@ export const useFileStore = defineStore('file', () => {
   const opusSegmentSize = ref(20)
   /** Opus only: the segment the Audio tab shows. */
   const activeOpusSegment = ref<OpusSegment | null>(null)
+
+  /** Opus only: the segment scope — a segment's steps as the timeline. */
+  const activeOpusScope = ref<OpusSegmentScope | null>(null)
+
+  /** Opus only: the segment-scopes cache (steps are ~500/packet). */
+  const opusScopeCache = new Map<string, OpusSegmentScope>()
 
   const isZip = computed(() => model.value?.kind === 'zip')
 
@@ -186,10 +192,11 @@ export const useFileStore = defineStore('file', () => {
       return activeJpegScan.value ? [...m.steps, ...activeJpegScan.value.steps] : m.steps
     }
     if (m.kind === 'opus') {
-      // A packet open REPLACES the container steps: walking a CELT decode
-      // should not mean clicking past every page and packet step first.
-      // The breadcrumb returns to the container scope.
-      return activeOpusPacket.value ? activeOpusPacket.value.steps : m.steps
+      // A segment open REPLACES the container steps: walking a CELT
+      // decode means walking that segment's packets, in order — not
+      // clicking past every page and packet step first. The breadcrumb
+      // returns to the container scope.
+      return activeOpusScope.value ? activeOpusScope.value.steps : m.steps
     }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
@@ -371,54 +378,51 @@ export const useFileStore = defineStore('file', () => {
     activeEntry.value = null
   }
 
-  /** Opus only: packet-steps cache — a replay is ~a segment's worth of
-   *  frames, so re-opening a packet must not re-decode it. */
-  const opusPacketStepsCache = new Map<string, { steps: DecodeStep[]; frames: CeltFrameResult[] }>()
-
   /**
-   * Opus only: decode (or fetch from cache) one audio packet — with the
-   * TRUE threaded state (replayed from its segment's snapshot) — and
-   * make its steps the timeline scope.
+   * Opus only: open the segment containing this packet as the timeline
+   * scope (its packets' decode steps, in order) — and position the
+   * timeline at the packet's first step. The steps replay from the
+   * segment's entry snapshot: the same state the audio decode used, so
+   * the timeline matches the waveform exactly.
    */
   function openOpusPacketAt(packetIndex: number): void {
     const m = model.value
     if (m?.kind !== 'opus') return
-    const cached = cachedOpusPacket(m, packetIndex)
-    if (cached) {
-      activeOpusPacket.value = cached
-      return
-    }
     try {
-      const decode = opusDecode.value
-      // The segment containing the packet must be decoded first (the
-      // state threads through it); this also grows the audio decode.
       openOpusSegmentAt(packetIndex)
-      if (decode ?? opusDecode.value) {
-        const d = opusDecode.value!
-        const cacheKey = `${m.fileName}:${d.segments.size}:${opusSegmentSize.value}:${packetIndex}`
-        const decoded =
-          opusPacketStepsCache.get(cacheKey) ??
-          decodeOpusPacketSteps(bytes.value!, m.container, d, packetIndex)
-        if (!opusPacketStepsCache.has(cacheKey)) {
-          opusPacketStepsCache.set(cacheKey, decoded)
-          if (opusPacketStepsCache.size > 32) {
-            const first = opusPacketStepsCache.keys().next().value
-            if (first !== undefined) opusPacketStepsCache.delete(first)
+      const d = opusDecode.value
+      const segment = activeOpusSegment.value
+      if (d && segment) {
+        // Reuse the scope when it already shows this segment; generate it
+        // (from the segment's entry snapshot) otherwise.
+        if (activeOpusScope.value?.segment !== segment) {
+          const cacheKey = `${m.fileName}:${segment.index}:${segment.packetStart}`
+          const cached = opusScopeCache.get(cacheKey)
+          if (cached && cached.segment === segment) {
+            activeOpusScope.value = cached
+          } else {
+            const generated = decodeOpusSegmentSteps(d, bytes.value!, m.container, segment.index)
+            if (generated) {
+              opusScopeCache.set(cacheKey, generated)
+              if (opusScopeCache.size > 6) {
+                const first = opusScopeCache.keys().next().value
+                if (first !== undefined) opusScopeCache.delete(first)
+              }
+              activeOpusScope.value = generated
+            }
           }
         }
-        activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex, decoded)
-        return
       }
+      // The caller positions the timeline (the scope's packetStepIndex).
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
     }
-    // Fallback: the TOC + packing steps alone.
-    activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex)
   }
 
   /** Opus only: close the open packet — back to the container steps. */
   function closeOpusPacket(): void {
     activeOpusPacket.value = null
+    activeOpusScope.value = null
   }
 
   /**
@@ -469,7 +473,8 @@ export const useFileStore = defineStore('file', () => {
     opusDecode.value = null
     opusDecodeVersion.value++
     activeOpusSegment.value = null
-    opusPacketStepsCache.clear()
+    activeOpusScope.value = null
+    opusScopeCache.clear()
     if (wasOpen) ensureOpusAudio()
   }
 
@@ -553,7 +558,10 @@ export const useFileStore = defineStore('file', () => {
     opusDecode.value = null
     opusDecodeVersion.value++
     activeOpusSegment.value = null
-    opusPacketStepsCache.clear()
+    activeOpusScope.value = null
+    opusScopeCache.clear()
+    activeOpusScope.value = null
+    opusScopeCache.clear()
   }
 
   return {
@@ -588,6 +596,7 @@ export const useFileStore = defineStore('file', () => {
     activeJpegScan,
     openJpegScanAt,
     activeOpusPacket,
+    activeOpusScope,
     opusDecode,
     opusDecodeVersion,
     opusSegmentSize,
