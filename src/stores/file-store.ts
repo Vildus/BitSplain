@@ -20,7 +20,13 @@ import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import { openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
-import { decodeOpusPcm, type OpusPcmResult } from '@/lib/opus/decode-pcm'
+import {
+  startOpusStreamDecode,
+  decodeOpusSegments,
+  opusDecodeProgress,
+  type OpusSegment,
+  type OpusStreamDecode,
+} from '@/lib/opus/decode-pcm'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
@@ -62,8 +68,12 @@ export const useFileStore = defineStore('file', () => {
   const activeJpegScan = ref<JpegScanModel | null>(null)
   const activeOpusPacket = ref<OpusPacketModel | null>(null)
 
-  /** Opus only: the whole-stream PCM decode (lazily, on the Audio tab). */
-  const opusPcm = ref<OpusPcmResult | null>(null)
+  /** Opus only: the incremental segment decode (lazily, on the Audio tab). */
+  const opusDecode = ref<OpusStreamDecode | null>(null)
+  /** Opus only: packets per decoded segment (the Audio tab's window). */
+  const opusSegmentSize = ref(20)
+  /** Opus only: the segment the Audio tab shows. */
+  const activeOpusSegment = ref<OpusSegment | null>(null)
 
   const isZip = computed(() => model.value?.kind === 'zip')
 
@@ -84,6 +94,13 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded file is an Ogg Opus stream. */
   const isOpus = computed(() => model.value?.kind === 'opus')
+
+  /** Opus only: how far the incremental decode has reached (trimmed samples). */
+  const opusProgress = computed(() => {
+    const m = model.value
+    const d = opusDecode.value
+    return m?.kind === 'opus' && d ? opusDecodeProgress(d, m.container) : 0
+  })
 
   /** True when the loaded file is a bzip2 stream. */
   const isBzip2 = computed(() => model.value?.kind === 'bzip2')
@@ -165,8 +182,10 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') return m.output
-    if (m.kind === 'opus')
-      return opusPcm.value ? new Uint8Array(opusPcm.value.pcm.buffer, opusPcm.value.pcm.byteOffset, opusPcm.value.pcm.byteLength) : new Uint8Array(0)
+    if (m.kind === 'opus') {
+      const seg = activeOpusSegment.value
+      return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
+    }
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
@@ -351,17 +370,47 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
-   * Opus only: decode the whole stream's PCM once (cached until the
-   * file changes). The Audio tab's waveform + energy map render from it.
+   * Opus only: start (or reuse) the incremental decode and open segment 0.
+   * The Audio tab's waveform + energy map render from the decoded segments.
    */
-  function ensureOpusPcm(): void {
+  function ensureOpusAudio(): void {
     const m = model.value
-    if (m?.kind !== 'opus' || opusPcm.value) return
+    if (m?.kind !== 'opus') return
     try {
-      opusPcm.value = decodeOpusPcm(bytes.value!, m.container)
+      opusDecode.value ??= startOpusStreamDecode(m.container)
+      decodeOpusSegments(opusDecode.value, bytes.value!, m.container, 0, opusSegmentSize.value)
+      if (!activeOpusSegment.value) activeOpusSegment.value = opusDecode.value.segments[0] ?? null
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
     }
+  }
+
+  /**
+   * Opus only: open the segment containing the given audio-packet
+   * position, decoding (in order, from the last snapshot) as needed.
+   */
+  function openOpusSegmentAt(packetPosition: number): void {
+    const m = model.value
+    if (m?.kind !== 'opus') return
+    try {
+      opusDecode.value ??= startOpusStreamDecode(m.container)
+      const size = opusSegmentSize.value
+      const index = Math.max(0, Math.floor(packetPosition / size))
+      decodeOpusSegments(opusDecode.value, bytes.value!, m.container, index, size)
+      activeOpusSegment.value = opusDecode.value.segments[index] ?? null
+    } catch (error) {
+      m.error = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /** Opus only: change the segment size — the decode restarts. */
+  function setOpusSegmentSize(size: number): void {
+    if (size === opusSegmentSize.value) return
+    opusSegmentSize.value = size
+    const wasOpen = activeOpusSegment.value !== null
+    opusDecode.value = null
+    activeOpusSegment.value = null
+    if (wasOpen) ensureOpusAudio()
   }
 
   /**
@@ -441,7 +490,8 @@ export const useFileStore = defineStore('file', () => {
     activeSevenzFolder.value = null
     activeJpegScan.value = null
     activeOpusPacket.value = null
-    opusPcm.value = null
+    opusDecode.value = null
+    activeOpusSegment.value = null
   }
 
   return {
@@ -476,8 +526,14 @@ export const useFileStore = defineStore('file', () => {
     activeJpegScan,
     openJpegScanAt,
     activeOpusPacket,
-    opusPcm,
-    ensureOpusPcm,
+    opusDecode,
+    opusSegmentSize,
+    activeOpusSegment,
+    opusProgress,
+
+    ensureOpusAudio,
+    openOpusSegmentAt,
+    setOpusSegmentSize,
     closeOpusPacket,
     openOpusPacketAt,
     activeZipEntry,

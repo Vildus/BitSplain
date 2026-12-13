@@ -4,78 +4,122 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
+import {
+  clampView,
+  fitView,
+  pan,
+  pixelOfSample,
+  sampleAtPixel,
+  samplesPerPixel,
+  zoomAt,
+  type WaveView,
+} from '@/lib/audio/wave-view'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const model = computed(() => (fileStore.model?.kind === 'opus' ? fileStore.model : null))
-const pcm = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.opusPcm : null))
+const decode = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.opusDecode : null))
+const segment = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.activeOpusSegment : null))
 
-/** Decode the whole stream once, on first mount of this tab. */
+/** Decode segment 0 once, on first mount of this tab. */
 watch(
   () => model.value?.fileName,
   () => {
-    if (model.value) fileStore.ensureOpusPcm()
+    if (model.value) fileStore.ensureOpusAudio()
   },
   { immediate: true },
 )
 
 const SAMPLE_RATE = 48000
-const channels = computed(() => pcm.value?.channels ?? model.value?.container.head.channels ?? 1)
-const duration = computed(() => (pcm.value ? pcm.value.samples / SAMPLE_RATE : 0))
+const SEGMENT_SIZES = [5, 10, 20, 50, 100]
+
+const channels = computed(() => decode.value?.channels ?? model.value?.container.head.channels ?? 1)
+/** The active segment's interchannel sample count. */
+const segmentSamples = computed(() =>
+  segment.value ? segment.value.pcm.length : 0,
+)
+const totalSamples = computed(() => model.value?.container.totalSamples ?? 0)
 
 /** Band edge in Hz (the 5 ms band table scales to 200 Hz steps at 48 kHz). */
 function bandHz(band: number): number {
   return eband5ms[band]! * 200
 }
 
-/** The packet column under a given x pixel of the energy map. */
-function packetAtX(x: number, width: number): number {
-  const p = pcm.value
-  if (!p || p.samples === 0) return -1
-  const t = (x / width) * p.samples
-  // perPacket is in stream order; find the last packet starting at or
-  // before t (sampleOffset values are monotonic).
-  let lo = 0
-  let hi = p.perPacket.length - 1
-  let found = -1
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if (p.perPacket[mid]!.sampleOffset <= t) {
-      found = mid
-      lo = mid + 1
-    } else {
-      hi = mid - 1
-    }
-  }
-  return found
-}
-
 // ---- playhead: the packet containing the current timeline step ----
 
-/** The byte position of the current step, if it maps into the stream. */
 const currentByte = computed<number | null>(() => {
   const step = timeline.currentStep
   if (!step) return null
   return step.bitStart / 8
 })
 
-/** The index (into audioPackets/perPacket) the timeline currently sits in. */
+/** The audio-packet POSITION the timeline currently sits in, if decoded. */
 const currentPacket = computed<number | null>(() => {
   const m = model.value
+  const d = decode.value
   const byte = currentByte.value
-  if (!m || byte === null) return null
+  if (!m || !d || byte === null) return null
   const packets = m.container.audioPackets
-  for (let i = packets.length - 1; i >= 0; i--) {
+  for (let i = Math.min(d.perPacket.length, packets.length) - 1; i >= 0; i--) {
     if (byte >= packets[i]!.start) return i
   }
   return null
 })
 
+// ---- view state: zoom + pan over the active segment ----
+
+const view = ref<WaveView>({ start: 0, visible: 1 })
+const viewInitialized = ref(false)
+
+watch(segmentSamples, (count) => {
+  if (!viewInitialized.value && count > 0) {
+    view.value = fitView(count)
+    viewInitialized.value = true
+  }
+})
+
+function onWheel(event: WheelEvent): void {
+  const canvas = waveRef.value
+  if (!canvas || segmentSamples.value === 0) return
+  event.preventDefault()
+  const rect = canvas.getBoundingClientRect()
+  const fraction = (event.clientX - rect.left) / rect.width
+  view.value = zoomAt(view.value, fraction, event.deltaY < 0 ? 1 : -1, segmentSamples.value)
+}
+
+let dragging = false
+let dragX = 0
+
+function onPointerDown(event: PointerEvent): void {
+  dragging = true
+  dragX = event.clientX
+  const target = event.currentTarget
+  if (target instanceof HTMLElement) target.setPointerCapture(event.pointerId)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (dragging && segmentSamples.value > 0) {
+    const canvas = waveRef.value!
+    const rect = canvas.getBoundingClientRect()
+    const delta = ((event.clientX - dragX) / rect.width) * view.value.visible
+    dragX = event.clientX
+    view.value = pan(view.value, delta, segmentSamples.value)
+  } else {
+    waveHover(event)
+  }
+}
+
+function onPointerUp(): void {
+  dragging = false
+}
+
 // ---- canvases ----
 
 const waveRef = ref<HTMLCanvasElement | null>(null)
+const playheadRef = ref<HTMLCanvasElement | null>(null)
 const mapRef = ref<HTMLCanvasElement | null>(null)
+const overviewRef = ref<HTMLCanvasElement | null>(null)
 const hover = ref<{ time: number; value: string } | null>(null)
 const mapHover = ref<{ packet: number; band: number; energy: number } | null>(null)
 
@@ -92,10 +136,19 @@ function energyColor(e: number): [number, number, number] {
   return [Math.round(2 + u * (251 - 2)), Math.round(132 + u * (191 - 132)), Math.round(204 + u * (36 - 204))]
 }
 
+/** The opened packet's position within the decoded packets, if any. */
+const openPacketPosition = computed<number | null>(() => {
+  const d = decode.value
+  const open = fileStore.activeOpusPacket
+  if (!d || !open) return null
+  return d.perPacket.findIndex((p) => p.packetIndex === open.index)
+})
+
+/** The static waveform layer — the active segment's min/max envelope. */
 function drawWave(): void {
   const canvas = waveRef.value
-  const p = pcm.value
-  if (!canvas || !p) return
+  const seg = segment.value
+  if (!canvas || !seg) return
   const parent = canvas.parentElement!
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(1, Math.floor(parent.clientWidth))
@@ -108,8 +161,9 @@ function drawWave(): void {
   ctx.fillRect(0, 0, w, h)
 
   const cc = channels.value
+  const count = seg.pcm.length
+  const v = clampView(view.value, count)
   const laneH = h / cc
-  // Column boundaries per channel: min/max envelope.
   for (let ch = 0; ch < cc; ch++) {
     const mid = Math.round((ch + 0.5) * laneH)
     ctx.strokeStyle = '#1e293b'
@@ -118,18 +172,19 @@ function drawWave(): void {
     ctx.lineTo(w, mid + 0.5)
     ctx.stroke()
   }
-  const samplesPerCol = Math.max(1, Math.ceil(p.samples / w))
+  // Min/max envelope per pixel column, within the view.
+  const spp = samplesPerPixel(v, w)
   for (let col = 0; col < w; col++) {
-    const start = col * samplesPerCol
-    if (start >= p.samples) break
-    const end = Math.min(p.samples, start + samplesPerCol)
+    const start = Math.floor(v.start + col * spp)
+    const end = Math.min(count, Math.floor(v.start + (col + 1) * spp) + 1)
+    if (start >= end) break
     for (let ch = 0; ch < cc; ch++) {
       let min = 32767
       let max = -32768
       for (let i = start; i < end; i++) {
-        const v = p.pcm[i * cc + ch]!
-        if (v < min) min = v
-        if (v > max) max = v
+        const s = seg.pcm[i * cc + ch]!
+        if (s < min) min = s
+        if (s > max) max = s
       }
       const laneTop = ch * laneH
       const y1 = laneTop + ((1 - max / 32768) * laneH) / 2
@@ -139,35 +194,91 @@ function drawWave(): void {
     }
   }
 
-  // The opened packet's span, then the timeline playhead packet.
-  const openIdx = fileStore.activeOpusPacket
-    ? model.value?.container.audioPackets.findIndex((pk) => pk.index === fileStore.activeOpusPacket!.index)
-    : null
-  if (openIdx != null && openIdx >= 0 && p.perPacket[openIdx]) {
-    const x0 = (p.perPacket[openIdx]!.sampleOffset / p.samples) * w
-    const nextOff = p.perPacket[openIdx + 1]?.sampleOffset ?? p.samples
-    const x1 = (nextOff / p.samples) * w
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.12)'
-    ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h)
-    ctx.strokeStyle = '#f59e0b'
-    ctx.lineWidth = 1.5
-    ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
-  }
-  const cur = currentPacket.value
-  if (cur != null && cur !== openIdx && p.perPacket[cur]) {
-    const x = (p.perPacket[cur]!.sampleOffset / p.samples) * w
-    ctx.strokeStyle = '#f59e0b'
-    ctx.beginPath()
-    ctx.moveTo(x + 0.5, 0)
-    ctx.lineTo(x + 0.5, h)
-    ctx.stroke()
+  // The opened packet's span within this segment, in view space.
+  const openPos = openPacketPosition.value
+  if (openPos != null && openPos >= seg.packetStart && openPos < seg.packetEnd) {
+    const entry = seg.perPacket[openPos - seg.packetStart]
+    if (entry) {
+      const next = seg.perPacket[openPos - seg.packetStart + 1]?.sampleOffset ?? opusSegmentEnd(seg)
+      const s0 = (entry.sampleOffset - seg.sampleOffset) * cc
+      const s1 = (next - seg.sampleOffset) * cc
+      const x0 = pixelOfSample(v, s0, w)
+      const x1 = pixelOfSample(v, s1, w)
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.12)'
+      ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h)
+      ctx.strokeStyle = '#f59e0b'
+      ctx.lineWidth = 1.5
+      ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
+    }
   }
 }
 
+/** The segment's last sample offset in the trimmed stream. */
+function opusSegmentEnd(seg: NonNullable<typeof segment.value>): number {
+  const d = decode.value
+  const total = totalSamples.value
+  if (!d) return total
+  const next = d.segments[seg.index + 1]
+  if (next) return next.sampleOffset
+  return Math.max(seg.sampleOffset, Math.min(fileStore.opusProgress, total))
+}
+
+/** The overlay layer — the audio playhead + the timeline's packet marker.
+ *  Cheap on purpose: redrawn on every timeline step while playing. */
+function drawPlayhead(): void {
+  const canvas = playheadRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')!
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 1
+  const cssH = canvas.clientHeight || 1
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+  const seg = segment.value
+  if (!seg || segmentSamples.value === 0) return
+  const v = clampView(view.value, segmentSamples.value)
+
+  // The audio playhead (playback position).
+  if (playing.value || playheadSample.value > 0) {
+    const x = pixelOfSample(v, playheadSample.value * channels.value, cssW)
+    if (x >= 0 && x <= cssW) {
+      ctx.strokeStyle = '#fbbf24'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, cssH)
+      ctx.stroke()
+    }
+  }
+
+  // The packet the timeline cursor sits in (when it is inside this
+  // segment) — a sky marker at the packet's first sample.
+  const cur = currentPacket.value
+  if (cur != null && cur >= seg.packetStart && cur < seg.packetEnd) {
+    const entry = seg.perPacket[cur - seg.packetStart]
+    if (entry) {
+      const x = pixelOfSample(v, (entry.sampleOffset - seg.sampleOffset) * channels.value, cssW)
+      if (x >= 0 && x <= cssW) {
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        ctx.moveTo(x, 0)
+        ctx.lineTo(x, cssH)
+        ctx.stroke()
+      }
+    }
+  }
+}
+
+/** The energy map — every packet decoded so far, one column stripe each. */
 function drawMap(): void {
   const canvas = mapRef.value
-  const p = pcm.value
-  if (!canvas || !p) return
+  const d = decode.value
+  if (!canvas || !d) return
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(1, Math.floor(canvas.clientWidth))
   const h = Math.max(1, Math.floor(canvas.clientHeight))
@@ -177,16 +288,17 @@ function drawMap(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
-  if (p.samples === 0) return
+  const total = totalSamples.value
+  if (total === 0) return
 
   const cc = channels.value
-  for (let pi = 0; pi < p.perPacket.length; pi++) {
-    const entry = p.perPacket[pi]!
-    const nextOff = p.perPacket[pi + 1]?.sampleOffset ?? p.samples
-    const span = Math.max(1, nextOff - entry.sampleOffset)
-    const x0 = (entry.sampleOffset / p.samples) * w
-    const x1 = ((entry.sampleOffset + span) / p.samples) * w
-    const colW = Math.max(1, x1 - x0)
+  let previousOffset = 0
+  for (let pi = 0; pi < d.perPacket.length; pi++) {
+    const entry = d.perPacket[pi]!
+    const nextOffset = d.perPacket[pi + 1]?.sampleOffset ?? Math.max(entry.sampleOffset, fileStore.opusProgress)
+    const x0 = (entry.sampleOffset / total) * w
+    const x1 = Math.max(x0 + 0.5, (nextOffset / total) * w)
+    const colW = x1 - x0
     const frames = entry.frames
     for (let f = 0; f < frames.length; f++) {
       const fx0 = x0 + (colW * f) / frames.length
@@ -201,94 +313,207 @@ function drawMap(): void {
         ctx.fillRect(fx0, ((NB_EBANDS - 1 - band) / NB_EBANDS) * h, fw, h / NB_EBANDS + 1)
       }
     }
+    previousOffset = nextOffset
   }
-  // The opened packet's column.
-  const openIdx = fileStore.activeOpusPacket
-    ? model.value?.container.audioPackets.findIndex((pk) => pk.index === fileStore.activeOpusPacket!.index)
-    : null
-  if (openIdx != null && openIdx >= 0 && p.perPacket[openIdx]) {
-    const x0 = (p.perPacket[openIdx]!.sampleOffset / p.samples) * w
-    const nextOff = p.perPacket[openIdx + 1]?.sampleOffset ?? p.samples
-    const x1 = (nextOff / p.samples) * w
+  // The active segment's extent + the opened packet's column.
+  const seg = segment.value
+  if (seg) {
+    const x0 = (seg.sampleOffset / total) * w
+    const x1 = (opusSegmentEnd(seg) / total) * w
+    ctx.strokeStyle = '#fbbf24'
+    ctx.lineWidth = 1
+    ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
+  }
+  const openPos = openPacketPosition.value
+  if (openPos != null && d.perPacket[openPos] && openPos < d.perPacket.length) {
+    const x = (d.perPacket[openPos]!.sampleOffset / total) * w
     ctx.strokeStyle = '#f59e0b'
     ctx.lineWidth = 1.5
-    ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
+    ctx.beginPath()
+    ctx.moveTo(x + 0.5, 0)
+    ctx.lineTo(x + 0.5, h)
+    ctx.stroke()
+  }
+  void previousOffset
+}
+
+/** The overview strip — the whole stream: decoded coverage + the segment. */
+function drawOverview(): void {
+  const canvas = overviewRef.value
+  const d = decode.value
+  if (!canvas || !d) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  const total = totalSamples.value
+  if (total === 0) return
+  // Decoded coverage: a subtle sky bar along the bottom.
+  const progress = Math.min(fileStore.opusProgress, total)
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.35)'
+  ctx.fillRect(0, h - 3, (progress / total) * w, 3)
+  // Per-packet tick marks (packet sizes → ink density).
+  ctx.fillStyle = '#334155'
+  for (let pi = 0; pi < d.perPacket.length; pi++) {
+    const entry = d.perPacket[pi]!
+    const x = (entry.sampleOffset / total) * w
+    ctx.fillRect(x, 2, 1, h - 6)
+  }
+  // The active segment's rect.
+  const seg = segment.value
+  if (seg) {
+    const x0 = (seg.sampleOffset / total) * w
+    const x1 = (opusSegmentEnd(seg) / total) * w
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.25)'
+    ctx.fillRect(x0, 1, Math.max(2, x1 - x0), h - 2)
+    ctx.strokeStyle = '#f59e0b'
+    ctx.strokeRect(x0 + 0.5, 1.5, Math.max(2, x1 - x0) - 1, h - 3)
   }
 }
 
-function redraw(): void {
+function redrawStatic(): void {
   drawWave()
   drawMap()
+  drawOverview()
 }
 
 let resizeObserver: ResizeObserver | null = null
 
 onMounted(() => {
-  resizeObserver = new ResizeObserver(() => redraw())
+  resizeObserver = new ResizeObserver(() => {
+    redrawStatic()
+    drawPlayhead()
+  })
   if (waveRef.value?.parentElement) resizeObserver.observe(waveRef.value.parentElement)
   if (mapRef.value) resizeObserver.observe(mapRef.value)
-  redraw()
+  if (overviewRef.value) resizeObserver.observe(overviewRef.value)
+  redrawStatic()
+  drawPlayhead()
 })
-onBeforeUnmount(() => resizeObserver?.disconnect())
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  stop()
+  if (playheadFrame !== null) cancelAnimationFrame(playheadFrame)
+  void audioContext?.close()
+})
 
-watch([pcm, currentPacket, () => fileStore.activeOpusPacket], redraw)
+// Static layers react to data/selection/view changes — NOT to timeline
+// steps (the playhead overlay handles those, cheaply).
+watch([decode, segment, view], redrawStatic)
+watch(currentPacket, drawPlayhead)
 
-// ---- hover + click ----
+// ---- hover ----
 
 function waveHover(event: PointerEvent): void {
-  const p = pcm.value
+  const seg = segment.value
   const canvas = waveRef.value
-  if (!p || !canvas || p.samples === 0) return
+  if (!seg || !canvas || seg.pcm.length === 0) return
   const rect = canvas.getBoundingClientRect()
-  const x = event.clientX - rect.left
-  const t = (x / rect.width) * p.samples
+  const v = clampView(view.value, seg.pcm.length)
+  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
   const cc = channels.value
-  const sample = Math.min(p.samples - 1, Math.max(0, Math.floor(t)))
   const lane = Math.min(cc - 1, Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * cc)))
+  if (inter < 0 || inter >= seg.pcm.length) {
+    hover.value = null
+    return
+  }
+  const sample = Math.floor(inter / cc)
   hover.value = {
-    time: t / SAMPLE_RATE,
-    value: `ch${lane}: ${p.pcm[sample * cc + lane] ?? 0}`,
+    time: (seg.sampleOffset + sample) / SAMPLE_RATE,
+    value: `ch${lane}: ${seg.pcm[inter - (inter % cc) + lane] ?? 0}`,
   }
 }
 
 function onMapHover(event: PointerEvent): void {
-  const p = pcm.value
+  const d = decode.value
   const canvas = mapRef.value
-  if (!p || !canvas || p.samples === 0) return
+  if (!d || !canvas || totalSamples.value === 0) return
   const rect = canvas.getBoundingClientRect()
-  const pi = packetAtX(event.clientX - rect.left, rect.width)
+  const t = ((event.clientX - rect.left) / rect.width) * totalSamples.value
   const bandRow = Math.floor(((event.clientY - rect.top) / rect.height) * NB_EBANDS)
   const band = NB_EBANDS - 1 - bandRow
-  if (pi < 0 || band < 0 || band >= NB_EBANDS) {
+  // The last packet starting at or before t.
+  let found = -1
+  for (let i = d.perPacket.length - 1; i >= 0; i--) {
+    if (d.perPacket[i]!.sampleOffset <= t) {
+      found = i
+      break
+    }
+  }
+  if (found < 0 || band < 0 || band >= NB_EBANDS) {
     mapHover.value = null
     return
   }
-  const entry = p.perPacket[pi]!
+  const entry = d.perPacket[found]!
   const frame = entry.frames[entry.frames.length - 1]
   mapHover.value = frame
-    ? { packet: pi, band, energy: frame.energies[band] ?? -28 }
-    : { packet: pi, band, energy: -28 }
+    ? { packet: found, band, energy: frame.energies[band] ?? -28 }
+    : { packet: found, band, energy: -28 }
 }
 
-function waveClick(event: MouseEvent): void {
-  const p = pcm.value
+// ---- clicks ----
+
+/** Waveform click: open the segment containing that time (audio follows). */
+function onWaveClick(event: MouseEvent): void {
+  const seg = segment.value
   const canvas = waveRef.value
-  if (!p || !canvas || p.samples === 0) return
+  if (!seg || !canvas || seg.pcm.length === 0) return
   const rect = canvas.getBoundingClientRect()
-  const pi = packetAtX(event.clientX - rect.left, rect.width)
-  openPacket(pi)
+  const v = clampView(view.value, seg.pcm.length)
+  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
+  const cc = channels.value
+  const sample = Math.floor(inter / cc)
+  const t = seg.sampleOffset + sample
+  const position = packetPositionAtTime(t)
+  if (position >= 0) fileStore.openOpusSegmentAt(position)
 }
 
-function mapClick(event: MouseEvent): void {
-  const p = pcm.value
+/** Energy-map click: open that packet's decode (the timeline scope). */
+function onMapClick(event: MouseEvent): void {
+  const d = decode.value
   const canvas = mapRef.value
-  if (!p || !canvas || p.samples === 0) return
+  if (!d || !canvas || totalSamples.value === 0) return
   const rect = canvas.getBoundingClientRect()
-  const pi = packetAtX(event.clientX - rect.left, rect.width)
-  openPacket(pi)
+  const t = ((event.clientX - rect.left) / rect.width) * totalSamples.value
+  const position = packetPositionAtTime(t)
+  if (position >= 0) openPacket(position)
 }
 
-/** Open a packet — its decode steps replace the timeline (index 0). */
+/** Overview click: open the segment at that time. */
+function onOverviewClick(event: MouseEvent): void {
+  const canvas = overviewRef.value
+  if (!canvas || totalSamples.value === 0) return
+  const rect = canvas.getBoundingClientRect()
+  const t = ((event.clientX - rect.left) / rect.width) * totalSamples.value
+  const position = packetPositionAtTime(t)
+  if (position >= 0) fileStore.openOpusSegmentAt(position)
+}
+
+/** The audio-packet position whose sample range contains t. Within the
+ *  decoded range this is exact; beyond it, extrapolate by the average
+ *  packet duration (navigation only — the decode corrects the offsets). */
+function packetPositionAtTime(t: number): number {
+  const d = decode.value
+  const m = model.value
+  if (!d || !m || d.perPacket.length === 0) return -1
+  const progress = fileStore.opusProgress
+  if (t >= progress) {
+    // Beyond the decoded range: extrapolate by the average packet duration.
+    const avg = Math.max(1, progress / d.perPacket.length)
+    return Math.min(m.container.audioPackets.length - 1, Math.floor(t / avg))
+  }
+  for (let i = d.perPacket.length - 1; i >= 0; i--) {
+    if (d.perPacket[i]!.sampleOffset <= t) return i
+  }
+  return 0
+}
+
+/** Open a packet and jump the timeline to its first step (the TOC). */
 function openPacket(pi: number): void {
   const m = model.value
   if (!m || pi < 0 || pi >= m.container.audioPackets.length) return
@@ -296,36 +521,155 @@ function openPacket(pi: number): void {
   timeline.goTo(0)
 }
 
-/** The opened packet's frames, for the detail strip. */
+/** The opened packet's frames, for the detail strip (within the segment). */
 const openFrames = computed(() => {
-  const p = pcm.value
+  const seg = segment.value
   const open = fileStore.activeOpusPacket
-  if (!p || !open) return null
-  const pi = p.perPacket.findIndex((e) => e.packetIndex === open.index)
-  return pi >= 0 ? p.perPacket[pi]! : null
+  if (!seg || !open) return null
+  const pi = seg.perPacket.findIndex((e) => e.packetIndex === open.index)
+  return pi >= 0 ? seg.perPacket[pi]! : null
 })
 
 const openToc = computed(() => fileStore.activeOpusPacket?.toc ?? null)
 
 /** Band-edge labels for the energy map's y axis. */
 const bandLabels = [0, 4, 8, 12, 16, 19].map((b) => ({ band: b, hz: bandHz(b) }))
+
+const decodedLabel = computed(() => {
+  const progress = fileStore.opusProgress
+  return `${((progress / SAMPLE_RATE) || 0).toFixed(2)}`
+})
+
+const zoomLabel = computed(() => {
+  const count = segmentSamples.value
+  if (!count) return ''
+  const v = clampView(view.value, count)
+  const ms = (v.visible / channels.value / SAMPLE_RATE) * 1000
+  return `${Math.round(v.visible / channels.value).toLocaleString()} samples ≈ ${ms.toFixed(ms < 10 ? 1 : 0)} ms`
+})
+
+// ---- playback (Web Audio) ----
+
+let audioContext: AudioContext | null = null
+let source: AudioBufferSourceNode | null = null
+let playStartedAt = 0
+let playOffset = 0
+const playing = ref(false)
+const playheadSample = ref(0)
+
+function pcmToAudioBuffer(context: AudioContext): AudioBuffer | null {
+  const seg = segment.value
+  const cc = channels.value
+  if (!seg || cc === 0) return null
+  const count = Math.floor(seg.pcm.length / cc)
+  const buffer = context.createBuffer(cc, Math.max(1, count), SAMPLE_RATE)
+  for (let c = 0; c < cc; c++) {
+    const data = buffer.getChannelData(c)
+    for (let i = 0; i < count; i++) data[i] = seg.pcm[i * cc + c]! / 32768
+  }
+  return buffer
+}
+
+function play(): void {
+  const seg = segment.value
+  if (!seg || seg.pcm.length === 0) return
+  stop()
+  audioContext ??= new AudioContext()
+  void audioContext.resume()
+  const buffer = pcmToAudioBuffer(audioContext)
+  if (!buffer) return
+  source = audioContext.createBufferSource()
+  source.buffer = buffer
+  source.connect(audioContext.destination)
+  source.onended = () => {
+    playing.value = false
+    playOffset = 0
+    playheadSample.value = 0
+    source = null
+    drawPlayhead()
+  }
+  playStartedAt = audioContext.currentTime
+  const count = Math.floor(seg.pcm.length / channels.value)
+  playOffset = playheadSample.value >= count - 1 ? 0 : playheadSample.value
+  source.start(0, playOffset / SAMPLE_RATE)
+  playing.value = true
+  requestPlayhead()
+}
+
+function pause(): void {
+  if (!audioContext || !source) return
+  playOffset = currentPlayheadSample()
+  stop()
+  playing.value = false
+}
+
+function stop(): void {
+  if (source) {
+    source.onended = null
+    source.stop()
+    source.disconnect()
+    source = null
+  }
+}
+
+function currentPlayheadSample(): number {
+  if (!playing.value || !audioContext) return playheadSample.value
+  const elapsed = audioContext.currentTime - playStartedAt
+  const count = Math.floor((segment.value?.pcm.length ?? 0) / channels.value)
+  return Math.min(count, playOffset + elapsed * SAMPLE_RATE)
+}
+
+let playheadFrame: number | null = null
+function requestPlayhead(): void {
+  if (playheadFrame !== null) return
+  playheadFrame = requestAnimationFrame(drawPlayheadFrame)
+}
+
+function drawPlayheadFrame(): void {
+  playheadFrame = null
+  if (playing.value) playheadSample.value = currentPlayheadSample()
+  drawPlayhead()
+  if (playing.value) requestPlayhead()
+}
 </script>
 
 <template>
   <div data-testid="opus-audio-panel" class="flex h-full flex-col gap-2 overflow-y-auto p-4">
-    <header class="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+    <header class="flex flex-wrap items-baseline gap-x-5 gap-y-1">
       <h3 class="text-sm font-bold text-slate-200">
         Audio
         <span class="ml-2 text-[11px] font-normal text-slate-500">
-          the decoded stream — click the waveform or the energy map to open that packet
+          decoded in segments — click the waveform or the overview to move, the energy map to open a packet
         </span>
       </h3>
-      <span v-if="pcm" class="font-mono text-[11px] text-slate-400">
+      <span v-if="decode" class="font-mono text-[11px] text-slate-400">
         48 kHz · {{ channels }} channel{{ channels === 1 ? '' : 's' }} ·
-        {{ pcm.samples.toLocaleString() }} samples ({{ duration.toFixed(2) }} s) ·
-        {{ pcm.perPacket.length.toLocaleString() }} packets
+        {{ decodedLabel }} s of {{ (totalSamples / SAMPLE_RATE).toFixed(2) }} s decoded ·
+        {{ decode.perPacket.length.toLocaleString() }} packets
       </span>
       <span v-else class="text-[11px] text-slate-500">decoding…</span>
+      <span class="flex items-center gap-2 text-[10px] text-slate-500">
+        <span v-if="zoomLabel" class="font-mono">{{ zoomLabel }}</span>
+        <label class="ml-1 flex items-center gap-1">
+          packets/segment
+          <select
+            data-testid="opus-segment-size"
+            class="rounded bg-slate-800 px-1 py-0.5 text-slate-200"
+            :value="fileStore.opusSegmentSize"
+            @change="fileStore.setOpusSegmentSize(Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="size in SEGMENT_SIZES" :key="size" :value="size">{{ size }}</option>
+          </select>
+        </label>
+      </span>
+      <button
+        type="button"
+        data-testid="play-button"
+        class="rounded-lg bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+        @click="playing ? pause() : play()"
+      >
+        {{ playing ? '❚❚ pause' : '▶ play segment' }}
+      </button>
     </header>
 
     <div class="relative min-h-[160px] flex-1">
@@ -333,9 +677,17 @@ const bandLabels = [0, 4, 8, 12, 16, 19].map((b) => ({ band: b, hz: bandHz(b) })
         ref="waveRef"
         data-testid="opus-waveform"
         class="absolute inset-0 h-full w-full cursor-crosshair rounded-xl border border-slate-800"
-        @pointermove="waveHover"
-        @pointerleave="hover = null"
-        @click="waveClick"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointerleave="onPointerUp"
+        @click="onWaveClick"
+      />
+      <canvas
+        ref="playheadRef"
+        class="pointer-events-none absolute inset-0 h-full w-full"
+        data-testid="opus-playhead"
       />
       <p
         v-if="hover"
@@ -353,7 +705,7 @@ const bandLabels = [0, 4, 8, 12, 16, 19].map((b) => ({ band: b, hz: bandHz(b) })
           class="h-40 w-full cursor-crosshair rounded-xl border border-slate-800"
           @pointermove="onMapHover"
           @pointerleave="mapHover = null"
-          @click="mapClick"
+          @click="onMapClick"
         />
         <p
           v-if="mapHover"
@@ -375,6 +727,17 @@ const bandLabels = [0, 4, 8, 12, 16, 19].map((b) => ({ band: b, hz: bandHz(b) })
         </span>
         <span class="absolute bottom-0 right-0 translate-y-1/2">20k</span>
       </div>
+    </div>
+
+    <!-- Overview: the whole stream, decoded coverage, the active segment. -->
+    <div class="flex shrink-0 items-center gap-2">
+      <span class="text-[9px] uppercase tracking-wider text-slate-600">overview</span>
+      <canvas
+        ref="overviewRef"
+        data-testid="opus-overview"
+        class="h-9 min-w-0 flex-1 cursor-pointer rounded-lg border border-slate-800"
+        @click="onOverviewClick"
+      />
     </div>
 
     <section v-if="openFrames" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">

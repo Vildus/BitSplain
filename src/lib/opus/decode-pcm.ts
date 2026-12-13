@@ -58,6 +58,130 @@ function tocOf(bytes: Uint8Array, packet: OpusPacketInfo): { toc: OpusPacketToc 
   return next.value
 }
 
+/** One decoded window of packets (the Audio tab's unit, like FLAC's segments). */
+export interface OpusSegment {
+  /** Segment number (0-based, contiguous from the stream start). */
+  index: number
+  /** First/last+1 audio-packet positions in the stream. */
+  packetStart: number
+  packetEnd: number
+  /** This segment's interleaved int16 PCM. */
+  pcm: Int16Array
+  /** First sample offset in the TRIMMED stream (≥ 0). */
+  sampleOffset: number
+  /** Per-packet decode info (energies for the map). */
+  perPacket: OpusPcmPacket[]
+}
+
+/** An incrementally decoded stream: contiguous segments from packet 0. */
+export interface OpusStreamDecode {
+  channels: number
+  segments: OpusSegment[]
+  /** The stream state after the last decoded packet — extends the decode. */
+  state: CeltStreamState
+  /** Per-channel samples decoded so far, INCLUDING the pre-skip. */
+  rawSamples: number
+  /** Per-packet entries in stream order (trimmed sample offsets). */
+  perPacket: OpusPcmPacket[]
+}
+
+/** Begin a stream decode: no packets decoded yet. */
+export function startOpusStreamDecode(container: OpusContainer): OpusStreamDecode {
+  return {
+    channels: container.head.channels,
+    segments: [],
+    state: new CeltStreamState(container.head.channels),
+    rawSamples: 0,
+    perPacket: [],
+  }
+}
+
+/** The trimmed sample offset of a raw (pre-skip included) position. */
+function trimmed(container: OpusContainer, raw: number): number {
+  return Math.max(0, Math.min(raw - container.head.preSkip, container.totalSamples))
+}
+
+/**
+ * Extend the decode until segment `through` exists (or the stream ends).
+ * Segments are `size` packets each, contiguous from packet 0 — the CELT
+ * state threads through, so packets are decoded strictly in order and
+ * the per-segment snapshots make extending cheap.
+ */
+export function decodeOpusSegments(
+  decode: OpusStreamDecode,
+  bytes: Uint8Array,
+  container: OpusContainer,
+  through: number,
+  size: number,
+): void {
+  const packets = container.audioPackets
+  while (decode.segments.length <= through && decode.segments.length * size < packets.length) {
+    const start = decode.segments.length * size
+    const end = Math.min(start + size, packets.length)
+    const chunks: Int16Array[] = []
+    const perPacket: OpusPcmPacket[] = []
+    const segRawStart = decode.rawSamples
+    for (let p = start; p < end; p++) {
+      const packet = packets[p]!
+      if (!packet.complete) break
+      const { toc } = tocOf(bytes, packet)
+      const entry: OpusPcmPacket = {
+        packetIndex: packet.index,
+        sampleOffset: trimmed(container, decode.rawSamples),
+        frames: [],
+        mode: toc ? toc.mode : 'celt',
+      }
+      if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) {
+        // Outside the CELT scope: zero-fill to keep the alignment.
+        const n = toc ? toc.frames.length * toc.frameDurationMs * 48 : 0
+        chunks.push(new Int16Array(n * decode.channels))
+        decode.rawSamples += n
+        perPacket.push(entry)
+        continue
+      }
+      const c = toc.stereo ? 2 : 1
+      const endBand = endBandOf(toc.bandwidth)
+      const lm = lmOf(toc.frameDurationMs)
+      for (const frame of toc.frames) {
+        if (lm < 0 || !frame.present || frame.end <= frame.start) continue
+        const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, decode.state, packet.index - 2)
+        let next = gen.next()
+        while (!next.done) {
+          next = gen.next()
+        }
+        const result = next.value
+        entry.frames.push(result)
+        chunks.push(result.pcm)
+        decode.rawSamples += result.pcm.length / decode.channels
+      }
+      perPacket.push(entry)
+    }
+    let length = 0
+    for (const chunk of chunks) length += chunk.length
+    const pcm = new Int16Array(length)
+    let offset = 0
+    for (const chunk of chunks) {
+      pcm.set(chunk, offset)
+      offset += chunk.length
+    }
+    const segment: OpusSegment = {
+      index: decode.segments.length,
+      packetStart: start,
+      packetEnd: end,
+      pcm,
+      sampleOffset: trimmed(container, segRawStart),
+      perPacket,
+    }
+    decode.segments.push(segment)
+    decode.perPacket.push(...perPacket)
+  }
+}
+
+/** The trimmed-stream sample count the decode has reached so far. */
+export function opusDecodeProgress(decode: OpusStreamDecode, container: OpusContainer): number {
+  return trimmed(container, decode.rawSamples)
+}
+
 /**
  * Decode a whole Ogg Opus stream to PCM. Every read still flows
  * through the step-emitting machinery; the steps are dropped here
