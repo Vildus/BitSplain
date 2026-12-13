@@ -6,7 +6,7 @@
  * only thing that triggers decompression, mirroring real unzip behaviour.
  */
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 
 import { detectFormat, registry } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
@@ -36,6 +36,7 @@ import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 const FLAC_MAX_BYTES = 64 * 1024 * 1024
 const GIF_MAX_BYTES = FLAC_MAX_BYTES
 import type { DecodeStep } from '@/lib/steps'
+import type { CeltFrameResult } from '@/lib/opus/celt/frame'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
 import { fetchSampleBytes, getSample } from '@/samples'
@@ -69,8 +70,15 @@ export const useFileStore = defineStore('file', () => {
   const activeJpegScan = ref<JpegScanModel | null>(null)
   const activeOpusPacket = ref<OpusPacketModel | null>(null)
 
-  /** Opus only: the incremental segment decode (lazily, on the Audio tab). */
-  const opusDecode = ref<OpusStreamDecode | null>(null)
+  /**
+   * Opus only: the incremental segment decode (lazily, on the Audio tab).
+   * A SHALLOW ref: the decode's hot loops must not run through Vue's
+   * reactive proxies (10–100× slowdown) — `opusDecodeVersion` is bumped
+   * after each mutation so computeds can depend on the change.
+   */
+  const opusDecode = shallowRef<OpusStreamDecode | null>(null)
+  /** Bumped every time the decode grows (reactivity for the shallow ref). */
+  const opusDecodeVersion = ref(0)
   /** Opus only: packets per decoded segment (the Audio tab's window). */
   const opusSegmentSize = ref(20)
   /** Opus only: the segment the Audio tab shows. */
@@ -98,6 +106,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** Opus only: how far the incremental decode has reached (trimmed samples). */
   const opusProgress = computed(() => {
+    void opusDecodeVersion.value // re-run when the decode grows
     const m = model.value
     const d = opusDecode.value
     return m?.kind === 'opus' && d ? opusDecodeProgress(d, m.container) : 0
@@ -355,6 +364,10 @@ export const useFileStore = defineStore('file', () => {
     activeEntry.value = null
   }
 
+  /** Opus only: packet-steps cache — a replay is ~a segment's worth of
+   *  frames, so re-opening a packet must not re-decode it. */
+  const opusPacketStepsCache = new Map<string, { steps: DecodeStep[]; frames: CeltFrameResult[] }>()
+
   /**
    * Opus only: decode (or fetch from cache) one audio packet — with the
    * TRUE threaded state (replayed from its segment's snapshot) — and
@@ -369,12 +382,23 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     try {
+      const decode = opusDecode.value
       // The segment containing the packet must be decoded first (the
       // state threads through it); this also grows the audio decode.
       openOpusSegmentAt(packetIndex)
-      const decode = opusDecode.value
-      if (decode) {
-        const decoded = decodeOpusPacketSteps(bytes.value!, m.container, decode, packetIndex)
+      if (decode ?? opusDecode.value) {
+        const d = opusDecode.value!
+        const cacheKey = `${m.fileName}:${d.segments.length}:${opusSegmentSize.value}:${packetIndex}`
+        const decoded =
+          opusPacketStepsCache.get(cacheKey) ??
+          decodeOpusPacketSteps(bytes.value!, m.container, d, packetIndex)
+        if (!opusPacketStepsCache.has(cacheKey)) {
+          opusPacketStepsCache.set(cacheKey, decoded)
+          if (opusPacketStepsCache.size > 32) {
+            const first = opusPacketStepsCache.keys().next().value
+            if (first !== undefined) opusPacketStepsCache.delete(first)
+          }
+        }
         activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex, decoded)
         return
       }
@@ -400,6 +424,7 @@ export const useFileStore = defineStore('file', () => {
     try {
       opusDecode.value ??= startOpusStreamDecode(m.container)
       decodeOpusSegments(opusDecode.value, bytes.value!, m.container, 0, opusSegmentSize.value)
+      opusDecodeVersion.value++
       if (!activeOpusSegment.value) activeOpusSegment.value = opusDecode.value.segments[0] ?? null
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
@@ -418,6 +443,7 @@ export const useFileStore = defineStore('file', () => {
       const size = opusSegmentSize.value
       const index = Math.max(0, Math.floor(packetPosition / size))
       decodeOpusSegments(opusDecode.value, bytes.value!, m.container, index, size)
+      opusDecodeVersion.value++
       activeOpusSegment.value = opusDecode.value.segments[index] ?? null
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
@@ -430,7 +456,9 @@ export const useFileStore = defineStore('file', () => {
     opusSegmentSize.value = size
     const wasOpen = activeOpusSegment.value !== null
     opusDecode.value = null
+    opusDecodeVersion.value++
     activeOpusSegment.value = null
+    opusPacketStepsCache.clear()
     if (wasOpen) ensureOpusAudio()
   }
 
@@ -512,7 +540,9 @@ export const useFileStore = defineStore('file', () => {
     activeJpegScan.value = null
     activeOpusPacket.value = null
     opusDecode.value = null
+    opusDecodeVersion.value++
     activeOpusSegment.value = null
+    opusPacketStepsCache.clear()
   }
 
   return {
@@ -548,6 +578,7 @@ export const useFileStore = defineStore('file', () => {
     openJpegScanAt,
     activeOpusPacket,
     opusDecode,
+    opusDecodeVersion,
     opusSegmentSize,
     activeOpusSegment,
     opusProgress,

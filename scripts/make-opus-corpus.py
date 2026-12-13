@@ -68,6 +68,14 @@ def main():
         'aevalsrc=0.3*sin(2*PI*440*t)|0.3*sin(2*PI*554.37*t):d=5:s=48000',
         ['-b:a', '256k'],
     )
+    # A long stereo music-like stream (chords + tremolo + a quiet bridge)
+    # at ~120 kbps — the reproduction case for the audio view: many
+    # segments, stereo lanes, real navigation distance.
+    make(
+        'music-stereo.opus',
+        'aevalsrc=0.25*sin(2*PI*220*t)*(0.6+0.4*sin(2*PI*0.5*t))+0.15*sin(2*PI*277.18*t)+0.1*sin(2*PI*329.63*t)|0.25*sin(2*PI*110*t)*(0.6+0.4*sin(2*PI*0.5*t+1))+0.15*sin(2*PI*164.81*t)+0.1*sin(2*PI*246.94*t):d=30:s=48000',
+        ['-b:a', '120k', '-frame_duration', '20'],
+    )
     # 20 ms frames (the default frame duration; others come later).
     make(
         'frame20-mono.opus',
@@ -81,7 +89,7 @@ def main():
     for name in [
         'tone-mono.opus', 'tones-stereo.opus', 'noise-mono.opus',
         'clicks-mono.opus', 'silence-mono.opus', 'long-mono.opus',
-        'hifi-stereo.opus', 'frame20-mono.opus',
+        'hifi-stereo.opus', 'frame20-mono.opus', 'music-stereo.opus',
     ]:
         ffmpeg([
             '-i', os.path.join(CORPUS, name),

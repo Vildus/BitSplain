@@ -19,7 +19,11 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const model = computed(() => (fileStore.model?.kind === 'opus' ? fileStore.model : null))
-const decode = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.opusDecode : null))
+const decode = computed(() => {
+  if (fileStore.scopeKind !== 'opus') return null
+  void fileStore.opusDecodeVersion // re-run when the decode grows
+  return fileStore.opusDecode
+})
 const segment = computed(() => (fileStore.scopeKind === 'opus' ? fileStore.activeOpusSegment : null))
 
 /** Decode segment 0 once, on first mount of this tab. */
@@ -35,9 +39,9 @@ const SAMPLE_RATE = 48000
 const SEGMENT_SIZES = [5, 10, 20, 50, 100]
 
 const channels = computed(() => decode.value?.channels ?? model.value?.container.head.channels ?? 1)
-/** The active segment's interchannel sample count. */
+/** The active segment's interchannel sample count (view units). */
 const segmentSamples = computed(() =>
-  segment.value ? segment.value.pcm.length : 0,
+  segment.value ? Math.floor(segment.value.pcm.length / channels.value) : 0,
 )
 const totalSamples = computed(() => model.value?.container.totalSamples ?? 0)
 
@@ -70,14 +74,20 @@ const currentPacket = computed<number | null>(() => {
 // ---- view state: zoom + pan over the active segment ----
 
 const view = ref<WaveView>({ start: 0, visible: 1 })
-const viewInitialized = ref(false)
 
-watch(segmentSamples, (count) => {
-  if (!viewInitialized.value && count > 0) {
-    view.value = fitView(count)
-    viewInitialized.value = true
-  }
-})
+/** Every segment change (including the first) refits the view — the old
+ *  once-only watch never fired because the first segment is set during
+ *  setup (before the watcher registered), leaving the view at 8 samples. */
+watch(
+  () => segment.value?.index,
+  (index, previous) => {
+    if (segmentSamples.value > 0 && index !== previous) {
+      view.value = fitView(segmentSamples.value)
+    }
+  },
+)
+// The first segment may already be set (setup order) — fit on mount too.
+if (segmentSamples.value > 0) view.value = fitView(segmentSamples.value)
 
 function onWheel(event: WheelEvent): void {
   const canvas = waveRef.value
@@ -161,7 +171,7 @@ function drawWave(): void {
   ctx.fillRect(0, 0, w, h)
 
   const cc = channels.value
-  const count = seg.pcm.length
+  const count = Math.floor(seg.pcm.length / cc) // interchannel positions
   const v = clampView(view.value, count)
   const laneH = h / cc
   for (let ch = 0; ch < cc; ch++) {
@@ -172,25 +182,66 @@ function drawWave(): void {
     ctx.lineTo(w, mid + 0.5)
     ctx.stroke()
   }
-  // Min/max envelope per pixel column, within the view.
+  // Three render modes like FLAC: stems+dots when zoomed to individual
+  // samples, a polyline for medium zoom, the min/max envelope beyond.
   const spp = samplesPerPixel(v, w)
-  for (let col = 0; col < w; col++) {
-    const start = Math.floor(v.start + col * spp)
-    const end = Math.min(count, Math.floor(v.start + (col + 1) * spp) + 1)
-    if (start >= end) break
-    for (let ch = 0; ch < cc; ch++) {
-      let min = 32767
-      let max = -32768
-      for (let i = start; i < end; i++) {
-        const s = seg.pcm[i * cc + ch]!
-        if (s < min) min = s
-        if (s > max) max = s
+  const midOf = (ch: number) => (ch + 0.5) * laneH
+  const yOf = (ch: number, sample: number) => midOf(ch) - (sample / 32768) * (laneH / 2)
+  for (let ch = 0; ch < cc; ch++) {
+    ctx.fillStyle = ch === 0 ? '#38bdf8' : '#c084fc'
+    if (spp < 0.5) {
+      // Audacity-style stems from the center line + one dot per sample.
+      // i iterates interchannel positions; pcm[i·cc+ch] is channel ch.
+      const first = Math.max(0, Math.floor(v.start))
+      const last = Math.min(count, Math.ceil(v.start + v.visible))
+      ctx.strokeStyle = ch === 0 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(192, 132, 252, 0.55)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      for (let i = first; i < last; i++) {
+        const x = pixelOfSample(v, i, w)
+        ctx.moveTo(x, midOf(ch))
+        ctx.lineTo(x, yOf(ch, seg.pcm[i * cc + ch]!))
       }
-      const laneTop = ch * laneH
-      const y1 = laneTop + ((1 - max / 32768) * laneH) / 2
-      const y2 = laneTop + ((1 - min / 32768) * laneH) / 2
-      ctx.fillStyle = ch === 0 ? '#38bdf8' : '#c084fc'
-      ctx.fillRect(col, y1, 1, Math.max(1, y2 - y1))
+      ctx.stroke()
+      for (let i = first; i < last; i++) {
+        const x = pixelOfSample(v, i, w)
+        const y = yOf(ch, seg.pcm[i * cc + ch]!)
+        ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3)
+      }
+    } else if (spp <= 8) {
+      // Polyline through the samples.
+      ctx.strokeStyle = ch === 0 ? '#38bdf8' : '#c084fc'
+      ctx.lineWidth = 1.25
+      ctx.beginPath()
+      let started = false
+      for (let col = 0; col < w; col++) {
+        const i = Math.min(count - 1, Math.floor(v.start + (col + 0.5) * spp))
+        const x = col
+        const y = yOf(ch, seg.pcm[i * cc + ch]!)
+        if (!started) {
+          ctx.moveTo(x, y)
+          started = true
+        } else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    } else {
+      // Min/max envelope per pixel column.
+      for (let col = 0; col < w; col++) {
+        const start = Math.floor(v.start + col * spp)
+        const end = Math.min(count, Math.floor(v.start + (col + 1) * spp) + 1)
+        if (start >= end) break
+        let min = 32767
+        let max = -32768
+        for (let i = start; i < end; i++) {
+          const s = seg.pcm[i * cc + ch]!
+          if (s < min) min = s
+          if (s > max) max = s
+        }
+        if (min > max) continue // empty column: nothing drawn
+        const y1 = yOf(ch, max)
+        const y2 = yOf(ch, min)
+        ctx.fillRect(col, y1, 1, Math.max(1, y2 - y1))
+      }
     }
   }
 
@@ -414,18 +465,18 @@ function waveHover(event: PointerEvent): void {
   const canvas = waveRef.value
   if (!seg || !canvas || seg.pcm.length === 0) return
   const rect = canvas.getBoundingClientRect()
-  const v = clampView(view.value, seg.pcm.length)
-  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
   const cc = channels.value
+  const count = Math.floor(seg.pcm.length / cc)
+  const v = clampView(view.value, count)
+  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
   const lane = Math.min(cc - 1, Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * cc)))
-  if (inter < 0 || inter >= seg.pcm.length) {
+  if (inter < 0 || inter >= count) {
     hover.value = null
     return
   }
-  const sample = Math.floor(inter / cc)
   hover.value = {
-    time: (seg.sampleOffset + sample) / SAMPLE_RATE,
-    value: `ch${lane}: ${seg.pcm[inter - (inter % cc) + lane] ?? 0}`,
+    time: (seg.sampleOffset + inter) / SAMPLE_RATE,
+    value: `ch${lane}: ${seg.pcm[inter * cc + lane] ?? 0}`,
   }
 }
 
@@ -464,11 +515,11 @@ function onWaveClick(event: MouseEvent): void {
   const canvas = waveRef.value
   if (!seg || !canvas || seg.pcm.length === 0) return
   const rect = canvas.getBoundingClientRect()
-  const v = clampView(view.value, seg.pcm.length)
-  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
   const cc = channels.value
-  const sample = Math.floor(inter / cc)
-  const t = seg.sampleOffset + sample
+  const count = Math.floor(seg.pcm.length / cc)
+  const v = clampView(view.value, count)
+  const inter = Math.floor(sampleAtPixel(v, event.clientX - rect.left, rect.width))
+  const t = seg.sampleOffset + inter
   const position = packetPositionAtTime(t)
   if (position >= 0) fileStore.openOpusSegmentAt(position)
 }

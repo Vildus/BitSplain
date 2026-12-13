@@ -27,6 +27,7 @@ const files = [
   'long-mono.opus',
   'hifi-stereo.opus',
   'frame20-mono.opus',
+  'music-stereo.opus',
 ] as const
 
 function corpusAvailable(): boolean {

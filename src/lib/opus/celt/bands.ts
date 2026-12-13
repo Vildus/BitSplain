@@ -602,7 +602,7 @@ function* quantBandStereo(
       cm = yield* quantBand(ctx, y, n, sbits, bBlocks, null, lm, null, side, null, fill >> bBlocks)
       const rebalance = sbits - (rebalance0 - ctx.remainingBits)
       const mbitsAdj = rebalance > 3 << BITRES && itheta !== 16384 ? mbits + rebalance - (3 << BITRES) : mbits
-      cm = yield* quantBand(ctx, x, n, mbitsAdj, bBlocks, lowband, lm, lowbandOut, 1, lowbandScratch, fill)
+      cm |= yield* quantBand(ctx, x, n, mbitsAdj, bBlocks, lowband, lm, lowbandOut, 1, lowbandScratch, fill)
     }
   }
 
