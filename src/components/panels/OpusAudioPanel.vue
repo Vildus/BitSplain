@@ -298,8 +298,8 @@ function drawWave(): void {
     const entry = seg.perPacket[openPos - seg.packetStart]
     if (entry) {
       const next = seg.perPacket[openPos - seg.packetStart + 1]?.sampleOffset ?? opusSegmentEnd(seg)
-      const s0 = (entry.sampleOffset - seg.sampleOffset) * cc
-      const s1 = (next - seg.sampleOffset) * cc
+      const s0 = entry.sampleOffset - seg.sampleOffset
+      const s1 = next - seg.sampleOffset
       const x0 = pixelOfSample(v, s0, w)
       const x1 = pixelOfSample(v, s1, w)
       ctx.fillStyle = 'rgba(251, 191, 36, 0.18)'
@@ -340,7 +340,7 @@ function drawPlayhead(): void {
 
   // The audio playhead (playback position).
   if (playing.value || playheadSample.value > 0) {
-    const x = pixelOfSample(v, playheadSample.value * channels.value, cssW)
+    const x = pixelOfSample(v, playheadSample.value, cssW)
     if (x >= 0 && x <= cssW) {
       ctx.strokeStyle = '#fbbf24'
       ctx.lineWidth = 1.5
@@ -357,7 +357,7 @@ function drawPlayhead(): void {
   if (cur != null && cur >= seg.packetStart && cur < seg.packetEnd) {
     const entry = seg.perPacket[cur - seg.packetStart]
     if (entry) {
-      const x = pixelOfSample(v, (entry.sampleOffset - seg.sampleOffset) * channels.value, cssW)
+      const x = pixelOfSample(v, entry.sampleOffset - seg.sampleOffset, cssW)
       if (x >= 0 && x <= cssW) {
         ctx.strokeStyle = '#38bdf8'
         ctx.lineWidth = 1.5

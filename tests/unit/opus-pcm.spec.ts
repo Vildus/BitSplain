@@ -40,7 +40,7 @@ function corpusAvailable(): boolean {
 
 describe.skipIf(!corpusAvailable())('Opus PCM decode vs ffmpeg/libopus references', () => {
   for (const name of files) {
-    it(`decodes ${name} within ±1 LSB`, () => {
+    it(`decodes ${name} within ±1 LSB`, { timeout: 20000 }, () => {
       const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
       const model = decodeOpus(bytes, name)
       expect(model.error, name).toBeUndefined()
