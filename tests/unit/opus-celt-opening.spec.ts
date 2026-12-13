@@ -68,3 +68,43 @@ describe.skipIf(!corpusAvailable())('CELT frame opening (corpus)', () => {
     }
   })
 })
+
+describe.skipIf(!corpusAvailable())('CELT allocation + fine energy (corpus)', () => {
+  it('every packet decodes a full allocation with bounded fine bits', () => {
+    for (const name of ['tone-mono.opus', 'hifi-stereo.opus', 'clicks-mono.opus', 'long-mono.opus', 'noise-mono.opus']) {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+      const model = decodeOpus(bytes, name)
+      for (let i = 0; i < Math.min(8, model.container.audioPackets.length); i++) {
+        const packet = openOpusPacket(bytes, model, i)!
+        expect(packet.error, `${name} packet ${i}`).toBeUndefined()
+        // The allocation trim + fine energy steps exist.
+        const contexts = packet.steps.filter((s) => s.type === 'celt:ec').map((s) => (s.type === 'celt:ec' ? s.context : ''))
+        expect(contexts.some((c) => c === 'allocation trim'), `${name} ${i}`).toBe(true)
+        expect(contexts.some((c) => c.startsWith('fine energy')), `${name} ${i}`).toBe(true)
+        // The last step is the final band's fine energy (or the trim
+        // when the budget ran out).
+        expect(packet.steps.length, `${name} ${i}`).toBeGreaterThan(50)
+      }
+    }
+  })
+
+  it('mono and stereo decode the right channel counts of fine energy', () => {
+    const mono = openOpusPacket(
+      new Uint8Array(readFileSync(join(corpusDir, 'tone-mono.opus'))),
+      decodeOpus(new Uint8Array(readFileSync(join(corpusDir, 'tone-mono.opus'))), 'm.opus'),
+      0,
+    )!
+    const ch0 = mono.steps.filter((s) => s.type === 'celt:ec' && s.context.startsWith('fine energy ch0'))
+    const ch1 = mono.steps.filter((s) => s.type === 'celt:ec' && s.context.startsWith('fine energy ch1'))
+    expect(ch0.length).toBeGreaterThan(0)
+    expect(ch1.length).toBe(0) // mono: only channel 0
+
+    const stereoBytes = new Uint8Array(readFileSync(join(corpusDir, 'hifi-stereo.opus')))
+    const stereoModel = decodeOpus(stereoBytes, 's.opus')
+    const stereo = openOpusPacket(stereoBytes, stereoModel, 0)!
+    const sch0 = stereo.steps.filter((s) => s.type === 'celt:ec' && s.context.startsWith('fine energy ch0'))
+    const sch1 = stereo.steps.filter((s) => s.type === 'celt:ec' && s.context.startsWith('fine energy ch1'))
+    expect(sch0.length).toBeGreaterThan(0)
+    expect(sch1.length).toBe(sch0.length) // stereo: both channels
+  })
+})

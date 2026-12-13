@@ -90,6 +90,24 @@ export class EcDecoder {
     return this.offs > this.endByte
   }
 
+  /**
+   * ec_tell_frac: the bit usage to 1/8th-bit precision (entcode.c) —
+   * the allocation machinery budgets with this. Must match the
+   * encoder's exactly.
+   */
+  get tellFrac(): number {
+    const nbits = (9 + 8 * this.renorms + this.endBits) << 3
+    let l = ecIlog(this.rng)
+    let r = this.rng >>> (l - 16)
+    for (let i = 0; i < 3; i++) {
+      r = (r * r) >> 15
+      const b = r >>> 16
+      l = (l << 1) | b
+      r >>>= b
+    }
+    return nbits - l
+  }
+
   private readByte(): number {
     // Past the end: zero, WITHOUT advancing (libopus's ec_read_byte —
     // the anchors and the tell must stay inside the frame).

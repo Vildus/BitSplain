@@ -18,6 +18,7 @@ import {
   tapsetIcdf,
   tfSelectTable,
 } from './tables'
+import { decodeCeltAllocation, type CeltAllocation } from './rate'
 
 /** The energy state carried between a stream's frames. */
 export interface CeltEnergyState {
@@ -46,7 +47,11 @@ export interface CeltFrameOpening {
   tfRes: number[]
   /** The spreading decision (index into SPREAD_NAMES). */
   spread: number
-  /** The EC state after the opening — the allocation/PVQ stages take over. */
+  /** The bit allocation + fine energy (when the budget allowed it). */
+  allocation?: CeltAllocation
+  /** Fine energy per channel × band (added to the coarse energies). */
+  fineEnergies?: Float64Array[]
+  /** The EC state after the opening — the PVQ stage takes over. */
   tell: number
 }
 
@@ -193,6 +198,22 @@ export function* decodeCeltOpening(
     spread = yield* dec.decodeIcdf(new Uint8Array(spreadIcdf), 5, 'spreading decision')
   }
 
+  // ---- the bit allocation + fine energy ----
+  const allocation = yield* decodeCeltAllocation(dec, lm, channels, 0, end, isTransient)
+
+  // Fine energy: B_i raw bits per band, refining the coarse value.
+  const fineEnergies = energies.map((e) => e.slice())
+  for (let i = 0; i < end; i++) {
+    const extra = allocation.ebits[i]!
+    if (extra <= 0) continue
+    if (dec.tell + channels * extra > totalBits) continue
+    for (let c = 0; c < channels; c++) {
+      const q2 = yield* dec.decodeBits(extra, `fine energy ch${c} band ${i}`)
+      const offset = (q2 + 0.5) * (1 << (14 - extra)) * (1 / 16384) - 0.5
+      fineEnergies[c]![i] = fineEnergies[c]![i]! + offset
+    }
+  }
+
   return {
     silence: false,
     postfilter,
@@ -202,6 +223,8 @@ export function* decodeCeltOpening(
     deltas,
     tfRes,
     spread,
+    allocation,
+    fineEnergies,
     tell: dec.tell,
   }
 }
