@@ -49,6 +49,18 @@ const numbering = computed<'lsb' | 'msb'>(() => {
   return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' ? 'msb' : 'lsb'
 })
 
+/** Opus raw-bit steps read from the frame's end — badge it. */
+const readsFromFrameEnd = computed(() => {
+  const step = currentStep.value
+  return step?.type === 'celt:ec' && step.method === 'raw-bits'
+})
+
+/** Opus range steps that consumed nothing — say so. */
+const noRenormalization = computed(() => {
+  const step = currentStep.value
+  return step?.type === 'celt:ec' && step.method !== 'raw-bits' && (step.renormBytes ?? 0) === 0
+})
+
 const highlight = computed<[number, number]>(() => {
   const step = currentStep.value
   if (!step || !bytes.value.length) return [0, 0]
@@ -69,11 +81,26 @@ const localColors = computed(() => currentStep.value?.localFieldColors ?? false)
 <template>
   <div data-testid="bitstream-panel" class="space-y-4 p-4">
     <section>
-      <h3 class="mb-2 text-sm font-bold text-slate-200">
+      <h3 class="mb-2 flex flex-wrap items-baseline gap-x-3 text-sm font-bold text-slate-200">
         Bit-level view
-        <span class="ml-2 text-[11px] font-normal text-slate-500">
+        <span class="ml-1 text-[11px] font-normal text-slate-500">
           the exact bits the current step consumes, in
           {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
+        </span>
+        <span
+          v-if="readsFromFrameEnd"
+          data-testid="ec-raw-bits-badge"
+          class="rounded bg-purple-950/70 px-2 py-0.5 text-[10px] font-semibold normal-case text-purple-300"
+          title="Opus packs raw bits (fine energy, the low bits of large PVQ codewords) from the frame's END, backwards — the range coder reads from the front. The anchor jumping between the two is by design."
+        >
+          ⇄ read from the frame's end, LSB-first
+        </span>
+        <span
+          v-else-if="noRenormalization"
+          class="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold normal-case text-slate-400"
+          title="This read triggered no renormalization — the range coder consumed nothing from the byte stream."
+        >
+          no renormalization — nothing consumed
         </span>
       </h3>
       <div class="flex items-start gap-3">

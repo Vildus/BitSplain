@@ -36,6 +36,54 @@ const METHOD_NAMES: Record<string, string> = {
 
 const methodLabel = computed(() => (step.value ? METHOD_NAMES[step.value.method] ?? step.value.method : ''))
 
+/** The packet this step belongs to — for the frame layout's bounds. */
+const frame = computed(() => {
+  const s = step.value
+  const m = fileStore.model
+  if (!s || m?.kind !== 'opus') return null
+  // The steps carry the audio-packet POSITION (Ogg index − 2).
+  const packet = m.container.audioPackets[s.packetIndex]
+  if (!packet) return null
+  return { start: packet.start, end: packet.end }
+})
+
+/** The frame-layout strip: where the anchor sits in the two read
+ *  directions. The range coder consumes from the FRONT (irregularly —
+ *  only on renormalization); raw bits are packed from the END,
+ *  backwards. The anchor hops between the two — by design (RFC 6716). */
+const layout = computed(() => {
+  const s = step.value
+  const f = frame.value
+  if (!s || !f) return null
+  const anchor = Math.floor(s.bitStart / 8)
+  // Raw-bit steps anchor near the frame's end; range steps near the front.
+  const fromEnd = s.method === 'raw-bits'
+  const positionPct = fromEnd
+    ? 100 - Math.max(0, ((f.end - anchor) / (f.end - f.start)) * 100)
+    : Math.min(100, ((anchor - f.start) / (f.end - f.start)) * 100)
+  return {
+    anchorPct: Math.max(0, Math.min(100, positionPct)),
+    fromEnd,
+    anchor,
+    frameBytes: f.end - f.start,
+    byteInFrame: fromEnd ? f.end - anchor : anchor - f.start,
+  }
+})
+
+/** The probability of what was decoded, as a fraction and a percentage. */
+const probability = computed(() => {
+  const s = step.value
+  if (!s) return null
+  if (s.ft !== undefined && s.fl !== undefined && s.fh !== undefined) {
+    const w = s.fh - s.fl
+    return {
+      fraction: s.method === 'bit' ? `1/2^${s.logp} (${s.logp !== undefined ? 1 << s.logp : s.ft})` : `${w}/${s.ft}`,
+      pct: (w / s.ft) * 100,
+    }
+  }
+  return null
+})
+
 /** The interval bar geometry: [0, ft) with fl..fh highlighted and the
  *  slot marked — "slot 5 of 31" made visible. */
 const interval = computed(() => {
@@ -94,6 +142,52 @@ function hex(v: number): string {
           {{ methodLabel }} · {{ step.context }}
         </span>
       </header>
+
+      <!-- The frame layout: two read directions, by design. -->
+      <section v-if="layout" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-layout">
+        <h4 class="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span>the frame's two read directions</span>
+          <span class="font-mono text-[10px] font-normal normal-case text-slate-500">
+            {{ layout.fromEnd ? `raw bits — packed from the END, byte ${layout.byteInFrame} from the right` : `range coder — consuming from the FRONT, byte ${layout.byteInFrame}` }}
+            of {{ layout.frameBytes }}
+          </span>
+        </h4>
+        <div class="relative h-9">
+          <!-- The range-coded region grows from the left… -->
+          <div class="absolute inset-y-2 left-0 w-[45%] rounded-l-lg bg-sky-950/60" />
+          <div class="absolute inset-y-2 right-0 w-[45%] rounded-r-lg bg-purple-950/60" />
+          <div class="absolute inset-y-2 left-[45%] right-[45%] border-x border-dashed border-slate-600" />
+          <span class="absolute left-2 top-1/2 -translate-y-1/2 text-[9px] font-semibold text-sky-400">range data →</span>
+          <span class="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-semibold text-purple-300">← raw bits</span>
+          <!-- The anchor: where this decision read from. -->
+          <div
+            class="absolute top-0 h-full w-0.5 bg-amber-400"
+            :style="{ left: `${layout.anchorPct}%` }"
+            :title="`the anchor: file byte ${layout.anchor}`"
+          />
+          <span
+            class="absolute -top-0.5 -translate-x-1/2 font-mono text-[9px] text-amber-400"
+            :style="{ left: `${layout.anchorPct}%` }"
+          >▼</span>
+        </div>
+        <p class="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+          One range decoder, two directions: it consumes bytes from the front only when its
+          internal range narrows enough to <em>renormalize</em> — bursts of 0, 0, 1, 2 bytes are normal.
+          Raw bits (fine energy, the low bits of large PVQ codewords) are packed from the frame's
+          <em>end</em>, backwards — so during PVQ decoding the anchor hops front ↔ back by design.
+        </p>
+      </section>
+
+      <!-- The probability of what was decoded. -->
+      <section v-if="probability" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-probability">
+        <h4 class="mb-1 flex items-baseline justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span>the probability of this decision</span>
+          <span class="font-mono text-[11px] font-bold normal-case text-emerald-300">
+            P = {{ probability.fraction }} =
+            {{ probability.pct < 0.1 ? '<0.1' : probability.pct.toFixed(1) }}%
+          </span>
+        </h4>
+      </section>
 
       <!-- The decision's probability interval. -->
       <section v-if="interval" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">

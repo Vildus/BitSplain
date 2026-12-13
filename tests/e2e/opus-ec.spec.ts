@@ -47,5 +47,43 @@ test.describe('Ogg Opus entropy decoder tab', () => {
     })
     await expect(panel).toContainText('Laplace')
     await expect(panel).toContainText('of 32768')
+
+    // The frame layout strip: the two read directions explained, the
+    // anchor marked. A range step anchors from the FRONT.
+    await expect(page.getByTestId('ec-layout')).toBeVisible()
+    await expect(panel).toContainText('range coder — consuming from the FRONT')
+
+    // A raw-bits step (fine energy): the anchor hops to the END and the
+    // strip explains it.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const file = pinia._s.get('file')
+      const steps = file.activeOpusScope.steps
+      timeline.goTo(steps.findIndex((s: { type: string; method?: string }) => s.type === 'celt:ec' && s.method === 'raw-bits'))
+    })
+    await expect(panel).toContainText('raw bits — packed from the END')
+    // The bit stream tab carries the badge on this step too.
+    await page.getByTestId('tab-bitstream').click()
+    await expect(page.getByTestId('ec-raw-bits-badge')).toBeVisible()
+    await page.getByTestId('tab-ec').click()
+
+    // The probability line: the fraction and the percentage.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const file = pinia._s.get('file')
+      const steps = file.activeOpusScope.steps
+      timeline.goTo(steps.findIndex((s: { type: string; method?: string }) => s.type === 'celt:ec' && s.method === 'laplace'))
+    })
+    await expect(page.getByTestId('ec-probability')).toBeVisible()
+    await expect(page.getByTestId('ec-probability')).toContainText('P =')
+    await expect(page.getByTestId('ec-probability')).toContainText('%')
   })
 })
