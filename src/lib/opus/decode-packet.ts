@@ -8,6 +8,8 @@
  */
 import type { DecodeStep } from '../steps'
 import type { OpusPacketInfo } from './decode-opus'
+import { decodeCeltOpening, initialEnergyState } from './celt/opening'
+import { EcDecoder } from './ec'
 
 /** Config number → mode, bandwidth, frame duration (RFC 6716 Table 2). */
 export function opusConfig(config: number): {
@@ -398,6 +400,33 @@ export function* parseOpusPacket(
       durationMs: frames.length * info.frameDurationMs,
     },
   }
+}
+
+/**
+ * The first CELT frame's opening (silence/post-filter flags, transient,
+ * intra, the coarse energy envelope, tf changes, spreading) — the energy
+ * map view's data. Called by the packet model after the packing parse;
+ * the per-packet scope uses a fresh energy state (the inter-frame
+ * threading comes with synthesis).
+ */
+export function* decodeCeltFrameOpening(
+  bytes: Uint8Array,
+  packet: OpusPacketInfo,
+  toc: OpusPacketToc,
+): Generator<DecodeStep> {
+  if (toc.mode !== 'celt' || toc.frames.length === 0) return
+  const frame = toc.frames[0]!
+  const lm = lmOf(toc.frameDurationMs)
+  if (lm < 0 || !frame.present) return
+  const channels = toc.stereo ? 2 : 1
+  const dec = new EcDecoder(bytes, frame.start, frame.end, packet.index - 2)
+  yield* dec.initStep()
+  yield* decodeCeltOpening(dec, initialEnergyState(channels), lm, channels, /*end*/ 21)
+}
+
+/** LM (the MDCT size selector) from the frame duration. */
+function lmOf(frameDurationMs: number): number {
+  return [2.5, 5, 10, 20].indexOf(frameDurationMs)
 }
 
 function codeName(code: 0 | 1 | 2 | 3): string {

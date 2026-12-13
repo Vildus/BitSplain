@@ -5,7 +5,7 @@
  */
 import type { DecodeStep } from '../steps'
 import { parseOpusContainer, type OpusContainer } from './decode-opus'
-import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
+import { parseOpusPacket, decodeCeltFrameOpening, type OpusPacketToc } from './decode-packet'
 
 export interface OpusFileModel {
   kind: 'opus'
@@ -106,6 +106,16 @@ export function openOpusPacket(
       next = gen.next()
     }
     result = next.value
+    // The CELT opening (energy envelope) of the first frame, when the
+    // packet is a CELT packet — its steps join the packet's scope.
+    if (result.toc) {
+      const openingGen = decodeCeltFrameOpening(bytes, packets[index]!, result.toc)
+      let onext = openingGen.next()
+      while (!onext.done) {
+        steps.push(onext.value)
+        onext = openingGen.next()
+      }
+    }
     const errorStep = steps.find((s) => s.type === 'decode:error')
     if (errorStep && errorStep.type === 'decode:error') error = errorStep.message
   } catch (caught) {

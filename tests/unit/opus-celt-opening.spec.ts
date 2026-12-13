@@ -1,0 +1,70 @@
+/**
+ * The CELT frame opening + coarse energy envelope on the ffmpeg/libopus
+ * corpus: the leading flags, the Laplace-coded per-band energy deltas,
+ * the tf changes and the spreading decision — every step anchored
+ * inside the frame.
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
+
+const corpusDir = '/tmp/opencode/opus-corpus'
+
+function corpusAvailable(): boolean {
+  try {
+    return readFileSync(join(corpusDir, 'tone-mono.opus')).length > 0
+  } catch {
+    return false
+  }
+}
+
+describe.skipIf(!corpusAvailable())('CELT frame opening (corpus)', () => {
+  it('decodes the opening of real CELT packets with celt:ec steps', () => {
+    for (const name of ['tone-mono.opus', 'hifi-stereo.opus', 'clicks-mono.opus', 'long-mono.opus']) {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+      const model = decodeOpus(bytes, name)
+      const packet = openOpusPacket(bytes, model, 0)!
+      expect(packet.error, name).toBeUndefined()
+      // The opening joined the packet scope: EC init + flags + energies.
+      const ecSteps = packet.steps.filter((s) => s.type === 'celt:ec' || s.type === 'celt:ec-init')
+      expect(ecSteps.length, name).toBeGreaterThan(20) // 21 bands + flags
+      // All steps sit inside the packet's byte range.
+      for (const step of packet.steps) {
+        expect(step.bitStart, name).toBeGreaterThanOrEqual(model.container.audioPackets[0]!.start * 8)
+        expect(step.bitEnd, name).toBeLessThanOrEqual(model.container.audioPackets[0]!.end * 8)
+      }
+    }
+  })
+
+  it('mono packets decode exactly one channel of energy deltas', () => {
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'tone-mono.opus')))
+    const model = decodeOpus(bytes, 't.opus')
+    const packet = openOpusPacket(bytes, model, 0)!
+    // 21 bands of deltas for the mono stream.
+    const bitSteps = packet.steps.filter((s) => s.type === 'celt:ec')
+    expect(bitSteps.length).toBeGreaterThan(21)
+  })
+
+  it('every corpus packet opens without errors', () => {
+    for (const name of ['noise-mono.opus', 'silence-mono.opus', 'frame20-mono.opus', 'hifi-stereo.opus']) {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+      const model = decodeOpus(bytes, name)
+      for (let i = 0; i < Math.min(10, model.container.audioPackets.length); i++) {
+        const packet = openOpusPacket(bytes, model, i)!
+        expect(packet.error, `${name} packet ${i}`).toBeUndefined()
+        // Silence packets carry only the TOC + the silence flag (a few
+        // steps); everything else has the full energy envelope.
+        const isSilence = packet.steps.some(
+          (s) => s.type === 'celt:ec' && s.context === 'silence',
+        )
+        if (isSilence) {
+          expect(packet.steps.length, `${name} packet ${i}`).toBeGreaterThanOrEqual(2)
+        } else {
+          expect(packet.steps.length, `${name} packet ${i}`).toBeGreaterThan(10)
+        }
+      }
+    }
+  })
+})

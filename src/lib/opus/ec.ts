@@ -248,6 +248,19 @@ export class EcDecoder {
     return value
   }
 
+  /**
+   * ec_decode_bin(dec, 15): the raw slot value in [0, 32768) WITHOUT
+   * updating — laplace.c computes its own (fl, fs) and finishes with
+   * updateBin15. Matches libopus's ec_decode_bin / ec_dec_update pair.
+   */
+  decodeBin15(): number {
+    return 32768 - Math.min(Math.floor(this.val / (this.rng >>> 15)) + 1, 32768)
+  }
+
+  updateBin15(fl: number, fh: number): void {
+    this.update(fl, fh, 32768)
+  }
+
   /** The initialization step (b0 + the renormalization's 3-ish bytes). */
   *initStep(): Generator<DecodeStep, void> {
     yield {
