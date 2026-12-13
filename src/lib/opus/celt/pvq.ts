@@ -338,6 +338,13 @@ export function celtLcgRand(seed: number): number {
  * alg_unquant (vq.c): decode one band's PVQ shape into X.
  * Returns the collapse mask.
  */
+export interface PvqPlacement {
+  band: number
+  channel: number
+  offset: number
+  path: string
+}
+
 export function* algUnquant(
   x: number[],
   n: number,
@@ -347,11 +354,15 @@ export function* algUnquant(
   dec: EcDecoder,
   gain: number,
   context: string,
+  placement?: PvqPlacement,
 ): Generator<DecodeStep, number> {
   const { yy, iy, ft, index } = yield* decodePulses(n, k, dec, context)
   normaliseResidual(iy, x, n, yy, gain)
   expRotation(x, n, -1, b, k, spread)
   const pos = dec.bitPos()
+  const where = placement
+    ? ` — band ${placement.band}${placement.channel ? ' side' : ''}, leaf ${placement.path || 'whole band'} at sample ${placement.offset}`
+    : ''
   yield {
     type: 'celt:pvq',
     category: 'celt',
@@ -365,7 +376,11 @@ export function* algUnquant(
     iy: [...iy],
     yy,
     spread,
-    description: `PVQ ${context}: n=${n} k=${k}, codeword ${index} of ${ft} → ${iy.filter((v) => v !== 0).length} non-zero pulses`,
+    band: placement?.band ?? 0,
+    channel: placement?.channel ?? 0,
+    offset: placement?.offset ?? 0,
+    path: placement?.path ?? '',
+    description: `PVQ ${context}: n=${n} k=${k}, codeword ${index} of ${ft} → ${iy.filter((v) => v !== 0).length} non-zero pulses${where}`,
   }
   return extractCollapseMask(iy, n, b)
 }

@@ -53,13 +53,20 @@ describe.skipIf(!corpusAvailable())('CELT decode steps (corpus)', () => {
       expect(step.norms.length, `band ${i}`).toBe(1) // mono
       expect(step.norms[0]!.length, `band ${i}`).toBeGreaterThan(0)
     }
-    // Every PVQ codeword: n, k, index within ft, the pulse vector.
+    // Every PVQ codeword: n, k, index within ft, the pulse vector — and
+    // its placement (band, channel, offset within the band, split path).
     expect(pvqs.length).toBeGreaterThan(10)
     for (const step of pvqs) {
       expect(step.iy.length).toBe(step.n)
       expect(step.index).toBeLessThan(step.ft)
       expect(step.k).toBeGreaterThan(0)
+      expect(step.band).toBeGreaterThanOrEqual(0)
+      expect(step.band).toBeLessThan(21)
+      expect(step.offset).toBeGreaterThanOrEqual(0)
+      expect(step.path).toMatch(/^[LR·]*$/)
     }
+    // At least one leaf is a split child (an offset > 0 deep in a band).
+    expect(pvqs.some((s) => s.offset > 0)).toBe(true)
     // Denormalise → IMDCT → PCM, per channel.
     expect(syn.map((s) => s.stage)).toEqual(['denormalise', 'imdct', 'pcm'])
     expect(syn[0]!.values.length).toBe(960)

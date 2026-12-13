@@ -143,6 +143,8 @@ export interface BandCtx {
   remainingBits: number
   seed: number
   bandLabel: string
+  /** The channel within the split (0 = mid/left, 1 = side/right). */
+  channel: number
 }
 
 interface SplitCtx {
@@ -290,6 +292,8 @@ function* quantPartition(
   lmIn: number,
   gain: number,
   fillIn: number,
+  offset = 0,
+  path = '',
 ): Generator<DecodeStep, number> {
   let n = nIn
   let b = bIn
@@ -336,15 +340,15 @@ function* quantPartition(
 
     const rebalance0 = ctx.remainingBits
     if (mbits >= sbits) {
-      cm = yield* quantPartition(ctx, x, n, mbits, b0, lowband, lm, gain * mid, fill)
+      cm = yield* quantPartition(ctx, x, n, mbits, b0, lowband, lm, gain * mid, fill, offset, `${path}L`)
       const rebalance = mbits - (rebalance0 - ctx.remainingBits)
       const sbitsAdj = rebalance > 3 << BITRES && itheta !== 0 ? sbits + rebalance - (3 << BITRES) : sbits
-      cm |= (yield* quantPartition(ctx, yy, n, sbitsAdj, b0, nextLowband2, lm, gain * side, fill >> b0)) << (bBlocks >> 1)
+      cm |= (yield* quantPartition(ctx, yy, n, sbitsAdj, b0, nextLowband2, lm, gain * side, fill >> b0, offset + n, `${path}R`)) << (bBlocks >> 1)
     } else {
-      cm = (yield* quantPartition(ctx, yy, n, sbits, b0, nextLowband2, lm, gain * side, fill >> b0)) << (bBlocks >> 1)
+      cm = (yield* quantPartition(ctx, yy, n, sbits, b0, nextLowband2, lm, gain * side, fill >> b0, offset + n, `${path}R`)) << (bBlocks >> 1)
       const rebalance = sbits - (rebalance0 - ctx.remainingBits)
       const mbitsAdj = rebalance > 3 << BITRES && itheta !== 16384 ? mbits + rebalance - (3 << BITRES) : mbits
-      cm |= yield* quantPartition(ctx, x, n, mbitsAdj, b0, lowband, lm, gain * mid, fill)
+      cm |= yield* quantPartition(ctx, x, n, mbitsAdj, b0, lowband, lm, gain * mid, fill, offset, `${path}L`)
     }
     for (let j = 0; j < n; j++) x[n + j] = yy[j]!
   } else {
@@ -360,7 +364,12 @@ function* quantPartition(
     }
     if (q !== 0) {
       const k = getPulses(q)
-      cm = yield* algUnquant(x, n, k, ctx.spread, b0, ctx.dec, gain, `${ctx.bandLabel} PVQ (K=${k})`)
+      cm = yield* algUnquant(x, n, k, ctx.spread, b0, ctx.dec, gain, `${ctx.bandLabel} PVQ (K=${k})`, {
+        band: ctx.i,
+        channel: ctx.channel,
+        offset,
+        path: path ? path.split('').join('·') : '',
+      })
     } else {
       const cmMask = (1 << b0) - 1
       fill &= cmMask
@@ -594,16 +603,21 @@ function* quantBandStereo(
 
     const rebalance0 = ctx.remainingBits
     if (mbits >= sbits) {
+      ctx.channel = 0
       cm = yield* quantBand(ctx, x, n, mbits, bBlocks, lowband, lm, lowbandOut, 1, lowbandScratch, fill)
       const rebalance = mbits - (rebalance0 - ctx.remainingBits)
       const sbitsAdj = rebalance > 3 << BITRES && itheta !== 0 ? sbits + rebalance - (3 << BITRES) : sbits
+      ctx.channel = 1
       cm |= yield* quantBand(ctx, y, n, sbitsAdj, bBlocks, null, lm, null, side, null, fill >> bBlocks)
     } else {
+      ctx.channel = 1
       cm = yield* quantBand(ctx, y, n, sbits, bBlocks, null, lm, null, side, null, fill >> bBlocks)
       const rebalance = sbits - (rebalance0 - ctx.remainingBits)
       const mbitsAdj = rebalance > 3 << BITRES && itheta !== 16384 ? mbits + rebalance - (3 << BITRES) : mbits
+      ctx.channel = 0
       cm |= yield* quantBand(ctx, x, n, mbitsAdj, bBlocks, lowband, lm, lowbandOut, 1, lowbandScratch, fill)
     }
+    ctx.channel = 0
   }
 
   if (n !== 2) stereoMerge(x, y, mid, n)
@@ -670,6 +684,7 @@ export function* quantAllBands(
     remainingBits: 0,
     seed: seedIn,
     bandLabel: '',
+    channel: 0,
   }
 
   let lowbandOffset = 0

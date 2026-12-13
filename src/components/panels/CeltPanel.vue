@@ -152,6 +152,21 @@ function drawSpectrum(): void {
       ctx.fillRect(x0, h - 10, x1 - x0, 2)
     }
   }
+  // The PVQ leaf under the cursor: its exact region in the spectrum —
+  // where these pulses are landing right now.
+  const pvq = currentPvq.value
+  if (pvq) {
+    const bandX0 = ((8 * eband5ms[pvq.band]!) / totalBins) * w
+    const bandX1 = ((8 * eband5ms[pvq.band + 1]!) / totalBins) * w
+    const bandW = bandX1 - bandX0
+    const leafX0 = bandX0 + (pvq.offset / (bandW > 0 ? 8 * (eband5ms[pvq.band + 1]! - eband5ms[pvq.band]!) : 1)) * bandW
+    const leafW = Math.max(2, (pvq.n / (8 * (eband5ms[pvq.band + 1]! - eband5ms[pvq.band]!))) * bandW)
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.15)'
+    ctx.fillRect(leafX0, 0, leafW, h - 10)
+    ctx.strokeStyle = '#fbbf24'
+    ctx.lineWidth = 1.5
+    ctx.strokeRect(leafX0 + 0.5, 0.5, leafW - 1, h - 11)
+  }
   // The current band (the one the cursor is in) — amber outline.
   const cur = bandsDone.value[bandsDone.value.length - 1]
   if (cur) {
@@ -197,12 +212,25 @@ function drawPvq(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
+  if (!step) return
+  // The band map: the whole band as a strip, the leaf's region marked —
+  // the pulses below land exactly in the marked region.
+  const bandWidth = 8 * (eband5ms[step.band + 1]! - eband5ms[step.band]!)
+  if (bandWidth > step.n) {
+    const mapH = 6
+    ctx.fillStyle = '#1e293b'
+    ctx.fillRect(0, 2, w, mapH)
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.5)'
+    ctx.fillRect((step.offset / bandWidth) * w, 2, (step.n / bandWidth) * w, mapH)
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 1
+    ctx.strokeRect((step.offset / bandWidth) * w + 0.5, 2.5, (step.n / bandWidth) * w - 1, mapH - 1)
+  }
   ctx.strokeStyle = '#1e293b'
   ctx.beginPath()
   ctx.moveTo(0, h / 2 + 0.5)
   ctx.lineTo(w, h / 2 + 0.5)
   ctx.stroke()
-  if (!step) return
   const n = step.iy.length
   const maxAbs = Math.max(1, ...step.iy.map((v) => Math.abs(v)))
   const colW = w / n
@@ -311,6 +339,10 @@ const pvqLabel = computed(() => {
     ft: step.ft,
     nonzero: step.iy.filter((v) => v !== 0).length,
     spread: step.spread,
+    band: step.band,
+    channel: step.channel,
+    offset: step.offset,
+    path: step.path,
   }
 })
 
@@ -419,11 +451,13 @@ const progressLabel = computed(() => {
 
       <!-- The PVQ detail of the leaf under the cursor. -->
       <section class="flex shrink-0 flex-col">
-        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <h4 class="mb-1 flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           PVQ pulse vector
-          <span v-if="pvqLabel" class="ml-2 font-mono font-normal normal-case text-slate-400">
-            n={{ pvqLabel.n }} k={{ pvqLabel.k }} · codeword {{ pvqLabel.index.toLocaleString() }} /
-            {{ pvqLabel.ft.toLocaleString() }} · {{ pvqLabel.nonzero }} non-zero pulses · spread {{ pvqLabel.spread }}
+          <span v-if="pvqLabel" class="font-mono font-normal normal-case text-slate-400">
+            band {{ pvqLabel.band }}{{ pvqLabel.channel ? ' · side' : '' }} →
+            {{ pvqLabel.path || 'whole band' }} leaf · n={{ pvqLabel.n }} k={{ pvqLabel.k }} · codeword
+            {{ pvqLabel.index.toLocaleString() }} / {{ pvqLabel.ft.toLocaleString() }} ·
+            {{ pvqLabel.nonzero }} non-zero pulses
           </span>
           <span v-else class="ml-2 font-normal normal-case text-slate-600">
             walk into a band's PVQ steps to see its pulses

@@ -1957,6 +1957,14 @@ export interface CeltPvqStep extends StepBase {
   yy: number
   /** The spread mode's rotation, if any was applied. */
   spread: number
+  /** The band this leaf belongs to. */
+  band: number
+  /** The channel within the split (0 = mid/left, 1 = side/right). */
+  channel: number
+  /** The leaf's offset within the band's spectrum slice. */
+  offset: number
+  /** The split path that led here, e.g. "R·L" (right half, then left). */
+  path: string
 }
 
 /** One synthesis stage: the spectrum and the time samples it produces. */
