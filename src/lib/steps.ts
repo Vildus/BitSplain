@@ -1894,6 +1894,38 @@ export interface CeltEcInitStep extends StepBase {
   bytesConsumed: number
 }
 
+/** One band's energy decoded: a Laplace coarse delta or a fine refinement. */
+export interface CeltEnergyStep extends StepBase {
+  type: 'celt:energy'
+  packetIndex: number
+  band: number
+  channel: number
+  /** 'coarse' — the Laplace delta landed (6 dB steps); 'fine' — the
+   *  refinement bits nudged the value inside the 6 dB step. */
+  stage: 'coarse' | 'fine'
+  /** The delta applied (coarse: integer log2-unit steps; fine: the offset). */
+  delta: number
+  /** The prediction base the delta was applied to (coarse only). */
+  prediction?: number
+  /** The resulting absolute band energy, log2 units. */
+  energy: number
+}
+
+/** The frame's bit allocation landing: flags + bits per band. */
+export interface CeltAllocationStep extends StepBase {
+  type: 'celt:allocation'
+  packetIndex: number
+  isTransient: boolean
+  intra: boolean
+  spread: number
+  /** The tf resolution change per band. */
+  tfRes: number[]
+  /** PVQ bits per band (Q3 units). */
+  bits: number[]
+  /** Fine-energy bits per band. */
+  ebits: number[]
+}
+
 /** One band's PVQ shape decode: the unit-norm spectrum slice lands. */
 export interface CeltBandStep extends StepBase {
   type: 'celt:band'
@@ -2340,6 +2372,8 @@ export type DecodeStep =
   | CeltBandStep
   | CeltPvqStep
   | CeltSynthesisStep
+  | CeltEnergyStep
+  | CeltAllocationStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */

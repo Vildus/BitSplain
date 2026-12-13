@@ -36,6 +36,42 @@ const stepsSoFar = computed(() => {
 const bandsDone = computed(() =>
   stepsSoFar.value.filter((s): s is CeltBandStep => s.type === 'celt:band'),
 )
+
+// ---- the energy envelope: the opening's per-band energies, building up ----
+
+/** The latest energy value per (channel, band) decoded so far. */
+const energyState = computed(() => {
+  const perChannel: number[][] = []
+  const channels = packet.value?.entry.frames.length
+    ? Math.max(1, packet.value.entry.frames[0]!.energies.length / NB_EBANDS)
+    : 1
+  for (let c = 0; c < channels; c++) perChannel.push(new Array<number>(NB_EBANDS).fill(NaN))
+  for (const step of stepsSoFar.value) {
+    if (step.type === 'celt:energy') perChannel[step.channel]![step.band] = step.energy
+  }
+  return perChannel
+})
+
+/** The latest energy step — the one being decoded now. */
+const currentEnergy = computed(() => {
+  const list = stepsSoFar.value.filter((s) => s.type === 'celt:energy')
+  return list.length ? list[list.length - 1]! : null
+})
+
+/** The allocation summary, once decoded. */
+const allocationStep = computed(() => {
+  const list = stepsSoFar.value.filter((s) => s.type === 'celt:allocation')
+  return list.length ? list[list.length - 1]! : null
+})
+
+/** The energy bar height for a value in log2 units (−12…+6). */
+function energyY(e: number): number {
+  const t = Math.min(1, Math.max(0, (e + 12) / 18))
+  return t
+}
+
+/** Vue's `v-for="n in N"` is 1-BASED — the band indices are 0-based. */
+const ENERGY_BANDS = Array.from({ length: NB_EBANDS }, (_, i) => i)
 const currentPvq = computed<CeltPvqStep | null>(() => {
   const list = stepsSoFar.value.filter((s): s is CeltPvqStep => s.type === 'celt:pvq')
   return list.length ? list[list.length - 1]! : null
@@ -299,6 +335,61 @@ const progressLabel = computed(() => {
         </h3>
         <span class="font-mono text-[11px] text-slate-400">{{ progressLabel }}</span>
       </header>
+
+      <!-- The energy envelope: the opening's per-band energies fill as the
+           coarse Laplace deltas decode; the fine bits then nudge them. -->
+      <section class="flex shrink-0 flex-col" data-testid="celt-energies">
+        <h4 class="mb-1 flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span>band energies (log₂ units) — the envelope the decode predicts</span>
+          <span v-if="allocationStep" class="font-mono text-[10px] font-normal normal-case text-slate-400">
+            {{ allocationStep.description }}
+          </span>
+          <span v-else class="font-mono text-[10px] font-normal normal-case text-slate-600">
+            flags + energies decode first — watch the bars fill
+          </span>
+        </h4>
+        <div class="flex items-end gap-px rounded-xl border border-slate-800 bg-slate-950/60 p-2">
+          <div
+            v-for="band in ENERGY_BANDS"
+            :key="band"
+            class="flex min-w-0 flex-1 flex-col"
+            :data-testid="`celt-energy-band-${band}`"
+            :title="`band ${band} (${bandHz(band)}–${bandHz(band + 1)} Hz)`"
+          >
+            <!-- One bar per channel, stacked horizontally within the band. -->
+            <div class="flex h-24 items-end gap-px">
+              <div
+                v-for="(chEnergies, ch) in energyState"
+                :key="ch"
+                class="min-w-0 flex-1 rounded-t-sm transition-[height] duration-100"
+                :class="[
+                  ch === 0 ? 'bg-sky-500/80' : 'bg-purple-400/80',
+                  currentEnergy && currentEnergy.type === 'celt:energy' && currentEnergy.band === band && currentEnergy.channel === ch
+                    ? 'ring-2 ring-amber-400'
+                    : '',
+                ]"
+                :style="{
+                  height: `${Number.isNaN(chEnergies[band]!) ? 0 : Math.max(2, energyY(chEnergies[band]!) * 100)}%`,
+                }"
+              />
+            </div>
+            <!-- The allocation bits row: how many bits each band gets. -->
+            <div
+              v-if="allocationStep"
+              class="mt-0.5 h-1.5 rounded-b-sm bg-slate-700"
+              :title="`band ${band}: ${(allocationStep.bits[band] ?? 0) >> 3} bits PVQ, ${allocationStep.ebits[band] ?? 0} fine bits`"
+            >
+              <div
+                class="h-full rounded-b-sm bg-emerald-500/70"
+                :style="{ width: `${Math.min(100, ((allocationStep.bits[band] ?? 0) >> 3) / 8)}%` }"
+              />
+            </div>
+          </div>
+        </div>
+        <p v-if="currentEnergy && currentEnergy.type === 'celt:energy'" class="mt-1 font-mono text-[10px] text-slate-400">
+          {{ currentEnergy.description }}
+        </p>
+      </section>
 
       <!-- The spectrum: decoded bands' shapes land one per band step. -->
       <section class="flex min-h-[150px] flex-1 flex-col">

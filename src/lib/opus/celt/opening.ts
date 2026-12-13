@@ -153,6 +153,21 @@ export function* decodeCeltOpening(
       tmp = Math.min(28, Math.max(-28, tmp))
       energies[c]![i] = tmp
       prev[c] = prev[c]! + q - beta * q
+      const pos = dec.bitPos()
+      yield {
+        type: 'celt:energy',
+        category: 'celt',
+        bitStart: pos,
+        bitEnd: pos,
+        packetIndex: dec.packetIndex,
+        band: i,
+        channel: c,
+        stage: 'coarse',
+        delta: qi,
+        prediction: oldE,
+        energy: tmp,
+        description: describeEnergy(c, i, qi, tmp),
+      }
     }
   }
 
@@ -202,6 +217,24 @@ export function* decodeCeltOpening(
   // ---- the bit allocation + fine energy ----
   const allocation = yield* decodeCeltAllocation(dec, lm, channels, 0, end, isTransient)
 
+  {
+    const pos = dec.bitPos()
+    yield {
+      type: 'celt:allocation',
+      category: 'celt',
+      bitStart: pos,
+      bitEnd: pos,
+      packetIndex: dec.packetIndex,
+      isTransient,
+      intra,
+      spread,
+      tfRes,
+      bits: allocation.bits,
+      ebits: allocation.ebits,
+      description: `Bit allocation: ${isTransient ? 'transient' : 'steady'} frame, spread ${['none', 'light', 'normal', 'aggressive'][spread]}, ${allocation.bits.reduce((a: number, b: number) => a + Math.max(0, b), 0) >> 3} bits of PVQ + ${allocation.ebits.reduce((a: number, b: number) => a + Math.max(0, b), 0)} fine-energy bits across ${end} bands`,
+    }
+  }
+
   // Fine energy: B_i raw bits per band, refining the coarse value.
   const fineEnergies = energies.map((e) => e.slice())
   for (let i = 0; i < end; i++) {
@@ -212,6 +245,20 @@ export function* decodeCeltOpening(
       const q2 = yield* dec.decodeBits(extra, `fine energy ch${c} band ${i}`)
       const offset = (q2 + 0.5) * (1 << (14 - extra)) * (1 / 16384) - 0.5
       fineEnergies[c]![i] = fineEnergies[c]![i]! + offset
+      const pos = dec.bitPos()
+      yield {
+        type: 'celt:energy',
+        category: 'celt',
+        bitStart: pos,
+        bitEnd: pos,
+        packetIndex: dec.packetIndex,
+        band: i,
+        channel: c,
+        stage: 'fine',
+        delta: offset,
+        energy: fineEnergies[c]![i]!,
+        description: `Fine energy ch${c} band ${i}: ${extra} bits → ${q2} of ${1 << extra}, offset ${offset >= 0 ? '+' : ''}${offset.toFixed(3)} → ${fineEnergies[c]![i]!.toFixed(3)} log2 units`,
+      }
     }
   }
 
