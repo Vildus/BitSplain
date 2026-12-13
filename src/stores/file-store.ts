@@ -20,6 +20,7 @@ import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import { openOpusPacket, type OpusPacketModel } from '@/lib/opus/opus-model'
+import { decodeOpusPcm, type OpusPcmResult } from '@/lib/opus/decode-pcm'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
 import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
@@ -61,6 +62,9 @@ export const useFileStore = defineStore('file', () => {
   const activeJpegScan = ref<JpegScanModel | null>(null)
   const activeOpusPacket = ref<OpusPacketModel | null>(null)
 
+  /** Opus only: the whole-stream PCM decode (lazily, on the Audio tab). */
+  const opusPcm = ref<OpusPcmResult | null>(null)
+
   const isZip = computed(() => model.value?.kind === 'zip')
 
   /** True when the loaded file is a zstd archive. */
@@ -77,6 +81,9 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded file is a FLAC stream. */
   const isFlac = computed(() => model.value?.kind === 'flac')
+
+  /** True when the loaded file is an Ogg Opus stream. */
+  const isOpus = computed(() => model.value?.kind === 'opus')
 
   /** True when the loaded file is a bzip2 stream. */
   const isBzip2 = computed(() => model.value?.kind === 'bzip2')
@@ -155,7 +162,8 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') return m.output
-    if (m.kind === 'opus') return new Uint8Array(0)
+    if (m.kind === 'opus')
+      return opusPcm.value ? new Uint8Array(opusPcm.value.pcm.buffer, opusPcm.value.pcm.byteOffset, opusPcm.value.pcm.byteLength) : new Uint8Array(0)
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
@@ -335,6 +343,20 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * Opus only: decode the whole stream's PCM once (cached until the
+   * file changes). The Audio tab's waveform + energy map render from it.
+   */
+  function ensureOpusPcm(): void {
+    const m = model.value
+    if (m?.kind !== 'opus' || opusPcm.value) return
+    try {
+      opusPcm.value = decodeOpusPcm(bytes.value!, m.container)
+    } catch (error) {
+      m.error = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /**
    * FLAC only: decode (or fetch from cache) the segment containing the
    * given frame index and make it the timeline scope.
    */
@@ -410,6 +432,8 @@ export const useFileStore = defineStore('file', () => {
     activeGifFrame.value = null
     activeSevenzFolder.value = null
     activeJpegScan.value = null
+    activeOpusPacket.value = null
+    opusPcm.value = null
   }
 
   return {
@@ -426,6 +450,7 @@ export const useFileStore = defineStore('file', () => {
     isLzma,
     isXz,
     isFlac,
+    isOpus,
     isBzip2,
     isGif,
     is7z,
@@ -443,6 +468,8 @@ export const useFileStore = defineStore('file', () => {
     activeJpegScan,
     openJpegScanAt,
     activeOpusPacket,
+    opusPcm,
+    ensureOpusPcm,
     openOpusPacketAt,
     activeZipEntry,
     scopeModel,

@@ -26,9 +26,15 @@ intermediates). Per-band energies, PVQ reads, collapse masks and
 synthesis spectra were additionally diffed against an instrumented
 libopus build frame by frame during development.
 
-Remaining: stage 7 — the band-energy heat map + waveform tab in the
-packet workbench (the decoder already returns per-packet energies,
-collapse masks and norms for it).
+Stage 7 is in too: the Audio tab (opus, like flac) decodes the whole
+stream once on open and renders the PCM waveform (min/max envelope,
+the opened packet outlined) plus a per-band energy heat map over time
+(band edges from the 5 ms table → Hz; the louder channel colors
+stereo). Clicking either canvas opens the packet at that time — jumping
+the timeline to its TOC step — and a detail strip shows the opened
+packet's frames with per-band energies, transient/silence flags and
+anti-collapse block coverage. The timeline playhead packet is outlined
+in both canvases.
 
 **Where:** `src/lib/ogg/`, `src/lib/opus/`,
 `scripts/make-opus-corpus.py` (ffmpeg/libopus fixtures).

@@ -62,7 +62,7 @@ export const SAMPLES: SampleInfo[] = [
     fileName: 'sample-tone.opus',
     title: 'Ogg Opus (CELT)',
     description:
-      'A 3-second 440 Hz + 1320 Hz tone, encoded by ffmpeg\u2019s libopus (the reference) in restricted-lowdelay mode — pure CELT packets. Every Ogg page, the OpusHead/OpusTags fields and the packet index are scrubbable; the audio machinery decodes packet by packet.',
+      'A 3-second 440 Hz + 1320 Hz tone, encoded by ffmpeg\u2019s libopus (the reference) in restricted-lowdelay mode — pure CELT packets. Every Ogg page, the OpusHead/OpusTags fields and the packet index are scrubbable; the Audio tab decodes the whole stream in-browser — waveform plus the per-band energy map — and clicking either opens that packet\u2019s CELT decode.',
     tags: ['opus', 'CELT', 'Ogg'],
   },
   {

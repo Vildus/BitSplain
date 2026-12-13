@@ -25,6 +25,7 @@ import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
+import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
 import BwtPanel from '@/components/panels/BwtPanel.vue'
@@ -62,7 +63,9 @@ const panels = {
   output: OutputPanel,
 } as const
 
-const activePanel = computed(() => panels[effectiveTab.value])
+const activePanel = computed(() =>
+  effectiveTab.value === 'audio' && fileStore.isOpus ? OpusAudioPanel : panels[effectiveTab.value],
+)
 
 /** The tab that actually renders: the active one, or overview when the
  *  active tab is not visible in this scope (opening a zip entry can make
@@ -86,7 +89,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
-      (tab.id !== 'audio' || fileStore.isFlac) &&
+      (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus) &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' ||
