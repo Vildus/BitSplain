@@ -17,6 +17,7 @@ export type StepCategory =
   | 'zstdContainer'
   | 'pngContainer'
   | 'lzmaHeader'
+  | 'celt'
   | 'xzContainer'
   | 'probability'
   | 'flacContainer'
@@ -1862,6 +1863,27 @@ export interface OpusPaddingStep extends StepBase {
   zeroOk: boolean
 }
 
+/** One entropy-coder decision: a range-coded symbol or raw bits. */
+export interface CeltEcStep extends StepBase {
+  type: 'celt:ec'
+  packetIndex: number
+  method: 'icdf' | 'bit' | 'uint' | 'raw-bits'
+  value: number
+  /** The caller's label for the context (what is being decoded). */
+  context: string
+  /** The range size after the update. */
+  rng: number
+  renormBytes?: number
+}
+
+/** The range coder's initialization (b0 + the init renormalization). */
+export interface CeltEcInitStep extends StepBase {
+  type: 'celt:ec-init'
+  packetIndex: number
+  rng: number
+  bytesConsumed: number
+}
+
 // ---------------------------------------------------------------------------
 // Brotli steps (RFC 7932)
 // ---------------------------------------------------------------------------
@@ -2259,6 +2281,8 @@ export type DecodeStep =
   | OpusTocStep
   | OpusFrameSizeStep
   | OpusPaddingStep
+  | CeltEcStep
+  | CeltEcInitStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -2276,6 +2300,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'gifContainer', label: 'gif container' },
   { id: '7zContainer', label: '7z container' },
   { id: 'oggContainer', label: 'ogg container' },
+  { id: 'celt', label: 'celt entropy coder' },
   { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'brContainer', label: 'brotli container' },
   { id: 'lz4Container', label: 'lz4 container' },

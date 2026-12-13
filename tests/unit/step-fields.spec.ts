@@ -61,6 +61,7 @@ describe('stepFields', () => {
       // come with their own fixtures in their spec files.
       const skipped = [
         'error',
+        'celt',
         'zipContainer',
         'zstdContainer',
         'pngContainer',
