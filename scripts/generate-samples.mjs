@@ -162,8 +162,44 @@ execFileSync(
   ],
   { stdio: 'pipe', maxBuffer: 1 << 24 },
 )
+
+// ffmpeg picks a random Ogg serial number per run — normalize it to a
+// fixed value (recomputing each page's CRC-32/MPEG-2, the Ogg checksum,
+// with the CRC field zeroed) so the committed sample never churns
+// between builds.
+const OGG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let r = i << 24
+    for (let k = 0; k < 8; k++) r = (r << 1) ^ (r & 0x80000000 ? 0x04c11db7 : 0)
+    table[i] = r >>> 0
+  }
+  return table
+})()
+
+function oggCrc32(bytes) {
+  let crc = 0
+  for (const b of bytes) crc = ((crc << 8) ^ OGG_CRC_TABLE[((crc >>> 24) ^ b) & 0xff]) >>> 0
+  return crc >>> 0
+}
+
+function normalizeOggSerial(buf) {
+  const out = Buffer.from(buf)
+  let pos = 0
+  while (pos < out.length) {
+    if (out.readUInt32BE(pos) !== 0x4f676753 /* "OggS" */) break
+    const segmentCount = out.readUInt8(pos + 26)
+    let headerEnd = pos + 27 + segmentCount
+    for (let s = 0; s < segmentCount; s++) headerEnd += out.readUInt8(pos + 27 + s)
+    out.writeUInt32LE(0x4f707573 /* "Opus" */, pos + 14)
+    out.writeUInt32LE(0, pos + 22) // CRC field must be zero while hashing
+    out.writeUInt32LE(oggCrc32(out.subarray(pos, headerEnd)), pos + 22)
+    pos = headerEnd
+  }
+  return out
+}
 const opusSamples = {
-  'opus-tone': readFileSync(opusSamplePath),
+  'opus-tone': normalizeOggSerial(readFileSync(opusSamplePath)),
 }
 
 // --- gzip samples ---
