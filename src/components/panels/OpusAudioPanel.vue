@@ -288,12 +288,12 @@ function mapClick(event: MouseEvent): void {
   openPacket(pi)
 }
 
-/** Open a packet and jump the timeline to its first step (the TOC). */
+/** Open a packet — its decode steps replace the timeline (index 0). */
 function openPacket(pi: number): void {
   const m = model.value
   if (!m || pi < 0 || pi >= m.container.audioPackets.length) return
   fileStore.openOpusPacketAt(pi)
-  timeline.goTo(m.steps.length)
+  timeline.goTo(0)
 }
 
 /** The opened packet's frames, for the detail strip. */

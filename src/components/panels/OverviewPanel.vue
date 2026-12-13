@@ -50,6 +50,56 @@ const opusModel = computed(() => {
   return m?.kind === 'opus' ? m : null
 })
 
+// ---- opus packets: the decode-on-demand grid ----
+import { ref } from 'vue'
+import { opusConfig } from '@/lib/opus/decode-packet'
+
+const PACKETS_PER_PAGE = 150
+const opusPacketPage = ref(0)
+
+/** The packets on the current grid page. */
+const opusPacketsPage = computed(() => {
+  const m = opusModel.value
+  if (!m) return []
+  return m.container.audioPackets.slice(
+    opusPacketPage.value * PACKETS_PER_PAGE,
+    (opusPacketPage.value + 1) * PACKETS_PER_PAGE,
+  )
+})
+
+const opusPacketPageCount = computed(() =>
+  Math.max(1, Math.ceil((opusModel.value?.container.audioPackets.length ?? 0) / PACKETS_PER_PAGE)),
+)
+
+/** The TOC byte of a packet, read straight from the file. */
+function opusTocInfo(start: number): { mode: string; bandwidth: string; ms: number } | null {
+  const bytes = fileStore.bytes
+  if (!bytes || start >= bytes.length) return null
+  const { mode, bandwidth, frameDurationMs } = opusConfig(bytes[start]! >> 3)
+  return { mode, bandwidth, ms: frameDurationMs }
+}
+
+/** The packet the timeline currently sits in (byte → packet), if any. */
+const opusCurrentPacket = computed<number | null>(() => {
+  const m = opusModel.value
+  const step = timeline.currentStep
+  if (!m || !step) return null
+  const byte = step.bitStart / 8
+  const packets = m.container.audioPackets
+  for (let i = packets.length - 1; i >= 0; i--) {
+    if (byte >= packets[i]!.start) return i
+  }
+  return null
+})
+
+/** Open a packet — its decode steps become the timeline. */
+function openOpusPacket(position: number): void {
+  const m = opusModel.value
+  if (!m) return
+  fileStore.openOpusPacketAt(position)
+  timeline.goTo(0)
+}
+
 const sevenzModel = computed(() => {
   const m = fileStore.model
   return m?.kind === '7z' ? m : null
@@ -669,6 +719,70 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             vendor "{{ opusModel.container.vendor.slice(0, 40) }}" ·
             {{ opusModel.container.comments.length }} comments
           </p>
+        </div>
+      </section>
+
+      <!-- The packet grid: decode-on-demand, one packet per click. -->
+      <section class="mt-3" data-testid="opus-packet-grid">
+        <div class="mb-2 flex items-baseline justify-between">
+          <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Audio packets — click to decode
+          </h4>
+          <p v-if="opusPacketPageCount > 1" class="flex items-center gap-2 text-[10px] text-slate-500">
+            <button
+              type="button"
+              data-testid="opus-packets-prev"
+              class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700 disabled:opacity-30"
+              :disabled="opusPacketPage === 0"
+              @click="opusPacketPage--"
+            >
+              ←
+            </button>
+            page {{ opusPacketPage + 1 }} / {{ opusPacketPageCount }}
+            <button
+              type="button"
+              data-testid="opus-packets-next"
+              class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700 disabled:opacity-30"
+              :disabled="opusPacketPage >= opusPacketPageCount - 1"
+              @click="opusPacketPage++"
+            >
+              →
+            </button>
+          </p>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
+          <button
+            v-for="(packet, i) in opusPacketsPage"
+            :key="packet.index"
+            type="button"
+            :data-testid="`opus-packet-${opusPacketPage * PACKETS_PER_PAGE + i}`"
+            class="rounded-lg border px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
+            :class="[
+              fileStore.activeOpusPacket?.index === opusPacketPage * PACKETS_PER_PAGE + i
+                ? 'border-amber-500 bg-amber-950/30'
+                : opusCurrentPacket === opusPacketPage * PACKETS_PER_PAGE + i
+                  ? 'border-sky-700 bg-sky-950/30'
+                  : 'border-slate-800 bg-slate-900/60',
+            ]"
+            :title="`audio packet #${packet.index}: ${packet.size.toLocaleString()} bytes, bytes ${packet.start.toLocaleString()}–${packet.end.toLocaleString()} (Ogg packet ${packet.index})`"
+            @click="openOpusPacket(opusPacketPage * PACKETS_PER_PAGE + i)"
+          >
+            <span class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-slate-300">
+                #{{ packet.index }}
+                <span v-if="fileStore.activeOpusPacket?.index === opusPacketPage * PACKETS_PER_PAGE + i" class="text-amber-400">◀ open</span>
+                <span v-else-if="opusCurrentPacket === opusPacketPage * PACKETS_PER_PAGE + i" class="text-sky-400">◀ here</span>
+              </span>
+              <span class="text-[10px] text-slate-500">{{ packet.size.toLocaleString() }} B</span>
+            </span>
+            <span class="mt-0.5 block text-[10px] text-slate-500">
+              <template v-if="opusTocInfo(packet.start)">
+                {{ opusTocInfo(packet.start)!.mode }} {{ opusTocInfo(packet.start)!.bandwidth }} ·
+                {{ opusTocInfo(packet.start)!.ms }} ms
+              </template>
+              <template v-else>—</template>
+            </span>
+          </button>
         </div>
       </section>
     </template>

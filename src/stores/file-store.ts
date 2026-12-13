@@ -152,7 +152,10 @@ export const useFileStore = defineStore('file', () => {
       return activeJpegScan.value ? [...m.steps, ...activeJpegScan.value.steps] : m.steps
     }
     if (m.kind === 'opus') {
-      return activeOpusPacket.value ? [...m.steps, ...activeOpusPacket.value.steps] : m.steps
+      // A packet open REPLACES the container steps: walking a CELT decode
+      // should not mean clicking past every page and packet step first.
+      // The breadcrumb returns to the container scope.
+      return activeOpusPacket.value ? activeOpusPacket.value.steps : m.steps
     }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
@@ -342,6 +345,11 @@ export const useFileStore = defineStore('file', () => {
     activeOpusPacket.value = openOpusPacket(bytes.value!, m, packetIndex)
   }
 
+  /** Opus only: close the open packet — back to the container steps. */
+  function closeOpusPacket(): void {
+    activeOpusPacket.value = null
+  }
+
   /**
    * Opus only: decode the whole stream's PCM once (cached until the
    * file changes). The Audio tab's waveform + energy map render from it.
@@ -470,6 +478,7 @@ export const useFileStore = defineStore('file', () => {
     activeOpusPacket,
     opusPcm,
     ensureOpusPcm,
+    closeOpusPacket,
     openOpusPacketAt,
     activeZipEntry,
     scopeModel,
