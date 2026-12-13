@@ -14,7 +14,7 @@ const ALLOC_STEPS = 6
 export const MAX_FINE_BITS = 8
 
 /** cache_index50: offsets into cache_bits50 per LM × C × band. */
-const cacheIndex50: readonly number[] = [
+export const cacheIndex50: readonly number[] = [
   -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 41, 41, 41,
   82, 82, 123, 164, 200, 222, 0, 0, 0, 0, 0, 0, 0, 0, 41,
   41, 41, 41, 123, 123, 123, 164, 164, 240, 266, 283, 295, 41, 41, 41,
@@ -25,7 +25,7 @@ const cacheIndex50: readonly number[] = [
 ]
 
 /** cache_bits50: PVQ bits at each pulse count, per band size. */
-const cacheBits50: readonly number[] = [
+export const cacheBits50: readonly number[] = [
   40, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
   7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
   7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 40, 15, 23, 28,
@@ -109,6 +109,11 @@ export interface CeltAllocation {
   offsets: number[]
   /** Whether the anti-collapse bit was reserved. */
   antiCollapseRsv: number
+  /**
+   * The allocation's leftover (the excess carried past the fine-energy
+   * split) — quant_all_bands' balance input.
+   */
+  balance: number
 }
 
 /**
@@ -183,6 +188,7 @@ export function* decodeCeltAllocation(
     allocTrim,
     offsets,
     antiCollapseRsv,
+    balance: result.balance,
   }
 }
 
@@ -477,11 +483,11 @@ function* interpBits2Pulses(
     finePriority[j] = ebits[j]! < 1 ? 1 : 0
   }
 
-  return { bits, ebits, finePriority, codedBands, intensity, dualStereo }
+  return { bits, ebits, finePriority, codedBands, intensity, dualStereo, balance }
 }
 
 /** logN[j] in Q11 (the static logN400 table, indexed by band). */
-const logN400: readonly number[] = [
+export const logN400: readonly number[] = [
   0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 16, 16, 16, 21, 21, 24, 29, 34, 36,
 ]
 
@@ -489,5 +495,3 @@ function logNOf(band: number): number {
   return logN400[band] ?? 0
 }
 
-void cacheIndex50
-void cacheBits50

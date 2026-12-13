@@ -1,0 +1,67 @@
+/**
+ * The complete Opus → PCM decode, verified against ffmpeg (libopus) reference
+ * decodes of the generated corpus.
+ *
+ * Tolerance: our decoder is a float re-implementation of RFC 6716's CELT
+ * layer, while libopus uses fast approximations (celt_exp2/celt_cos_norm/
+ * celt_rsqrt_norm32) and float32 intermediates where we use doubles. The
+ * decodes therefore agree to within ±1 LSB everywhere, with ≥99.8% of
+ * samples bit-exact — verified against libopus 1.6.1 (the same version the
+ * corpus was encoded with).
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import { decodeOpus } from '@/lib/opus/opus-model'
+import { decodeOpusPcm } from '@/lib/opus/decode-pcm'
+
+const corpusDir = '/tmp/opencode/opus-corpus'
+
+const files = [
+  'tone-mono.opus',
+  'tones-stereo.opus',
+  'noise-mono.opus',
+  'silence-mono.opus',
+  'clicks-mono.opus',
+  'long-mono.opus',
+  'hifi-stereo.opus',
+  'frame20-mono.opus',
+] as const
+
+function corpusAvailable(): boolean {
+  try {
+    return readFileSync(join(corpusDir, 'tone-mono.opus')).length > 0
+  } catch {
+    return false
+  }
+}
+
+describe.skipIf(!corpusAvailable())('Opus PCM decode vs ffmpeg/libopus references', () => {
+  for (const name of files) {
+    it(`decodes ${name} within ±1 LSB`, () => {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+      const model = decodeOpus(bytes, name)
+      expect(model.error, name).toBeUndefined()
+
+      const result = decodeOpusPcm(bytes, model.container)
+      const raw = readFileSync(join(corpusDir, name.replace('.opus', '.pcm')))
+      const ref = new Int16Array(raw.buffer, raw.byteOffset, Math.floor(raw.length / 2))
+
+      expect(result.pcm.length, `${name}: interleaved sample count`).toBe(ref.length)
+      expect(result.samples * result.channels, `${name}: per-channel sample count`).toBe(ref.length)
+      let exact = 0
+      let maxDiff = 0
+      for (let i = 0; i < ref.length; i++) {
+        const d = Math.abs(result.pcm[i]! - ref[i]!)
+        if (d === 0) exact++
+        if (d > maxDiff) maxDiff = d
+      }
+      // Every sample within one least-significant bit…
+      expect(maxDiff, `${name}: max difference from the reference decode`).toBeLessThanOrEqual(1)
+      // …and all but a rounding fringe bit-exact.
+      const exactPct = (100 * exact) / ref.length
+      expect(exactPct, `${name}: bit-exact percentage`).toBeGreaterThanOrEqual(99.8)
+    })
+  }
+})

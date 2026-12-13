@@ -28,8 +28,12 @@ export function ecIlog(value: number): number {
  * one `celt:ec` step anchored at the bytes consumed since the previous
  * anchored step (minimum one) and RETURNS the decoded value.
  */
+/** ec_tell_frac's correction thresholds (entcode.c). */
+const TELL_FRAC_CORRECTION = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535]
+
 export class EcDecoder {
-  private rng: number
+  /** The current range (ec_dec's rng) — the folding seed after a frame. */
+  rng: number
   private val: number
   private offs: number
   /** The bit buffered between renormalization reads. */
@@ -38,6 +42,8 @@ export class EcDecoder {
   private anchorOffs: number
   /** Raw bits consumed from the frame's end so far. */
   private endBits = 0
+  /** The silence-path tell bias (nbits_total's "pretend read" bump). */
+  private tellBias = 0
   /** Renormalizations so far (the tell counts these, not bytes read —
    *  zero-filled reads past the frame end still count their 8 bits). */
   private renorms = 0
@@ -82,7 +88,7 @@ export class EcDecoder {
     // zero-filled ones past the frame end), − ilog(rng); raw bits add
     // directly. The init renormalization's 3 shifts are included in
     // `renorms`, giving the encoder-matching 33 before any symbol.
-    return 9 + 8 * this.renorms - ecIlog(this.rng) + this.endBits
+    return 9 + 8 * this.renorms - ecIlog(this.rng) + this.endBits + this.tellBias
   }
 
   /** True when the decoder has read past the end (zero-filled). */
@@ -91,21 +97,28 @@ export class EcDecoder {
   }
 
   /**
-   * ec_tell_frac: the bit usage to 1/8th-bit precision (entcode.c) —
-   * the allocation machinery budgets with this. Must match the
-   * encoder's exactly.
+   * ec_tell_frac: the bit usage to 1/8th-bit precision (entcode.c's
+   * active `#if 1` variant — the linear approximation with the
+   * correction lookup). The allocation machinery budgets with this.
    */
   get tellFrac(): number {
     const nbits = (9 + 8 * this.renorms + this.endBits) << 3
-    let l = ecIlog(this.rng)
-    let r = this.rng >>> (l - 16)
-    for (let i = 0; i < 3; i++) {
-      r = (r * r) >> 15
-      const b = r >>> 16
-      l = (l << 1) | b
-      r >>>= b
-    }
-    return nbits - l
+    const l = ecIlog(this.rng)
+    const r = this.rng >>> (l - 16)
+    let b = (r >> 12) - 8
+    b += r > TELL_FRAC_CORRECTION[b] ? 1 : 0
+    return nbits - ((l << 3) + b) + this.tellBias * 8
+  }
+
+  /**
+   * The silence path's "pretend we've read all the remaining bits":
+   * biases the tell to the frame's full size (libopus bumps
+   * nbits_total), so every budget guard below fails exactly like
+   * the C decoder's. Range reads still advance the rng — the
+   * encoder left the matching state behind.
+   */
+  drain(): void {
+    this.tellBias = (this.endByte - this.startByte) * 8 - this.tell
   }
 
   private readByte(): number {
@@ -201,6 +214,35 @@ export class EcDecoder {
     return symbol
   }
 
+  /**
+   * A raw ec_decode/ec_dec_update pair (compute_theta's step and
+   * triangular pdfs): the slot is peeked first, the update interval
+   * is derived from it, then the range is narrowed.
+   */
+  *decodeRaw<T>(
+    ft: number,
+    context: string,
+    derive: (slot: number) => { fl: number; fh: number; value: T },
+  ): Generator<DecodeStep, T> {
+    const slot = this.decodeSlot(ft)
+    const { fl, fh, value } = derive(slot)
+    this.update(fl, fh, ft)
+    const anchor = this.anchor()
+    yield {
+      type: 'celt:ec',
+      category: 'celt',
+      ...anchor,
+      packetIndex: this.packetIndex,
+      method: 'range',
+      value: value as number,
+      context,
+      rng: this.rng,
+      description: `EC range symbol (${context}): ${value} (slot ${slot} of ${ft}), rng → ${this.rng}`,
+    }
+    this.lastValue = value as number
+    return value
+  }
+
   /** One of ft equiprobable values (ec_dec_uint). */
   *decodeUint(ft: number, context: string): Generator<DecodeStep, number> {
     let value: number
@@ -213,9 +255,11 @@ export class EcDecoder {
         this.update(value, value + 1, ft)
       } else {
         const shift = ftb - 8
-        const top = this.decodeSlot(((ft - 1) >> shift) + 1)
-        this.update(top, top + 1, ((ft - 1) >> shift) + 1)
-        value = (top << shift) + (yield* this.decodeBits(shift, context))
+        const top = this.decodeSlot((ft - 1 >>> shift) + 1)
+        this.update(top, top + 1, (ft - 1 >>> shift) + 1)
+        // Multiplication, not <<: top·2^shift exceeds 2^31 for the
+        // largest PVQ codeword counts.
+        value = top * (1 << shift) + (yield* this.decodeBits(shift, context))
       }
     }
     const anchor = this.anchor()

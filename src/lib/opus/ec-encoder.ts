@@ -126,7 +126,7 @@ export class EcEncoder {
     if (ftb > 8) {
       const shift = ftb - 8
       const top = value >>> shift
-      this.encode(top, top + 1, ((ft - 1) >> shift) + 1)
+      this.encode(top, top + 1, (ft - 1 >>> shift) + 1)
       this.encodeBits(value & ((1 << shift) - 1), shift)
     } else {
       this.encode(value, value + 1, ft)

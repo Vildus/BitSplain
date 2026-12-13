@@ -26,10 +26,10 @@ export interface CeltEnergyState {
   oldBandE: Float64Array[]
 }
 
-/** A fresh stream's energy state (very low energies everywhere). */
+/** A fresh stream's energy state (libopus zero-initialises the decoder). */
 export function initialEnergyState(channels: number): CeltEnergyState {
   return {
-    oldBandE: Array.from({ length: channels }, () => new Float64Array(NB_EBANDS).fill(-28)),
+    oldBandE: Array.from({ length: channels }, () => new Float64Array(NB_EBANDS)),
   }
 }
 
@@ -47,10 +47,10 @@ export interface CeltFrameOpening {
   tfRes: number[]
   /** The spreading decision (index into SPREAD_NAMES). */
   spread: number
-  /** The bit allocation + fine energy (when the budget allowed it). */
-  allocation?: CeltAllocation
+  /** The bit allocation + fine energy. */
+  allocation: CeltAllocation
   /** Fine energy per channel × band (added to the coarse energies). */
-  fineEnergies?: Float64Array[]
+  fineEnergies: Float64Array[]
   /** The EC state after the opening — the PVQ stage takes over. */
   tell: number
 }
@@ -76,19 +76,15 @@ export function* decodeCeltOpening(
     silence = true
   } else if (tell === 1) {
     silence = (yield* dec.decodeBitLogp(15, 'silence')) === 1
-    tell = dec.tell
+    // NOTE: libopus does NOT refresh `tell` here — the post-filter
+    // header's budget check still sees the pre-flag tell of 1.
   }
   if (silence) {
-    return {
-      silence: true,
-      isTransient: false,
-      intra: false,
-      energies: state.oldBandE.map((e) => e.slice()),
-      deltas: Array.from({ length: channels }, () => []),
-      tfRes: new Array(NB_EBANDS).fill(0),
-      spread: 2,
-      tell: dec.tell,
-    }
+    // Pretend everything was read — the guards below all fail and the
+    // frame decodes to silence, but the tf bits still advance the
+    // range (matching the rng the encoder left behind).
+    dec.drain()
+    tell = totalBits
   }
 
   // ---- post-filter header (only at the start of the CELT data) ----
@@ -130,9 +126,11 @@ export function* decodeCeltOpening(
   const energies = state.oldBandE.map((e) => e.slice())
   const deltas: number[][] = Array.from({ length: channels }, () => [])
 
-  for (let c = 0; c < channels; c++) {
-    const prev = [0, 0]
-    for (let i = 0; i < end; i++) {
+  // libopus is band-major with the channel loop innermost (band 0 of both
+  // channels, then band 1, …) — the order matters for stereo.
+  const prev = [0, 0]
+  for (let i = 0; i < end; i++) {
+    for (let c = 0; c < channels; c++) {
       tell = dec.tell
       let qi: number
       if (budget - tell >= 15) {
@@ -158,20 +156,25 @@ export function* decodeCeltOpening(
     }
   }
 
-  // ---- time-frequency resolution changes per band ----
+  // ---- time-frequency resolution changes per band (tf_decode) ----
   const tfRes = new Array<number>(NB_EBANDS).fill(0)
   {
-    let tfSelectRsv = lm > 0 && dec.tell + 2 <= totalBits
-    const logp = isTransient ? 4 : 5
+    let budget = totalBits
+    let tfTell = dec.tell
+    let logp = isTransient ? 2 : 4
+    const tfSelectRsv = lm > 0 && tfTell + logp + 1 <= budget
+    if (tfSelectRsv) budget -= 1
     let tfChanged = 0
     let curr = 0
     for (let i = 0; i < end; i++) {
-      if (i !== 0) {
+      if (tfTell + logp <= budget) {
         const bit = yield* dec.decodeBitLogp(logp, `tf change band ${i}`)
         curr ^= bit
+        tfTell = dec.tell
         tfChanged |= curr
       }
       tfRes[i] = curr
+      logp = isTransient ? 4 : 5
     }
     let tfSelect = 0
     if (tfSelectRsv) {
@@ -182,8 +185,6 @@ export function* decodeCeltOpening(
         table[4 * (isTransient ? 1 : 0) + 2 + tfChanged]
       ) {
         tfSelect = yield* dec.decodeBitLogp(1, 'tf select')
-      } else {
-        tfSelectRsv = false
       }
     }
     for (let i = 0; i < end; i++) {
@@ -215,7 +216,7 @@ export function* decodeCeltOpening(
   }
 
   return {
-    silence: false,
+    silence,
     postfilter,
     isTransient,
     intra,

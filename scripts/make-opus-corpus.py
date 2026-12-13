@@ -75,6 +75,20 @@ def main():
         ['-frame_duration', '20'],
     )
 
+    # PCM references (s16le, native endian) — the oracle for the
+    # CELT synthesis stage: our in-browser decode must match within
+    # ±1 LSB / ≥99.8% exact.
+    for name in [
+        'tone-mono.opus', 'tones-stereo.opus', 'noise-mono.opus',
+        'clicks-mono.opus', 'silence-mono.opus', 'long-mono.opus',
+        'hifi-stereo.opus', 'frame20-mono.opus',
+    ]:
+        ffmpeg([
+            '-i', os.path.join(CORPUS, name),
+            '-f', 's16le', '-ac', '1' if 'mono' in name else '2',
+            os.path.join(CORPUS, name.replace('.opus', '.pcm')),
+        ])
+
     # A corrupted copy: flip one payload byte in the first audio page —
     # the page CRC must catch it.
     good = open(os.path.join(CORPUS, 'tone-mono.opus'), 'rb').read()

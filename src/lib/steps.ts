@@ -1867,7 +1867,7 @@ export interface OpusPaddingStep extends StepBase {
 export interface CeltEcStep extends StepBase {
   type: 'celt:ec'
   packetIndex: number
-  method: 'icdf' | 'bit' | 'uint' | 'raw-bits'
+  method: 'icdf' | 'bit' | 'uint' | 'raw-bits' | 'range'
   value: number
   /** The caller's label for the context (what is being decoded). */
   context: string

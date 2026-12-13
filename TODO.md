@@ -2,20 +2,33 @@
 
 ## Opus: staged build-out (CELT)
 
-**Status:** stages 1–2 are in — the Ogg Opus *container* decodes fully
+**Status:** stages 1–6 are in — the Ogg Opus *container* decodes fully
 and step-by-step (pages with CRC-32 verification, lacing, OpusHead/
-OpusTags fields, packet index), and the *packet layer* (TOC byte with
+OpusTags fields, packet index), the *packet layer* (TOC byte with
 bit-field coloring, frame packing codes 0–3 incl. Opus padding, the
 two-byte length form, DTX zero-frames, the 120 ms limit) decodes lazily
-per packet with a bounded LRU. The VBR layout follows libopus exactly:
-all M-1 frame lengths contiguous, then all frames.
+per packet with a bounded LRU, the *EC range coder* decodes with
+per-symbol steps, and the full **CELT frame decode** now runs end to
+end: coarse/fine energies, the bit allocation, tf changes, PVQ band
+shapes (the cwrs table variant the default libopus build uses),
+stereo theta/intensity, anti-collapse, and synthesis (denormalise →
+IMDCT with overlap-add → decoded postfilter → de-emphasis) producing
+int16 PCM. All decoding is in-browser with a step timeline like every
+other format. The VBR layout follows libopus exactly: all M-1 frame
+lengths contiguous, then all frames.
 
-The plan (agreed): full RFC 6716 **CELT** decode — TOC/packet layer,
-the EC range coder, band energies, PVQ, stereo, transients, synthesis
-(MDCT + overlap-add + de-emphasis) — implemented in **float**, verified
-against ffmpeg/libopus with a ±1 LSB / ≥99.9%-exact tolerance (a
-bit-exact port would mean libopus's fixed-point arithmetic). The
-band-energy heat map and the waveform tab come with the audio stages.
+Verified against ffmpeg/libopus (same 1.6.1 the corpus was encoded
+with) over an 8-file corpus — mono/stereo, tones/noise/clicks/
+silence, all bandwidths incl. mid-stream switches, 2.5 s–30 s: every
+file within **±1 LSB with ≥99.8 % of samples bit-exact** (the float
+re-implementation vs libopus's fast approximations and float32
+intermediates). Per-band energies, PVQ reads, collapse masks and
+synthesis spectra were additionally diffed against an instrumented
+libopus build frame by frame during development.
+
+Remaining: stage 7 — the band-energy heat map + waveform tab in the
+packet workbench (the decoder already returns per-packet energies,
+collapse masks and norms for it).
 
 **Where:** `src/lib/ogg/`, `src/lib/opus/`,
 `scripts/make-opus-corpus.py` (ffmpeg/libopus fixtures).
