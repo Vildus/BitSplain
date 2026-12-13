@@ -31,6 +31,7 @@ export type WorkbenchTab =
   | 'image'
   | 'audio'
   | 'celt'
+  | 'ec'
   | 'blocks'
   | 'lz77'
   | 'bwt'
@@ -49,6 +50,7 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'image', label: 'Image' },
   { id: 'audio', label: 'Audio' },
   { id: 'celt', label: 'CELT' },
+  { id: 'ec', label: 'EC' },
   { id: 'blocks', label: 'Blocks & Codes' },
   { id: 'lz77', label: 'LZ77 window' },
   { id: 'bwt', label: 'BWT' },

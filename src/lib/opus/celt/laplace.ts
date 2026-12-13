@@ -1,9 +1,10 @@
 /**
  * ec_laplace_decode (libopus laplace.c port) — the coarse-energy value
- * distribution. Generator form: yields nothing itself (the caller emits
- * steps around the EC's own), returns the decoded value.
+ * distribution. Generator form: yields one celt:ec step carrying the
+ * interval and the decoded delta, returns the value.
  */
 import type { EcDecoder } from '../ec'
+import type { DecodeStep } from '../../steps'
 
 const LAPLACE_MINP = 1
 const LAPLACE_NMIN = 16
@@ -18,7 +19,8 @@ export function* ecLaplaceDecode(
   dec: EcDecoder,
   fs: number,
   decay: number,
-): Generator<never, number> {
+  context = 'coarse energy delta',
+): Generator<DecodeStep, number> {
   let val = 0
   let fl = 0
   // fm = ec_decode_bin(dec, 15) — the slot value in [0, 32768).
@@ -54,6 +56,23 @@ export function* ecLaplaceDecode(
       fl += fs
     }
   }
-  dec.updateBin15(fl, Math.min(fl + fs, 32768))
+  const fh = Math.min(fl + fs, 32768)
+  dec.updateBin15(fl, fh)
+  const anchor = dec.anchorForStep()
+  yield {
+    type: 'celt:ec',
+    category: 'celt',
+    ...anchor,
+    packetIndex: dec.packetIndex,
+    method: 'laplace',
+    value: val,
+    context,
+    rng: dec.rng,
+    fl,
+    fh,
+    ft: 32768,
+    slot: fm,
+    description: `Laplace decode (${context}): delta ${val >= 0 ? '+' : ''}${val} — the window landed in [${fl}, ${fh}) of 32768, rng → ${dec.rng}`,
+  }
   return val
 }

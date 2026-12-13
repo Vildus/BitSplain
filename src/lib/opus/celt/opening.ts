@@ -135,7 +135,7 @@ export function* decodeCeltOpening(
       let qi: number
       if (budget - tell >= 15) {
         const pi = 2 * Math.min(i, 20)
-        qi = yield* ecLaplaceDecode(dec, probModel[pi]! << 7, probModel[pi + 1]! << 6)
+        qi = yield* ecLaplaceDecode(dec, probModel[pi]! << 7, probModel[pi + 1]! << 6, `coarse energy ch${c} band ${i}`)
       } else if (budget - tell >= 2) {
         // The tiny-budget fallback (rare in practice).
         const s = yield* dec.decodeIcdf(new Uint8Array([2, 1, 0]), 2, 'small energy delta')

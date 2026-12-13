@@ -1,0 +1,213 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import type { CeltEcStep } from '@/lib/steps'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+
+const scope = computed(() => {
+  const s = fileStore.activeOpusScope
+  return fileStore.scopeKind === 'opus' ? s : null
+})
+
+/** The EC step at (or before) the cursor — the state to show. */
+const step = computed<CeltEcStep | null>(() => {
+  const s = scope.value
+  if (!s) return null
+  const idx = Math.min(timeline.current, s.steps.length - 1)
+  for (let i = idx; i >= 0; i--) {
+    const st = s.steps[i]!
+    if (st.type === 'celt:ec') return st
+  }
+  return null
+})
+
+const METHOD_NAMES: Record<string, string> = {
+  bit: 'context-coded bit',
+  icdf: 'icdf symbol',
+  uint: 'uniform integer',
+  'raw-bits': 'raw bits',
+  range: 'range symbol',
+  laplace: 'Laplace delta',
+}
+
+const methodLabel = computed(() => (step.value ? METHOD_NAMES[step.value.method] ?? step.value.method : ''))
+
+/** The interval bar geometry: [0, ft) with fl..fh highlighted and the
+ *  slot marked — "slot 5 of 31" made visible. */
+const interval = computed(() => {
+  const s = step.value
+  if (!s || s.ft === undefined || s.ft <= 1) return null
+  const fl = s.fl ?? 0
+  const fh = s.fh ?? s.ft
+  return {
+    flPct: (fl / s.ft) * 100,
+    widthPct: Math.max(0.4, ((fh - fl) / s.ft) * 100),
+    slotPct: s.slot !== undefined ? (s.slot / s.ft) * 100 : null,
+    share: ((fh - fl) / s.ft) * 100,
+  }
+})
+
+/** The frame's bytes around the current anchor: consumed (renormalized)
+ *  vs pending — the buffer view. */
+const BYTE_CONTEXT = 10
+const bufferView = computed(() => {
+  const s = step.value
+  const m = fileStore.model
+  if (!s || m?.kind !== 'opus') return null
+  const bytes = fileStore.bytes
+  if (!bytes) return null
+  const anchorByte = Math.floor(s.bitStart / 8)
+  const from = Math.max(0, anchorByte - BYTE_CONTEXT)
+  const to = Math.min(bytes.length, anchorByte + BYTE_CONTEXT + 1)
+  const out: Array<{ offset: number; value: number; consumed: boolean; anchored: boolean }> = []
+  for (let i = from; i < to; i++) {
+    out.push({
+      offset: i,
+      value: bytes[i]!,
+      consumed: i < anchorByte,
+      anchored: i === anchorByte,
+    })
+  }
+  return out
+})
+
+function hex(v: number): string {
+  return v.toString(16).padStart(2, '0').toUpperCase()
+}
+</script>
+
+<template>
+  <div data-testid="ec-panel" class="flex h-full flex-col gap-3 overflow-y-auto p-4">
+    <template v-if="scope && step">
+      <header class="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+        <h3 class="text-sm font-bold text-slate-200">
+          Entropy decoder
+          <span class="ml-2 text-[11px] font-normal text-slate-500">
+            the range coder's state at the current step
+          </span>
+        </h3>
+        <span class="font-mono text-[11px] text-slate-400">
+          {{ methodLabel }} · {{ step.context }}
+        </span>
+      </header>
+
+      <!-- The decision's probability interval. -->
+      <section v-if="interval" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+        <h4 class="mb-2 flex items-baseline justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span>the decision's interval — where the window landed</span>
+          <span class="font-mono normal-case">
+            [{{ step.fl }}, {{ step.fh }}) of {{ step.ft }} —
+            {{ interval.share < 0.1 ? '<0.1' : interval.share.toFixed(1) }}% of the range
+          </span>
+        </h4>
+        <div class="relative h-8" data-testid="ec-interval">
+          <!-- The full range [0, ft). -->
+          <div class="absolute inset-x-0 top-3 h-2 rounded bg-slate-800" />
+          <!-- The symbol's interval. -->
+          <div
+            class="absolute top-3 h-2 rounded bg-sky-500"
+            :style="{ left: `${interval.flPct}%`, width: `${interval.widthPct}%` }"
+          />
+          <!-- The window's slot. -->
+          <div
+            v-if="interval.slotPct !== null"
+            class="absolute top-1 h-6 w-0.5 bg-amber-400"
+            :style="{ left: `${interval.slotPct}%` }"
+            :title="`the window landed at slot ${step.slot}`"
+          />
+          <!-- The cutoffs: symbols before this one were ruled out. -->
+          <span class="absolute left-0 top-0 font-mono text-[9px] text-slate-500">0</span>
+          <span class="absolute right-0 top-0 font-mono text-[9px] text-slate-500">{{ step.ft }}</span>
+          <span
+            v-if="interval.slotPct !== null"
+            class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-amber-400"
+            :style="{ left: `${interval.slotPct}%` }"
+          >
+            slot {{ step.slot }}
+          </span>
+          <span
+            class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-sky-400"
+            :style="{ left: `${interval.flPct + interval.widthPct / 2}%` }"
+          >
+            → {{ step.value }}
+          </span>
+        </div>
+        <p class="mt-2 text-[11px] leading-relaxed text-slate-400">
+          {{ step.description }}
+        </p>
+      </section>
+
+      <!-- The decoder's arithmetic state. -->
+      <section class="grid shrink-0 gap-2 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">range (rng)</p>
+          <p class="mt-1 font-mono text-sm text-sky-300" data-testid="ec-rng">
+            {{ step.rng.toLocaleString() }}
+          </p>
+          <p class="text-[10px] text-slate-600">2<sup>{{ Math.log2(step.rng).toFixed(1) }}</sup> — narrows with every symbol</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">result</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300" data-testid="ec-value">
+            {{ step.value }}
+          </p>
+          <p class="text-[10px] text-slate-600">{{ step.context }}</p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">bytes consumed</p>
+          <p class="mt-1 font-mono text-sm text-slate-300">
+            {{ step.renormBytes ?? 0 }}
+          </p>
+          <p class="text-[10px] text-slate-600">
+            {{ (step.renormBytes ?? 0) === 0 ? 'no renormalization — nothing pulled' : 'renormalized into the window' }}
+          </p>
+        </div>
+      </section>
+
+      <!-- The buffer around the anchor. -->
+      <section v-if="bufferView" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+        <h4 class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          the frame's bytes around this decision
+        </h4>
+        <div class="flex flex-wrap gap-1 font-mono text-[10px]" data-testid="ec-buffer">
+          <span
+            v-for="byte in bufferView"
+            :key="byte.offset"
+            class="rounded px-1.5 py-0.5"
+            :class="[
+              byte.anchored
+                ? 'bg-amber-500 font-bold text-slate-950'
+                : byte.consumed
+                  ? 'bg-slate-800 text-slate-500'
+                  : 'bg-slate-900 text-slate-300',
+            ]"
+            :title="`file byte ${byte.offset} (0x${byte.offset.toString(16)}) — ${byte.consumed ? 'already consumed' : 'pending'}${byte.anchored ? ' — the current anchor' : ''}`"
+          >
+            {{ hex(byte.value) }}
+          </span>
+        </div>
+        <p class="mt-2 text-[10px] text-slate-600">
+          consumed bytes are dim; the amber byte is the anchor this decision consumed from —
+          the bit stream tab highlights exactly these
+        </p>
+      </section>
+    </template>
+
+    <div v-else class="m-auto max-w-md text-center text-xs text-slate-500">
+      <p class="font-semibold text-slate-400">
+        {{ scope ? 'Walk the timeline to a decode step' : 'No packet open' }}
+      </p>
+      <p class="mt-1">
+        {{
+          scope
+            ? 'The range coder\'s state, the probability interval of each decision and the bytes it consumed appear here as the timeline walks the decode.'
+            : 'Open a packet from the Overview tab\'s grid or the Audio tab\'s energy map first.'
+        }}
+      </p>
+    </div>
+  </div>
+</template>

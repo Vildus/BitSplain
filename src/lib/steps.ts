@@ -1867,13 +1867,23 @@ export interface OpusPaddingStep extends StepBase {
 export interface CeltEcStep extends StepBase {
   type: 'celt:ec'
   packetIndex: number
-  method: 'icdf' | 'bit' | 'uint' | 'raw-bits' | 'range'
+  method: 'icdf' | 'bit' | 'uint' | 'raw-bits' | 'range' | 'laplace'
   value: number
   /** The caller's label for the context (what is being decoded). */
   context: string
   /** The range size after the update. */
   rng: number
   renormBytes?: number
+  /** The symbol's probability interval within [0, ft) — the decision's
+   *  weight, visualized by the EC tab. Absent for raw bits. */
+  fl?: number
+  fh?: number
+  ft?: number
+  /** Where the coder's window landed inside [0, ft) — the raw slot
+   *  before it was mapped to the symbol. */
+  slot?: number
+  /** For bit decisions: −log2 of the probability of 1. */
+  logp?: number
 }
 
 /** The range coder's initialization (b0 + the init renormalization). */

@@ -161,6 +161,11 @@ export class EcDecoder {
     this.normalize()
   }
 
+  /** The anchor range for an externally emitted step (laplace). */
+  anchorForStep(): { bitStart: number; bitEnd: number; renormBytes: number } {
+    return this.anchor()
+  }
+
   /** The anchor range for the next step (bytes since the last anchor).
    *  A range-coder read that triggered no renormalization consumed
    *  nothing from the byte stream — such steps highlight no bits. */
@@ -185,6 +190,7 @@ export class EcDecoder {
       this.update(ft - 1, ft, ft)
     }
     const anchor = this.anchor()
+    const slot = this.decodeSlot(ft)
     yield {
       type: 'celt:ec',
       category: 'celt',
@@ -194,7 +200,12 @@ export class EcDecoder {
       value: bit,
       context,
       rng: this.rng,
-      description: `EC bit (${context}): ${bit} (probability of 1 was 1/2^${logp}), rng → ${this.rng}`,
+      fl: bit === 0 ? 0 : ft - 1,
+      fh: bit === 0 ? ft - 1 : ft,
+      ft,
+      slot,
+      logp,
+      description: `EC bit (${context}): ${bit} — the window landed ${bit === 0 ? 'below' : 'at'} the 1/2^${logp} cutoff, rng → ${this.rng}`,
     }
     this.lastValue = bit
     return bit
@@ -219,7 +230,11 @@ export class EcDecoder {
       value: symbol,
       context,
       rng: this.rng,
-      description: `EC symbol (${context}): ${symbol} from a ${icdf.length}-symbol icdf table, rng → ${this.rng}`,
+      fl,
+      fh,
+      ft,
+      slot: fs,
+      description: `EC symbol (${context}): symbol ${symbol} of ${icdf.length} — the window landed in its interval [${fl}, ${fh}) of ${ft}, rng → ${this.rng}`,
     }
     this.lastValue = symbol
     return symbol
@@ -248,7 +263,11 @@ export class EcDecoder {
       value: value as number,
       context,
       rng: this.rng,
-      description: `EC range symbol (${context}): ${value} (slot ${slot} of ${ft}), rng → ${this.rng}`,
+      fl,
+      fh,
+      ft,
+      slot,
+      description: `EC range symbol (${context}): ${value} — the window landed at slot ${slot}, narrowing to [${fl}, ${fh}) of ${ft}, rng → ${this.rng}`,
     }
     this.lastValue = value as number
     return value
@@ -283,7 +302,16 @@ export class EcDecoder {
       value,
       context,
       rng: this.rng,
-      description: `EC uint (${context}): ${value} of ${ft}, rng → ${this.rng}`,
+      ...(ft > 1
+        ? (() => {
+            const ftb2 = ecIlog(ft - 1)
+            if (ftb2 <= 8) return { fl: value, fh: value + 1, ft, slot: value }
+            const shift2 = ftb2 - 8
+            const topFt = (ft - 1 >>> shift2) + 1
+            return { fl: value >>> shift2, fh: (value >>> shift2) + 1, ft: topFt, slot: value >>> shift2 }
+          })()
+        : {}),
+      description: `EC uint (${context}): ${value} of ${ft} equiprobable, rng → ${this.rng}`,
     }
     this.lastValue = value
     return value
