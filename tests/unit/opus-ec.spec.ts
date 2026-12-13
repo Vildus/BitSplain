@@ -139,6 +139,56 @@ describe('the Opus range coder (encoder/decoder round-trips)', () => {
     }
   })
 
+  it('anchors steps to the bytes actually consumed — no renormalization, no highlight', () => {
+    // A read that triggered no renormalization consumed nothing from the
+    // byte stream: its step must highlight nothing (bitEnd === bitStart).
+    // A renormalizing step highlights exactly the bytes it pulled.
+    for (let seed = 300; seed <= 310; seed++) {
+      const random = rng(seed)
+      const ops = randomOps(random, 80)
+      // Encode.
+      const probe = new EcEncoder(new Uint8Array(4096))
+      runEncode(probe, ops)
+      probe.done()
+      const buf = new Uint8Array(probe.minFrameBytes)
+      const enc = new EcEncoder(buf)
+      runEncode(enc, ops)
+      enc.done()
+      // Decode, collecting steps.
+      const dec = new EcDecoder(buf, 0, buf.length, 0)
+      const steps: Array<{ bitStart: number; bitEnd: number; renormBytes?: number }> = []
+      for (const step of dec.initStep()) steps.push(step)
+      for (const op of ops) {
+        if (op.kind === 'bit') {
+          for (const step of dec.decodeBitLogp(op.logp, 'test')) steps.push(step)
+        } else if (op.kind === 'icdf') {
+          for (const step of dec.decodeIcdf(op.icdf, op.ftb, 'test')) steps.push(step)
+        } else if (op.kind === 'uint') {
+          for (const step of dec.decodeUint(op.ft, 'test')) steps.push(step)
+        } else {
+          for (const step of dec.decodeBits(op.bits, 'test')) steps.push(step)
+        }
+      }
+      const ec = steps.filter((s) => 'renormBytes' in s && s.renormBytes !== undefined)
+      expect(ec.length, `seed ${seed}`).toBeGreaterThan(20)
+      let renormalized = 0
+      let pending = 0
+      for (const step of ec) {
+        if (step.renormBytes === 0) {
+          expect(step.bitEnd, `seed ${seed}`).toBe(step.bitStart)
+          pending++
+        } else {
+          expect(step.bitEnd - step.bitStart, `seed ${seed}`).toBe(step.renormBytes! * 8)
+          renormalized++
+        }
+      }
+      // Both kinds occur on any substantial sequence: most reads wait for
+      // their renormalization, some pull a byte.
+      expect(pending, `seed ${seed}`).toBeGreaterThan(0)
+      expect(renormalized, `seed ${seed}`).toBeGreaterThan(0)
+    }
+  })
+
   it('round-trips with padding between the range data and the raw bits', () => {
     // Slack bytes between the range coder's end and the raw bits: the
     // RFC pads with zero bits, and the decoder must cope.

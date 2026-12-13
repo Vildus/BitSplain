@@ -154,14 +154,18 @@ export class EcDecoder {
     this.normalize()
   }
 
-  /** The anchor range for the next step (bytes since the last anchor). */
+  /** The anchor range for the next step (bytes since the last anchor).
+   *  A range-coder read that triggered no renormalization consumed
+   *  nothing from the byte stream — such steps highlight no bits. */
   private anchor(): { bitStart: number; bitEnd: number; renormBytes: number } {
     const start = this.anchorOffs
-    // At least one byte — but never past the frame's end (a decoder that
-    // has consumed everything anchors degenerately at its last byte).
-    const end = Math.max(this.offs, Math.min(start + 1, this.endByte))
+    const renorm = this.offs - start
     this.anchorOffs = this.offs
-    return { bitStart: start * 8, bitEnd: end * 8, renormBytes: this.offs - start }
+    if (renorm === 0) return { bitStart: start * 8, bitEnd: start * 8, renormBytes: 0 }
+    // Never past the frame's end (a decoder that has consumed everything
+    // anchors degenerately at its last byte).
+    const end = Math.min(this.offs, this.endByte)
+    return { bitStart: start * 8, bitEnd: end * 8, renormBytes: renorm }
   }
 
   /** One context-coded binary decision (ec_dec_bit_logp). */
