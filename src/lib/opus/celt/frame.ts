@@ -179,6 +179,20 @@ export interface CeltFrameResult {
  * range (no TOC), `lm` the size, `c` the packet's channel count,
  * `end` the end band. Mutates `state`.
  */
+/** Hybrid frame options: a shared range coder (the SILK part decoded
+ *  before it on the same payload), the first coded band (hybrid starts
+ *  at 17 — SILK owns 0–16), and an interleaved PCM buffer to
+ *  ACCUMULATE onto (hybrid adds its high band to SILK's output). */
+export interface CeltFrameOptions {
+  /** An existing range decoder (hybrid); omit to create one over the
+   *  frame's bytes. */
+  dec?: EcDecoder
+  /** The first coded band (0 normally, 17 for hybrid). */
+  start?: number
+  /** Existing interleaved PCM to add into (hybrid accumulation). */
+  accumulate?: number[]
+}
+
 export function* decodeCeltFrame(
   bytes: Uint8Array,
   frameStart: number,
@@ -188,7 +202,9 @@ export function* decodeCeltFrame(
   end: number,
   state: CeltStreamState,
   packetIndex: number,
+  options: CeltFrameOptions = {},
 ): Generator<DecodeStep, CeltFrameResult> {
+  const start = options.start ?? 0
   const cc = state.channels
   const n = SHORT_MDCT_SIZE << lm
   const m = 1 << lm
@@ -201,11 +217,11 @@ export function* decodeCeltFrame(
     }
   }
 
-  const dec = new EcDecoder(bytes, frameStart, frameEnd, packetIndex)
-  yield* dec.initStep()
+  const dec = options.dec ?? new EcDecoder(bytes, frameStart, frameEnd, packetIndex)
+  if (!options.dec) yield* dec.initStep()
 
   // ---- the opening: flags, energies, allocation, fine energy ----
-  const opening = yield* decodeCeltOpening(dec, state.energyState(), lm, c, end)
+  const opening = yield* decodeCeltOpening(dec, state.energyState(), lm, c, end, start)
   const { isTransient, silence, spread, tfRes, allocation } = opening
   const energies: Float64Array[] = opening.fineEnergies ?? opening.energies
 
@@ -220,7 +236,7 @@ export function* decodeCeltFrame(
         dec,
         lm,
         channels: c,
-        start: 0,
+        start,
         end,
         codedBands: allocation.codedBands,
         intensity: allocation.intensity,
@@ -245,11 +261,11 @@ export function* decodeCeltFrame(
     }
     
     yield* unquantEnergyFinalise(
-      energies, allocation.ebits, allocation.finePriority, frameBits - dec.tell, c, end, dec,
+      energies, allocation.ebits, allocation.finePriority, frameBits - dec.tell, c, end, dec, start,
     )
     if (antiCollapseOn) {
       antiCollapse(
-        lm, c, 0, end,
+        lm, c, start, end,
         toFlat(energies), state.oldLogE, state.oldLogE2,
         allocation.bits, qab.seed, xChannels, collapseMasks,
       )
@@ -310,7 +326,7 @@ export function* decodeCeltFrame(
   })
   if (cc === 2 && c === 1) {
     // Mono → stereo: decode once, synthesise both channels.
-    denormaliseBands(xChannels[0]!, freq, state.oldBandE, 0, end, m, SHORT_MDCT_SIZE, silence)
+    denormaliseBands(xChannels[0]!, freq, state.oldBandE, start, end, m, SHORT_MDCT_SIZE, silence)
     yield emitSyn('denormalise', 0, freq)
     for (let ch = 0; ch < cc; ch++) {
       for (let blk = 0; blk < b; blk++) {
@@ -321,8 +337,8 @@ export function* decodeCeltFrame(
   } else if (cc === 1 && c === 2) {
     // Stereo → mono: downmix in the frequency domain.
     const freq2 = new Array<number>(n).fill(0)
-    denormaliseBands(xChannels[0]!, freq, state.oldBandE, 0, end, m, SHORT_MDCT_SIZE, silence)
-    denormaliseBands(xChannels[1]!, freq2, state.oldBandE.subarray(NB_EBANDS), 0, end, m, SHORT_MDCT_SIZE, silence)
+    denormaliseBands(xChannels[0]!, freq, state.oldBandE, start, end, m, SHORT_MDCT_SIZE, silence)
+    denormaliseBands(xChannels[1]!, freq2, state.oldBandE.subarray(NB_EBANDS), start, end, m, SHORT_MDCT_SIZE, silence)
     for (let i = 0; i < n; i++) freq[i] = (freq[i]! + freq2[i]!) / 2
     yield emitSyn('denormalise', 0, freq)
     for (let blk = 0; blk < b; blk++) {
@@ -332,7 +348,7 @@ export function* decodeCeltFrame(
   } else {
     for (let ch = 0; ch < cc; ch++) {
       denormaliseBands(
-        xChannels[ch]!, freq, state.oldBandE.subarray(ch * NB_EBANDS), 0, end, m, SHORT_MDCT_SIZE, silence,
+        xChannels[ch]!, freq, state.oldBandE.subarray(ch * NB_EBANDS), start, end, m, SHORT_MDCT_SIZE, silence,
       )
       yield emitSyn('denormalise', ch, freq)
       for (let blk = 0; blk < b; blk++) {
@@ -412,7 +428,15 @@ export function* decodeCeltFrame(
     for (let i = 0; i < n; i++) {
       const tmp = out[i]! + 1e-30 + memI
       memI = PREEMPH * tmp
-      pcm[i * cc + ch] = float2int16(tmp)
+      if (options.accumulate) {
+        // Hybrid: ADD onto the SILK output (celt_decode_with_ec's
+        // accum path — a FLOAT add, converted to int16 once here,
+        // matching the reference build's single final conversion).
+        const existing = options.accumulate[i * cc + ch] ?? 0
+        pcm[i * cc + ch] = float2int16(existing + tmp)
+      } else {
+        pcm[i * cc + ch] = float2int16(tmp)
+      }
     }
     state.preemphMem[ch] = memI
     const channelPcm: number[] = []
@@ -451,10 +475,11 @@ function* unquantEnergyFinalise(
   c: number,
   end: number,
   dec: EcDecoder,
+  start = 0,
 ): Generator<DecodeStep> {
   let bitsLeft = bitsLeftIn
   for (let prio = 0; prio < 2; prio++) {
-    for (let i = 0; i < end && bitsLeft >= c; i++) {
+    for (let i = start; i < end && bitsLeft >= c; i++) {
       if (fineQuant[i]! >= 8 || finePriority[i]! !== prio) continue
       for (let ch = 0; ch < c; ch++) {
         const q2 = yield* dec.decodeBits(1, `final energy ch${ch} band ${i}`)

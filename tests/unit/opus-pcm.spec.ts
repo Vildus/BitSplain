@@ -1,6 +1,6 @@
 /**
  * The complete Opus → PCM decode, verified against ffmpeg (libopus) reference
- * decodes of the generated corpus.
+ * decodes of the generated corpus — pure CELT samples and SILK/hybrid ones.
  *
  * Tolerance: our decoder is a float re-implementation of RFC 6716's CELT
  * layer, while libopus uses fast approximations (celt_exp2/celt_cos_norm/
@@ -28,6 +28,15 @@ const files = [
   'hifi-stereo.opus',
   'frame20-mono.opus',
   'music-stereo.opus',
+  // SILK/hybrid mode samples: the CELT layer decodes only the high band
+  // (start = 17) and accumulates onto SILK's resampled output.
+  'silk-nb-mono-20.opus',
+  'silk-wb-stereo-20.opus',
+  'hybrid-swb-mono-10.opus',
+  'hybrid-swb-mono-20.opus',
+  'hybrid-fb-mono-20.opus',
+  'hybrid-swb-stereo-20.opus',
+  'hybrid-fb-stereo-20.opus',
 ] as const
 
 function corpusAvailable(): boolean {

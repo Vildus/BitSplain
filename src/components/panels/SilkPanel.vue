@@ -455,7 +455,9 @@ watch(
 
 <template>
   <div data-testid="silk-panel" class="flex h-full flex-col gap-2 overflow-y-auto p-4">
-    <template v-if="packet && tocStep && tocStep.mode === 'silk'">
+    <template v-if="packet && tocStep && tocStep.mode !== 'celt'">
+      <!-- Hybrid packets show the same speech model (their SILK half),
+           minus nothing — the CELT tab covers the high band. -->
       <header class="flex flex-wrap items-baseline gap-x-5 gap-y-1">
         <h3 class="text-sm font-bold text-slate-200">
           SILK decode

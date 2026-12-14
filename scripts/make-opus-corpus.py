@@ -99,11 +99,13 @@ def main():
         'silk-nb-mono-60.opus', 'silk-mb-mono-20.opus', 'silk-wb-mono-20.opus',
         'silk-wb-mono-fec-20.opus', 'silk-mb-stereo-20.opus',
         'silk-wb-stereo-20.opus', 'silk-wb-stereo-60.opus',
+        'hybrid-swb-mono-10.opus', 'hybrid-swb-mono-20.opus', 'hybrid-fb-mono-20.opus',
+        'hybrid-swb-stereo-20.opus', 'hybrid-fb-stereo-20.opus',
     ]:
     # The SILK references decode with libopus itself (ffmpeg's native
     # Opus decoder has its own resampler — a different signal).
         ffmpeg([
-            *(['-c:a', 'libopus'] if name.startswith('silk-') else []),
+            *(['-c:a', 'libopus'] if name.startswith('silk-') or name.startswith('hybrid-') else []),
             '-i', os.path.join(CORPUS, name),
             '-f', 's16le', '-ac', '1' if 'mono' in name else '2',
             os.path.join(CORPUS, name.replace('.opus', '.pcm')),
@@ -283,6 +285,46 @@ def make_silk_corpus():
         if not os.path.exists(path):
             make_speech(path, rate, 4.0, stereo)
         return path
+
+    hybrid_fixtures = [
+        # (name, channels, framesize_ms, bandwidth, bitrate)
+        ('hybrid-swb-mono-10', 1, 10, 'SWB', 40000),
+        ('hybrid-swb-mono-20', 1, 20, 'SWB', 40000),
+        ('hybrid-fb-mono-20', 1, 20, 'FB', 48000),
+        ('hybrid-swb-stereo-20', 2, 20, 'SWB', 48000),
+        ('hybrid-fb-stereo-20', 2, 20, 'FB', 56000),
+    ]
+    for name, ch, fs, bw, br in hybrid_fixtures:
+        raw = run_speech(16000, ch == 2)
+        bit = os.path.join(raw_dir, f'{name}.bit')
+        env = dict(os.environ, LOOKAHEAD_DBG='1')
+        r = subprocess.run(
+            [OPUS_DEMO, '-e', 'restricted-hybrid', '48000', str(ch), str(br),
+             '-bandwidth', bw, '-framesize', str(fs), raw, bit],
+            capture_output=True, text=True, env=env, check=True)
+        preskip = 0
+        for line in r.stderr.splitlines():
+            if line.startswith('LOOKAHEAD '):
+                preskip = int(line.split()[1])
+        data = open(bit, 'rb').read()
+        packets = []
+        pos = 0
+        while pos < len(data):
+            ln = int.from_bytes(data[pos:pos + 4], 'big')
+            pos += 8
+            packets.append(data[pos:pos + ln])
+            pos += ln
+        ogg = wrap_ogg(packets, ch, preskip, 48000)
+        with open(os.path.join(CORPUS, f'{name}.opus'), 'wb') as f:
+            f.write(ogg)
+        dump = '/tmp/opencode/silk-dump.txt'
+        if os.path.exists(dump):
+            os.remove(dump)
+        env = dict(os.environ, SILK_DBG='1')
+        subprocess.run(
+            [OPUS_DEMO, '-d', '48000', str(ch), bit, os.path.join(raw_dir, f'{name}-dec.raw')],
+            capture_output=True, text=True, env=env, check=True)
+        os.rename(dump, os.path.join(CORPUS, f'{name}-flags.txt'))
 
     fixtures = [
         # (name, rate, channels, framesize_ms, bitrate, extra args)

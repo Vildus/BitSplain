@@ -66,6 +66,8 @@ export function* decodeCeltOpening(
   lm: number,
   channels: number,
   end: number,
+  /** The first coded band (hybrid frames start at 17 — SILK owns 0–16). */
+  start = 0,
 ): Generator<DecodeStep, CeltFrameOpening> {
   const totalBits = (dec.endByte - dec.startByte) * 8
   let tell = dec.tell
@@ -87,9 +89,10 @@ export function* decodeCeltOpening(
     tell = totalBits
   }
 
-  // ---- post-filter header (only at the start of the CELT data) ----
+  // ---- post-filter header (only when CELT owns the whole spectrum:
+  //      hybrid's high band starts at 17 and skips it) ----
   let postfilter: CeltFrameOpening['postfilter']
-  if (tell + 16 <= totalBits) {
+  if (start === 0 && tell + 16 <= totalBits) {
     const present = yield* dec.decodeBitLogp(1, 'post-filter present')
     if (present === 1) {
       const octave = yield* dec.decodeUint(6, 'post-filter pitch octave')
@@ -129,7 +132,7 @@ export function* decodeCeltOpening(
   // libopus is band-major with the channel loop innermost (band 0 of both
   // channels, then band 1, …) — the order matters for stereo.
   const prev = [0, 0]
-  for (let i = 0; i < end; i++) {
+  for (let i = start; i < end; i++) {
     for (let c = 0; c < channels; c++) {
       tell = dec.tell
       let qi: number
@@ -181,7 +184,7 @@ export function* decodeCeltOpening(
     if (tfSelectRsv) budget -= 1
     let tfChanged = 0
     let curr = 0
-    for (let i = 0; i < end; i++) {
+    for (let i = start; i < end; i++) {
       if (tfTell + logp <= budget) {
         const bit = yield* dec.decodeBitLogp(logp, `tf change band ${i}`)
         curr ^= bit
@@ -202,7 +205,7 @@ export function* decodeCeltOpening(
         tfSelect = yield* dec.decodeBitLogp(1, 'tf select')
       }
     }
-    for (let i = 0; i < end; i++) {
+    for (let i = start; i < end; i++) {
       tfRes[i] = tfSelectTable[lm]![4 * (isTransient ? 1 : 0) + 2 * tfSelect + tfRes[i]]!
     }
   }
@@ -215,7 +218,7 @@ export function* decodeCeltOpening(
   }
 
   // ---- the bit allocation + fine energy ----
-  const allocation = yield* decodeCeltAllocation(dec, lm, channels, 0, end, isTransient)
+  const allocation = yield* decodeCeltAllocation(dec, lm, channels, start, end, isTransient)
 
   {
     const pos = dec.bitPos()
@@ -237,7 +240,7 @@ export function* decodeCeltOpening(
 
   // Fine energy: B_i raw bits per band, refining the coarse value.
   const fineEnergies = energies.map((e) => e.slice())
-  for (let i = 0; i < end; i++) {
+  for (let i = start; i < end; i++) {
     const extra = allocation.ebits[i]!
     if (extra <= 0) continue
     if (dec.tell + channels * extra > totalBits) continue

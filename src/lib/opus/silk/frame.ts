@@ -96,9 +96,11 @@ export function* decodeSilkPayload(
   bandwidth: string,
   packetIndex: number,
   state: SilkStreamState,
+  /** A shared range decoder (hybrid continues it with CELT). */
+  sharedDec?: EcDecoder,
 ): Generator<DecodeStep, SilkFrameResult[]> {
-  const dec = new EcDecoder(bytes, start, end, packetIndex, 'silk')
-  yield* dec.initStep()
+  const dec = sharedDec ?? new EcDecoder(bytes, start, end, packetIndex, 'silk')
+  if (!sharedDec) yield* dec.initStep()
 
   const fsKHz = silkFsKHz(bandwidth)
   const nFrames = silkFramesPerPacket(frameDurationMs)

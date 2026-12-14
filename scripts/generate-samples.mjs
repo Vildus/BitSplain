@@ -220,6 +220,13 @@ const opusSamples = {
   'opus-speech': normalizeOggSerial(readFileSync(opusSpeechPath)),
 }
 
+// The intermediates are committed too — rewrite them with the
+// normalized serial (recomputing the page CRCs) so a rebuild leaves
+// the working tree byte-identical instead of churning the .tmp files
+// with fresh random serials.
+writeFileSync(opusSamplePath, opusSamples['opus-tone'])
+writeFileSync(opusSpeechPath, opusSamples['opus-speech'])
+
 // --- gzip samples ---
 const samples = {
   stored: makeGz(STORED_TEXT, { level: 0 }),

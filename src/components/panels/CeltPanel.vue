@@ -99,6 +99,10 @@ function energyY(e: number): number {
 /** Vue's `v-for="n in N"` is 1-BASED — the band indices are 0-based. */
 const ENERGY_BANDS = Array.from({ length: NB_EBANDS }, (_, i) => i)
 
+/** The first CELT-coded band: hybrid packets start at 17 — SILK codes
+ *  the speech band (0–8 kHz) below it, so those bars stay empty. */
+const celtStart = computed(() => (packet.value?.entry.mode === 'hybrid' ? 17 : 0))
+
 /** The hovered energy band (floating tooltip + column highlight). */
 const energyHoverBand = ref<number | null>(null)
 
@@ -805,6 +809,9 @@ const progressLabel = computed(() => {
       <section class="flex shrink-0 flex-col" data-testid="celt-energies">
         <h4 class="mb-1 flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           <span>band energies (log₂ units) — the envelope the decode predicts</span>
+          <span v-if="celtStart > 0" class="font-mono text-[10px] font-normal normal-case text-sky-400/80">
+            hybrid packet: bands 0–16 are SILK's speech band — the CELT decode starts at band 17
+          </span>
           <span v-if="allocationStep" class="font-mono text-[10px] font-normal normal-case text-slate-400">
             {{ allocationStep.description }}
           </span>

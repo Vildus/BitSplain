@@ -14,9 +14,9 @@ import type { DecodeStep } from '../steps'
 import type { OpusContainer, OpusPacketInfo } from './decode-opus'
 import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/frame'
 import { decodeSilkPayload, type SilkFrameResult } from './silk/frame'
+import { decodeHybridPayload } from './silk/hybrid'
 import { SilkStreamState } from './silk/state'
-import { msToLR } from './silk/stereo'
-import { resample } from './silk/resampler'
+import { silkPayloadAudio } from './silk/audio'
 
 /** The bandwidth code → the CELT end band (opus_decoder.c). */
 function endBandOf(bandwidth: string): number {
@@ -126,64 +126,6 @@ function trimmed(container: OpusContainer, raw: number): number {
   return Math.max(0, Math.min(raw - container.head.preSkip, container.totalSamples))
 }
 
-/**
- * Assemble one SILK payload's decoded frames into 48 kHz interleaved
- * PCM (dec_API.c's output path): stereo frames go through the MS→LR
- * conversion first (with the 2-sample cross-frame buffers), then each
- * channel resamples through its own state, and the results interleave.
- */
-function silkPayloadAudio(
-  results: SilkFrameResult[],
-  channels: number,
-  state: SilkStreamState,
-): { pcm: Int16Array; frameChunks: Int16Array[] } {
-  const chunks: Int16Array[] = []
-  // Group the results by frame (they arrive frame-major).
-  const frameCount = results.length ? results[results.length - 1]!.frameIndex + 1 : 0
-  for (let f = 0; f < frameCount; f++) {
-    const frameResults = results.filter((r) => r.frameIndex === f)
-    const frameLength = frameResults[0]?.pcm.length ?? 0
-    if (frameLength === 0) continue
-    // dec_API.c feeds the resampler from &buf[1] — a ONE-sample
-    // delayed stream: [prevLast, frame[0..L-2)], the frame's last
-    // sample deferring to the next call (the sMid/sSide machinery).
-    const feed = (buf: number[]): number[] => buf.slice(1, 1 + frameLength)
-    if (channels === 2) {
-      const mid = frameResults.find((r) => r.channel === 0)
-      const side = frameResults.find((r) => r.channel === 1)
-      // The 2-sample MS→LR buffers (the previous frame's tail leads).
-      const midBuf = [...state.sMid, ...(mid?.pcm ?? new Array<number>(frameLength).fill(0))]
-      const sideBuf = [...state.sSide, ...(side?.pcm ?? new Array<number>(frameLength).fill(0))]
-      const predQ13: [number, number] = mid?.predQ13 ?? [0, 0]
-      msToLR(state, midBuf, sideBuf, predQ13, state.channels[0]!.fs_kHz, frameLength)
-      const left = resample(state.channels[0]!.resampler, feed(midBuf))
-      const right = resample(state.channels[1]!.resampler, feed(sideBuf))
-      const out = new Int16Array(left.length * 2)
-      for (let i = 0; i < left.length; i++) {
-        out[i * 2] = left[i]!
-        out[i * 2 + 1] = right[i]!
-      }
-      chunks.push(out)
-    } else {
-      const pcm = frameResults[0]!.pcm
-      // The mono path keeps the same 2-sample buffer (sStereo.sMid).
-      const midBuf = [...state.sMid, ...pcm]
-      state.sMid = [midBuf[frameLength]!, midBuf[frameLength + 1]!]
-      const mono = resample(state.channels[0]!.resampler, feed(midBuf))
-      chunks.push(Int16Array.from(mono))
-    }
-  }
-  let length = 0
-  for (const c of chunks) length += c.length
-  const pcm = new Int16Array(length)
-  let offset = 0
-  for (const c of chunks) {
-    pcm.set(c, offset)
-    offset += c.length
-  }
-  return { pcm, frameChunks: chunks }
-}
-
 /** The trimmed sample offset of a packet position (TOC durations only —
  *  no decoding; O(position) TOC parses, cached by the caller). */
 function sampleOffsetOfPosition(
@@ -274,7 +216,7 @@ export function decodeOpusSegment(
         raw += pcm.length / decode.channels
         for (const fc of frameChunks) {
           entry.frames.push({
-            pcm: fc,
+            pcm: Int16Array.from(fc),
             energies: new Float64Array(0),
             collapseMasks: [],
             isTransient: false,
@@ -283,6 +225,27 @@ export function decodeOpusSegment(
             tell: 0,
           })
         }
+        perPacket.push(entry)
+        continue
+      }
+      if (toc.mode === 'hybrid') {
+        // SILK's speech band + CELT's high band, summed (both states
+        // thread across packets). The CELT frame result carries the
+        // real per-band energies for the audio tab's map.
+        const c = toc.stereo ? 2 : 1
+        let hybridPcm: Int16Array | null = null
+        const gen = decodeHybridPayload(
+          bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+          toc.bandwidth, packet.index - 2, silkState, state,
+        )
+        let next = gen.next()
+        while (!next.done) {
+          next = gen.next()
+        }
+        hybridPcm = next.value.pcm
+        chunks.push(hybridPcm)
+        raw += hybridPcm.length / decode.channels
+        if (next.value.celt) entry.frames.push(next.value.celt)
         perPacket.push(entry)
         continue
       }
@@ -425,6 +388,19 @@ export function decodeOpusSegmentSteps(
     }
     const toc = pn.value.toc
     if (!toc || toc.frames.length === 0) continue
+    if (toc.mode === 'hybrid') {
+      const c = toc.stereo ? 2 : 1
+      const gen = decodeHybridPayload(
+        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        toc.bandwidth, packet.index - 2, silkState, state,
+      )
+      let next = gen.next()
+      while (!next.done) {
+        steps.push(next.value)
+        next = gen.next()
+      }
+      continue
+    }
     if (toc.mode === 'silk') {
       // The full SILK decode so far: flags + the first frame's side
       // information and parameters per channel (the excitation and
@@ -488,6 +464,19 @@ export function decodeOpusPacketSteps(
     const packet = packets[p]!
     const { toc } = tocOf(bytes, packet)
     if (!toc || toc.frames.length === 0) continue
+    if (toc.mode === 'hybrid') {
+      const c = toc.stereo ? 2 : 1
+      const gen = decodeHybridPayload(
+        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        toc.bandwidth, packet.index - 2, silkState, state,
+      )
+      let next = gen.next()
+      while (!next.done) {
+        if (p === position) steps.push(next.value)
+        next = gen.next()
+      }
+      continue
+    }
     if (toc.mode === 'silk') {
       const c = toc.stereo ? 2 : 1
       for (const frame of toc.frames) {
@@ -543,6 +532,22 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
       sampleOffset: totalSamples,
       frames: [],
       mode: toc ? toc.mode : 'celt',
+    }
+    if (toc && toc.mode === 'hybrid' && toc.frames.length > 0) {
+      const c = toc.stereo ? 2 : 1
+      const gen = decodeHybridPayload(
+        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        toc.bandwidth, packet.index - 2, silkState, state,
+      )
+      let next = gen.next()
+      while (!next.done) {
+        next = gen.next()
+      }
+      chunks.push(next.value.pcm)
+      totalSamples += next.value.pcm.length / channels
+      if (next.value.celt) entry.frames.push(next.value.celt)
+      perPacket.push(entry)
+      continue
     }
     if (toc && toc.mode === 'silk' && toc.frames.length > 0) {
       // The full SILK decode + resample, threaded through the state.
