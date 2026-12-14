@@ -62,6 +62,7 @@ describe('stepFields', () => {
       const skipped = [
         'error',
         'celt',
+        'silk',
         'zipContainer',
         'zstdContainer',
         'pngContainer',

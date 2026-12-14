@@ -66,6 +66,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['opus', 'CELT', 'Ogg'],
   },
   {
+    id: 'opus-speech',
+    fileName: 'sample-speech.opus',
+    title: 'Ogg Opus (SILK)',
+    description:
+      'A 3-second speech-like tone, encoded by ffmpeg\u2019s libopus in voip mode at 16 kbps — pure SILK packets, the speech half of Opus. The VAD/LBRR flags of every payload are decoded as steps (the full SILK decode — gains, LSF, pitch, excitation — is coming); the Audio tab keeps it silent for now.',
+    tags: ['opus', 'SILK', 'Ogg'],
+  },
+  {
     id: 'zip-mixed',
     fileName: 'sample-mixed.zip',
     title: 'ZIP archive (mixed)',

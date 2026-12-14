@@ -3,7 +3,7 @@ import { computed } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import type { CeltEcStep } from '@/lib/steps'
+import type { CeltEcStep, SilkEcStep } from '@/lib/steps'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -14,13 +14,13 @@ const scope = computed(() => {
 })
 
 /** The EC step at (or before) the cursor — the state to show. */
-const step = computed<CeltEcStep | null>(() => {
+const step = computed<CeltEcStep | SilkEcStep | null>(() => {
   const s = scope.value
   if (!s) return null
   const idx = Math.min(timeline.current, s.steps.length - 1)
   for (let i = idx; i >= 0; i--) {
     const st = s.steps[i]!
-    if (st.type === 'celt:ec') return st
+    if (st.type === 'celt:ec' || st.type === 'silk:ec') return st
   }
   return null
 })

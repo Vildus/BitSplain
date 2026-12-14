@@ -4,13 +4,16 @@
  * (energies, overlap history, postfilter, de-emphasis), and applies
  * the container-level trimming (pre-skip + the last page's granule).
  *
- * SILK/hybrid packets are outside the CELT scope and decode to
- * silence (kept for sample alignment); the corpus is CELT-only.
+ * SILK packets decode their opening flags (VAD + LBRR) as steps; the
+ * full SILK decode (gains, LSF, pitch, excitation, synthesis) arrives
+ * with the later SILK stages — until then their audio is silence
+ * (kept for sample alignment). Hybrid is still ahead.
  */
 import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { DecodeStep } from '../steps'
 import type { OpusContainer, OpusPacketInfo } from './decode-opus'
 import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/frame'
+import { decodeSilkFlags } from './silk/flags'
 
 /** The bandwidth code → the CELT end band (opus_decoder.c). */
 function endBandOf(bandwidth: string): number {
@@ -308,7 +311,26 @@ export function decodeOpusSegmentSteps(
       pn = parseGen.next()
     }
     const toc = pn.value.toc
-    if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) continue
+    if (!toc || toc.frames.length === 0) continue
+    if (toc.mode === 'silk') {
+      // The SILK payload's opening flags: VAD + LBRR per channel.
+      // (The rest of the decode — gains, LSF, pitch, excitation —
+      // comes with the later SILK stages.)
+      const c = toc.stereo ? 2 : 1
+      for (const frame of toc.frames) {
+        if (!frame.present || frame.end <= frame.start) continue
+        const gen = decodeSilkFlags(
+          bytes, frame.start, frame.end, c, toc.frameDurationMs, packet.index - 2,
+        )
+        let next = gen.next()
+        while (!next.done) {
+          steps.push(next.value)
+          next = gen.next()
+        }
+      }
+      continue
+    }
+    if (toc.mode !== 'celt') continue
     const c = toc.stereo ? 2 : 1
     const endBand = endBandOf(toc.bandwidth)
     const lm = lmOf(toc.frameDurationMs)
@@ -350,7 +372,23 @@ export function decodeOpusPacketSteps(
   for (let p = segment.packetStart; p <= position; p++) {
     const packet = packets[p]!
     const { toc } = tocOf(bytes, packet)
-    if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) continue
+    if (!toc || toc.frames.length === 0) continue
+    if (toc.mode === 'silk') {
+      const c = toc.stereo ? 2 : 1
+      for (const frame of toc.frames) {
+        if (!frame.present || frame.end <= frame.start) continue
+        const gen = decodeSilkFlags(
+          bytes, frame.start, frame.end, c, toc.frameDurationMs, packet.index - 2,
+        )
+        let next = gen.next()
+        while (!next.done) {
+          if (p === position) steps.push(next.value)
+          next = gen.next()
+        }
+      }
+      continue
+    }
+    if (toc.mode !== 'celt') continue
     const c = toc.stereo ? 2 : 1
     const endBand = endBandOf(toc.bandwidth)
     const lm = lmOf(toc.frameDurationMs)

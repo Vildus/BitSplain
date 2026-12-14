@@ -198,8 +198,26 @@ function normalizeOggSerial(buf) {
   }
   return out
 }
+// --- opus speech sample (ffmpeg's libopus in voip mode at a speech
+// bitrate — the encoder picks SILK for every packet here) ---
+const opusSpeechPath = join(here, 'make-opus-sample.py.opus-speech.tmp')
+execFileSync(
+  'ffmpeg',
+  [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*150*t)*(0.7+0.3*sin(2*PI*3.1*t)):d=3:s=16000',
+    '-c:a', 'libopus',
+    '-application', 'voip',
+    '-b:a', '16k',
+    '-f', 'opus',
+    opusSpeechPath,
+  ],
+  { stdio: 'pipe', maxBuffer: 1 << 24 },
+)
+
 const opusSamples = {
   'opus-tone': normalizeOggSerial(readFileSync(opusSamplePath)),
+  'opus-speech': normalizeOggSerial(readFileSync(opusSpeechPath)),
 }
 
 // --- gzip samples ---

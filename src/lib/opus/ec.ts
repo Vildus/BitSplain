@@ -61,6 +61,9 @@ export class EcDecoder {
     /** End of the frame (exclusive, absolute file offset). */
     readonly endByte: number,
     readonly packetIndex: number,
+    /** Which decoder these steps belong to — the CELT or SILK flavor
+     *  of the same range coder (RFC 6716 shares it between them). */
+    readonly flavor: 'celt' | 'silk' = 'celt',
   ) {
     this.offs = startByte
     const b0 = this.readByte()
@@ -81,6 +84,11 @@ export class EcDecoder {
 
   /** The value returned by the last decode (test convenience). */
   lastValue: number | null = null
+
+  /** The step type/category this decoder's steps carry. */
+  private get stepType(): 'celt:ec' | 'silk:ec' {
+    return this.flavor === 'silk' ? 'silk:ec' : 'celt:ec'
+  }
 
   /** The range coder's bit usage, whole bits (ec_tell, libopus-exact). */
   get tell(): number {
@@ -192,8 +200,8 @@ export class EcDecoder {
     const anchor = this.anchor()
     const slot = this.decodeSlot(ft)
     yield {
-      type: 'celt:ec',
-      category: 'celt',
+      type: this.stepType,
+      category: this.flavor,
       ...anchor,
       packetIndex: this.packetIndex,
       method: 'bit',
@@ -222,8 +230,8 @@ export class EcDecoder {
     this.update(fl, fh, ft)
     const anchor = this.anchor()
     yield {
-      type: 'celt:ec',
-      category: 'celt',
+      type: this.stepType,
+      category: this.flavor,
       ...anchor,
       packetIndex: this.packetIndex,
       method: 'icdf',
@@ -255,8 +263,8 @@ export class EcDecoder {
     this.update(fl, fh, ft)
     const anchor = this.anchor()
     yield {
-      type: 'celt:ec',
-      category: 'celt',
+      type: this.stepType,
+      category: this.flavor,
       ...anchor,
       packetIndex: this.packetIndex,
       method: 'range',
@@ -294,8 +302,8 @@ export class EcDecoder {
     }
     const anchor = this.anchor()
     yield {
-      type: 'celt:ec',
-      category: 'celt',
+      type: this.stepType,
+      category: this.flavor,
       ...anchor,
       packetIndex: this.packetIndex,
       method: 'uint',
@@ -334,8 +342,8 @@ export class EcDecoder {
     const from = this.endByte - Math.ceil(this.endBits / 8)
     const to = this.endByte - Math.floor((this.endBits - bits) / 8)
     yield {
-      type: 'celt:ec',
-      category: 'celt',
+      type: this.stepType,
+      category: this.flavor,
       bitStart: from * 8,
       bitEnd: Math.max(to, from + 1) * 8,
       packetIndex: this.packetIndex,
@@ -365,8 +373,8 @@ export class EcDecoder {
   /** The initialization step (b0 + the renormalization's 3-ish bytes). */
   *initStep(): Generator<DecodeStep, void> {
     yield {
-      type: 'celt:ec-init',
-      category: 'celt',
+      type: this.flavor === 'silk' ? 'silk:ec-init' : 'celt:ec-init',
+      category: this.flavor,
       bitStart: this.startByte * 8,
       bitEnd: this.offs * 8,
       packetIndex: this.packetIndex,

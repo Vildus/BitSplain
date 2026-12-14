@@ -18,6 +18,7 @@ export type StepCategory =
   | 'pngContainer'
   | 'lzmaHeader'
   | 'celt'
+  | 'silk'
   | 'xzContainer'
   | 'probability'
   | 'flacContainer'
@@ -1894,6 +1895,26 @@ export interface CeltEcInitStep extends StepBase {
   bytesConsumed: number
 }
 
+/** The SILK flavor of the entropy-coder steps — RFC 6716 uses ONE
+ *  range coder for both halves of Opus, so the step shape is shared;
+ *  only the type (and category) differ. */
+export type SilkEcStep = Omit<CeltEcStep, 'type'> & { type: 'silk:ec' }
+export type SilkEcInitStep = Omit<CeltEcInitStep, 'type'> & { type: 'silk:ec-init' }
+
+/** The SILK payload's opening flags (dec_API.c): the per-frame VAD
+ *  (voice activity) bits and the LBRR (low-bitrate redundancy for
+ *  packet-loss recovery) flags — per internal channel. */
+export interface SilkFlagsStep extends StepBase {
+  type: 'silk:flags'
+  packetIndex: number
+  /** VAD per SILK frame, per internal channel ([ch][frame]). */
+  vads: number[][]
+  /** LBRR presence per SILK frame, per channel ([ch][frame]). */
+  lbrrFlags: number[][]
+  /** The SILK frames inside this payload (from the TOC duration). */
+  nFramesPerPacket: number
+}
+
 /** One band's energy decoded: a Laplace coarse delta or a fine refinement. */
 export interface CeltEnergyStep extends StepBase {
   type: 'celt:energy'
@@ -2392,6 +2413,9 @@ export type DecodeStep =
   | OpusFrameSizeStep
   | OpusPaddingStep
   | CeltEcStep
+  | SilkEcStep
+  | SilkEcInitStep
+  | SilkFlagsStep
   | CeltEcInitStep
   | CeltBandStep
   | CeltPvqStep
@@ -2417,6 +2441,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: '7zContainer', label: '7z container' },
   { id: 'oggContainer', label: 'ogg container' },
   { id: 'celt', label: 'celt entropy coder' },
+  { id: 'silk', label: 'silk decoder' },
   { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'brContainer', label: 'brotli container' },
   { id: 'lz4Container', label: 'lz4 container' },

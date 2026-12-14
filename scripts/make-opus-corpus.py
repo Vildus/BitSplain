@@ -83,6 +83,11 @@ def main():
         ['-frame_duration', '20'],
     )
 
+    # ---- SILK fixtures: synthetic speech, encoded by the instrumented
+    # libopus clone's opus_demo (mode-forced — ffmpeg can't guarantee
+    # SILK), wrapped into Ogg so the app's parser just works. ----
+    make_silk_corpus()
+
     # PCM references (s16le, native endian) — the oracle for the
     # CELT synthesis stage: our in-browser decode must match within
     # ±1 LSB / ≥99.8% exact.
@@ -90,6 +95,10 @@ def main():
         'tone-mono.opus', 'tones-stereo.opus', 'noise-mono.opus',
         'clicks-mono.opus', 'silence-mono.opus', 'long-mono.opus',
         'hifi-stereo.opus', 'frame20-mono.opus', 'music-stereo.opus',
+        'silk-nb-mono-10.opus', 'silk-nb-mono-20.opus', 'silk-nb-mono-40.opus',
+        'silk-nb-mono-60.opus', 'silk-mb-mono-20.opus', 'silk-wb-mono-20.opus',
+        'silk-wb-mono-fec-20.opus', 'silk-mb-stereo-20.opus',
+        'silk-wb-stereo-20.opus', 'silk-wb-stereo-60.opus',
     ]:
         ffmpeg([
             '-i', os.path.join(CORPUS, name),
@@ -111,6 +120,214 @@ def main():
         f.write(good[: int(len(good) * 0.7)])
 
     print(f'wrote fixtures to {CORPUS}')
+
+
+# --------------------------------------------------------------------------
+# SILK corpus
+# --------------------------------------------------------------------------
+
+OPUS_DEMO = '/tmp/opencode/opus-src/build/opus_demo'
+
+
+def make_speech(path, rate, seconds, stereo):
+    """Synthetic 'speech': alternating voiced segments (a glottal pulse
+    train through three formant resonators — the vowel /a/) and unvoiced
+    segments (noise through a bandpass — /sh/). Deterministic."""
+    import math
+    import struct
+
+    def resonator(f, bw, r):
+        # A Klatt-style 2-pole resonator at rate r.
+        rr = math.exp(-math.pi * bw / r)
+        theta = 2 * math.pi * f / r
+        b1 = 2 * rr * math.cos(theta)
+        b2 = -(rr * rr)
+        a = 1 - b1 - b2
+        y1 = [0.0, 0.0]
+        def filt(x):
+            y = a * x + b1 * y1[0] + b2 * y1[1]
+            y1[1] = y1[0]
+            y1[0] = y
+            return y
+        return filt
+
+    total = int(seconds * rate)
+    out = [[0.0] * total, [0.0] * total]
+    rng = 12345
+    def rand():
+        nonlocal rng
+        rng = (1103515245 * rng + 12345) & 0x7fffffff
+        return rng / 0x7fffffff - 0.5
+
+    for ch in (0, 1):
+        shift = 1.06 if ch == 1 else 1.0  # stereo: slightly different voice
+        f1 = resonator(500 * shift, 80, rate)
+        f2 = resonator(1500 * shift, 110, rate)
+        f3 = resonator(2500 * shift, 170, rate)
+        n1 = resonator(1200, 600, rate)
+        period = rate / (115 * (1.02 if ch else 1.0))  # ~115 Hz
+        t = 0.0
+        voiced = True
+        seg_t = 0.0
+        seg_len = 0.32
+        phase = period
+        for i in range(total):
+            t += 1 / rate
+            seg_t += 1 / rate
+            if seg_t >= seg_len:
+                seg_t = 0.0
+                voiced = not voiced
+                seg_len = 0.32 if voiced else 0.22
+                phase = period
+            if voiced:
+                phase += 1
+                exc = 0.0
+                if phase >= period * (1 + 0.04 * rand()):
+                    phase = 0.0
+                    exc = 1.0
+                out[ch][i] = 0.9 * f1(exc) + 0.5 * f2(exc) + 0.25 * f3(exc)
+            else:
+                out[ch][i] = 0.5 * n1(rand())
+    peak = max(1e-9, max(abs(v) for ch in out[: 2 if stereo else 1] for v in ch))
+    scale = 0.55 / peak
+    with open(path, 'wb') as f:
+        for i in range(total):
+            f.write(struct.pack('<h', int(max(-1, min(1, out[0][i] * scale)) * 32767)))
+            if stereo:
+                f.write(struct.pack('<h', int(max(-1, min(1, out[1][i] * scale)) * 32767)))
+
+
+def opus_frame_duration(config):
+    """The TOC config → frame duration in ms (RFC 6716 Table 2)."""
+    if config <= 11:  # SILK NB/MB/WB
+        return [10, 20, 40, 60][config % 4]
+    if config <= 13:
+        return [10, 20][config - 12]
+    if config <= 15:
+        return [10, 20][config - 14]
+    return [2.5, 5, 10, 20][config % 4]
+
+
+def wrap_ogg(packets, channels, preskip, rate):
+    """opus_demo's raw stream (4-byte len + 4-byte final range + packet)
+    → Ogg Opus bytes. One page per packet keeps the granules trivial."""
+    import struct
+
+    def page(segments, granule, header_type, pageno):
+        body = b''.join(segments)
+        lacing = bytes(255 if len(s) == 255 else len(s) for s in segments)
+        # OggS(4) + version(1) + type(1) + granule(8) + serial(4) +
+        # page(4) + crc(4) + segcount(1) + lacing. The CRC is computed
+        # over the page with its field zeroed — so build the header
+        # without it and splice it in.
+        hdr = (b'OggS' + bytes([0, header_type]) +
+               struct.pack('<qiiB', granule, 0x4F707573, pageno, len(lacing)) + lacing)
+        zeroed = hdr[:22] + b'\0\0\0\0' + hdr[22:]
+        crc = ogg_crc(zeroed + body)
+        return hdr[:22] + struct.pack('<I', crc) + hdr[22:] + body
+
+    def ogg_crc(data):
+        table = []
+        for i in range(256):
+            r = i << 24
+            for _ in range(8):
+                r = ((r << 1) ^ (0x04C11DB7 if (r & 0x80000000) else 0)) & 0xFFFFFFFF
+            table.append(r)
+        crc = 0
+        for b in data:
+            crc = ((crc << 8) ^ table[((crc >> 24) ^ b) & 0xFF]) & 0xFFFFFFFF
+        return crc
+
+    head = b'OpusHead' + bytes([1, channels]) + struct.pack('<HIhB', preskip, rate, 0, 0)
+    tags = b'OpusTags' + struct.pack('<I', 0) + struct.pack('<I', 0)
+    out = page([head], 0, 2, 0) + page([tags], 0, 0, 1)
+    granule = preskip
+    pageno = 2
+    for p in packets:
+        toc = p[0]
+        code = toc & 3
+        if code == 0:
+            frames = 1
+        elif code in (1, 2):
+            frames = 2
+        else:
+            frames = p[1] + 1
+        granule += int(frames * opus_frame_duration(toc >> 3) * 48)
+        segs = []
+        off = 0
+        while off < len(p):
+            segs.append(p[off:off + 255])
+            off += 255
+        if len(segs[-1]) == 255:
+            segs.append(b'')
+        out += page(segs, granule, 0, pageno)
+        pageno += 1
+    return out
+
+
+def make_silk_corpus():
+    import os
+    import subprocess
+
+    if not os.path.exists(OPUS_DEMO):
+        print('opus_demo not found — skipping the SILK corpus')
+        return
+    raw_dir = os.path.join(CORPUS, 'silk-raw')
+    os.makedirs(raw_dir, exist_ok=True)
+
+    def run_speech(rate, stereo):
+        path = os.path.join(raw_dir, f'speech-{rate}k-{2 if stereo else 1}ch.raw')
+        if not os.path.exists(path):
+            make_speech(path, rate, 4.0, stereo)
+        return path
+
+    fixtures = [
+        # (name, rate, channels, framesize_ms, bitrate, extra args)
+        ('silk-nb-mono-10', 8000, 1, 10, 16000, []),
+        ('silk-nb-mono-20', 8000, 1, 20, 16000, []),
+        ('silk-nb-mono-40', 8000, 1, 40, 16000, []),
+        ('silk-nb-mono-60', 8000, 1, 60, 16000, []),
+        ('silk-mb-mono-20', 12000, 1, 20, 20000, []),
+        ('silk-wb-mono-20', 16000, 1, 20, 28000, []),
+        ('silk-wb-mono-fec-20', 16000, 1, 20, 28000, ['-inbandfec', '-loss', '30']),
+        ('silk-mb-stereo-20', 12000, 2, 20, 24000, []),
+        ('silk-wb-stereo-20', 16000, 2, 20, 32000, []),
+        ('silk-wb-stereo-60', 16000, 2, 60, 32000, []),
+    ]
+    for name, rate, ch, fs, br, extra in fixtures:
+        raw = run_speech(rate, ch == 2)
+        bit = os.path.join(raw_dir, f'{name}.bit')
+        env = dict(os.environ, LOOKAHEAD_DBG='1')
+        r = subprocess.run(
+            [OPUS_DEMO, '-e', 'restricted-silk', str(rate), str(ch), str(br),
+             '-framesize', str(fs)] + extra + [raw, bit],
+            capture_output=True, text=True, env=env, check=True)
+        preskip = 0
+        for line in r.stderr.splitlines():
+            if line.startswith('LOOKAHEAD '):
+                preskip = int(line.split()[1])
+        # Parse the .bit stream → packets, wrap into Ogg.
+        data = open(bit, 'rb').read()
+        packets = []
+        pos = 0
+        while pos < len(data):
+            ln = int.from_bytes(data[pos:pos + 4], 'big')
+            pos += 8
+            packets.append(data[pos:pos + ln])
+            pos += ln
+        ogg = wrap_ogg(packets, ch, preskip, rate)
+        with open(os.path.join(CORPUS, f'{name}.opus'), 'wb') as f:
+            f.write(ogg)
+        # The flags oracle dump: decode the same stream with SILK_DBG.
+        dump = '/tmp/opencode/silk-dump.txt'
+        if os.path.exists(dump):
+            os.remove(dump)
+        env = dict(os.environ, SILK_DBG='1')
+        subprocess.run(
+            [OPUS_DEMO, '-d', str(rate), str(ch), bit, os.path.join(raw_dir, f'{name}-dec.raw')],
+            capture_output=True, text=True, env=env, check=True)
+        os.rename(dump, os.path.join(CORPUS, f'{name}-flags.txt'))
+    print('wrote the SILK fixtures')
 
 
 if __name__ == '__main__':

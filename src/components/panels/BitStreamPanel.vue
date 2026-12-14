@@ -52,13 +52,17 @@ const numbering = computed<'lsb' | 'msb'>(() => {
 /** Opus raw-bit steps read from the frame's end — badge it. */
 const readsFromFrameEnd = computed(() => {
   const step = currentStep.value
-  return step?.type === 'celt:ec' && step.method === 'raw-bits'
+  return (step?.type === 'celt:ec' || step?.type === 'silk:ec') && step.method === 'raw-bits'
 })
 
 /** Opus range steps that consumed nothing — say so. */
 const noRenormalization = computed(() => {
   const step = currentStep.value
-  return step?.type === 'celt:ec' && step.method !== 'raw-bits' && (step.renormBytes ?? 0) === 0
+  return (
+    (step?.type === 'celt:ec' || step?.type === 'silk:ec') &&
+    step.method !== 'raw-bits' &&
+    (step.renormBytes ?? 0) === 0
+  )
 })
 
 const highlight = computed<[number, number]>(() => {
