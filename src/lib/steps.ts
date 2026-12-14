@@ -1975,6 +1975,17 @@ export interface SilkPendingStep extends StepBase {
   packetIndex: number
 }
 
+/** One frame's excitation and its synthesized speech (decode_core). */
+export interface SilkExcitationStep extends StepBase {
+  type: 'silk:excitation'
+  packetIndex: number
+  channel: number
+  /** The signed pulse vector (one amplitude per sample). */
+  pulses: number[]
+  /** The synthesized frame, int16 at the internal rate. */
+  pcm: number[]
+}
+
 /** One band's energy decoded: a Laplace coarse delta or a fine refinement. */
 export interface CeltEnergyStep extends StepBase {
   type: 'celt:energy'
@@ -2481,6 +2492,7 @@ export type DecodeStep =
   | SilkIndicesStep
   | SilkStereoStep
   | SilkPendingStep
+  | SilkExcitationStep
   | CeltEcInitStep
   | CeltBandStep
   | CeltPvqStep

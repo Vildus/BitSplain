@@ -12,6 +12,8 @@ import type { DecodeStep } from '../../steps'
 import { EcDecoder } from '../ec'
 import { decodeSilkIndices, type SilkFrameIndices } from './indices'
 import { decodeSilkParameters, type SilkFrameParams } from './parameters'
+import { decodeSilkPulses } from './pulses'
+import { decodeSilkCore } from './core'
 import { decodeStereoPred, decodeStereoMidOnly } from './stereo'
 import {
   CODE_CONDITIONALLY,
@@ -27,6 +29,8 @@ export interface SilkFrameResult {
   indices: SilkFrameIndices
   params: SilkFrameParams
   channel: number
+  /** The synthesized speech, int16 at the internal rate. */
+  pcm: number[]
 }
 
 /** The internal rate per TOC bandwidth (opus_decoder.c). */
@@ -121,89 +125,95 @@ export function* decodeSilkPayload(
 
   const hasLbrr = lbrrFlags.some((ch) => ch.some((f) => f === 1))
   if (hasLbrr) {
-    // The LBRR payloads sit between the flags and the main frames —
-    // skipping them needs the pulse decoder (a later stage).
-    yield {
-      type: 'silk:pending',
-      category: 'silk',
-      bitStart: dec.bitPos(),
-      bitEnd: dec.bitPos(),
-      packetIndex,
-      description:
-        'SILK: this payload carries LBRR redundancy — its bits are skipped by decoding them, which needs the excitation decoder (a later stage). The decode stops after the flags here.',
+    // ---- the LBRR payloads: decoded (skipped) to stay aligned ----
+    for (let i = 0; i < nFrames; i++) {
+      for (let n = 0; n < channels; n++) {
+        const ch = state.channels[n]!
+        if (ch.lbrrFlags[i] !== 1) continue
+        if (channels === 2 && n === 0) {
+          yield* decodeStereoPred(dec)
+          if (state.channels[1]!.lbrrFlags[i] === 0) {
+            yield* decodeStereoMidOnly(dec)
+          }
+        }
+        const condCoding =
+          i > 0 && ch.lbrrFlags[i - 1] === 1 ? CODE_CONDITIONALLY : CODE_INDEPENDENTLY
+        // The LBRR indices + pulses are consumed and discarded — the
+        // redundancy only matters when a frame is actually lost.
+        const lbrrIndices = yield* decodeSilkIndices(dec, ch, i, condCoding, n, true)
+        yield* decodeSilkPulses(
+          dec, lbrrIndices.signalType, lbrrIndices.quantOffsetType, ch.frameLength, n,
+        )
+      }
     }
-    return []
   }
 
   const results: SilkFrameResult[] = []
 
-  // ---- the frames (the first for now — see the header comment) ----
-  const frameIx = 0
-  let decodeOnlyMiddle = 0
-  if (channels === 2) {
-    const predQ13 = yield* decodeStereoPred(dec)
-    if (state.channels[1]!.vadFlags[frameIx] === 0) {
-      decodeOnlyMiddle = yield* decodeStereoMidOnly(dec)
+  // ---- the main frames: all of them, channels in bitstream order ----
+  for (let frameIx = 0; frameIx < nFrames; frameIx++) {
+    let decodeOnlyMiddle = 0
+    if (channels === 2) {
+      const predQ13 = yield* decodeStereoPred(dec)
+      if (state.channels[1]!.vadFlags[frameIx] === 0) {
+        decodeOnlyMiddle = yield* decodeStereoMidOnly(dec)
+      }
+      state.predPrevQ13 = [...predQ13]
+      yield {
+        type: 'silk:stereo',
+        category: 'silk',
+        bitStart: dec.bitPos(),
+        bitEnd: dec.bitPos(),
+        packetIndex,
+        predQ13,
+        midOnly: decodeOnlyMiddle === 1,
+        description: `Stereo prediction: the side channel is ${(predQ13[0]! / 8192).toFixed(3)}·mid ${(predQ13[1]! / 8192).toFixed(3)}·side${decodeOnlyMiddle ? ' — mid-only this frame (the side channel is silent)' : ''}`,
+      }
+      if (decodeOnlyMiddle === 0 && state.prevDecodeOnlyMiddle === 1) {
+        // Reset the side channel's prediction memory (dec_API.c).
+        const side = state.channels[1]!
+        side.lastGainIndex = 10
+        side.ecPrevSignalType = TYPE_NO_VOICE_ACTIVITY
+        side.firstFrameAfterReset = 1
+      }
     }
-    state.predPrevQ13 = [...predQ13]
-    yield {
-      type: 'silk:stereo',
-      category: 'silk',
-      bitStart: dec.bitPos(),
-      bitEnd: dec.bitPos(),
-      packetIndex,
-      predQ13,
-      midOnly: decodeOnlyMiddle === 1,
-      description: `Stereo prediction: the side channel is ${(predQ13[0]! / 8192).toFixed(3)}·mid ${(predQ13[1]! / 8192).toFixed(3)}·side${decodeOnlyMiddle ? ' — mid-only this frame (the side channel is silent)' : ''}`,
-    }
-    if (decodeOnlyMiddle === 0 && state.prevDecodeOnlyMiddle === 1) {
-      // Reset the side channel's prediction memory (dec_API.c).
-      const side = state.channels[1]!
-      side.lastGainIndex = 10
-      side.ecPrevSignalType = TYPE_NO_VOICE_ACTIVITY
-      side.firstFrameAfterReset = 1
-    }
-  }
-  const hasSide = channels === 1 || decodeOnlyMiddle === 0
+    const hasSide = channels === 1 || decodeOnlyMiddle === 0
 
-  for (let n = 0; n < channels; n++) {
-    if (n > 0 && !hasSide) continue
-    const ch = state.channels[n]!
-    const frameIndex = ch.nFramesDecoded - n
-    let condCoding: number
-    if (frameIndex <= 0) {
-      condCoding = CODE_INDEPENDENTLY
-    } else if (n > 0 && state.prevDecodeOnlyMiddle === 1) {
-      condCoding = CODE_INDEPENDENTLY_NO_LTP_SCALING
-    } else {
-      condCoding = CODE_CONDITIONALLY
+    for (let n = 0; n < channels; n++) {
+      if (n > 0 && !hasSide) continue
+      const ch = state.channels[n]!
+      // dec_API.c: FrameIndex = channel_state[0].nFramesDecoded − n —
+      // the MID channel's counter (already incremented when the side
+      // channel decodes).
+      const frameIndex = state.channels[0]!.nFramesDecoded - n
+      let condCoding: number
+      if (frameIndex <= 0) {
+        condCoding = CODE_INDEPENDENTLY
+      } else if (n > 0 && state.prevDecodeOnlyMiddle === 1) {
+        condCoding = CODE_INDEPENDENTLY_NO_LTP_SCALING
+      } else {
+        condCoding = CODE_CONDITIONALLY
+      }
+      const indices = yield* decodeSilkIndices(dec, ch, frameIx, condCoding, n)
+      const params = yield* decodeSilkParameters(dec, ch, indices, condCoding, n)
+      const pulses = yield* decodeSilkPulses(
+        dec, indices.signalType, indices.quantOffsetType, ch.frameLength, n,
+      )
+      const pcm = yield* decodeSilkCore(dec, ch, indices, params, pulses, n)
+      yield {
+        type: 'silk:indices',
+        category: 'silk',
+        bitStart: dec.bitPos(),
+        bitEnd: dec.bitPos(),
+        packetIndex,
+        channel: n,
+        indices,
+        description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
+      }
+      results.push({ indices, params, channel: n, pcm })
+      ch.nFramesDecoded++
     }
-    const indices = yield* decodeSilkIndices(dec, ch, frameIx, condCoding, n)
-    const params = yield* decodeSilkParameters(dec, ch, indices, condCoding, n)
-    yield {
-      type: 'silk:indices',
-      category: 'silk',
-      bitStart: dec.bitPos(),
-      bitEnd: dec.bitPos(),
-      packetIndex,
-      channel: n,
-      indices,
-      description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
-    }
-    results.push({ indices, params, channel: n })
-    ch.nFramesDecoded++
-  }
-  state.prevDecodeOnlyMiddle = decodeOnlyMiddle
-
-  if (nFrames > 1) {
-    yield {
-      type: 'silk:pending',
-      category: 'silk',
-      bitStart: dec.bitPos(),
-      bitEnd: dec.bitPos(),
-      packetIndex,
-      description: `SILK: this payload holds ${nFrames} frames — frames after the first need the excitation decoder (a later stage) to stay aligned. The decode covers frame 0 here.`,
-    }
+    state.prevDecodeOnlyMiddle = decodeOnlyMiddle
   }
   return results
 }

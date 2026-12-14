@@ -15,30 +15,24 @@ import type { DecodeStep } from '@/lib/steps'
 
 const corpusDir = '/tmp/opencode/opus-corpus'
 
-// What each fixture can verify at this stage: the excitation (pulse)
-// decoder is still ahead, which bounds the decode —
-// - LBRR-bearing payloads (the FEC file) stop after their flags;
-// - multi-frame payloads (40/60 ms) decode frame 0 only, so the
-//   cross-frame NLSF memory is only correct for the FIRST packet;
-// - stereo: the side channel's indices sit after the MID channel's
-//   pulses, so only the mid channel decodes.
+// Every fixture, every frame, every channel — the excitation decoder
+// landed, so the bounds that used to apply (LBRR payloads, frames
+// after the first of multi-frame payloads, stereo's side channel)
+// are gone.
 const FILES: {
   name: string
-  /** Packets to verify (default: all). */
-  packets?: number
-  /** Channels to verify (default: all). */
-  channels?: number
 }[] = [
-  { name: 'silk-nb-mono-10' },
-  { name: 'silk-nb-mono-20' },
-  { name: 'silk-mb-mono-20' },
-  { name: 'silk-wb-mono-20' },
-  { name: 'silk-nb-mono-40', packets: 1 },
-  { name: 'silk-nb-mono-60', packets: 1 },
-  { name: 'silk-mb-stereo-20', channels: 1 },
-  { name: 'silk-wb-stereo-20', channels: 1 },
-  { name: 'silk-wb-stereo-60', packets: 1, channels: 1 },
-]
+  'silk-nb-mono-10',
+  'silk-nb-mono-20',
+  'silk-nb-mono-40',
+  'silk-nb-mono-60',
+  'silk-mb-mono-20',
+  'silk-wb-mono-20',
+  'silk-wb-mono-fec-20',
+  'silk-mb-stereo-20',
+  'silk-wb-stereo-20',
+  'silk-wb-stereo-60',
+].map((name) => ({ name }))
 
 function corpusAvailable(): boolean {
   try {
@@ -102,10 +96,6 @@ function parseDump(text: string): OracleParams[] {
   return out
 }
 
-function keep_count(verifyChannels: number | undefined, stereo: boolean): number {
-  return verifyChannels ?? (stereo ? 2 : 1)
-}
-
 function drain<T>(gen: Generator<DecodeStep, T>): { steps: DecodeStep[]; value: T } {
   const steps: DecodeStep[] = []
   let next = gen.next()
@@ -128,24 +118,20 @@ function tocOf(bytes: Uint8Array, packet: { start: number; end: number }): {
 }
 
 describe.skipIf(!corpusAvailable())('SILK frame parameters (corpus)', () => {
-  it.each(FILES)('$name: frame 0 matches the oracle', ({ name, packets, channels: verifyChannels }) => {
+  it.each(FILES)('$name: every frame matches the oracle', ({ name }) => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, `${name}.opus`)))
     const model = decodeOpus(bytes, `${name}.opus`)
     const oracle = parseDump(readFileSync(join(corpusDir, `${name}-flags.txt`), 'utf8'))
-    const frame0Oracle = oracle.filter((p) => p.frame === 0)
     const stereo = name.includes('stereo')
 
     const state = new SilkStreamState(stereo ? 2 : 1)
     let compared = 0
     let voicedSeen = 0
     let interpSeen = 0
-    const maxPacket = packets ?? model.container.audioPackets.length
-    // The oracle emits one frame-0 line per PACKET PER CHANNEL — the
-    // line cursor advances by the packet's channel count even when
-    // only some channels are verified.
+    // The oracle emits one line per FRAME PER CHANNEL, in decode
+    // order — the same order our results come in.
     let oracleLine = 0
     model.container.audioPackets.forEach((packet, p) => {
-      if (p >= maxPacket) return
       const { toc } = tocOf(bytes, packet)
       expect(toc!.mode).toBe('silk')
       const channels = toc!.stereo ? 2 : 1
@@ -164,14 +150,11 @@ describe.skipIf(!corpusAvailable())('SILK frame parameters (corpus)', () => {
         )
         for (const r of value) decoded.push({ channel: r.channel, indices: r.indices, params: r.params })
       }
-      // The oracle's frame-0 lines for this packet (channels in order).
-      const keep = decoded.filter((d) => d.channel < (verifyChannels ?? channels))
-      const lines = frame0Oracle.slice(oracleLine, oracleLine + keep.length)
-      oracleLine += stereo ? 2 : 1
-      expect(keep.length, `packet ${p}`).toBe(lines.length)
-      keep.forEach((d: (typeof decoded)[number], i: number) => {
+      const lines = oracle.slice(oracleLine, oracleLine + decoded.length)
+      oracleLine += decoded.length
+      expect(decoded.length, `packet ${p}`).toBe(lines.length)
+      decoded.forEach((d: (typeof decoded)[number], i: number) => {
         const want = lines[i]!
-        expect(d.channel, `packet ${p} ch order`).toBe(i)
         expect(d.indices.signalType, `packet ${p} ch${i} type`).toBe(want.type)
         expect(d.indices.quantOffsetType, `packet ${p} ch${i} offset`).toBe(want.offset)
         expect(d.indices.nlsfInterpCoefQ2, `packet ${p} ch${i} interp`).toBe(want.interp)
@@ -192,12 +175,10 @@ describe.skipIf(!corpusAvailable())('SILK frame parameters (corpus)', () => {
         }
         if (want.interp < 4) interpSeen++
       })
-      compared += keep.length
+      compared += decoded.length
     })
-    // Every decodable packet/channel's frame 0 verified.
-    expect(compared).toBe(
-      Math.min(maxPacket, Math.ceil(frame0Oracle.length / (stereo ? 2 : 1))) * keep_count(verifyChannels, stereo),
-    )
+    // Every frame of every packet verified.
+    expect(compared).toBe(oracle.length)
     if (compared > 20) expect(voicedSeen).toBeGreaterThan(20)
     if (compared > 20 && !name.includes('mono-10')) expect(interpSeen).toBeGreaterThan(0)
   })

@@ -20,8 +20,8 @@ export const SIGNAL_TYPE_NAMES = ['no voice activity', 'unvoiced', 'voiced'] as 
 
 /** One internal channel's state (silk_decoder_state, decode-relevant). */
 export class SilkChannelState {
-  /** The internal sampling rate in kHz (8/12/16). */
-  fs_kHz = 16
+  /** The internal sampling rate in kHz (8/12/16) — 0 until set. */
+  fs_kHz = 0
   /** The LPC filter order (10 at 8/12 kHz, 16 at 16 kHz). */
   lpcOrder = 16
   /** 5 ms subframes per SILK frame (2 for 10 ms payloads, else 4). */
@@ -43,6 +43,16 @@ export class SilkChannelState {
   ecPrevSignalType = TYPE_NO_VOICE_ACTIVITY
   /** The entropy coder's cross-frame pitch-lag memory. */
   ecPrevLagIndex = 0
+  /** The synthesis state (decode_core): the previous frame's gain. */
+  prevGainQ16 = 65536
+  /** The LPC filter memory (sLPC_Q14_buf). */
+  sLPCQ14Buf = new Array<number>(16).fill(0)
+  /** The pitch/LTP history (outBuf) — ltp_mem_length + 2 subframes. */
+  outBuf: number[] = []
+  /** The previous frame's lag (the LTP fallback) — set to 100 on reset. */
+  lagPrev = 100
+  /** The previous frame's signal type. */
+  prevSignalType = TYPE_NO_VOICE_ACTIVITY
 
   /** The current packet's flags (decoded before the frames). */
   vadFlags: number[] = []
@@ -57,6 +67,13 @@ export class SilkChannelState {
     this.nbSubfr = nbSubfr
     this.nFramesPerPacket = nFramesPerPacket
     this.frameLength = (frameDurationMs / this.nFramesPerPacket) * fs_kHz
+    // The pitch buffer's size only changes with the frame shape —
+    // its CONTENTS persist across packets (only a rate switch wipes
+    // it, below).
+    const outBufLen = 20 * fs_kHz + 2 * (frameDurationMs / Math.max(this.nFramesPerPacket, 1)) * fs_kHz
+    if (this.outBuf.length !== outBufLen) {
+      this.outBuf = new Array<number>(outBufLen).fill(0)
+    }
     if (changed) {
       // decoder_set_fs.c's reset (a rate switch invalidates the
       // predictors).
@@ -64,6 +81,9 @@ export class SilkChannelState {
       this.firstFrameAfterReset = 1
       this.lastGainIndex = 10
       this.ecPrevSignalType = TYPE_NO_VOICE_ACTIVITY
+      this.lagPrev = 100
+      this.prevSignalType = TYPE_NO_VOICE_ACTIVITY
+      this.outBuf.fill(0)
     }
   }
 
@@ -80,6 +100,11 @@ export class SilkChannelState {
     s.firstFrameAfterReset = this.firstFrameAfterReset
     s.ecPrevSignalType = this.ecPrevSignalType
     s.ecPrevLagIndex = this.ecPrevLagIndex
+    s.prevGainQ16 = this.prevGainQ16
+    s.sLPCQ14Buf = [...this.sLPCQ14Buf]
+    s.outBuf = [...this.outBuf]
+    s.lagPrev = this.lagPrev
+    s.prevSignalType = this.prevSignalType
     s.vadFlags = [...this.vadFlags]
     s.lbrrFlags = [...this.lbrrFlags]
     return s

@@ -52,6 +52,7 @@ def main():
     est = lag  # the contour tables live in tables_pitch_lag.c
     cos = read('silk/table_LSF_cos.c')
     estTab = read('silk/pitch_est_tables.c')
+    pulses = read('silk/tables_pulses_per_block.c')
 
     parts = [
         '''/**
@@ -83,6 +84,11 @@ export const GAIN_OFFSET_Q7 = Math.floor((2 * 128) / 6) + 16 * 128
 export const GAIN_INV_SCALE_Q16 = Math.floor(
   (65536 * Math.floor(((88 - 2) * 128) / 6)) / (N_LEVELS_QGAIN - 1),
 )
+
+/** SILK_MAX_PULSES (define.h): the max pulse count per 16-sample block. */
+export const SILK_MAX_PULSES = 16
+/** N_RATE_LEVELS (define.h). */
+export const N_RATE_LEVELS = 10
 
 /** One NLSF codebook (the silk_NLSF_CB_struct fields). */
 export interface NlsfCodebook {
@@ -132,6 +138,26 @@ export interface NlsfCodebook {
          'silk_stereo_only_code_mid_iCDF: the mid-only flag.'),
     emit('STEREO_PRED_QUANT_Q13', [num(v) for v in extract(other, 'silk_stereo_pred_quant_Q13')],
          'silk_stereo_pred_quant_Q13: the stereo predictor dequantization curve.'),
+    emit('LSB_ICDF', [num(v) for v in extract(other, 'silk_lsb_iCDF')],
+         'silk_lsb_iCDF: the pulse LSB extension bits.'),
+    emit('MAX_PULSES_TABLE', [num(v) for v in extract(pulses, 'silk_max_pulses_table')],
+         'silk_max_pulses_table: the max pulses per rate level.'),
+    emit('RATE_LEVELS_ICDF', [num(v) for v in extract(pulses, 'silk_rate_levels_iCDF')],
+         'silk_rate_levels_iCDF[2][9]: the excitation rate level, per signal type.'),
+    emit('PULSES_PER_BLOCK_ICDF', [num(v) for v in extract(pulses, 'silk_pulses_per_block_iCDF')],
+         'silk_pulses_per_block_iCDF[10][18]: the pulse count per 16-sample block.'),
+    emit('SHELL_CODE_TABLE0', [num(v) for v in extract(pulses, 'silk_shell_code_table0')],
+         'silk_shell_code_table0: the shell split cdf, level 0.'),
+    emit('SHELL_CODE_TABLE1', [num(v) for v in extract(pulses, 'silk_shell_code_table1')],
+         'silk_shell_code_table1: the shell split cdf, level 1.'),
+    emit('SHELL_CODE_TABLE2', [num(v) for v in extract(pulses, 'silk_shell_code_table2')],
+         'silk_shell_code_table2: the shell split cdf, level 2.'),
+    emit('SHELL_CODE_TABLE3', [num(v) for v in extract(pulses, 'silk_shell_code_table3')],
+         'silk_shell_code_table3: the shell split cdf, level 3.'),
+    emit('SHELL_CODE_TABLE_OFFSETS', [num(v) for v in extract(pulses, 'silk_shell_code_table_offsets')],
+         'silk_shell_code_table_offsets: where each pulse count\'s split table starts.'),
+    emit('SIGN_ICDF', [num(v) for v in extract(pulses, 'silk_sign_iCDF')],
+         'silk_sign_iCDF[6][7]: the pulse sign cdfs, per type/offset/pulse count.'),
     emit('GAIN_ICDF', [num(v) for v in extract(gain, 'silk_gain_iCDF')],
          'silk_gain_iCDF[3][8]: the independent first-gain codebooks, per signal type.'),
     emit('LSF_COS_TAB_Q12', [num(v) for v in extract(cos, 'silk_LSFCosTab_FIX_Q12')],

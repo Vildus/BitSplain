@@ -85,14 +85,15 @@ export function* decodeSilkIndices(
   frameIndex: number,
   condCoding: number,
   channelIx: number,
+  decodeLbrr = false,
 ): Generator<DecodeStep, SilkFrameIndices> {
   const sub = channelIx === 0 ? 'mid' : 'side'
 
   // ---- signal type and quantizer offset ----
-  const vad = ch.vadFlags[frameIndex] === 1
+  const vad = decodeLbrr || ch.vadFlags[frameIndex] === 1
   let ix: number
   if (vad) {
-    ix = (yield* dec.decodeIcdf(new Uint8Array(TYPE_OFFSET_VAD_ICDF), 8, `signal type + quantizer offset (ch ${sub}, VAD)`)) + 2
+    ix = (yield* dec.decodeIcdf(new Uint8Array(TYPE_OFFSET_VAD_ICDF), 8, `signal type + quantizer offset (ch ${sub}${decodeLbrr ? ', LBRR' : ', VAD'})`)) + 2
   } else {
     ix = yield* dec.decodeIcdf(new Uint8Array(TYPE_OFFSET_NO_VAD_ICDF), 8, `signal type + quantizer offset (ch ${sub}, no VAD)`)
   }

@@ -31,14 +31,20 @@ export function rshiftRound64(a: bigint, shift: number): bigint {
   return ((a >> BigInt(shift - 1)) + 1n) >> 1n
 }
 
+/** An arithmetic right shift of an exact (possibly > 2^31, always
+ *  < 2^53) product — JS's >> would coerce the product to int32 first. */
+function rshift64(p: number, shift: number): number {
+  return Math.floor(p / 2 ** shift)
+}
+
 /** silk_SMULWB(a32, b16): (a × b) >> 16 — b taken as int16. */
 export function smulwb(a: number, b: number): number {
-  return i32((a * i16(b)) >> 16)
+  return i32(rshift64(a * i16(b), 16))
 }
 
 /** silk_SMLAWB(a, b, c): a + ((b × c) >> 16). */
 export function smlawb(a: number, b: number, c: number): number {
-  return i32(a + ((b * i16(c)) >> 16))
+  return i32(a + rshift64(b * i16(c), 16))
 }
 
 /** silk_SMULBB(a16, b16): int16 × int16. */
@@ -63,7 +69,7 @@ export function smmul(a: number, b: number): number {
 
 /** silk_SMLAWW(a, b, c): a + ((b × c) >> 16) + b × ROUND(c >> 16). */
 export function smlaww(a: number, b: number, c: number): number {
-  return i32(a + ((b * i16(c)) >> 16) + b * rshiftRound(c, 16))
+  return i32(a + rshift64(b * i16(c), 16) + b * rshiftRound(c, 16))
 }
 
 /** silk_SAT16 — clamp to int16. */
@@ -149,7 +155,7 @@ export function log2lin(inLogQ7: number): number {
 
 /** silk_SMULWW(a, b): SMULWB(a, b) + a × ROUND(b >> 16). */
 export function smulww(a: number, b: number): number {
-  return i32(((a * i16(b)) >> 16) + a * rshiftRound(b, 16))
+  return i32(rshift64(a * i16(b), 16) + a * rshiftRound(b, 16))
 }
 
 /** silk_bwexpander (int16 coefs, Q12): chirp in Q16. */
@@ -234,4 +240,57 @@ export function insertionSortIncreasingInt16(values: number[]): void {
     }
     values[j + 1] = v
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * The excitation + synthesis helpers.
+ * ------------------------------------------------------------------ */
+
+/** silk_RAND: the LCG (wrapping int32 — Math.imul keeps the product
+ *  exact where float64 would lose bits). */
+export function rand32(seed: number): number {
+  return i32(Math.imul(seed, 196314165) + 907633515)
+}
+
+/** silk_DIV32_varQ (Inlines.h): ≈ (a32 << Qres) / b32. */
+export function div32VarQ(a32: number, b32: number, qRes: number): number {
+  const aHeadrm = clz32(Math.abs(a32)) - 1
+  let a32Nrm = i32(a32 << aHeadrm)
+  const bHeadrm = clz32(Math.abs(b32)) - 1
+  const b32Nrm = i32(b32 << bHeadrm)
+  const b32Inv = Math.floor((2147483647 >> 2) / (b32Nrm >> 16))
+  let result = smulwb(a32Nrm, b32Inv)
+  a32Nrm = i32(a32Nrm - (smmul(b32Nrm, result) << 3))
+  result = smlawb(result, a32Nrm, b32Inv)
+  const lshift = 29 + aHeadrm - bHeadrm - qRes
+  if (lshift < 0) return lshiftSat32(result, -lshift)
+  if (lshift < 32) return result >> lshift
+  return 0
+}
+
+/**
+ * silk_LPC_analysis_filter (LPC_analysis_filter.c): the whitening
+ * filter with zero initial state — the first `d` outputs are zero.
+ * Wrapping int32 intermediates ("two wraps can cancel").
+ */
+export function lpcAnalysisFilter(
+  out: number[],
+  outOffset: number,
+  input: number[],
+  inOffset: number,
+  b: number[],
+  len: number,
+  d: number,
+): void {
+  for (let ix = d; ix < len; ix++) {
+    const i0 = inOffset + ix - 1
+    let out32Q12 = smulbb(input[i0]!, b[0]!)
+    for (let j = 1; j < d; j++) {
+      out32Q12 = i32(out32Q12 + i16(input[i0 - j]!) * i16(b[j]!))
+    }
+    out32Q12 = i32((input[i0 + 1]! << 12) - out32Q12)
+    const out32 = rshiftRound(out32Q12, 12)
+    out[outOffset + ix] = i16(sat16(out32))
+  }
+  for (let j = 0; j < d; j++) out[outOffset + j] = 0
 }

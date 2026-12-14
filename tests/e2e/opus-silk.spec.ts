@@ -63,6 +63,21 @@ test.describe('Ogg Opus SILK packets', () => {
     await expect(page.getByTestId('step-inspector')).toContainText('SILK indices (ch mid)')
   })
 
+  test('the excitation and synthesis decode as steps', async ({ page }) => {
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:excitation'))
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('Excitation + synthesis')
+    await expect(page.getByTestId('step-inspector')).toContainText('non-zero pulses')
+    await expect(page.getByTestId('step-inspector')).toContainText('LPC filter')
+  })
+
   test('the EC tab shows the silk flavor of the shared range coder', async ({ page }) => {
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
