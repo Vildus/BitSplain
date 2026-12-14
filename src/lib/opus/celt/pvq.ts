@@ -359,6 +359,11 @@ export function* algUnquant(
   const { yy, iy, ft, index } = yield* decodePulses(n, k, dec, context)
   normaliseResidual(iy, x, n, yy, gain)
   expRotation(x, n, -1, b, k, spread)
+  // The leaf's samples are final here: x[0..n) holds the band-slice
+  // values this codeword lands (mid/side in stereo bands, until the
+  // band's merge; tf-rearranged in transient frames, until the band
+  // step undoes the rearrangement).
+  const samples = x.slice(0, n)
   const pos = dec.bitPos()
   const where = placement
     ? ` — band ${placement.band}${placement.channel ? ' side' : ''}, leaf ${placement.path || 'whole band'} at sample ${placement.offset}`
@@ -380,6 +385,7 @@ export function* algUnquant(
     channel: placement?.channel ?? 0,
     offset: placement?.offset ?? 0,
     path: placement?.path ?? '',
+    samples,
     description: `PVQ ${context}: n=${n} k=${k}, codeword ${index} of ${ft} → ${iy.filter((v) => v !== 0).length} non-zero pulses${where}`,
   }
   return extractCollapseMask(iy, n, b)

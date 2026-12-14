@@ -152,6 +152,25 @@ export function* decodeCeltAllocation(
     }
     offsets[i] = boost
     if (boost > 0) dynallocLogp = Math.max(2, dynallocLogp - 1)
+    // The boost landed for this band — emitted per band so the UI can
+    // fill them in as the opening walks (unlike the allocation, which
+    // only exists once every boost + the trim have decoded).
+    {
+      const pos = dec.bitPos()
+      yield {
+        type: 'celt:boost',
+        category: 'celt',
+        bitStart: pos,
+        bitEnd: pos,
+        packetIndex: dec.packetIndex,
+        band: i,
+        boost,
+        description:
+          boost > 0
+            ? `Dynalloc boost: band ${i} claims +${boost >> BITRES} extra bits of PVQ allocation (the encoder spent them to sharpen this band)`
+            : `Dynalloc boost: band ${i} takes no extra bits`,
+      }
+    }
   }
 
   // ---- the allocation trim ----

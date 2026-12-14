@@ -73,6 +73,23 @@ const allocationStep = computed(() => {
   return list.length ? list[list.length - 1]! : null
 })
 
+/** The dynalloc boosts per band, filled as the opening walks them
+ *  (Q3 bits) — unlike the allocation, these land band by band. */
+const boostState = computed(() => {
+  const boosts = new Array<number>(NB_EBANDS).fill(NaN)
+  for (const step of stepsSoFar.value) {
+    if (step.type === 'celt:boost') boosts[step.band] = step.boost
+  }
+  return boosts
+})
+
+/** The loudest boost so far — normalises the mini-row's fill. */
+const maxBoost = computed(() => {
+  let max = 0
+  for (const b of boostState.value) if (!Number.isNaN(b) && b > max) max = b
+  return Math.max(max, 1)
+})
+
 /** The energy bar height for a value in log2 units (−12…+6). */
 function energyY(e: number): number {
   const t = Math.min(1, Math.max(0, (e + 12) / 18))
@@ -126,16 +143,84 @@ const currentPvq = computed<CeltPvqStep | null>(() => {
   const list = stepsSoFar.value.filter((s): s is CeltPvqStep => s.type === 'celt:pvq')
   return list.length ? list[list.length - 1]! : null
 })
+
+/** The PVQ steps per band, from the steps walked so far. */
+const pvqByBand = computed(() => {
+  const byBand = new Map<number, CeltPvqStep[]>()
+  for (const step of stepsSoFar.value) {
+    if (step.type === 'celt:pvq') {
+      const list = byBand.get(step.band) ?? []
+      list.push(step)
+      byBand.set(step.band, list)
+    }
+  }
+  return byBand
+})
+
+/** The band currently decoding: it has PVQ leaves landed but no band
+ *  step yet — its shape is filling in leaf by leaf. */
+const inProgressBand = computed(() => {
+  const last = currentPvq.value
+  if (!last) return null
+  if (bandsDone.value.some((b) => b.band === last.band)) return null
+  return { band: last.band, leaves: pvqByBand.value.get(last.band) ?? [] }
+})
+
+/** Whether leaf samples paint at their true frequency positions: in
+ *  transient frames every band decodes in a tf-rearranged domain
+ *  (Hadamard permutations + haar mixes) that the band step undoes —
+ *  there, leaves only trace, and the band paints at completion. */
+const leavesPaintExact = computed(() => !(allocationStep.value?.isTransient ?? false))
 const synStages = computed(() =>
   stepsSoFar.value.filter((s): s is CeltSynthesisStep => s.type === 'celt:synthesis'),
 )
-/** Every synthesis stage reached, one lane each (latest per
- *  channel × stage): denormalise (frequency) → imdct → pcm (time). */
-const latestSyn = computed(() => {
-  const perLane = new Map<string, CeltSynthesisStep>()
-  for (const step of synStages.value) perLane.set(`${step.channel}:${step.stage}`, step)
-  return [...perLane.values()]
+type SynStage = CeltSynthesisStep['stage']
+
+/** The stages this packet's synthesis walks, in emission order. */
+const synStageOptions = computed<SynStage[]>(() => {
+  const p = packet.value
+  if (!p) return []
+  const out: SynStage[] = []
+  for (const s of p.steps) {
+    if (s.type === 'celt:synthesis' && !out.includes(s.stage)) out.push(s.stage)
+  }
+  return out
 })
+
+/** The stage under the timeline cursor: the last synthesis step
+ *  reached (null before synthesis starts). */
+const activeSynStage = computed<SynStage | null>(() => {
+  const list = synStages.value
+  return list.length ? list[list.length - 1]!.stage : null
+})
+
+/** ONE stage at a time: the active stage, one lane per channel. */
+const synLanes = computed<CeltSynthesisStep[]>(() => {
+  const stage = activeSynStage.value
+  if (!stage) return []
+  const perChannel = new Map<number, CeltSynthesisStep>()
+  for (const step of synStages.value) {
+    if (step.stage === stage) perChannel.set(step.channel, step)
+  }
+  return [...perChannel.entries()].sort((a, b) => a[0] - b[0]).map(([, s]) => s)
+})
+
+/** The samples on the synthesis axis (all stages share the length). */
+const synCount = computed(() => synLanes.value[0]?.values.length ?? 960)
+
+/** Manually pick a stage: jump the timeline to that stage's first step
+ *  in the current packet — the selector stays synced with the cursor
+ *  (it IS the cursor's stage; the jump is what switches it). */
+function selectSynStage(stage: SynStage): void {
+  const p = packet.value
+  const s = scope.value
+  if (!p || !s) return
+  const local = p.steps.findIndex(
+    (st) => st.type === 'celt:synthesis' && st.stage === stage,
+  )
+  if (local < 0) return
+  timeline.goTo(s.packetStepIndex[p.localIndex]! + local)
+}
 
 /** Band edge in Hz. */
 function bandHz(band: number): number {
@@ -165,8 +250,7 @@ watch(
   () => packet.value?.entry.packetIndex,
   () => {
     spectrumView.value = fitView(TOTAL_BINS)
-    const count = latestSyn.value[0]?.values.length ?? 960
-    synView.value = fitView(count)
+    synView.value = fitView(synCount.value)
   },
 )
 
@@ -217,16 +301,12 @@ function resetSpectrumView(): void {
 
 /** Reset the synthesis view. */
 function resetSynView(): void {
-  const count = latestSyn.value[0]?.values.length ?? 960
-  synView.value = fitView(count)
+  synView.value = fitView(synCount.value)
 }
 
 /** The spectrum view is zoomed in (controls the reset button's hint). */
 const spectrumZoomed = computed(() => spectrumView.value.visible < TOTAL_BINS * 0.99)
-const synZoomed = computed(() => {
-  const count = latestSyn.value[0]?.values.length ?? 960
-  return synView.value.visible < count * 0.99
-})
+const synZoomed = computed(() => synView.value.visible < synCount.value * 0.99)
 
 function drawSpectrum(): void {
   const canvas = spectrumRef.value
@@ -260,7 +340,10 @@ function drawSpectrum(): void {
     }
   }
   // The decoded bands' norms: one lane per channel, stems per bin.
-  const channels = decodedBands.value[0]?.norms.length ?? 1
+  const channels = Math.max(
+    decodedBands.value[0]?.norms.length ?? 1,
+    packet.value.entry.frames[0] ? packet.value.entry.frames[0].energies.length / NB_EBANDS : 1,
+  )
   const laneH = (h - 10) / channels
   const visLo = Math.floor(v.start)
   const visHi = Math.ceil(v.start + v.visible)
@@ -287,13 +370,73 @@ function drawSpectrum(): void {
       ctx.fillStyle = '#7f1d1d'
       ctx.fillRect(pixelOfSample(v, bandLo, w), h - 10, (bandHi - bandLo) * binW, 2)
     }
+    // Folded leaves: the regions no PVQ codeword covered — noise-filled
+    // at zero bits, the parts the amber traversal never visits.
+    {
+      const leaves = pvqByBand.value.get(bandStep.band) ?? []
+      const intervals = leaves
+        .map((l) => [l.offset, l.offset + l.n] as [number, number])
+        .sort((a, b) => a[0] - b[0])
+      let covered = 0
+      ctx.fillStyle = '#b45309'
+      const markFold = (from: number, to: number): void => {
+        ctx.fillRect(
+          pixelOfSample(v, bandLo + from, w),
+          h - 12,
+          Math.max(binW, (to - from) * binW),
+          2,
+        )
+      }
+      for (const [s, e] of intervals) {
+        if (s > covered) markFold(covered, s)
+        covered = Math.max(covered, e)
+      }
+      if (covered < bandHi - bandLo) markFold(covered, bandHi - bandLo)
+    }
+  }
+  // The band under decode: its leaves land one by one, depth-first in
+  // split order (the half with more bits goes first) — so the amber
+  // region jumps around by design. Already-decoded leaves keep a
+  // faint trace (the traversal reads as progress), and in steady
+  // frames each leaf's samples paint the moment they land.
+  const prog = inProgressBand.value
+  if (prog) {
+    const bandLo = 8 * eband5ms[prog.band]!
+    for (const leaf of prog.leaves) {
+      if (leaf === currentPvq.value) continue // the strong highlight below
+      const x0 = pixelOfSample(v, bandLo + leaf.offset, w)
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.08)'
+      ctx.fillRect(x0, 0, Math.max(2, leaf.n * binW), h - 10)
+    }
+    if (leavesPaintExact.value) {
+      for (const leaf of prog.leaves) {
+        const c = leaf.channel
+        if (c >= channels) continue
+        const mid = (c + 0.5) * laneH
+        const scale = laneH / 2 / 2.5
+        // Fainter than the band-step stems: stereo leaves are mid/side
+        // until the band's merge, so this is the provisional shape.
+        ctx.fillStyle = c === 0 ? 'rgba(56, 189, 248, 0.7)' : 'rgba(192, 132, 252, 0.7)'
+        for (let j = 0; j < leaf.samples.length; j++) {
+          const bin = bandLo + leaf.offset + j
+          if (bin < visLo || bin > visHi) continue
+          const value = leaf.samples[j]!
+          const y = mid - value * scale
+          ctx.fillRect(
+            pixelOfSample(v, bin, w),
+            Math.min(mid, y),
+            binW,
+            Math.max(1, Math.abs(value * scale)),
+          )
+        }
+      }
+    }
   }
   // The PVQ leaf under the cursor: its exact region in the spectrum —
   // where these pulses are landing right now.
   const pvq = currentPvq.value
-  if (pvq) {
+  if (pvq && prog) {
     const bandLo = 8 * eband5ms[pvq.band]!
-    const bandWidth = 8 * (eband5ms[pvq.band + 1]! - eband5ms[pvq.band]!)
     const leafX0 = pixelOfSample(v, bandLo + pvq.offset, w)
     const leafW = Math.max(2, pvq.n * binW)
     ctx.fillStyle = 'rgba(251, 191, 36, 0.15)'
@@ -301,7 +444,6 @@ function drawSpectrum(): void {
     ctx.strokeStyle = '#fbbf24'
     ctx.lineWidth = 1.5
     ctx.strokeRect(leafX0 + 0.5, 0.5, leafW - 1, h - 11)
-    void bandWidth
   }
   // The current band (the one the cursor is in) — amber outline.
   const cur = bandsDone.value[bandsDone.value.length - 1]
@@ -335,7 +477,14 @@ function onSpectrumHover(event: PointerEvent): void {
   const band = eband5ms.findIndex((e, i) => i < NB_EBANDS && bin >= 8 * e! && bin < 8 * eband5ms[i + 1]!)
   const step = decodedBands.value.find((s) => s.band === band)
   const binInBand = band >= 0 ? Math.floor(bin - 8 * eband5ms[band]!) : -1
-  const value = step && binInBand >= 0 ? (step.norms[0]?.[binInBand] ?? 0) : 0
+  let value = step && binInBand >= 0 ? (step.norms[0]?.[binInBand] ?? 0) : 0
+  // A band still filling in: read from the leaves landed so far.
+  if (!step && binInBand >= 0) {
+    const leaf = (pvqByBand.value.get(band) ?? []).find(
+      (l) => binInBand >= l.offset && binInBand < l.offset + l.n,
+    )
+    if (leaf) value = leaf.samples[binInBand - leaf.offset] ?? 0
+  }
   spectrumHover.value =
     band >= 0
       ? { band, hz: `${(bin * 25 / 1000).toFixed(2)}k`, value }
@@ -417,32 +566,38 @@ function drawSyn(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
-  const stages = latestSyn.value
-  if (stages.length === 0) {
+  const lanes = synLanes.value
+  if (lanes.length === 0) {
     ctx.fillStyle = '#475569'
     ctx.font = '10px ui-monospace, monospace'
     ctx.fillText('synthesis starts after the last band decodes…', 8, h / 2)
     return
   }
-  const count = stages[0]!.values.length || 960
+  const stage = lanes[0]!.stage
+  // Spectrum stages plot magnitude; time stages plot the waveform.
+  const isSpectrum = stage === 'denormalise'
+  const count = synCount.value
   const v = clampView(synView.value, count)
-  const perStage = h / stages.length
-  for (let s = 0; s < stages.length; s++) {
-    const step = stages[s]!
-    const top = s * perStage
-    const laneH = perStage - 26
+  // One lane per channel; the axis strip lives at the bottom.
+  const perLane = (h - 18) / lanes.length
+  for (let s = 0; s < lanes.length; s++) {
+    const step = lanes[s]!
+    const top = s * perLane
+    const laneH = perLane - 16
     ctx.fillStyle = '#64748b'
     ctx.font = '9px ui-monospace, monospace'
-    ctx.fillText(`ch${step.channel} ${step.stage === 'denormalise' ? 'denormalise: shape × 2^(E+eMean)' : step.stage}`, 8, top + 10)
+    ctx.fillText(
+      `ch${step.channel} ${stage === 'denormalise' ? 'denormalise: shape × 2^(E+eMean)' : stage}`,
+      8,
+      top + 10,
+    )
     const values = step.values
     if (values.length === 0) continue
-    // Spectrum stages plot magnitude; time stages plot the waveform.
-    const isSpectrum = step.stage === 'denormalise'
     let maxAbs = 0
     for (const value of values) maxAbs = Math.max(maxAbs, Math.abs(value))
     maxAbs = Math.max(1e-9, maxAbs)
     const spp = v.visible / w
-    ctx.fillStyle = step.stage === 'pcm' ? '#34d399' : isSpectrum ? '#38bdf8' : '#a78bfa'
+    ctx.fillStyle = stage === 'pcm' ? '#34d399' : isSpectrum ? '#38bdf8' : '#a78bfa'
     for (let col = 0; col < w; col++) {
       const i0 = Math.floor(v.start + col * spp)
       const i1 = Math.min(values.length, Math.floor(v.start + (col + 1) * spp) + 1)
@@ -464,37 +619,37 @@ function drawSyn(): void {
         ctx.fillRect(col, y1, 1, Math.max(1, y2 - y1))
       }
     }
-    // The lane's scale: frequency ticks (denormalise) or time ticks.
-    const axisY = top + 14 + laneH + 9
-    ctx.strokeStyle = '#334155'
-    ctx.fillStyle = '#64748b'
-    ctx.font = '8px ui-monospace, monospace'
-    ctx.lineWidth = 1
-    if (isSpectrum) {
-      const hzPerPixel = (HZ_PER_INDEX * v.visible) / w
-      const stepHz = niceStep(hzPerPixel, [100, 250, 500, 1000, 2000, 5000])
-      const firstHz = Math.ceil((v.start * HZ_PER_INDEX) / stepHz) * stepHz
-      for (let hz = firstHz; hz <= (v.start + v.visible) * HZ_PER_INDEX; hz += stepHz) {
-        const x = pixelOfSample(v, hz / HZ_PER_INDEX, w)
-        ctx.beginPath()
-        ctx.moveTo(x + 0.5, axisY - 4)
-        ctx.lineTo(x + 0.5, axisY)
-        ctx.stroke()
-        const label = hz >= 1000 ? `${hz / 1000}k` : `${hz}`
-        ctx.fillText(label, x + 2, axisY + 1)
-      }
-    } else {
-      const msPerPixel = (1000 / 48000) * (v.visible / w)
-      const stepMs = niceStep(msPerPixel, [0.5, 1, 2, 5, 10])
-      const firstMs = Math.ceil((v.start / 48) / stepMs) * stepMs
-      for (let ms = firstMs; ms <= ((v.start + v.visible) / 48); ms += stepMs) {
-        const x = pixelOfSample(v, (ms * 48) / 1, w)
-        ctx.beginPath()
-        ctx.moveTo(x + 0.5, axisY - 4)
-        ctx.lineTo(x + 0.5, axisY)
-        ctx.stroke()
-        ctx.fillText(`${ms}m`, x + 2, axisY + 1)
-      }
+  }
+  // The lane's scale: frequency ticks (denormalise) or time ticks.
+  const axisY = h - 8
+  ctx.strokeStyle = '#334155'
+  ctx.fillStyle = '#64748b'
+  ctx.font = '8px ui-monospace, monospace'
+  ctx.lineWidth = 1
+  if (isSpectrum) {
+    const hzPerPixel = (HZ_PER_INDEX * v.visible) / w
+    const stepHz = niceStep(hzPerPixel, [100, 250, 500, 1000, 2000, 5000])
+    const firstHz = Math.ceil((v.start * HZ_PER_INDEX) / stepHz) * stepHz
+    for (let hz = firstHz; hz <= (v.start + v.visible) * HZ_PER_INDEX; hz += stepHz) {
+      const x = pixelOfSample(v, hz / HZ_PER_INDEX, w)
+      ctx.beginPath()
+      ctx.moveTo(x + 0.5, axisY - 4)
+      ctx.lineTo(x + 0.5, axisY)
+      ctx.stroke()
+      const label = hz >= 1000 ? `${hz / 1000}k` : `${hz}`
+      ctx.fillText(label, x + 2, axisY + 1)
+    }
+  } else {
+    const msPerPixel = (1000 / 48000) * (v.visible / w)
+    const stepMs = niceStep(msPerPixel, [0.5, 1, 2, 5, 10])
+    const firstMs = Math.ceil((v.start / 48) / stepMs) * stepMs
+    for (let ms = firstMs; ms <= ((v.start + v.visible) / 48); ms += stepMs) {
+      const x = pixelOfSample(v, (ms * 48) / 1, w)
+      ctx.beginPath()
+      ctx.moveTo(x + 0.5, axisY - 4)
+      ctx.lineTo(x + 0.5, axisY)
+      ctx.stroke()
+      ctx.fillText(`${ms}m`, x + 2, axisY + 1)
     }
   }
   // The hover crosshair.
@@ -511,24 +666,24 @@ function drawSyn(): void {
 /** The synthesis hover: which lane, what x — drives the crosshair + tooltip. */
 function onSynPointerMove(event: PointerEvent): void {
   const canvas = synRef.value
-  const stages = latestSyn.value
-  if (!canvas || stages.length === 0) return
+  const lanes = synLanes.value
+  if (!canvas || lanes.length === 0) return
   const rect = canvas.getBoundingClientRect()
   const x = event.clientX - rect.left
   const y = event.clientY - rect.top
-  const lane = Math.max(0, Math.min(stages.length - 1, Math.floor((y / rect.height) * stages.length)))
+  const lane = Math.max(0, Math.min(lanes.length - 1, Math.floor((y / (rect.height - 18)) * lanes.length)))
   synHover.value = { x, lane }
 }
 
 /** The tooltip text for the synthesis hover position. */
 const synTooltip = computed(() => {
   const hover = synHover.value
-  const stages = latestSyn.value
-  if (!hover || stages.length === 0) return null
-  const step = stages[hover.lane]
+  const lanes = synLanes.value
+  if (!hover || lanes.length === 0) return null
+  const step = lanes[hover.lane]
   if (!step) return null
   const canvas = synRef.value
-  const count = step.values.length || 960
+  const count = synCount.value
   const rectW = canvas?.clientWidth ?? 1
   const v = clampView(synView.value, count)
   const index = Math.max(0, Math.min(count - 1, Math.floor(sampleAtPixel(v, hover.x, rectW))))
@@ -554,8 +709,7 @@ function onSynWheel(event: WheelEvent): void {
   event.preventDefault()
   const rect = canvas.getBoundingClientRect()
   const fraction = (event.clientX - rect.left) / rect.width
-  const count = latestSyn.value[0]?.values.length ?? 960
-  synView.value = zoomAt(synView.value, fraction, event.deltaY < 0 ? 1 : -1, count)
+  synView.value = zoomAt(synView.value, fraction, event.deltaY < 0 ? 1 : -1, synCount.value)
 }
 
 let synDragging = false
@@ -575,8 +729,7 @@ function onSynPointerMoveFull(event: PointerEvent): void {
       const rect = canvas.getBoundingClientRect()
       const delta = ((event.clientX - synDragX) / rect.width) * synView.value.visible
       synDragX = event.clientX
-      const count = latestSyn.value[0]?.values.length ?? 960
-      synView.value = pan(synView.value, delta, count)
+      synView.value = pan(synView.value, delta, synCount.value)
     }
   }
   onSynPointerMove(event)
@@ -670,6 +823,7 @@ const progressLabel = computed(() => {
             class="flex min-w-[1px] flex-col"
             :style="{ flex: eband5ms[band + 1]! - eband5ms[band]! }"
             :data-testid="`celt-energy-band-${band}`"
+            :data-boost="boostState[band]!"
             @pointerenter="energyHoverBand = band"
           >
             <!-- One bar per channel, stacked horizontally within the band. -->
@@ -692,11 +846,25 @@ const progressLabel = computed(() => {
                 }"
               />
             </div>
-            <!-- The allocation bits row: how many bits each band gets. -->
+            <!-- The dynalloc-boost mini-row: the per-band extra bits
+                 claimed during the opening — these FILL band by band,
+                 unlike the allocation below them. -->
+            <div
+              class="mt-0.5 h-1 rounded-b-sm bg-slate-700/40"
+              :title="`band ${band}: dynalloc boost ${Number.isNaN(boostState[band]!) ? '…' : `${boostState[band]! >> 3} bits`} — extra PVQ bits claimed during the opening (fills band by band)`"
+            >
+              <div
+                class="h-full rounded-b-sm bg-amber-500/70 transition-[width] duration-100"
+                :style="{ width: `${Number.isNaN(boostState[band]!) ? 0 : Math.min(100, (boostState[band]! / maxBoost) * 100)}%` }"
+              />
+            </div>
+            <!-- The allocation bits row: how many bits each band gets.
+                 Lands in ONE shot — the per-band bits only exist once
+                 every boost + the trim have decoded. -->
             <div
               v-if="allocationStep"
               class="mt-0.5 h-1.5 rounded-b-sm bg-slate-700"
-              :title="`band ${band}: ${(allocationStep.bits[band] ?? 0) >> 3} bits PVQ, ${allocationStep.ebits[band] ?? 0} fine bits`"
+              :title="`band ${band}: ${(allocationStep.bits[band] ?? 0) >> 3} bits PVQ, ${allocationStep.ebits[band] ?? 0} fine bits — lands in one shot (computed from the boosts + trim decoded just before)`"
             >
               <div
                 class="h-full rounded-b-sm bg-emerald-500/70"
@@ -749,7 +917,10 @@ const progressLabel = computed(() => {
         </div>
         <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
           top: the energies in log₂ units (each unit = 6 dB — "flat-looking" bars differ by 2× per
-          unit). bottom row: the effective <em>linear</em> gain 2^(E+eMean) that denormalise
+          unit). the amber row under them: the per-band dynalloc boosts, which fill band by band
+          as the opening decodes them. the green row: the PVQ bit allocation — it lands in ONE
+          shot, because the per-band bits only exist once every boost + the trim have decoded.
+          bottom row: the effective <em>linear</em> gain 2^(E+eMean) that denormalise
           multiplies each band's shape by — eMean is a fixed per-band tilt (~6.4 low → ~3.8 high)
           the centered energies don't show. hover a band for its exact numbers.
         </p>
@@ -763,7 +934,9 @@ const progressLabel = computed(() => {
         <h4 class="mb-1 flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           Band shapes → spectrum
           <span class="font-normal normal-case text-slate-600">
-            stems are the decoded unit norms; a red bar under a band marks a collapsed (zero) mask
+            bands fill leaf by leaf as their codewords land (stereo leaves are mid/side until the
+            band's merge; transient frames decode rearranged and paint at the band step) · a dark
+            mark under a band = folded (noise-filled) region · a red bar = collapsed mask
           </span>
           <button
             v-if="spectrumZoomed"
@@ -792,6 +965,7 @@ const progressLabel = computed(() => {
           />
           <p
             v-if="spectrumHover"
+            data-testid="celt-spectrum-tooltip"
             class="pointer-events-none absolute right-2 top-2 rounded bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] text-slate-300"
           >
             band {{ spectrumHover.band }} ({{ spectrumHover.hz }} Hz) · norm
@@ -826,18 +1000,36 @@ const progressLabel = computed(() => {
         <h4 class="mb-1 flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           Synthesis — denormalise → inverse MDCT → de-emphasis
           <span class="font-normal normal-case text-slate-600">
-            each stage appears as the timeline reaches it · scroll to zoom, drag to pan
+            one stage at a time, following the timeline · click a stage to jump there · scroll to zoom, drag to pan
           </span>
-          <button
-            v-if="synZoomed"
-            type="button"
-            data-testid="celt-synthesis-reset"
-            class="ml-auto rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
-            title="Reset the zoom (or double-click the canvas)"
-            @click="resetSynView"
-          >
-            ⤢ reset zoom
-          </button>
+          <span class="ml-auto flex items-center gap-1">
+            <button
+              v-for="stage in synStageOptions"
+              :key="stage"
+              type="button"
+              :data-testid="`celt-synthesis-stage-${stage}`"
+              class="rounded px-1.5 py-0.5 text-[9px]"
+              :class="
+                activeSynStage === stage
+                  ? 'bg-slate-600 font-semibold text-slate-100'
+                  : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+              "
+              :title="`Jump the timeline to this packet's ${stage} step`"
+              @click="selectSynStage(stage)"
+            >
+              {{ stage }}
+            </button>
+            <button
+              v-if="synZoomed"
+              type="button"
+              data-testid="celt-synthesis-reset"
+              class="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
+              title="Reset the zoom (or double-click the canvas)"
+              @click="resetSynView"
+            >
+              ⤢ reset zoom
+            </button>
+          </span>
         </h4>
         <div class="relative">
           <canvas
@@ -845,7 +1037,7 @@ const progressLabel = computed(() => {
             data-testid="celt-synthesis"
             :data-view-start="synView.start.toFixed(0)"
             :data-view-visible="synView.visible.toFixed(0)"
-            class="h-40 w-full cursor-crosshair rounded-xl border border-slate-800"
+            class="h-48 w-full cursor-crosshair rounded-xl border border-slate-800"
             @wheel="onSynWheel"
             @pointerdown="onSynPointerDown"
             @pointermove="onSynPointerMoveFull"

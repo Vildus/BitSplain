@@ -58,6 +58,7 @@ describe.skipIf(!corpusAvailable())('CELT decode steps (corpus)', () => {
     expect(pvqs.length).toBeGreaterThan(10)
     for (const step of pvqs) {
       expect(step.iy.length).toBe(step.n)
+      expect(step.samples.length).toBe(step.n)
       expect(step.index).toBeLessThan(step.ft)
       expect(step.k).toBeGreaterThan(0)
       expect(step.band).toBeGreaterThanOrEqual(0)
@@ -67,6 +68,53 @@ describe.skipIf(!corpusAvailable())('CELT decode steps (corpus)', () => {
     }
     // At least one leaf is a split child (an offset > 0 deep in a band).
     expect(pvqs.some((s) => s.offset > 0)).toBe(true)
+    // In a STEADY mono frame nothing rewrites a leaf's slice after its
+    // codeword lands (no tf rearrangement, no stereo merge) — so each
+    // leaf's samples are EXACTLY the band's final norms at its offset.
+    // This is what lets the spectrum paint leaf by leaf. (Packet 0 of
+    // this sample is transient, so walk forward to a steady one.)
+    let steady = packet
+    for (let pos = 20; pos <= 200 && steady.steps.some((s) => s.type === 'celt:allocation' && s.isTransient); pos += 20) {
+      steady = openThreaded(bytes, model, pos)!
+    }
+    const steadyAlloc = steady.steps.find((s) => s.type === 'celt:allocation')!
+    expect(steadyAlloc.isTransient).toBe(false)
+    const steadyPvqs = steady.steps.filter((s) => s.type === 'celt:pvq')
+    const steadyBands = steady.steps.filter((s) => s.type === 'celt:band')
+    expect(steadyPvqs.length).toBeGreaterThan(10)
+    for (const step of steadyPvqs) {
+      const norms = steadyBands[step.band]!.norms[0]!
+      if (step.offset + step.n > norms.length) continue
+      for (let j = 0; j < step.n; j++) {
+        expect(Math.abs(norms[step.offset + j]! - step.samples[j]!)).toBeLessThan(1e-9)
+      }
+    }
+    // Folded leaves exist: some band's codewords cover less than its
+    // full width — the gaps are the noise-filled, zero-bit leaves the
+    // amber traversal never visits.
+    let hasFoldGap = false
+    for (const band of bands) {
+      const width = band.norms[0]!.length
+      const leaves = pvqs.filter((s) => s.band === band.band)
+      let covered = 0
+      for (const leaf of leaves
+        .map((l) => [l.offset, l.offset + l.n] as [number, number])
+        .sort((a, b) => a[0] - b[0])) {
+        covered = Math.max(covered, leaf[1])
+      }
+      if (leaves.length > 0 && covered < width) hasFoldGap = true
+    }
+    expect(hasFoldGap).toBe(true)
+    // The dynalloc boosts: one step per band, in band order, all landing
+    // BEFORE the allocation (which needs every boost + the trim).
+    const boosts = packet.steps.filter((s) => s.type === 'celt:boost')
+    expect(boosts.length).toBe(21)
+    boosts.forEach((step, i) => {
+      expect(step.band).toBe(i)
+      expect(step.boost).toBeGreaterThanOrEqual(0)
+    })
+    const allocIdx = packet.steps.findIndex((s) => s.type === 'celt:allocation')
+    expect(packet.steps.map((s) => s.type).lastIndexOf('celt:boost')).toBeLessThan(allocIdx)
     // Denormalise → IMDCT → PCM, per channel.
     expect(syn.map((s) => s.stage)).toEqual(['denormalise', 'imdct', 'pcm'])
     expect(syn[0]!.values.length).toBe(960)

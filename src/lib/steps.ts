@@ -1926,6 +1926,17 @@ export interface CeltAllocationStep extends StepBase {
   ebits: number[]
 }
 
+/** One band's dynalloc boost: the extra PVQ bits the opening granted,
+ *  decoded band by band BEFORE the allocation lands in one shot. */
+export interface CeltBoostStep extends StepBase {
+  type: 'celt:boost'
+  packetIndex: number
+  /** The band the boost applies to. */
+  band: number
+  /** The boost, Q3 bits (8 = one bit). */
+  boost: number
+}
+
 /** One band's PVQ shape decode: the unit-norm spectrum slice lands. */
 export interface CeltBandStep extends StepBase {
   type: 'celt:band'
@@ -1965,6 +1976,11 @@ export interface CeltPvqStep extends StepBase {
   offset: number
   /** The split path that led here, e.g. "R·L" (right half, then left). */
   path: string
+  /** The leaf's decoded samples — the band-slice values this codeword
+   *  lands (unit-norm shape × gain, post rotation). In stereo bands
+   *  these are mid/side until the band's merge; in transient frames
+   *  they sit in the tf-rearranged domain until the band step. */
+  samples: number[]
 }
 
 /** One synthesis stage: the spectrum and the time samples it produces. */
@@ -2382,6 +2398,7 @@ export type DecodeStep =
   | CeltSynthesisStep
   | CeltEnergyStep
   | CeltAllocationStep
+  | CeltBoostStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */

@@ -40,12 +40,20 @@ test.describe('Ogg Opus CELT zoom + frequency context', () => {
     expect(Number(reset)).toBeGreaterThan(700)
   })
 
-  test('the synthesis zooms, shows scales, and hovers with units', async ({ page }) => {
+  test('the synthesis shows one stage at a time; the selector jumps the timeline', async ({ page }) => {
     const canvas = page.getByTestId('celt-synthesis')
+
+    // After the beforeEach's jump to the end, the active stage is pcm
+    // (the last synthesis step) — ONE lane, the ms scale.
+    await expect(page.getByTestId('celt-synthesis-stage-pcm')).toHaveClass(/bg-slate-600/)
+    await canvas.hover({ position: { x: 100, y: 40 } })
+    await expect(page.getByTestId('celt-synthesis-tooltip')).toBeVisible()
+    await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('ch0 pcm')
+    await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('ms')
+
+    // Zoom in (wheel up) and back out.
     const before = await canvas.getAttribute('data-view-visible')
     expect(Number(before)).toBeGreaterThan(900) // fit: the whole 960 samples
-
-    await canvas.hover()
     await page.mouse.wheel(0, -240)
     await page.waitForTimeout(100)
     const after = await canvas.getAttribute('data-view-visible')
@@ -54,25 +62,23 @@ test.describe('Ogg Opus CELT zoom + frequency context', () => {
     await page.getByTestId('celt-synthesis-reset').click()
     await page.waitForTimeout(100)
 
-    // Hovering a lane shows the tooltip with the position in its unit:
-    // the denormalise lane reads kHz, the time lanes read ms.
-    const box = await canvas.boundingBox()
-    await canvas.hover({ position: { x: Math.floor((box?.width ?? 400) / 2), y: 10 } })
-    await expect(page.getByTestId('celt-synthesis-tooltip')).toBeVisible()
-    // Lane 0 is denormalise (frequency) for mono packets.
+    // The manual selector: clicking a stage jumps the timeline to that
+    // stage's step in the current packet — the canvas follows (the
+    // denormalise stage reads in kHz).
+    await page.getByTestId('celt-synthesis-stage-denormalise').click()
+    await page.waitForTimeout(100)
+    await expect(page.getByTestId('celt-synthesis-stage-denormalise')).toHaveClass(/bg-slate-600/)
+    await canvas.hover({ position: { x: 100, y: 40 } })
     await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('denormalise')
     await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('kHz')
 
-    // A lower lane (pcm) reads milliseconds.
-    await canvas.hover({ position: { x: Math.floor((box?.width ?? 400) / 2), y: Math.floor((box?.height ?? 160) - 10) } })
-    await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('ms')
-
-    // Zoomed in, the lanes carry tick labels — frequency on the spectrum
-    // lane (detectable in the canvas pixels: more text after zoom).
-    await page.mouse.wheel(0, -240)
+    // And the imdct stage: a time stage, back to ms.
+    await page.getByTestId('celt-synthesis-stage-imdct').click()
     await page.waitForTimeout(100)
-    // (No assertion on pixel text — the tooltip + reset coverage above
-    // is the contract; the ticks render alongside.)
+    await expect(page.getByTestId('celt-synthesis-stage-imdct')).toHaveClass(/bg-slate-600/)
+    await canvas.hover({ position: { x: 100, y: 40 } })
+    await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('imdct')
+    await expect(page.getByTestId('celt-synthesis-tooltip')).toContainText('ms')
   })
 
   test('the band energies show frequency context: axis + hover tooltip', async ({ page }) => {
