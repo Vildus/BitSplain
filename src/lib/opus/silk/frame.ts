@@ -1,0 +1,209 @@
+/**
+ * The SILK payload orchestrator (silk/dec_API.c's silk_Decode, the
+ * normal-loss path): the opening flags, then — per SILK frame — the
+ * stereo MS prediction and each channel's side information and
+ * parameters. The excitation (silk_decode_pulses) and the synthesis
+ * arrive with the later SILK stages; until then the decode covers the
+ * first frame of each payload (multi-frame payloads need the pulse
+ * reads consumed before the next frame's indices, and LBRR-bearing
+ * payloads stop after their flags for the same reason).
+ */
+import type { DecodeStep } from '../../steps'
+import { EcDecoder } from '../ec'
+import { decodeSilkIndices, type SilkFrameIndices } from './indices'
+import { decodeSilkParameters, type SilkFrameParams } from './parameters'
+import { decodeStereoPred, decodeStereoMidOnly } from './stereo'
+import {
+  CODE_CONDITIONALLY,
+  CODE_INDEPENDENTLY,
+  CODE_INDEPENDENTLY_NO_LTP_SCALING,
+  TYPE_NO_VOICE_ACTIVITY,
+  type SilkStreamState,
+} from './state'
+import { silkFramesPerPacket } from './flags'
+
+/** One frame's decode results (for the UI + tests). */
+export interface SilkFrameResult {
+  indices: SilkFrameIndices
+  params: SilkFrameParams
+  channel: number
+}
+
+/** The internal rate per TOC bandwidth (opus_decoder.c). */
+export function silkFsKHz(bandwidth: string): number {
+  if (bandwidth === 'NB') return 8
+  if (bandwidth === 'MB') return 12
+  return 16 // WB — and hybrid (later)
+}
+
+/** Extract the flags block onto a shared decoder (dec_API.c). */
+function* decodeFlagsOnDec(
+  dec: EcDecoder,
+  channels: number,
+  nFrames: number,
+): Generator<DecodeStep, { vads: number[][]; lbrrFlags: number[][] }> {
+  const vads: number[][] = []
+  const lbrrFlags: number[][] = []
+  const lbrrFlag: number[] = []
+  for (let n = 0; n < channels; n++) {
+    const vadsCh: number[] = []
+    for (let i = 0; i < nFrames; i++) {
+      vadsCh.push(yield* dec.decodeBitLogp(1, `VAD flag ch${n} frame ${i}`))
+    }
+    vads.push(vadsCh)
+    lbrrFlag.push(yield* dec.decodeBitLogp(1, `LBRR flag ch${n}`))
+  }
+  for (let n = 0; n < channels; n++) {
+    const flagsCh = new Array<number>(nFrames).fill(0)
+    if (lbrrFlag[n] === 1) {
+      if (nFrames === 1) {
+        flagsCh[0] = 1
+      } else {
+        const symbol =
+          (yield* dec.decodeIcdf(
+            nFrames === 2
+              ? new Uint8Array([203, 150, 0])
+              : new Uint8Array([215, 195, 166, 125, 110, 82, 0]),
+            8,
+            `LBRR flags ch${n}`,
+          )) + 1
+        for (let i = 0; i < nFrames; i++) flagsCh[i] = (symbol >> i) & 1
+      }
+    }
+    lbrrFlags.push(flagsCh)
+  }
+  return { vads, lbrrFlags }
+}
+
+/**
+ * Decode one SILK payload (one TOC frame's bytes) with steps, threading
+ * the stream state. Returns the decoded first frame per channel.
+ */
+export function* decodeSilkPayload(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  channels: number,
+  frameDurationMs: number,
+  bandwidth: string,
+  packetIndex: number,
+  state: SilkStreamState,
+): Generator<DecodeStep, SilkFrameResult[]> {
+  const dec = new EcDecoder(bytes, start, end, packetIndex, 'silk')
+  yield* dec.initStep()
+
+  const fsKHz = silkFsKHz(bandwidth)
+  const nFrames = silkFramesPerPacket(frameDurationMs)
+  for (const ch of state.channels) {
+    ch.setFs(fsKHz, frameDurationMs)
+    ch.nFramesDecoded = 0
+  }
+
+  // ---- the opening flags ----
+  const { vads, lbrrFlags } = yield* decodeFlagsOnDec(dec, channels, nFrames)
+  state.channels.forEach((ch, n) => {
+    ch.vadFlags = vads[n] ?? []
+    ch.lbrrFlags = lbrrFlags[n] ?? []
+  })
+  const vadCount = vads.reduce((a, ch) => a + ch.filter((v) => v === 1).length, 0)
+  const lbrrCount = lbrrFlags.reduce((a, ch) => a + ch.filter((v) => v === 1).length, 0)
+  yield {
+    type: 'silk:flags',
+    category: 'silk',
+    bitStart: start * 8,
+    bitEnd: dec.bitPos(),
+    packetIndex,
+    vads,
+    lbrrFlags,
+    nFramesPerPacket: nFrames,
+    description: `SILK flags: ${vadCount}/${nFrames * channels} frames voiced (VAD=1), ${lbrrCount} frame${lbrrCount === 1 ? '' : 's'} carrying LBRR redundancy (a low-bitrate copy of the PREVIOUS frame, decoded only on loss)`,
+  }
+
+  const hasLbrr = lbrrFlags.some((ch) => ch.some((f) => f === 1))
+  if (hasLbrr) {
+    // The LBRR payloads sit between the flags and the main frames —
+    // skipping them needs the pulse decoder (a later stage).
+    yield {
+      type: 'silk:pending',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex,
+      description:
+        'SILK: this payload carries LBRR redundancy — its bits are skipped by decoding them, which needs the excitation decoder (a later stage). The decode stops after the flags here.',
+    }
+    return []
+  }
+
+  const results: SilkFrameResult[] = []
+
+  // ---- the frames (the first for now — see the header comment) ----
+  const frameIx = 0
+  let decodeOnlyMiddle = 0
+  if (channels === 2) {
+    const predQ13 = yield* decodeStereoPred(dec)
+    if (state.channels[1]!.vadFlags[frameIx] === 0) {
+      decodeOnlyMiddle = yield* decodeStereoMidOnly(dec)
+    }
+    state.predPrevQ13 = [...predQ13]
+    yield {
+      type: 'silk:stereo',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex,
+      predQ13,
+      midOnly: decodeOnlyMiddle === 1,
+      description: `Stereo prediction: the side channel is ${(predQ13[0]! / 8192).toFixed(3)}·mid ${(predQ13[1]! / 8192).toFixed(3)}·side${decodeOnlyMiddle ? ' — mid-only this frame (the side channel is silent)' : ''}`,
+    }
+    if (decodeOnlyMiddle === 0 && state.prevDecodeOnlyMiddle === 1) {
+      // Reset the side channel's prediction memory (dec_API.c).
+      const side = state.channels[1]!
+      side.lastGainIndex = 10
+      side.ecPrevSignalType = TYPE_NO_VOICE_ACTIVITY
+      side.firstFrameAfterReset = 1
+    }
+  }
+  const hasSide = channels === 1 || decodeOnlyMiddle === 0
+
+  for (let n = 0; n < channels; n++) {
+    if (n > 0 && !hasSide) continue
+    const ch = state.channels[n]!
+    const frameIndex = ch.nFramesDecoded - n
+    let condCoding: number
+    if (frameIndex <= 0) {
+      condCoding = CODE_INDEPENDENTLY
+    } else if (n > 0 && state.prevDecodeOnlyMiddle === 1) {
+      condCoding = CODE_INDEPENDENTLY_NO_LTP_SCALING
+    } else {
+      condCoding = CODE_CONDITIONALLY
+    }
+    const indices = yield* decodeSilkIndices(dec, ch, frameIx, condCoding, n)
+    const params = yield* decodeSilkParameters(dec, ch, indices, condCoding, n)
+    yield {
+      type: 'silk:indices',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex,
+      channel: n,
+      indices,
+      description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
+    }
+    results.push({ indices, params, channel: n })
+    ch.nFramesDecoded++
+  }
+  state.prevDecodeOnlyMiddle = decodeOnlyMiddle
+
+  if (nFrames > 1) {
+    yield {
+      type: 'silk:pending',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex,
+      description: `SILK: this payload holds ${nFrames} frames — frames after the first need the excitation decoder (a later stage) to stay aligned. The decode covers frame 0 here.`,
+    }
+  }
+  return results
+}

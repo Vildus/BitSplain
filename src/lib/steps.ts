@@ -1915,6 +1915,66 @@ export interface SilkFlagsStep extends StepBase {
   nFramesPerPacket: number
 }
 
+/** One frame's decoded subframe gains, Q16 (silk_gains_dequant). */
+export interface SilkGainStep extends StepBase {
+  type: 'silk:gain'
+  packetIndex: number
+  /** The internal channel (0 = mid, 1 = side). */
+  channel: number
+  gains: number[]
+  /** The gains in dB (display convenience). */
+  gainsDb: number[]
+}
+
+/** One frame's LSFs and the LPC coefficients they describe. */
+export interface SilkLsfStep extends StepBase {
+  type: 'silk:lsf'
+  packetIndex: number
+  channel: number
+  /** The interpolated (first-half) LSF set, Q15. */
+  nlsf0: number[]
+  /** The final LSF set, Q15. */
+  nlsf: number[]
+  /** The prediction coefficients per frame half, Q12. */
+  predCoef: [number[], number[]]
+  interpolated: boolean
+  interpCoefQ2: number
+}
+
+/** One frame's side-information indices (the raw decoded values). */
+export interface SilkIndicesStep extends StepBase {
+  type: 'silk:indices'
+  packetIndex: number
+  channel: number
+  indices: {
+    signalType: number
+    quantOffsetType: number
+    gainsIndices: number[]
+    nlsfIndices: number[]
+    nlsfInterpCoefQ2: number
+    lagIndex: number
+    contourIndex: number
+    perIndex: number
+    ltpIndices: number[]
+    ltpScaleIndex: number
+    seed: number
+  }
+}
+
+/** The stereo mid/side prediction of one frame. */
+export interface SilkStereoStep extends StepBase {
+  type: 'silk:stereo'
+  packetIndex: number
+  predQ13: [number, number]
+  midOnly: boolean
+}
+
+/** A "the decode continues in a later stage" note. */
+export interface SilkPendingStep extends StepBase {
+  type: 'silk:pending'
+  packetIndex: number
+}
+
 /** One band's energy decoded: a Laplace coarse delta or a fine refinement. */
 export interface CeltEnergyStep extends StepBase {
   type: 'celt:energy'
@@ -2416,6 +2476,11 @@ export type DecodeStep =
   | SilkEcStep
   | SilkEcInitStep
   | SilkFlagsStep
+  | SilkGainStep
+  | SilkLsfStep
+  | SilkIndicesStep
+  | SilkStereoStep
+  | SilkPendingStep
   | CeltEcInitStep
   | CeltBandStep
   | CeltPvqStep

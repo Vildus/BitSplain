@@ -13,7 +13,8 @@ import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { DecodeStep } from '../steps'
 import type { OpusContainer, OpusPacketInfo } from './decode-opus'
 import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/frame'
-import { decodeSilkFlags } from './silk/flags'
+import { decodeSilkPayload } from './silk/frame'
+import { SilkStreamState } from './silk/state'
 
 /** The bandwidth code → the CELT end band (opus_decoder.c). */
 function endBandOf(bandwidth: string): number {
@@ -78,6 +79,8 @@ export interface OpusSegment {
   /** The stream state at the segment's first packet — re-decoding any
    *  packet in this segment starts here (a clone). */
   entryState: CeltStreamState
+  /** The SILK state at the segment's first packet (same model). */
+  silkEntryState: SilkStreamState
   /** True when the segment decoded from a FRESH state (a far seek, not
    *  threaded through its predecessor): the first ~1–2 frames' energies
    *  are approximate until the prediction converges — like a real
@@ -94,6 +97,8 @@ export interface OpusStreamDecode {
    *  ADJACENT segment continues from it (exact threading when the chain
    *  started at 0, converged-exact after a seek). */
   state: CeltStreamState
+  /** The SILK state after the most recent segment (same model). */
+  silkState: SilkStreamState
   /** The index of the most recently decoded segment (−1 = none). */
   lastSegment: number
 }
@@ -104,6 +109,7 @@ export function startOpusStreamDecode(container: OpusContainer): OpusStreamDecod
     channels: container.head.channels,
     segments: new Map(),
     state: new CeltStreamState(container.head.channels),
+    silkState: new SilkStreamState(container.head.channels),
     lastSegment: -1,
   }
 }
@@ -158,8 +164,13 @@ export function decodeOpusSegment(
 
   const adjacent = index === decode.lastSegment + 1
   const entryState = index === 0 ? new CeltStreamState(decode.channels) : decode.state.clone()
+  const silkEntryState =
+    index === 0 || !adjacent
+      ? new SilkStreamState(decode.channels)
+      : decode.silkState.clone()
   const approximate = index !== 0 && !adjacent
   const state = entryState.clone()
+  const silkState = silkEntryState.clone()
   const chunks: Int16Array[] = []
   const perPacket: OpusPcmPacket[] = []
   const sampleOffset = sampleOffsetOfPosition(bytes, container, start)
@@ -174,9 +185,29 @@ export function decodeOpusSegment(
       frames: [],
       mode: toc ? toc.mode : 'celt',
     }
-    if (!toc || toc.mode !== 'celt' || toc.frames.length === 0) {
-      // Outside the CELT scope: zero-fill to keep the alignment.
-      const n = toc ? toc.frames.length * toc.frameDurationMs * 48 : 0
+    if (!toc || toc.frames.length === 0) {
+      perPacket.push(entry)
+      continue
+    }
+    if (toc.mode !== 'celt') {
+      // SILK (and hybrid, later): decode the payload to advance the
+      // stream state; the audio stays silence until the synthesis
+      // stages land.
+      if (toc.mode === 'silk') {
+        const c = toc.stereo ? 2 : 1
+        for (const frame of toc.frames) {
+          if (!frame.present || frame.end <= frame.start) continue
+          const gen = decodeSilkPayload(
+            bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+            packet.index - 2, silkState,
+          )
+          let next = gen.next()
+          while (!next.done) {
+            next = gen.next()
+          }
+        }
+      }
+      const n = toc.frames.length * toc.frameDurationMs * 48
       chunks.push(new Int16Array(n * decode.channels))
       raw += n
       perPacket.push(entry)
@@ -215,10 +246,12 @@ export function decodeOpusSegment(
     sampleOffset,
     perPacket,
     entryState,
+    silkEntryState,
     approximate,
   }
   decode.segments.set(index, segment)
   decode.state = state
+  decode.silkState = silkState
   decode.lastSegment = index
   return segment
 }
@@ -298,6 +331,7 @@ export function decodeOpusSegmentSteps(
   if (!segment) return null
   const packets = container.audioPackets
   const state = segment.entryState.clone()
+  const silkState = segment.silkEntryState.clone()
   const steps: DecodeStep[] = []
   const packetStepIndex: number[] = []
   for (let p = segment.packetStart; p < segment.packetEnd; p++) {
@@ -313,14 +347,15 @@ export function decodeOpusSegmentSteps(
     const toc = pn.value.toc
     if (!toc || toc.frames.length === 0) continue
     if (toc.mode === 'silk') {
-      // The SILK payload's opening flags: VAD + LBRR per channel.
-      // (The rest of the decode — gains, LSF, pitch, excitation —
-      // comes with the later SILK stages.)
+      // The full SILK decode so far: flags + the first frame's side
+      // information and parameters per channel (the excitation and
+      // synthesis are the later stages).
       const c = toc.stereo ? 2 : 1
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
-        const gen = decodeSilkFlags(
-          bytes, frame.start, frame.end, c, toc.frameDurationMs, packet.index - 2,
+        const gen = decodeSilkPayload(
+          bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+          packet.index - 2, silkState,
         )
         let next = gen.next()
         while (!next.done) {
@@ -366,6 +401,7 @@ export function decodeOpusPacketSteps(
   )
   if (!segment) throw new Error(`packet ${position} is outside the decoded stream`)
   const state = segment.entryState.clone()
+  const silkState = segment.silkEntryState.clone()
   const steps: DecodeStep[] = []
   const frames: CeltFrameResult[] = []
   const packets = container.audioPackets
@@ -377,8 +413,9 @@ export function decodeOpusPacketSteps(
       const c = toc.stereo ? 2 : 1
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
-        const gen = decodeSilkFlags(
-          bytes, frame.start, frame.end, c, toc.frameDurationMs, packet.index - 2,
+        const gen = decodeSilkPayload(
+          bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+          packet.index - 2, silkState,
         )
         let next = gen.next()
         while (!next.done) {
