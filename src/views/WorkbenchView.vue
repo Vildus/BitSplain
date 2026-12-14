@@ -27,6 +27,7 @@ import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
 import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
 import CeltPanel from '@/components/panels/CeltPanel.vue'
+import SilkPanel from '@/components/panels/SilkPanel.vue'
 import EcPanel from '@/components/panels/EcPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
@@ -56,6 +57,7 @@ const panels = {
   image: ImagePanel,
   audio: AudioPanel,
   celt: CeltPanel,
+  silk: SilkPanel,
   ec: EcPanel,
   blocks: BlocksPanel,
   lz77: Lz77Panel,
