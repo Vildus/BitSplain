@@ -175,7 +175,12 @@ export function* decodeCeltAllocation(
 
   // ---- the allocation trim ----
   let allocTrim = 5
-  if (dec.tell + (6 << BITRES) <= frameBits) {
+  // NB: the C's gate (rate.c's caller) compares in FRAC units —
+  // tell_frac + (6<<BITRES) <= total_bits<<BITRES — i.e. the trim is
+  // read whenever 0.75 bit of headroom remains. A bits-domain
+  // `tell + 6 <= frameBits` is 8× stricter and skips the read on
+  // small frames (2.5/5 ms), desyncing the decoder.
+  if (dec.tellFrac + (6 << BITRES) <= totalBits) {
     allocTrim = yield* dec.decodeIcdf(new Uint8Array(trimIcdf), 7, 'allocation trim')
   }
 

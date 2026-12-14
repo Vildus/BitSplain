@@ -20,6 +20,7 @@ import {
 } from '../celt/frame'
 import { decodeSilkPayload, type SilkFrameResult } from './frame'
 import { silkFrameAudio } from './audio'
+import { window120 } from '../celt/tables'
 import type { SilkStreamState } from './state'
 
 /** One hybrid payload's decode results. */
@@ -71,19 +72,23 @@ export function* decodeHybridPayload(
       f,
     )
     silkAudio.push(...chunk)
-    sampleStart += chunk.length / channels
+    sampleStart += chunk.length / silkState.channels.length
   }
 
   // ---- the redundancy flag (and, when set, the transition data) ----
   let redundancy = 0
+  let celtToSilk = 0
+  let redundancyBytes = 0
   if (dec.tell + 17 + 20 <= (end - start) * 8) {
     redundancy = yield* dec.decodeBitLogp(12, 'hybrid: CELT redundancy frame present')
     if (redundancy === 1) {
-      // A 5 ms CELT redundancy frame for mode transitions + its byte
-      // count. Constant-mode streams never set the flag; we still
-      // consume the reads to stay aligned (and honest about them).
-      yield* dec.decodeBitLogp(1, 'hybrid: redundancy direction (celt→silk)')
-      yield* dec.decodeUint(256, 'hybrid: redundancy byte count (+2)')
+      // The transition direction + the redundancy frame's byte count.
+      // The redundant frame's bytes sit at the packet's END — shrink
+      // the main decoder's storage so the CELT part's bit budget and
+      // raw-bit reads exclude them (opus_decoder.c).
+      celtToSilk = yield* dec.decodeBitLogp(1, 'hybrid: redundancy direction (celt→silk)')
+      redundancyBytes = (yield* dec.decodeUint(256, 'hybrid: redundancy byte count (+2)')) + 2
+      dec.shrinkEnd(end - redundancyBytes)
     }
   } else {
     yield {
@@ -103,7 +108,7 @@ export function* decodeHybridPayload(
   let celt: CeltFrameResult | null = null
   if (lm >= 0) {
     const gen = decodeCeltFrame(
-      bytes, start, end, lm, channels, celtEnd, celtState, packetIndex,
+      bytes, start, end - redundancyBytes, lm, channels, celtEnd, celtState, packetIndex,
       { dec, start: 17, accumulate: silkAudio },
     )
     let next = gen.next()
@@ -113,10 +118,47 @@ export function* decodeHybridPayload(
     }
     celt = next.value
   }
+
+  // ---- the redundant 5 ms CELT frame (a mode transition's bridge) ----
+  // The packet's last redundancyBytes carry a 5 ms full-band CELT frame
+  // decoded with a RESET state — the next packet (the new mode) continues
+  // from it, and the packet's last 2.5 ms cross-fades with it.
+  let pcm = celt?.pcm ?? Int16Array.from(silkAudio)
+  if (redundancy === 1 && celtToSilk === 0 && lm >= 0) {
+    celtState.reset()
+    const redGen = decodeCeltFrame(
+      bytes, end - redundancyBytes, end, 1, channels, celtEnd, celtState, packetIndex,
+    )
+    let red = redGen.next()
+    while (!red.done) {
+      yield red.value
+      red = redGen.next()
+    }
+    const redundantAudio = red.value.pcm
+    // Both pcms carry the STREAM's channel count (mono packets are
+    // up-mixed to the stream's channels by the CELT layer).
+    const cc = celtState.channels
+    const frameSize = (celt?.pcm.length ?? 0) / cc
+    const f25 = 120 // 2.5 ms at 48 kHz — the fade length
+    if (frameSize > f25 && redundantAudio.length >= 2 * f25 * cc) {
+      const out = Int16Array.from(pcm)
+      for (let ch = 0; ch < cc; ch++) {
+        for (let i = 0; i < f25; i++) {
+          // smooth_fade: w = window[i]²; out = (1−w)·main + w·redundant.
+          const w = window120[i]! * window120[i]!
+          const pos = ((frameSize - f25 + i) * cc + ch) | 0
+          const main = pcm[pos]!
+          const red2 = redundantAudio[((f25 + i) * cc + ch) | 0]!
+          out[pos] = Math.round((1 - w) * main + w * red2)
+        }
+      }
+      pcm = out
+    }
+  }
   return {
     silk,
     celt,
     redundancy,
-    pcm: celt?.pcm ?? Int16Array.from(silkAudio),
+    pcm,
   }
 }

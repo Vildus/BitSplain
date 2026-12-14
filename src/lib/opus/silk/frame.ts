@@ -18,6 +18,7 @@ import {
   CODE_INDEPENDENTLY,
   CODE_INDEPENDENTLY_NO_LTP_SCALING,
   TYPE_NO_VOICE_ACTIVITY,
+  SilkChannelState,
   type SilkStreamState,
 } from './state'
 import { silkFramesPerPacket } from './flags'
@@ -102,10 +103,32 @@ export function* decodeSilkPayload(
 
   const fsKHz = silkFsKHz(bandwidth)
   const nFrames = silkFramesPerPacket(frameDurationMs)
-  for (const ch of state.channels) {
-    ch.setFs(fsKHz, frameDurationMs)
-    ch.nFramesDecoded = 0
+  // ---- the channel reconfiguration (dec_API's setup) ----
+  // The packet's channel count is the INTERNAL one; a mono packet
+  // inside a stereo stream decodes one channel and outputs both.
+  const prevInternal = state.nChannelsInternal
+  const prevFs = state.channels[0]!.fs_kHz
+  if (channels > prevInternal && state.channels[1]) {
+    // Mono → stereo in the bitstream: the side channel starts fresh.
+    state.channels[1] = new SilkChannelState()
   }
+  // Stereo → mono at the same rate: the right channel continues
+  // through its own resampler (not a hard copy) — one frame only.
+  state.stereoToMono = channels === 1 && prevInternal === 2 && fsKHz === prevFs
+  if (
+    state.channels.length === 2 && channels === 2 && prevInternal === 1
+  ) {
+    // Mono → stereo with stereo output: reset the MS predictors and
+    // give the side channel the mid's resampler state (dec_API).
+    state.predPrevQ13 = [0, 0]
+    state.sSide = [0, 0]
+    state.channels[1]!.resampler = state.channels[0]!.resampler.clone()
+  }
+  for (let n = 0; n < channels; n++) {
+    state.channels[n]!.setFs(fsKHz, frameDurationMs)
+    state.channels[n]!.nFramesDecoded = 0
+  }
+  state.nChannelsInternal = channels
 
   // ---- the opening flags ----
   const { vads, lbrrFlags } = yield* decodeFlagsOnDec(dec, channels, nFrames)

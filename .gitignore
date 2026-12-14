@@ -6,3 +6,4 @@ coverage
 *.tsbuildinfo
 *.zip.tmp
 *.opus.tmp
+bad-examples/

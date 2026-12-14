@@ -32,11 +32,17 @@ const files = [
   // (start = 17) and accumulates onto SILK's resampled output.
   'silk-nb-mono-20.opus',
   'silk-wb-stereo-20.opus',
+  // Mono packets inside a stereo stream: the SILK decode outputs both
+  // channels from one internal channel (dec_API's mono→stereo block).
+  'silk-mono-in-stereo-20.opus',
   'hybrid-swb-mono-10.opus',
   'hybrid-swb-mono-20.opus',
   'hybrid-fb-mono-20.opus',
   'hybrid-swb-stereo-20.opus',
   'hybrid-fb-stereo-20.opus',
+  // Mode switches (hybrid → silk → celt) with in-band redundancy frames
+  // and state resets — all inside a stereo stream of mono packets.
+  'mode-switch-mono-in-stereo-16.opus',
 ] as const
 
 function corpusAvailable(): boolean {

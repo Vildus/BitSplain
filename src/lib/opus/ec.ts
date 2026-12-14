@@ -48,6 +48,13 @@ export class EcDecoder {
    *  zero-filled reads past the frame end still count their 8 bits). */
   private renorms = 0
 
+  /** Shrink the readable end (opus_decoder.c's redundancy trimming:
+   *  dec.storage -= redundancy_bytes — the redundant frame's bytes at
+   *  the packet's end leave the main decoder's budget). */
+  shrinkEnd(newEnd: number): void {
+    this.endByte = newEnd
+  }
+
   /** After construction: rng > 2^23 (the init renormalization ran). */
   readonly initRng: number
   readonly initVal: number
@@ -58,8 +65,9 @@ export class EcDecoder {
     private readonly bytes: Uint8Array,
     /** First byte of the frame (absolute file offset). */
     readonly startByte: number,
-    /** End of the frame (exclusive, absolute file offset). */
-    readonly endByte: number,
+    /** End of the frame (exclusive, absolute file offset) — shrunk by
+     *  in-band redundancy (dec.storage -= redundancy_bytes). */
+    public endByte: number,
     readonly packetIndex: number,
     /** Which decoder these steps belong to — the CELT or SILK flavor
      *  of the same range coder (RFC 6716 shares it between them). */

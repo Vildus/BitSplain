@@ -37,6 +37,9 @@ export function* silkFrameAudio(
 ): Generator<DecodeStep, number[]> {
   const frameLength = frameResults[0]?.pcm.length ?? 0
   if (frameLength === 0) return []
+  // The OUTPUT channel count (decControl->nChannelsAPI): the stream's,
+  // not the packet's — a mono packet in a stereo stream outputs both.
+  const apiChannels = state.channels.length
   const emit = (stage: 'ms-lr' | 'resample', values: number[], description: string): DecodeStep => ({
     type: 'silk:audio',
     category: 'silk',
@@ -48,7 +51,7 @@ export function* silkFrameAudio(
     values: [...values],
     sampleStart: ctx?.sampleStart ?? 0,
     fsKHz: state.channels[0]!.fs_kHz,
-    channels,
+    channels: apiChannels,
     description,
   })
   // dec_API.c feeds the resampler from &buf[1] — a ONE-sample
@@ -91,7 +94,31 @@ export function* silkFrameAudio(
   // The mono path keeps the same 2-sample buffer (sStereo.sMid).
   const midBuf = [...state.sMid, ...pcm]
   state.sMid = [midBuf[frameLength]!, midBuf[frameLength + 1]!]
-  const out = resample(state.channels[0]!.resampler, feed(midBuf))
+  const mono = resample(state.channels[0]!.resampler, feed(midBuf))
+  if (apiChannels === 2) {
+    // A mono packet inside a stereo stream: two-channel output from
+    // the mono decode (dec_API's closing block). Right after a
+    // stereo→mono collapse the right channel continues through its
+    // own resampler instead of a hard copy — one frame only.
+    const stereoToMono = state.stereoToMono
+    state.stereoToMono = false
+    const right = stereoToMono
+      ? resample(state.channels[1]!.resampler, feed(midBuf))
+      : mono
+    const out: number[] = []
+    for (let i = 0; i < mono.length; i++) {
+      out.push(mono[i]!, right[i]!)
+    }
+    if (ctx) {
+      yield emit(
+        'resample',
+        out,
+        `Resample (frame ${frameIndex}): mono ${state.channels[0]!.fs_kHz} kHz → stereo 48 kHz${stereoToMono ? ' (the right channel continues its own resampler after the stereo→mono collapse)' : ' (duplicated to both channels)'} — what the audio tab receives (hybrid: before CELT's high band adds on)`,
+      )
+    }
+    return out
+  }
+  const out = mono
   if (ctx) {
     yield emit(
       'resample',
@@ -123,7 +150,7 @@ export function* silkPayloadAudio(
       f,
     )
     chunks.push(chunk)
-    sampleStart += chunk.length / channels
+    sampleStart += chunk.length / state.channels.length
   }
   let length = 0
   for (const c of chunks) length += c.length

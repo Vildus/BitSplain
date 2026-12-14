@@ -131,6 +131,14 @@ export class SilkStreamState {
   sSide = [0, 0]
   /** Whether the previous frame decoded only the middle channel. */
   prevDecodeOnlyMiddle = 0
+  /** The previous payload's INTERNAL channel count (the packet's — a
+   *  mono packet inside a stereo stream decodes one internal channel
+   *  but outputs both). 0 until the first payload. */
+  nChannelsInternal = 0
+  /** Transient (this payload only): the stream just collapsed from
+   *  stereo to mono — the right channel continues through channel 1's
+   *  resampler instead of a hard copy (dec_API's stereo_to_mono). */
+  stereoToMono = false
 
   constructor(channelCount: number) {
     this.channels = Array.from({ length: channelCount }, () => new SilkChannelState())
@@ -143,6 +151,19 @@ export class SilkStreamState {
     s.sMid = [...this.sMid]
     s.sSide = [...this.sSide]
     s.prevDecodeOnlyMiddle = this.prevDecodeOnlyMiddle
+    s.nChannelsInternal = this.nChannelsInternal
     return s
+  }
+
+  /** silk_ResetDecoder (mode switches): a full reset of every channel
+   *  and the stereo prediction state. */
+  reset(channelCount = this.channels.length): void {
+    this.channels = Array.from({ length: channelCount }, () => new SilkChannelState())
+    this.predPrevQ13 = [0, 0]
+    this.sMid = [0, 0]
+    this.sSide = [0, 0]
+    this.prevDecodeOnlyMiddle = 0
+    this.nChannelsInternal = 0
+    this.stereoToMono = false
   }
 }

@@ -75,6 +75,23 @@ export class CeltStreamState {
     return copy
   }
 
+  /** OPUS_RESET_STATE (mode switches): back to the fresh-state values
+   *  — the memories cleared, oldLogE back to −28. */
+  reset(): void {
+    for (const mem of this.decodeMem) mem.fill(0)
+    this.oldBandE.fill(0)
+    this.oldLogE.fill(-28)
+    this.oldLogE2.fill(-28)
+    this.preemphMem.fill(0)
+    this.rng = 0
+    this.pfPeriod = 0
+    this.pfGain = 0
+    this.pfTapset = 0
+    this.pfPeriodOld = 0
+    this.pfGainOld = 0
+    this.pfTapsetOld = 0
+  }
+
   /** The energy state the opening reads (views, not copies). */
   energyState(): CeltEnergyState {
     return {

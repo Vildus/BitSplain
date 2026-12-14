@@ -183,6 +183,10 @@ export function decodeOpusSegment(
   const perPacket: OpusPcmPacket[] = []
   const sampleOffset = sampleOffsetOfPosition(bytes, container, start)
   let raw = 0
+  /** opus_decoder.c's stream state: the previous packet's mode + its
+   *  redundancy (mode switches reset the decoder states). */
+  let prevMode: 'silk' | 'hybrid' | 'celt' | null = null
+  let prevRedundancy = false
   for (let p = start; p < end; p++) {
     const packet = packets[p]!
     if (!packet.complete) break
@@ -197,6 +201,18 @@ export function decodeOpusSegment(
       perPacket.push(entry)
       continue
     }
+    // opus_decoder.c: a mode change (from hybrid or celt) discards the
+    // previous CELT state; entering silk/hybrid from celt resets the
+    // SILK decoder. (SILK→other keeps the CELT state — every silk
+    // packet carries a redundant CELT frame that kept it warm.)
+    if (prevMode !== null && toc.mode !== prevMode && prevMode !== 'silk' && !prevRedundancy) {
+      state.reset()
+    }
+    if (prevMode === 'celt' && toc.mode !== 'celt') {
+      silkState.reset()
+    }
+    prevMode = toc.mode
+    prevRedundancy = false
     if (toc.mode !== 'celt') {
       // SILK: decode the payload (advancing the stream state) and
       // resample to 48 kHz — the CELT-shaped pseudo-frames carry the
@@ -262,6 +278,7 @@ export function decodeOpusSegment(
         chunks.push(hybridPcm)
         raw += hybridPcm.length / decode.channels
         if (next.value.celt) entry.frames.push(next.value.celt)
+        prevRedundancy = next.value.redundancy === 1
         perPacket.push(entry)
         continue
       }
@@ -392,6 +409,8 @@ export function decodeOpusSegmentSteps(
   const silkState = segment.silkEntryState.clone()
   const steps: DecodeStep[] = []
   const packetStepIndex: number[] = []
+  let prevMode: 'silk' | 'hybrid' | 'celt' | null = null
+  let prevRedundancy = false
   for (let p = segment.packetStart; p < segment.packetEnd; p++) {
     const packet = packets[p]!
     packetStepIndex.push(steps.length)
@@ -404,6 +423,14 @@ export function decodeOpusSegmentSteps(
     }
     const toc = pn.value.toc
     if (!toc || toc.frames.length === 0) continue
+    if (prevMode !== null && toc.mode !== prevMode && prevMode !== 'silk' && !prevRedundancy) {
+      state.reset()
+    }
+    if (prevMode === 'celt' && toc.mode !== 'celt') {
+      silkState.reset()
+    }
+    prevMode = toc.mode
+    prevRedundancy = false
     if (toc.mode === 'hybrid') {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
@@ -415,6 +442,7 @@ export function decodeOpusSegmentSteps(
         steps.push(next.value)
         next = gen.next()
       }
+      prevRedundancy = next.value.redundancy === 1
       continue
     }
     if (toc.mode === 'silk') {
@@ -488,10 +516,20 @@ export function decodeOpusPacketSteps(
   const steps: DecodeStep[] = []
   const frames: CeltFrameResult[] = []
   const packets = container.audioPackets
+  let prevMode: 'silk' | 'hybrid' | 'celt' | null = null
+  let prevRedundancy = false
   for (let p = segment.packetStart; p <= position; p++) {
     const packet = packets[p]!
     const { toc } = tocOf(bytes, packet)
     if (!toc || toc.frames.length === 0) continue
+    if (prevMode !== null && toc.mode !== prevMode && prevMode !== 'silk' && !prevRedundancy) {
+      state.reset()
+    }
+    if (prevMode === 'celt' && toc.mode !== 'celt') {
+      silkState.reset()
+    }
+    prevMode = toc.mode
+    prevRedundancy = false
     if (toc.mode === 'hybrid') {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
@@ -503,6 +541,7 @@ export function decodeOpusPacketSteps(
         if (p === position) steps.push(next.value)
         next = gen.next()
       }
+      prevRedundancy = next.value.redundancy === 1
       continue
     }
     if (toc.mode === 'silk') {
@@ -563,6 +602,8 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
   const chunks: Int16Array[] = []
   const perPacket: OpusPcmPacket[] = []
   let totalSamples = 0
+  let prevMode: 'silk' | 'hybrid' | 'celt' | null = null
+  let prevRedundancy = false
 
   for (const packet of container.audioPackets) {
     if (!packet.complete) break
@@ -573,6 +614,16 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
       frames: [],
       mode: toc ? toc.mode : 'celt',
     }
+    if (toc && toc.frames.length > 0) {
+      if (prevMode !== null && toc.mode !== prevMode && prevMode !== 'silk' && !prevRedundancy) {
+        state.reset()
+      }
+      if (prevMode === 'celt' && toc.mode !== 'celt') {
+        silkState.reset()
+      }
+    }
+    prevMode = toc ? toc.mode : null
+    prevRedundancy = false
     if (toc && toc.mode === 'hybrid' && toc.frames.length > 0) {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
@@ -586,6 +637,7 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
       chunks.push(next.value.pcm)
       totalSamples += next.value.pcm.length / channels
       if (next.value.celt) entry.frames.push(next.value.celt)
+      prevRedundancy = next.value.redundancy === 1
       perPacket.push(entry)
       continue
     }

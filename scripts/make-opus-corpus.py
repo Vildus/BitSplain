@@ -82,6 +82,15 @@ def main():
         'sine=frequency=880:duration=2:sample_rate=48000',
         ['-frame_duration', '20'],
     )
+    # A stereo stream of MONO packets with MODE SWITCHES (hybrid →
+    # silk → celt — the encoder's own transitions at a low bitrate,
+    # carrying in-band redundancy frames at each switch). Exercises
+    # the channel up-mix, the state resets and the transition fades.
+    make(
+        'mode-switch-mono-in-stereo-16.opus',
+        'aevalsrc=0.3*sin(2*PI*220*t)+0.1*sin(2*PI*660*t)|0.3*sin(2*PI*330*t)+0.1*sin(2*PI*990*t):d=3:s=48000',
+        ['-b:a', '16k'],
+    )
 
     # ---- SILK fixtures: synthetic speech, encoded by the instrumented
     # libopus clone's opus_demo (mode-forced — ffmpeg can't guarantee
@@ -95,19 +104,21 @@ def main():
         'tone-mono.opus', 'tones-stereo.opus', 'noise-mono.opus',
         'clicks-mono.opus', 'silence-mono.opus', 'long-mono.opus',
         'hifi-stereo.opus', 'frame20-mono.opus', 'music-stereo.opus',
+        'mode-switch-mono-in-stereo-16.opus',
         'silk-nb-mono-10.opus', 'silk-nb-mono-20.opus', 'silk-nb-mono-40.opus',
         'silk-nb-mono-60.opus', 'silk-mb-mono-20.opus', 'silk-wb-mono-20.opus',
         'silk-wb-mono-fec-20.opus', 'silk-mb-stereo-20.opus',
         'silk-wb-stereo-20.opus', 'silk-wb-stereo-60.opus',
+        'silk-mono-in-stereo-20.opus',
         'hybrid-swb-mono-10.opus', 'hybrid-swb-mono-20.opus', 'hybrid-fb-mono-20.opus',
         'hybrid-swb-stereo-20.opus', 'hybrid-fb-stereo-20.opus',
     ]:
     # The SILK references decode with libopus itself (ffmpeg's native
     # Opus decoder has its own resampler — a different signal).
         ffmpeg([
-            *(['-c:a', 'libopus'] if name.startswith('silk-') or name.startswith('hybrid-') else []),
+            *(['-c:a', 'libopus'] if name.startswith('silk-') or name.startswith('hybrid-') or name.startswith('mode-switch-') else []),
             '-i', os.path.join(CORPUS, name),
-            '-f', 's16le', '-ac', '1' if 'mono' in name else '2',
+            '-f', 's16le', '-ac', '2' if 'in-stereo' in name else ('1' if 'mono' in name else '2'),
             os.path.join(CORPUS, name.replace('.opus', '.pcm')),
         ])
 
@@ -338,6 +349,10 @@ def make_silk_corpus():
         ('silk-mb-stereo-20', 12000, 2, 20, 24000, []),
         ('silk-wb-stereo-20', 16000, 2, 20, 32000, []),
         ('silk-wb-stereo-60', 16000, 2, 60, 32000, []),
+        # Mono packets inside a STEREO stream (the encoder's channel
+        # coupling at low bitrates): the SILK decode outputs both
+        # channels from one internal channel.
+        ('silk-mono-in-stereo-20', 48000, 2, 20, 12000, ['-bandwidth', 'NB']),
     ]
     for name, rate, ch, fs, br, extra in fixtures:
         raw = run_speech(rate, ch == 2)
