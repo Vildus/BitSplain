@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
+import { eband5ms, eMeans, NB_EBANDS } from '@/lib/opus/celt/tables'
 import type { CeltBandStep, CeltPvqStep, CeltSynthesisStep } from '@/lib/steps'
 import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 
@@ -72,6 +72,22 @@ function energyY(e: number): number {
 
 /** Vue's `v-for="n in N"` is 1-BASED — the band indices are 0-based. */
 const ENERGY_BANDS = Array.from({ length: NB_EBANDS }, (_, i) => i)
+
+/** The effective LINEAR gain per band: 2^(E + eMean) — what actually
+ *  multiplies the shapes at denormalise. Log-flat bars hide this: one
+ *  log2 unit = 2×, and eMeans adds a fixed per-band tilt. */
+const effectiveGain = computed(() =>
+  energyState.value.map((ch) =>
+    ch.map((e, b) => (Number.isNaN(e) ? NaN : Math.pow(2, Math.min(32, e + eMeans[b]!)))),
+  ),
+)
+
+/** The max decoded gain — normalizes the linear row's heights. */
+const maxGain = computed(() => {
+  let max = 0
+  for (const row of effectiveGain.value) for (const g of row) if (!Number.isNaN(g) && g > max) max = g
+  return max
+})
 const currentPvq = computed<CeltPvqStep | null>(() => {
   const list = stepsSoFar.value.filter((s): s is CeltPvqStep => s.type === 'celt:pvq')
   return list.length ? list[list.length - 1]! : null
@@ -274,7 +290,7 @@ function drawSyn(): void {
     const laneH = perStage - 14
     ctx.fillStyle = '#64748b'
     ctx.font = '9px ui-monospace, monospace'
-    ctx.fillText(`ch${step.channel} ${step.stage}`, 8, top + 10)
+    ctx.fillText(`ch${step.channel} ${step.stage === 'denormalise' ? 'denormalise: shape × 2^(E+eMean)' : step.stage}`, 8, top + 10)
     const values = step.values
     if (values.length === 0) continue
     // Spectrum stages plot magnitude; time stages plot the waveform.
@@ -416,8 +432,34 @@ const progressLabel = computed(() => {
                 :style="{ width: `${Math.min(100, ((allocationStep.bits[band] ?? 0) >> 3) / 8)}%` }"
               />
             </div>
+            <!-- The effective LINEAR gain: 2^(E + eMean) — the multiplier
+                 that actually scales this band's shape at denormalise.
+                 Linear scale (normalized to the loudest band): this row
+                 mirrors the spectrum's envelope — the log-flat bars above
+                 hide how much the multiplier varies. -->
+            <div
+              class="mt-0.5 flex h-6 items-end gap-px rounded-b-sm bg-slate-800/60"
+              data-testid="celt-gain-row"
+              :title="`band ${band}: gain = 2^(${Number.isNaN(energyState[0]?.[band!] ?? NaN) ? '…' : (energyState[0]![band] ?? 0).toFixed(2) + ' + ' + eMeans[band]}) = ${Number.isNaN(effectiveGain[0]?.[band!] ?? NaN) ? '…' : (effectiveGain[0]![band] ?? 0).toFixed(2)}×`"
+            >
+              <div
+                v-for="(chGains, ch) in effectiveGain"
+                :key="ch"
+                class="min-w-0 flex-1"
+                :style="{
+                  height: `${Number.isNaN(chGains[band]!) ? 0 : Math.max(2, (chGains[band]! / Math.max(1e-9, maxGain)) * 100)}%`,
+                }"
+                :class="ch === 0 ? 'bg-sky-400/70' : 'bg-purple-300/70'"
+              />
+            </div>
           </div>
         </div>
+        <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
+          top: the energies in log₂ units (each unit = 6 dB — "flat-looking" bars differ by 2× per
+          unit). bottom row: the effective <em>linear</em> gain 2^(E+eMean) that denormalise
+          multiplies each band's shape by — eMean is a fixed per-band tilt (~6.4 low → ~3.8 high)
+          the centered energies don't show.
+        </p>
         <p v-if="currentEnergy && currentEnergy.type === 'celt:energy'" class="mt-1 font-mono text-[10px] text-slate-400">
           {{ currentEnergy.description }}
         </p>

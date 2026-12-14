@@ -86,5 +86,33 @@ test.describe('Ogg Opus energy envelope walkthrough', () => {
     // The current energy step is described under the chart.
     await jumpToFirst('celt:energy')
     await expect(page.getByTestId('celt-panel')).toContainText('Coarse energy ch0 band 0')
+
+    // The effective-gain row: the LINEAR multiplier 2^(E+eMean). For the
+    // tone sample (440 Hz ≈ band 2, 1320 Hz ≈ band 6) the low bands'
+    // gains tower over the empty high bands — the log-flat bars above
+    // hide exactly this.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      let last = 0
+      steps.forEach((s: { type: string }, i: number) => {
+        if (s.type === 'celt:energy') last = i
+      })
+      pinia._s.get('timeline').goTo(last)
+    })
+    await page.waitForTimeout(100)
+    const gainHeights = await page.evaluate(() => {
+      const height = (band: number) => {
+        const el = document.querySelector(`[data-testid="celt-energy-band-${band}"]`)
+        const bar = el?.querySelector('[data-testid="celt-gain-row"] > div') as HTMLElement | null
+        return bar ? bar.offsetHeight : 0
+      }
+      return { band2: height(2), band6: height(6), band18: height(18) }
+    })
+    expect(gainHeights.band2).toBeGreaterThan(gainHeights.band18)
+    expect(gainHeights.band6).toBeGreaterThan(gainHeights.band18)
   })
 })
