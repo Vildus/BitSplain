@@ -5,11 +5,13 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import type {
   OpusTocStep,
-  SilkExcitationStep,
+  SilkAudioStep,
   SilkFlagsStep,
   SilkGainStep,
   SilkIndicesStep,
   SilkLsfStep,
+  SilkPulsesStep,
+  SilkSynthesisStep,
 } from '@/lib/steps'
 import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 import { decodePitchLags } from '@/lib/opus/silk/indices'
@@ -53,6 +55,8 @@ const fsKHz = computed(() => {
   return 16
 })
 
+const channels = computed(() => (tocStep.value?.stereo ? 2 : 1))
+
 // ---- the frame views, accumulated from the steps walked so far ----
 
 /** One frame of one channel, filling in as its steps land. */
@@ -61,8 +65,9 @@ interface FrameView {
   channel: number
   gain?: SilkGainStep
   lsf?: SilkLsfStep
-  excitation?: SilkExcitationStep
+  pulses?: SilkPulsesStep
   indices?: SilkIndicesStep
+  synthesis: Partial<Record<SilkSynthesisStep['stage'], SilkSynthesisStep>>
 }
 
 const framesSoFar = computed<FrameView[]>(() => {
@@ -73,17 +78,24 @@ const framesSoFar = computed<FrameView[]>(() => {
       const ch = step.channel
       const cur = perChannel.get(ch)
       // A gain step always starts a new frame (the emission order is
-      // gain → lsf → excitation → indices per frame).
-      const view: FrameView = { frameIndex: cur ? cur.frameIndex + 1 : 0, channel: ch }
+      // gain → lsf → pulses → indices → synthesis per frame).
+      const view: FrameView = {
+        frameIndex: cur ? cur.frameIndex + 1 : 0,
+        channel: ch,
+        synthesis: {},
+      }
       view.gain = step
       views.push(view)
       perChannel.set(ch, view)
     } else if (step.type === 'silk:lsf') {
       const view = perChannel.get(step.channel)
       if (view) view.lsf = step
-    } else if (step.type === 'silk:excitation') {
+    } else if (step.type === 'silk:pulses') {
       const view = perChannel.get(step.channel)
-      if (view) view.excitation = step
+      if (view) view.pulses = step
+    } else if (step.type === 'silk:synthesis') {
+      const view = perChannel.get(step.channel)
+      if (view) view.synthesis[step.stage] = step
     } else if (step.type === 'silk:indices') {
       const view = perChannel.get(step.channel)
       if (view) view.indices = step
@@ -100,6 +112,22 @@ const currentFrame = computed<FrameView | null>(() => {
 
 /** The channel the cursor is in. */
 const currentChannel = computed(() => currentFrame.value?.channel ?? 0)
+
+/** The audio-path steps of the frames walked so far, per frame. */
+const audioByFrame = computed<Map<number, { msLr?: SilkAudioStep; resample?: SilkAudioStep }>>(() => {
+  const map = new Map<number, { msLr?: SilkAudioStep; resample?: SilkAudioStep }>()
+  for (const step of stepsSoFar.value) {
+    if (step.type !== 'silk:audio') continue
+    const cur = map.get(step.frameIndex) ?? {}
+    if (step.stage === 'ms-lr') cur.msLr = step
+    else cur.resample = step
+    map.set(step.frameIndex, cur)
+  }
+  return map
+})
+
+/** The current frame's audio-path chunk (the resample step's output). */
+const currentAudio = computed(() => audioByFrame.value.get(currentFrame.value?.frameIndex ?? -1) ?? null)
 
 /** The packet's flags step (VAD + LBRR per frame). */
 const flagsStep = computed<SilkFlagsStep | null>(() => {
@@ -266,12 +294,13 @@ function onEnvelopeHover(event: PointerEvent): void {
   envelopeHover.value = { hz, db }
 }
 
-// ---- the pitch + gain track: per-subframe values across the packet ----
+// ---- the pitch and the gains: two panels, each with its own axis ----
 
-const trackRef = ref<HTMLCanvasElement | null>(null)
+const pitchRef = ref<HTMLCanvasElement | null>(null)
+const gainsRef = ref<HTMLCanvasElement | null>(null)
 
-function drawTrack(): void {
-  const canvas = trackRef.value
+function drawPitch(): void {
+  const canvas = pitchRef.value
   if (!canvas) return
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(1, Math.floor(canvas.clientWidth))
@@ -282,27 +311,36 @@ function drawTrack(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
-  if (framesSoFar.value.length === 0) {
-    ctx.fillStyle = '#475569'
-    ctx.font = '10px ui-monospace, monospace'
-    ctx.fillText('pitch + gains appear as the frames decode…', 8, h / 2)
+  const frames = framesSoFar.value
+  // The axis: log scale, 50..500 Hz, labels on the left.
+  const lo = Math.log2(50)
+  const hi = Math.log2(500)
+  const yPitch = (hz: number) =>
+    h - 6 - ((Math.log2(Math.max(50, Math.min(500, hz))) - lo) / (hi - lo)) * (h - 22)
+  ctx.strokeStyle = '#1e293b'
+  for (const hz of [50, 100, 200, 500]) {
+    ctx.beginPath()
+    ctx.moveTo(24, yPitch(hz) + 0.5)
+    ctx.lineTo(w, yPitch(hz) + 0.5)
+    ctx.stroke()
+  }
+  ctx.fillStyle = '#475569'
+  ctx.font = '8px ui-monospace, monospace'
+  for (const hz of [50, 100, 200, 500]) {
+    ctx.fillText(`${hz}`, 2, yPitch(hz) + 3)
+  }
+  ctx.fillText('Hz', 2, 9)
+  if (frames.length === 0) {
+    ctx.fillText('pitch appears as the frames decode…', 30, h / 2)
     return
   }
-  const frames = framesSoFar.value
   const subs = frames[0]?.gain?.gains.length ?? 4
   const total = frames.length * subs
   const fs = fsKHz.value
-  // Pitch: lag → Hz, plotted on a log axis (50..500 Hz).
-  const yPitch = (hz: number) => {
-    const lo = Math.log2(50)
-    const hi = Math.log2(500)
-    return h - ((Math.log2(Math.max(50, Math.min(500, hz))) - lo) / (hi - lo)) * (h - 30)
-  }
-  // The current frame's extent.
   const curFrame = frames.length - 1
-  const x0 = (curFrame / frames.length) * w
+  // The current frame's extent.
   ctx.fillStyle = 'rgba(245, 158, 11, 0.06)'
-  ctx.fillRect(x0, 0, w / frames.length, h)
+  ctx.fillRect((curFrame / frames.length) * w, 0, w / frames.length, h)
 
   ctx.strokeStyle = '#f59e0b'
   ctx.fillStyle = '#fbbf24'
@@ -325,9 +363,45 @@ function drawTrack(): void {
       }
     })
   })
+}
 
-  // Gains: dB bars at the bottom, −10..+40 dB.
-  const gY = (db: number) => h - 8 - ((db + 10) / 50) * 26
+function drawGains(): void {
+  const canvas = gainsRef.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  const frames = framesSoFar.value
+  // The axis: −10..+40 dB, labels on the left.
+  const gY = (db: number) => h - 8 - ((db + 10) / 50) * (h - 20)
+  ctx.strokeStyle = '#1e293b'
+  for (const db of [-10, 0, 20, 40]) {
+    ctx.beginPath()
+    ctx.moveTo(24, gY(db) + 0.5)
+    ctx.lineTo(w, gY(db) + 0.5)
+    ctx.stroke()
+  }
+  ctx.fillStyle = '#475569'
+  ctx.font = '8px ui-monospace, monospace'
+  for (const db of [-10, 0, 20, 40]) {
+    ctx.fillText(`${db}`, 2, gY(db) + 3)
+  }
+  ctx.fillText('dB', 2, 9)
+  if (frames.length === 0) {
+    ctx.fillText('gains appear as the frames decode…', 30, h / 2)
+    return
+  }
+  const subs = frames[0]?.gain?.gains.length ?? 4
+  const total = frames.length * subs
+  const curFrame = frames.length - 1
+  ctx.fillStyle = 'rgba(52, 211, 153, 0.06)'
+  ctx.fillRect((curFrame / frames.length) * w, 0, w / frames.length, h)
   gainTrack.value.forEach((gains, f) => {
     if (!gains) return
     gains.forEach((db, s) => {
@@ -336,23 +410,15 @@ function drawTrack(): void {
       ctx.fillRect(x - 1, gY(db), 2, h - 8 - gY(db))
     })
   })
-  // The gain axis labels.
-  ctx.fillStyle = '#475569'
-  ctx.font = '8px ui-monospace, monospace'
-  ctx.fillText('+30dB', 2, gY(30) + 3)
-  ctx.fillText('−10dB', 2, gY(-10) + 3)
-  ctx.fillText('50Hz', 2, h - 32)
-  ctx.fillText('500Hz', 2, 10)
 }
 
-// ---- the excitation + the synthesized speech ----
+// ---- the excitation pulses (stems — one bar per sample) ----
 
 const pulsesRef = ref<HTMLCanvasElement | null>(null)
-const speechRef = ref<HTMLCanvasElement | null>(null)
 
 function drawPulses(): void {
   const canvas = pulsesRef.value
-  const step = currentFrame.value?.excitation
+  const step = currentFrame.value?.pulses
   if (!canvas) return
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(1, Math.floor(canvas.clientWidth))
@@ -381,31 +447,82 @@ function drawPulses(): void {
   }
 }
 
-function drawSpeech(): void {
-  const canvas = speechRef.value
-  const step = currentFrame.value?.excitation
-  if (!canvas) return
-  const dpr = window.devicePixelRatio || 1
-  const w = Math.max(1, Math.floor(canvas.clientWidth))
-  const h = Math.max(1, Math.floor(canvas.clientHeight))
-  canvas.width = w * dpr
-  canvas.height = h * dpr
-  const ctx = canvas.getContext('2d')!
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, w, h)
-  if (!step) {
-    ctx.fillStyle = '#475569'
-    ctx.font = '10px ui-monospace, monospace'
-    ctx.fillText('the synthesized speech appears as the frame decodes…', 8, h / 2)
-    return
+// ---- the staged synthesis: excitation → pitch → LPC output ----
+
+const speechRef = ref<HTMLCanvasElement | null>(null)
+
+type SynStage = SilkSynthesisStep['stage']
+const SYN_STAGES: SynStage[] = ['excitation', 'ltp', 'xq']
+const SYN_LABELS: Record<SynStage, string> = {
+  excitation: 'excitation',
+  ltp: 'after pitch',
+  xq: 'output',
+}
+
+/** The stage under the cursor: the last synthesis stage reached for
+ *  the current frame + channel (null before synthesis starts). */
+const activeSynStage = computed<SynStage | null>(() => {
+  const f = currentFrame.value
+  if (!f) return null
+  for (const stage of [...SYN_STAGES].reverse()) {
+    if (f.synthesis[stage]) return stage
   }
-  const values = step.pcm
+  return null
+})
+
+/** Manually pick a stage: jump the timeline to that stage's step of
+ *  the current frame (the first frame that has it, if early). */
+function selectSynStage(stage: SynStage): void {
+  const p = packet.value
+  const s = scope.value
+  if (!p || !s) return
+  const wantFrame = currentFrame.value?.frameIndex ?? 0
+  let local = p.steps.findIndex(
+    (st) => st.type === 'silk:synthesis' && st.stage === stage && st.frameIndex === wantFrame,
+  )
+  if (local < 0) {
+    local = p.steps.findIndex((st) => st.type === 'silk:synthesis' && st.stage === stage)
+  }
+  if (local < 0) return
+  timeline.goTo(s.packetStepIndex[p.localIndex]! + local)
+}
+
+/**
+ * Draw a signal into a canvas lane: a connected polyline when there
+ * are fewer samples than ~1.5 pixels each (a frame at the internal
+ * rate), the min/max envelope beyond (dense 48 kHz chunks) — never
+ * the dotted half-empty columns a naive envelope gives at low
+ * sample counts.
+ */
+function drawSignal(
+  ctx: CanvasRenderingContext2D,
+  values: number[],
+  x0: number,
+  w: number,
+  mid: number,
+  half: number,
+  color: string,
+): void {
+  if (values.length === 0) return
   let maxAbs = 0
   for (const v of values) maxAbs = Math.max(maxAbs, Math.abs(v))
   maxAbs = Math.max(1, maxAbs)
-  const spp = values.length / w
-  ctx.fillStyle = '#a78bfa'
+  const spp = values.length / Math.max(1, w)
+  ctx.fillStyle = color
+  if (spp < 1.5) {
+    // A connected line: every sample gets its own x.
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1.25
+    ctx.beginPath()
+    for (let i = 0; i < values.length; i++) {
+      const x = x0 + (i / values.length) * w
+      const y = mid - (values[i]! / maxAbs) * (half - 2)
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    return
+  }
   for (let col = 0; col < w; col++) {
     const i0 = Math.floor(col * spp)
     const i1 = Math.min(values.length, Math.floor((col + 1) * spp) + 1)
@@ -417,30 +534,138 @@ function drawSpeech(): void {
       if (v > max) max = v
     }
     if (min === Infinity) continue
-    const y1 = h / 2 - (max / maxAbs) * (h / 2 - 2)
-    const y2 = h / 2 - (min / maxAbs) * (h / 2 - 2)
-    ctx.fillRect(col, y1, 1, Math.max(1, y2 - y1))
+    const y1 = mid - (max / maxAbs) * (half - 2)
+    const y2 = mid - (min / maxAbs) * (half - 2)
+    ctx.fillRect(x0 + col, y1, 1, Math.max(1, y2 - y1))
   }
+}
+
+function drawSpeech(): void {
+  const canvas = speechRef.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  ctx.strokeStyle = '#1e293b'
+  ctx.beginPath()
+  ctx.moveTo(0, h / 2 + 0.5)
+  ctx.lineTo(w, h / 2 + 0.5)
+  ctx.stroke()
+  const stage = activeSynStage.value
+  const step = stage ? currentFrame.value?.synthesis[stage] : null
+  if (!step) {
+    ctx.fillStyle = '#475569'
+    ctx.font = '10px ui-monospace, monospace'
+    ctx.fillText('the synthesis appears once the pulses have been read…', 8, h / 2)
+    return
+  }
+  drawSignal(ctx, step.values, 0, w, h / 2, h / 2, '#a78bfa')
   // The ms scale.
   ctx.fillStyle = '#475569'
   ctx.font = '8px ui-monospace, monospace'
-  const ms = (values.length / (fsKHz.value * 1000)) * 1000
+  const ms = (step.values.length / (fsKHz.value * 1000)) * 1000
   ctx.fillText(`0 ms`, 2, h - 3)
   ctx.fillText(`${ms.toFixed(0)} ms`, w - 34, h - 3)
 }
 
+// ---- the audio path: MS→LR and the resampled 48 kHz chunk ----
+
+const mslrRef = ref<HTMLCanvasElement | null>(null)
+const resampleRef = ref<HTMLCanvasElement | null>(null)
+
+function drawMslr(): void {
+  const canvas = mslrRef.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  const step = currentAudio.value?.msLr
+  if (!step) {
+    ctx.fillStyle = '#475569'
+    ctx.font = '10px ui-monospace, monospace'
+    ctx.fillText('L/R appear after the frame decodes…', 8, h / 2)
+    return
+  }
+  const laneH = h / 2
+  const left: number[] = []
+  const right: number[] = []
+  for (let i = 0; i < step.values.length; i += 2) {
+    left.push(step.values[i]!)
+    right.push(step.values[i + 1]!)
+  }
+  drawSignal(ctx, left, 0, w, laneH / 2, laneH / 2, '#38bdf8')
+  drawSignal(ctx, right, 0, w, laneH / 2 + laneH, laneH / 2, '#c084fc')
+}
+
+function drawResample(): void {
+  const canvas = resampleRef.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  const step = currentAudio.value?.resample
+  if (!step) {
+    ctx.fillStyle = '#475569'
+    ctx.font = '10px ui-monospace, monospace'
+    ctx.fillText('the 48 kHz output appears after the frame decodes…', 8, h / 2)
+    return
+  }
+  const cc = channels.value
+  const laneH = h / cc
+  for (let ch = 0; ch < cc; ch++) {
+    const lane: number[] = []
+    for (let i = ch; i < step.values.length; i += cc) lane.push(step.values[i]!)
+    drawSignal(ctx, lane, 0, w, (ch + 0.5) * laneH, laneH / 2, ch === 0 ? '#38bdf8' : '#c084fc')
+  }
+  // The ms scale — this chunk spans the frame's share of the packet.
+  ctx.fillStyle = '#475569'
+  ctx.font = '8px ui-monospace, monospace'
+  const ms = (step.values.length / cc / 48) | 0
+  ctx.fillText(`@${(step.sampleStart / 48).toFixed(1)} ms`, 2, h - 3)
+  ctx.fillText(`+${ms} ms`, w - 34, h - 3)
+}
+
 function redraw(): void {
   drawEnvelope()
-  drawTrack()
+  drawPitch()
+  drawGains()
   drawPulses()
   drawSpeech()
+  drawMslr()
+  drawResample()
 }
 
 let resizeObserver: ResizeObserver | null = null
 
 onMounted(() => {
   resizeObserver = new ResizeObserver(redraw)
-  for (const c of [envelopeRef.value, trackRef.value, pulsesRef.value, speechRef.value]) {
+  for (const c of [
+    envelopeRef.value,
+    pitchRef.value,
+    gainsRef.value,
+    pulsesRef.value,
+    speechRef.value,
+    mslrRef.value,
+    resampleRef.value,
+  ]) {
     if (c) resizeObserver.observe(c)
   }
   redraw()
@@ -448,7 +673,7 @@ onMounted(() => {
 onBeforeUnmount(() => resizeObserver?.disconnect())
 
 watch(
-  [packet, stepsSoFar, envelopeHover],
+  [packet, stepsSoFar, envelopeHover, activeSynStage],
   redraw,
 )
 </script>
@@ -477,17 +702,20 @@ watch(
           class="flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px]"
           :class="
             f === framesSoFar.length - 1
-              ? 'border-amber-500 bg-amber-500/10 text-amber-300'
-              : 'border-slate-800 text-slate-400'
+              ? 'border-sky-500/60 bg-sky-500/10 text-sky-200'
+              : 'border-slate-700 bg-slate-900/60 text-slate-400'
           "
         >
-          <span>f{{ frame.frameIndex }}·{{ frame.channel === 0 ? 'mid' : 'side' }}</span>
-          <span v-if="frame.indices" class="font-semibold">
-            {{ TYPE_NAMES[frame.indices.indices.signalType] }}
-          </span>
+          <span class="text-slate-500">f{{ frame.frameIndex }}</span>
+          <span v-if="frame.indices">{{ TYPE_NAMES[frame.indices.indices.signalType] }}</span>
           <span v-else class="text-slate-600">…</span>
           <span v-if="frame.indices && frame.indices.indices.signalType === 2" class="text-amber-300">
-            {{ ((fsKHz * 1000) / (pitchTrack[f]?.[0] ?? 1)).toFixed(0) }}Hz
+            {{ Math.round((fsKHz * 1000) / (decodePitchLags(
+              frame.indices.indices.lagIndex,
+              frame.indices.indices.contourIndex,
+              fsKHz,
+              frame.gain ? frame.gain.gains.length : 4,
+            )?.[0] ?? 1)) }} Hz
           </span>
         </div>
         <p
@@ -529,29 +757,43 @@ watch(
         </div>
       </section>
 
-      <!-- The pitch track + the gains. -->
-      <section class="flex shrink-0 flex-col">
-        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          pitch &amp; gains
-          <span class="ml-2 font-normal normal-case text-slate-600">
-            the per-subframe pitch (log Hz, amber — unvoiced frames have none) over the per-subframe
-            gains (dB, green); the current frame is highlighted
-          </span>
-        </h4>
-        <canvas
-          ref="trackRef"
-          data-testid="silk-track"
-          class="h-24 w-full rounded-xl border border-slate-800"
-        />
+      <!-- The pitch and the gains: side by side, each with its own axis. -->
+      <section class="grid shrink-0 grid-cols-2 gap-2">
+        <div class="flex flex-col">
+          <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            pitch
+            <span class="ml-1 font-normal normal-case text-slate-600">
+              per subframe, log Hz — voiced frames only
+            </span>
+          </h4>
+          <canvas
+            ref="pitchRef"
+            data-testid="silk-pitch"
+            class="h-24 w-full rounded-xl border border-slate-800"
+          />
+        </div>
+        <div class="flex flex-col">
+          <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            gains
+            <span class="ml-1 font-normal normal-case text-slate-600">
+              per subframe, dB — the scale each half-frame applies
+            </span>
+          </h4>
+          <canvas
+            ref="gainsRef"
+            data-testid="silk-gains"
+            class="h-24 w-full rounded-xl border border-slate-800"
+          />
+        </div>
       </section>
 
-      <!-- The excitation + the speech. -->
+      <!-- The excitation pulses. -->
       <section class="flex shrink-0 flex-col gap-1">
         <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          Excitation &amp; synthesized speech
+          Excitation pulses
           <span class="ml-2 font-normal normal-case text-slate-600">
-            ch{{ currentChannel }} — the pulse train (the quantized excitation) and the frame it
-            produces at {{ fsKHz }} kHz
+            ch{{ currentChannel }} — the quantized amplitudes, one stem per sample, landing the
+            moment their bits are read
           </span>
         </h4>
         <canvas
@@ -559,10 +801,60 @@ watch(
           data-testid="silk-pulses"
           class="h-16 w-full rounded-xl border border-slate-800"
         />
+      </section>
+
+      <!-- The staged synthesis. -->
+      <section class="flex shrink-0 flex-col gap-1">
+        <h4 class="flex flex-wrap items-baseline gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Synthesis — excitation → pitch prediction → LPC output
+          <span class="font-normal normal-case text-slate-600">
+            ch{{ currentChannel }} at {{ fsKHz }} kHz · click a stage to jump there
+          </span>
+          <span class="ml-auto flex items-center gap-1">
+            <button
+              v-for="stage in SYN_STAGES"
+              :key="stage"
+              type="button"
+              :data-testid="`silk-synthesis-stage-${stage}`"
+              class="rounded px-1.5 py-0.5 text-[9px]"
+              :class="
+                activeSynStage === stage
+                  ? 'bg-slate-600 font-semibold text-slate-100'
+                  : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+              "
+              :title="`Jump the timeline to this frame's ${SYN_LABELS[stage]} step`"
+              @click="selectSynStage(stage)"
+            >
+              {{ SYN_LABELS[stage] }}
+            </button>
+          </span>
+        </h4>
         <canvas
           ref="speechRef"
           data-testid="silk-speech"
           class="h-20 w-full rounded-xl border border-slate-800"
+        />
+      </section>
+
+      <!-- The audio path: what the audio tab receives for this frame. -->
+      <section class="flex shrink-0 flex-col gap-1">
+        <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Audio path — {{ channels === 2 ? 'mid/side → L/R, then' : '' }} {{ fsKHz }} kHz → 48 kHz
+          <span class="ml-2 font-normal normal-case text-slate-600">
+            frame {{ currentFrame?.frameIndex ?? 0 }}'s chunk of the packet's output — what the
+            audio tab receives{{ tocStep.mode === 'hybrid' ? ' (before CELT\'s high band adds on)' : '' }}
+          </span>
+        </h4>
+        <canvas
+          v-if="channels === 2"
+          ref="mslrRef"
+          data-testid="silk-mslr"
+          class="h-14 w-full rounded-xl border border-slate-800"
+        />
+        <canvas
+          ref="resampleRef"
+          data-testid="silk-resampled"
+          class="h-16 w-full rounded-xl border border-slate-800"
         />
       </section>
     </template>

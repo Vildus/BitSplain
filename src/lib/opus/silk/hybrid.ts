@@ -62,9 +62,16 @@ export function* decodeHybridPayload(
   // ---- the SILK audio (MS→LR + resample, per frame, in order) ----
   const frameCount = silk.length ? silk[silk.length - 1]!.frameIndex + 1 : 0
   const silkAudio: number[] = []
+  let sampleStart = 0
   for (let f = 0; f < frameCount; f++) {
     const frameResults = silk.filter((r) => r.frameIndex === f)
-    silkAudio.push(...silkFrameAudio(frameResults, channels, silkState))
+    const chunk = yield* silkFrameAudio(
+      frameResults, channels, silkState,
+      { packetIndex, bitPos: dec.bitPos(), sampleStart },
+      f,
+    )
+    silkAudio.push(...chunk)
+    sampleStart += chunk.length / channels
   }
 
   // ---- the redundancy flag (and, when set, the transition data) ----

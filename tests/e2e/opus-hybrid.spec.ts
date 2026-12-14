@@ -56,10 +56,10 @@ test.describe('Ogg Opus hybrid packets (uploaded)', () => {
       const timeline = pinia._s.get('timeline')
       const steps = pinia._s.get('file').activeOpusScope.steps
       timeline.goTo(
-        steps.findIndex((s: { description: string }) => s.description.includes('redundancy')),
+        steps.findIndex((s: { description: string }) => s.description.includes('redundancy frame present')),
       )
     })
-    await expect(page.getByTestId('step-inspector')).toContainText('redundancy')
+    await expect(page.getByTestId('step-inspector')).toContainText('redundancy frame present')
   })
 
   test('the SILK tab walks the speech model of the hybrid packet', async ({ page }) => {

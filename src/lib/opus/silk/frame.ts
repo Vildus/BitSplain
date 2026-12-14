@@ -1,12 +1,10 @@
 /**
  * The SILK payload orchestrator (silk/dec_API.c's silk_Decode, the
  * normal-loss path): the opening flags, then — per SILK frame — the
- * stereo MS prediction and each channel's side information and
- * parameters. The excitation (silk_decode_pulses) and the synthesis
- * arrive with the later SILK stages; until then the decode covers the
- * first frame of each payload (multi-frame payloads need the pulse
- * reads consumed before the next frame's indices, and LBRR-bearing
- * payloads stop after their flags for the same reason).
+ * stereo MS prediction and each channel's side information,
+ * parameters, pulses and staged synthesis. The pulses land the moment
+ * their bits are read; the synthesis stages (excitation → pitch →
+ * LPC) follow at the frame's end, consuming no bits.
  */
 import type { DecodeStep } from '../../steps'
 import { EcDecoder } from '../ec'
@@ -205,10 +203,25 @@ export function* decodeSilkPayload(
       }
       const indices = yield* decodeSilkIndices(dec, ch, frameIx, condCoding, n)
       const params = yield* decodeSilkParameters(dec, ch, indices, condCoding, n)
+      const pulseBitStart = dec.bitPos()
       const pulses = yield* decodeSilkPulses(
         dec, indices.signalType, indices.quantOffsetType, ch.frameLength, n,
       )
-      const pcm = yield* decodeSilkCore(dec, ch, indices, params, pulses, n)
+      {
+        // The pulse vector lands the moment its bits are read — well
+        // before the synthesis runs (it consumes no bits), so the
+        // excitation view fills mid-frame.
+        yield {
+          type: 'silk:pulses',
+          category: 'silk',
+          bitStart: pulseBitStart,
+          bitEnd: dec.bitPos(),
+          packetIndex,
+          channel: n,
+          pulses,
+          description: `Excitation pulses (ch ${n === 0 ? 'mid' : 'side'}): ${pulses.filter((p) => p !== 0).length} non-zero of ${ch.frameLength} — the shape-encoded amplitudes, decoded shell by shell`,
+        }
+      }
       yield {
         type: 'silk:indices',
         category: 'silk',
@@ -219,6 +232,7 @@ export function* decodeSilkPayload(
         indices,
         description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
       }
+      const pcm = yield* decodeSilkCore(dec, ch, indices, params, pulses, n, frameIx)
       results.push({ indices, params, channel: n, pcm, predQ13: framePredQ13, frameIndex: frameIx })
       ch.nFramesDecoded++
     }

@@ -16,7 +16,13 @@ import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/f
 import { decodeSilkPayload, type SilkFrameResult } from './silk/frame'
 import { decodeHybridPayload } from './silk/hybrid'
 import { SilkStreamState } from './silk/state'
-import { silkPayloadAudio } from './silk/audio'
+import { silkPayloadAudio, type SilkAudioCtx } from './silk/audio'
+
+/** The payload's end bit — where the bitless audio steps anchor. */
+function payloadEndBits(toc: { frames: { end: number }[] }): number {
+  const last = toc.frames[toc.frames.length - 1]
+  return (last?.end ?? 0) * 8
+}
 
 /** The bandwidth code → the CELT end band (opus_decoder.c). */
 function endBandOf(bandwidth: string): number {
@@ -211,7 +217,17 @@ export function decodeOpusSegment(
           }
           results.push(...next.value)
         }
-        const { pcm, frameChunks } = silkPayloadAudio(results, c, silkState)
+        const audioCtx: SilkAudioCtx = {
+          packetIndex: packet.index - 2,
+          bitPos: payloadEndBits(toc),
+          sampleStart: 0,
+        }
+        const audioGen = silkPayloadAudio(results, c, silkState, audioCtx)
+        let an = audioGen.next()
+        while (!an.done) {
+          an = audioGen.next()
+        }
+        const { pcm, frameChunks } = an.value
         chunks.push(pcm)
         raw += pcm.length / decode.channels
         for (const fc of frameChunks) {
@@ -402,10 +418,11 @@ export function decodeOpusSegmentSteps(
       continue
     }
     if (toc.mode === 'silk') {
-      // The full SILK decode so far: flags + the first frame's side
-      // information and parameters per channel (the excitation and
-      // synthesis are the later stages).
+      // The full SILK decode with steps: flags, per-frame side info,
+      // pulses, the staged synthesis — and the audio path (MS→LR +
+      // resample) anchoring at the payload's end.
       const c = toc.stereo ? 2 : 1
+      const results: SilkFrameResult[] = []
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
         const gen = decodeSilkPayload(
@@ -417,6 +434,17 @@ export function decodeOpusSegmentSteps(
           steps.push(next.value)
           next = gen.next()
         }
+        results.push(...next.value)
+      }
+      const audioGen = silkPayloadAudio(results, c, silkState, {
+        packetIndex: packet.index - 2,
+        bitPos: payloadEndBits(toc),
+        sampleStart: 0,
+      })
+      let an = audioGen.next()
+      while (!an.done) {
+        steps.push(an.value)
+        an = audioGen.next()
       }
       continue
     }
@@ -479,6 +507,7 @@ export function decodeOpusPacketSteps(
     }
     if (toc.mode === 'silk') {
       const c = toc.stereo ? 2 : 1
+      const results: SilkFrameResult[] = []
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
         const gen = decodeSilkPayload(
@@ -490,6 +519,17 @@ export function decodeOpusPacketSteps(
           if (p === position) steps.push(next.value)
           next = gen.next()
         }
+        results.push(...next.value)
+      }
+      const audioGen = silkPayloadAudio(results, c, silkState, {
+        packetIndex: packet.index - 2,
+        bitPos: payloadEndBits(toc),
+        sampleStart: 0,
+      })
+      let an = audioGen.next()
+      while (!an.done) {
+        if (p === position) steps.push(an.value)
+        an = audioGen.next()
       }
       continue
     }
@@ -565,7 +605,16 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
         }
         results.push(...next.value)
       }
-      const { pcm } = silkPayloadAudio(results, c, silkState)
+      const audioGen = silkPayloadAudio(results, c, silkState, {
+        packetIndex: packet.index - 2,
+        bitPos: payloadEndBits(toc),
+        sampleStart: 0,
+      })
+      let an = audioGen.next()
+      while (!an.done) {
+        an = audioGen.next()
+      }
+      const { pcm } = an.value
       chunks.push(pcm)
       totalSamples += pcm.length / channels
       perPacket.push(entry)

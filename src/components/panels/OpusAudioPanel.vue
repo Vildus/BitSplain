@@ -79,6 +79,37 @@ const currentPacket = computed<number | null>(() => {
   return null
 })
 
+// ---- the current SILK frame's span (the frame band under the cursor) ----
+
+/** The SILK frame the timeline cursor sits in, as a span of the
+ *  packet's output — from the synthesis step under the cursor and the
+ *  matching resample chunk. Null for CELT packets (and before the
+ *  synthesis lands). */
+const frameSpan = computed<{ start: number; end: number } | null>(() => {
+  const s = fileStore.activeOpusScope
+  if (!s || s.steps.length === 0) return null
+  const cursor = Math.min(timeline.current, s.steps.length - 1)
+  const p = opusScopeCursorPacket(s, cursor)
+  if (!p) return null
+  const scopeStart = s.packetStepIndex[p.localIndex]!
+  const inPacket = cursor - scopeStart
+  const soFar = p.steps.slice(0, Math.max(0, inPacket + 1))
+  let frameIndex: number | null = null
+  for (const st of soFar) {
+    if (st.type === 'silk:synthesis') frameIndex = st.frameIndex
+  }
+  if (frameIndex === null) return null
+  for (const st of p.steps) {
+    if (st.type === 'silk:audio' && st.stage === 'resample' && st.frameIndex === frameIndex) {
+      return {
+        start: st.sampleStart,
+        end: st.sampleStart + st.values.length / st.channels,
+      }
+    }
+  }
+  return null
+})
+
 // ---- view state: zoom + pan over the active segment ----
 
 const view = ref<WaveView>({ start: 0, visible: 1 })
@@ -352,12 +383,31 @@ function drawPlayhead(): void {
   }
 
   // The packet the timeline cursor sits in (when it is inside this
-  // segment) — a sky marker at the packet's first sample.
+  // segment) — a sky marker at the packet's first sample, plus an
+  // amber band over the SILK frame under the cursor.
   const cur = currentPacket.value
   if (cur != null && cur >= seg.packetStart && cur < seg.packetEnd) {
     const entry = seg.perPacket[cur - seg.packetStart]
     if (entry) {
-      const x = pixelOfSample(v, entry.sampleOffset - seg.sampleOffset, cssW)
+      const base = entry.sampleOffset - seg.sampleOffset
+      const span = frameSpan.value
+      if (span) {
+        const x0 = pixelOfSample(v, base + span.start, cssW)
+        const x1 = pixelOfSample(v, base + span.end, cssW)
+        if (x1 >= 0 && x0 <= cssW) {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.13)'
+          ctx.fillRect(x0, 0, Math.max(2, x1 - x0), cssH)
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(x0 + 0.5, 0)
+          ctx.lineTo(x0 + 0.5, cssH)
+          ctx.moveTo(x1 - 0.5, 0)
+          ctx.lineTo(x1 - 0.5, cssH)
+          ctx.stroke()
+        }
+      }
+      const x = pixelOfSample(v, base, cssW)
       if (x >= 0 && x <= cssW) {
         ctx.strokeStyle = '#38bdf8'
         ctx.lineWidth = 1.5
@@ -502,7 +552,7 @@ onBeforeUnmount(() => {
 // Static layers react to data/selection/view changes — NOT to timeline
 // steps (the playhead overlay handles those, cheaply).
 watch([decode, segment, view], redrawStatic)
-watch([currentPacket, paintedSamples], () => {
+watch([currentPacket, paintedSamples, frameSpan], () => {
   drawWave()
   drawPlayhead()
 })

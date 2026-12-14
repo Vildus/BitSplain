@@ -1975,15 +1975,53 @@ export interface SilkPendingStep extends StepBase {
   packetIndex: number
 }
 
-/** One frame's excitation and its synthesized speech (decode_core). */
-export interface SilkExcitationStep extends StepBase {
-  type: 'silk:excitation'
+/** The frame's quantized excitation pulses, the moment their bits are
+ *  read (silk_decode_pulses — before the synthesis even starts). */
+export interface SilkPulsesStep extends StepBase {
+  type: 'silk:pulses'
   packetIndex: number
   channel: number
   /** The signed pulse vector (one amplitude per sample). */
   pulses: number[]
-  /** The synthesized frame, int16 at the internal rate. */
-  pcm: number[]
+}
+
+/** One frame's synthesis, one stage at a time (decode_core): the
+ *  excitation shaped, the pitch prediction added, the LPC filter run. */
+export interface SilkSynthesisStep extends StepBase {
+  type: 'silk:synthesis'
+  packetIndex: number
+  channel: number
+  /** 'excitation' — pulses + deadzone + RNG signs (the LPC input);
+   *  'ltp' — the long-term pitch prediction added (voiced frames);
+   *  'xq' — the LPC formant filter applied: the frame output. */
+  stage: 'excitation' | 'ltp' | 'xq'
+  /** The frame this belongs to (within the packet). */
+  frameIndex: number
+  /** The signal at this stage. excitation/ltp are in the Q14 domain
+   *  (pre-gain); xq is int16 at the internal rate. */
+  values: number[]
+}
+
+/** The audio path after the synthesis (dec_API.c): the stereo MS→LR
+ *  conversion and the polyphase resample to 48 kHz. */
+export interface SilkAudioStep extends StepBase {
+  type: 'silk:audio'
+  packetIndex: number
+  /** 'ms-lr' — the mid/side → left/right conversion (stereo only);
+   *  'resample' — the internal-rate signal resampled to 48 kHz. */
+  stage: 'ms-lr' | 'resample'
+  /** The frame this chunk belongs to (within the packet). */
+  frameIndex: number
+  /** ms-lr: the L/R pair, interleaved; resample: the 48 kHz chunk,
+   * interleaved. */
+  values: number[]
+  /** resample: this chunk's offset within the packet's output, in
+   *  interchannel sample positions. */
+  sampleStart: number
+  /** The internal rate the frame was synthesized at (kHz). */
+  fsKHz: number
+  /** The chunk's channel count (values are interleaved). */
+  channels: number
 }
 
 /** One band's energy decoded: a Laplace coarse delta or a fine refinement. */
@@ -2492,7 +2530,9 @@ export type DecodeStep =
   | SilkIndicesStep
   | SilkStereoStep
   | SilkPendingStep
-  | SilkExcitationStep
+  | SilkPulsesStep
+  | SilkSynthesisStep
+  | SilkAudioStep
   | CeltEcInitStep
   | CeltBandStep
   | CeltPvqStep

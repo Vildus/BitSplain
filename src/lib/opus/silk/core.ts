@@ -43,7 +43,11 @@ export const LTP_MEM_LENGTH_MS = 20
 /**
  * Decode one frame's speech — mutating the channel state (the LPC
  * filter memory, the pitch buffer, the previous gain). Returns the
- * frame's int16 samples at the internal rate.
+ * frame's int16 samples at the internal rate. Yields one step per
+ * synthesis stage (excitation → LTP → LPC) so the pipeline is
+ * visible; the stages consume no bits (the synthesis is pure math
+ * over what the reads already produced), so they anchor at the
+ * frame's last read position.
  */
 export function* decodeSilkCore(
   dec: EcDecoder,
@@ -52,6 +56,7 @@ export function* decodeSilkCore(
   params: SilkFrameParams,
   pulses: number[],
   channelIx: number,
+  frameIndex: number,
 ): Generator<DecodeStep, number[]> {
   const frameLength = ch.frameLength
   const subfrLength = frameLength / ch.nbSubfr
@@ -86,6 +91,10 @@ export function* decodeSilkCore(
   const sLTPQ15 = new Array<number>(ltpMemLength + frameLength)
   const xq = new Array<number>(frameLength)
   const resQ14 = new Array<number>(subfrLength)
+  /** The LTP-stage signal: the LPC filter's input per subframe (the
+   *  pitch prediction added for voiced frames, a pass-through
+   *  otherwise) — the synthesis' middle stage, snapshot for the UI. */
+  const ltpSignal = new Array<number>(frameLength)
 
   let sLTPBufIdx = ltpMemLength
   for (let k = 0; k < ch.nbSubfr; k++) {
@@ -163,6 +172,7 @@ export function* decodeSilkCore(
     } else {
       presQ14 = excQ14.slice(k * subfrLength, (k + 1) * subfrLength)
     }
+    for (let i = 0; i < subfrLength; i++) ltpSignal[k * subfrLength + i] = presQ14[i]!
 
     // The short-term prediction.
     for (let i = 0; i < subfrLength; i++) {
@@ -191,17 +201,38 @@ export function* decodeSilkCore(
 
   {
     const pos = dec.bitPos()
-    yield {
-      type: 'silk:excitation',
+    const chName = channelIx === 0 ? 'mid' : 'side'
+    const voiced = indices.signalType === TYPE_VOICED
+    const nz = pulses.filter((p) => p !== 0).length
+    const emitStage = (stage: 'excitation' | 'ltp' | 'xq', values: number[], description: string): DecodeStep => ({
+      type: 'silk:synthesis',
       category: 'silk',
       bitStart: pos,
       bitEnd: pos,
       packetIndex: dec.packetIndex,
       channel: channelIx,
-      pulses,
-      pcm: xq,
-      description: `Excitation + synthesis (ch ${channelIx === 0 ? 'mid' : 'side'}): ${pulses.filter((p) => p !== 0).length} non-zero pulses → LTP × pitch → LPC filter × gains → ${frameLength} samples at ${ch.fs_kHz} kHz`,
-    }
+      stage,
+      frameIndex,
+      values: [...values],
+      description,
+    })
+    yield emitStage(
+      'excitation',
+      excQ14,
+      `Excitation (ch ${chName}, Q14): ${nz} non-zero pulses + the deadzone offset, signs shuffled by the seed RNG — the prediction filters' input, before the per-subframe gains`,
+    )
+    yield emitStage(
+      'ltp',
+      ltpSignal,
+      voiced
+        ? `Pitch prediction (ch ${chName}, Q14): the long-term filter adds each period's history (the ${params.pitchL.map((l) => (l ? Math.round((ch.fs_kHz * 1000) / l) : 0)).filter(Boolean).join('/')} Hz lag × the LTP coefficients) to the excitation`
+        : `Pitch prediction (ch ${chName}, Q14): ${['no-activity', 'unvoiced'][indices.signalType] ?? 'unvoiced'} frame — no pitch, the excitation passes through unchanged`,
+    )
+    yield emitStage(
+      'xq',
+      xq,
+      `LPC synthesis (ch ${chName}): the formant filter 1/A (the LSFs' resonators) + the per-subframe gains shape it into ${frameLength} samples at ${ch.fs_kHz} kHz — the frame's speech`,
+    )
   }
   return xq
 }
