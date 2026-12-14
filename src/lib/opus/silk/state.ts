@@ -6,6 +6,7 @@
  * snapshots (the same threading model the CELT decode uses).
  */
 import { nlsfCodebookFor } from './tables'
+import { SilkResamplerState, resamplerInit } from './resampler'
 
 export const TYPE_NO_VOICE_ACTIVITY = 0
 export const TYPE_UNVOICED = 1
@@ -53,6 +54,8 @@ export class SilkChannelState {
   lagPrev = 100
   /** The previous frame's signal type. */
   prevSignalType = TYPE_NO_VOICE_ACTIVITY
+  /** The resampler to the API rate (48 kHz), per channel. */
+  resampler = new SilkResamplerState()
 
   /** The current packet's flags (decoded before the frames). */
   vadFlags: number[] = []
@@ -76,7 +79,8 @@ export class SilkChannelState {
     }
     if (changed) {
       // decoder_set_fs.c's reset (a rate switch invalidates the
-      // predictors).
+      // predictors) + the resampler re-init.
+      resamplerInit(this.resampler, fs_kHz * 1000, 48000)
       this.lpcOrder = fs_kHz === 16 ? 16 : 10
       this.firstFrameAfterReset = 1
       this.lastGainIndex = 10
@@ -105,6 +109,7 @@ export class SilkChannelState {
     s.outBuf = [...this.outBuf]
     s.lagPrev = this.lagPrev
     s.prevSignalType = this.prevSignalType
+    s.resampler = this.resampler.clone()
     s.vadFlags = [...this.vadFlags]
     s.lbrrFlags = [...this.lbrrFlags]
     return s
@@ -120,7 +125,10 @@ export class SilkChannelState {
 export class SilkStreamState {
   channels: SilkChannelState[]
   /** The stereo predictors' previous values (sStereo.pred_prev_Q13). */
-  predPrevQ13 = [0, 0]
+  predPrevQ13: [number, number] = [0, 0]
+  /** The stereo MS→LR frame buffers' tails (sStereo.sMid/sSide). */
+  sMid = [0, 0]
+  sSide = [0, 0]
   /** Whether the previous frame decoded only the middle channel. */
   prevDecodeOnlyMiddle = 0
 
@@ -131,7 +139,9 @@ export class SilkStreamState {
   clone(): SilkStreamState {
     const s = new SilkStreamState(this.channels.length)
     s.channels = this.channels.map((c) => c.clone())
-    s.predPrevQ13 = [...this.predPrevQ13]
+    s.predPrevQ13 = [...this.predPrevQ13] as [number, number]
+    s.sMid = [...this.sMid]
+    s.sSide = [...this.sSide]
     s.prevDecodeOnlyMiddle = this.prevDecodeOnlyMiddle
     return s
   }

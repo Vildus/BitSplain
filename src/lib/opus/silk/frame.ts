@@ -31,6 +31,10 @@ export interface SilkFrameResult {
   channel: number
   /** The synthesized speech, int16 at the internal rate. */
   pcm: number[]
+  /** This frame's stereo MS prediction (Q13 pair), if stereo. */
+  predQ13?: [number, number]
+  /** The frame index within the payload. */
+  frameIndex: number
 }
 
 /** The internal rate per TOC bandwidth (opus_decoder.c). */
@@ -153,12 +157,15 @@ export function* decodeSilkPayload(
   // ---- the main frames: all of them, channels in bitstream order ----
   for (let frameIx = 0; frameIx < nFrames; frameIx++) {
     let decodeOnlyMiddle = 0
+    let framePredQ13: [number, number] = [0, 0]
     if (channels === 2) {
       const predQ13 = yield* decodeStereoPred(dec)
       if (state.channels[1]!.vadFlags[frameIx] === 0) {
         decodeOnlyMiddle = yield* decodeStereoMidOnly(dec)
       }
-      state.predPrevQ13 = [...predQ13]
+      framePredQ13 = predQ13
+      // NB: pred_prev_Q13 is ONLY updated by MS_to_LR (the audio
+      // path) — not here.
       yield {
         type: 'silk:stereo',
         category: 'silk',
@@ -210,7 +217,7 @@ export function* decodeSilkPayload(
         indices,
         description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
       }
-      results.push({ indices, params, channel: n, pcm })
+      results.push({ indices, params, channel: n, pcm, predQ13: framePredQ13, frameIndex: frameIx })
       ch.nFramesDecoded++
     }
     state.prevDecodeOnlyMiddle = decodeOnlyMiddle

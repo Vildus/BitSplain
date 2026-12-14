@@ -94,8 +94,23 @@ test.describe('Ogg Opus SILK packets', () => {
     await expect(page.getByTestId('ec-panel')).toContainText('VAD flag')
   })
 
-  test('the audio tab stays coherent for silent silk packets', async ({ page }) => {
+  test('the audio tab plays the decoded speech', async ({ page }) => {
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('opus-audio-panel').first()).toBeVisible()
+    // The waveform has real ink now (the decode produces speech, not
+    // the silence of the earlier stages).
+    await page.waitForTimeout(300)
+    const ink = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="opus-waveform"]') as HTMLCanvasElement
+      if (!canvas) return -1
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! > 0 && (data[i]! !== 15 || data[i + 1]! !== 23 || data[i + 2]! !== 42)) lit++
+      }
+      return lit
+    })
+    expect(ink).toBeGreaterThan(100)
   })
 })

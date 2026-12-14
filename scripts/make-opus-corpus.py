@@ -100,7 +100,10 @@ def main():
         'silk-wb-mono-fec-20.opus', 'silk-mb-stereo-20.opus',
         'silk-wb-stereo-20.opus', 'silk-wb-stereo-60.opus',
     ]:
+    # The SILK references decode with libopus itself (ffmpeg's native
+    # Opus decoder has its own resampler — a different signal).
         ffmpeg([
+            *(['-c:a', 'libopus'] if name.startswith('silk-') else []),
             '-i', os.path.join(CORPUS, name),
             '-f', 's16le', '-ac', '1' if 'mono' in name else '2',
             os.path.join(CORPUS, name.replace('.opus', '.pcm')),
