@@ -31,6 +31,38 @@ test.describe('Ogg Opus SILK packets', () => {
     await expect(page.getByTestId('step-inspector')).toContainText('silk decoder')
   })
 
+  test('the frame parameters decode as steps: gains, LSFs, the envelope', async ({ page }) => {
+    // Jump to the first LSF step — the spectral envelope landing.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:lsf'))
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('LSFs (ch mid)')
+    await expect(page.getByTestId('step-inspector')).toContainText('spectral envelope')
+
+    // And the gains before it.
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.getByTestId('step-inspector')).toContainText('Gains (ch mid)')
+    await expect(page.getByTestId('step-inspector')).toContainText('delta-coded')
+
+    // The side-information summary follows.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:indices'))
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('SILK indices (ch mid)')
+  })
+
   test('the EC tab shows the silk flavor of the shared range coder', async ({ page }) => {
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
