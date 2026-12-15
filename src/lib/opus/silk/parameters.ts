@@ -47,6 +47,8 @@ export function* decodeSilkParameters(
   const conditional = condCoding === CODE_CONDITIONALLY
 
   // ---- gains ----
+  // (The per-subframe landing steps emit from decode_indices as each
+  //  index read lands; the dequant here is the authoritative one.)
   const { gains, prevInd } = gainsDequant(
     indices.gainsIndices,
     ch.lastGainIndex,
@@ -54,21 +56,6 @@ export function* decodeSilkParameters(
     ch.nbSubfr,
   )
   ch.lastGainIndex = prevInd
-  {
-    const gainDb = gains.map((g) => Math.log2(Math.max(g, 1) / 65536) * 10)
-    const pos = dec.bitPos()
-    yield {
-      type: 'silk:gain',
-      category: 'silk',
-      bitStart: pos,
-      bitEnd: pos,
-      packetIndex: dec.packetIndex,
-      channel: channelIx,
-      gains,
-      gainsDb: gains.map((g) => Math.log2(Math.max(g, 1) / 65536) * 10),
-      description: `Gains (ch ${sub}): ${gainDb.map((db, i) => `${i === 0 ? '' : '→ '}${db.toFixed(1)} dB`).join(', ')} — uniform in log scale, delta-coded between subframes`,
-    }
-  }
 
   // ---- NLSFs → LPC ----
   const nlsf = nlsfDecode(indices.nlsfIndices, ch.nlsfCodebook)
@@ -92,12 +79,13 @@ export function* decodeSilkParameters(
       bitEnd: dec.bitPos(),
       packetIndex: dec.packetIndex,
       channel: channelIx,
+      stage: 'final',
       nlsf0,
       nlsf,
       predCoef: [a0, a1],
       interpolated: true,
       interpCoefQ2: interpCoef,
-      description: `LSFs (ch ${sub}): stage-1 vector ${indices.nlsfIndices[0]} + ${ch.lpcOrder} residuals → the spectral envelope; interpolated (coef ${interpCoef}/4) with the previous frame for the first half`,
+      description: `LSFs final (ch ${sub}): the last residual settles the envelope; the first half interpolates (coef ${interpCoef}/4) with the previous frame`,
     }
   } else {
     a0 = a1
@@ -108,12 +96,13 @@ export function* decodeSilkParameters(
       bitEnd: dec.bitPos(),
       packetIndex: dec.packetIndex,
       channel: channelIx,
+      stage: 'final',
       nlsf0: nlsf,
       nlsf,
       predCoef: [a0, a1],
       interpolated: false,
       interpCoefQ2: interpCoef,
-      description: `LSFs (ch ${sub}): stage-1 vector ${indices.nlsfIndices[0]} + ${ch.lpcOrder} residuals → the spectral envelope (no interpolation this frame)`,
+      description: `LSFs final (ch ${sub}): the stabilized vector + the LPC halves it describes (no interpolation this frame)`,
     }
   }
   ch.prevNLSF = nlsf

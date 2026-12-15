@@ -1926,39 +1926,70 @@ export interface SilkGainStep extends StepBase {
   gainsDb: number[]
 }
 
-/** One frame's LSFs and the LPC coefficients they describe. */
+/** One subframe's gain, landing the moment its index read lands —
+ *  the per-subframe steps accumulate into the frame's gain vector
+ *  (length = the subframes decoded so far). */
+export interface SilkGainStep extends StepBase {
+  type: 'silk:gain'
+  packetIndex: number
+  /** The internal channel (0 = mid, 1 = side). */
+  channel: number
+  /** Which subframe's gain just landed. */
+  subframe: number
+  /** The gains decoded so far (partial — one entry per landed subframe). */
+  gains: number[]
+  /** The same in dB (display convenience). */
+  gainsDb: number[]
+}
+
+/** The frame's signal type, landing at the frame's very first read. */
+export interface SilkTypeStep extends StepBase {
+  type: 'silk:type'
+  packetIndex: number
+  channel: number
+  signalType: number
+  quantOffsetType: number
+}
+
+/** The frame's per-subframe pitch lags, landing at the pitch-index
+ *  reads (voiced frames only — the lags derive from the lag index +
+ *  the contour, both read together). */
+export interface SilkPitchStep extends StepBase {
+  type: 'silk:pitch'
+  packetIndex: number
+  channel: number
+  /** The per-subframe pitch lags, in samples at the internal rate. */
+  lags: number[]
+}
+
+/** The LSF decode, one coefficient at a time: the stage-1 codebook
+ *  vector lands first (a coarse envelope estimate with the unread
+ *  residuals at their predicted values), each stage-2 residual then
+ *  refines one coefficient, and the final step carries the exact
+ *  stabilized vector + both LPC halves. */
 export interface SilkLsfStep extends StepBase {
   type: 'silk:lsf'
   packetIndex: number
   channel: number
-  /** The interpolated (first-half) LSF set, Q15. */
-  nlsf0: number[]
-  /** The final LSF set, Q15. */
-  nlsf: number[]
-  /** The prediction coefficients per frame half, Q12. */
-  predCoef: [number[], number[]]
-  interpolated: boolean
-  interpCoefQ2: number
-}
-
-/** One frame's side-information indices (the raw decoded values). */
-export interface SilkIndicesStep extends StepBase {
-  type: 'silk:indices'
-  packetIndex: number
-  channel: number
-  indices: {
-    signalType: number
-    quantOffsetType: number
-    gainsIndices: number[]
-    nlsfIndices: number[]
-    nlsfInterpCoefQ2: number
-    lagIndex: number
-    contourIndex: number
-    perIndex: number
-    ltpIndices: number[]
-    ltpScaleIndex: number
-    seed: number
-  }
+  /** 'stage1' — the codebook vector (the initial estimate);
+   *  'residual' — one coefficient's residual landed;
+   *  'final' — the exact stabilized vector + the LPC halves. */
+  stage: 'stage1' | 'residual' | 'final'
+  /** Which coefficient just landed (residual stage). */
+  coefficient?: number
+  /** stage1/residual: the estimated NLSF so far, Q15 — the landed
+   *  coefficients exact, the unread ones at their predicted values
+   *  (the zero-residual estimate). */
+  nlsfSoFar?: number[]
+  /** final: the interpolated (first-half) LSF set, Q15. */
+  nlsf0?: number[]
+  /** final: the exact LSF set, Q15. */
+  nlsf?: number[]
+  /** final: the prediction coefficients per frame half, Q12. */
+  predCoef?: [number[], number[]]
+  /** final: whether the first half interpolates with the previous frame. */
+  interpolated?: boolean
+  interpCoefQ2?: number
 }
 
 /** The stereo mid/side prediction of one frame. */
@@ -1975,13 +2006,21 @@ export interface SilkPendingStep extends StepBase {
   packetIndex: number
 }
 
-/** The frame's quantized excitation pulses, the moment their bits are
- *  read (silk_decode_pulses — before the synthesis even starts). */
+/** The excitation pulses, landing one 16-sample shell block at a
+ *  time (magnitudes), with the sign pass completing the signed
+ *  vector at the end. */
 export interface SilkPulsesStep extends StepBase {
   type: 'silk:pulses'
   packetIndex: number
   channel: number
-  /** The signed pulse vector (one amplitude per sample). */
+  /** 'block' — one 16-sample shell block's magnitudes landed (or an
+   *  escaped block refined by its LSB pass); 'signed' — the sign
+   *  pass completed the full signed vector. */
+  stage: 'block' | 'signed'
+  /** block: which 16-sample block. */
+  blockIndex?: number
+  /** block: the block's 16 pulse magnitudes; signed: the full signed
+   *  vector (one amplitude per sample). */
   pulses: number[]
 }
 
@@ -2526,8 +2565,9 @@ export type DecodeStep =
   | SilkEcInitStep
   | SilkFlagsStep
   | SilkGainStep
+  | SilkTypeStep
+  | SilkPitchStep
   | SilkLsfStep
-  | SilkIndicesStep
   | SilkStereoStep
   | SilkPendingStep
   | SilkPulsesStep

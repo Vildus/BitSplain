@@ -7,7 +7,8 @@
  */
 import type { DecodeStep } from '../../steps'
 import type { EcDecoder } from '../ec'
-import { nlsfUnpack } from './nlsf'
+import { gainsDequant } from './gains'
+import { nlsfDecode, nlsfUnpack } from './nlsf'
 import {
   CB_LAGS_STAGE2,
   CB_LAGS_STAGE2_10MS,
@@ -99,11 +100,47 @@ export function* decodeSilkIndices(
   }
   const signalType = ix >> 1
   const quantOffsetType = ix & 1
+  if (!decodeLbrr) {
+    // The frame's first landing: the signal type (the frame chips'
+    // voiced/unvoiced/no-activity).
+    yield {
+      type: 'silk:type',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      channel: channelIx,
+      signalType,
+      quantOffsetType,
+      description: `Signal type (ch ${sub}): ${['no activity', 'unvoiced', 'voiced'][signalType]}${vad ? ' (VAD on)' : ''} — the frame's first decision, before any parameter decodes`,
+    }
+  }
 
   // ---- gains ----
   const gainsIndices = new Array<number>(ch.nbSubfr).fill(0)
-  if (condCoding === CODE_CONDITIONALLY) {
+  const conditional = condCoding === CODE_CONDITIONALLY
+  /** One subframe's gain landing: dequant the partial index vector
+   *  (pure function of the indices read so far) and emit it. */
+  const emitGain = function* (k: number, tail: string): Generator<DecodeStep, void> {
+    if (decodeLbrr) return
+    const { gains } = gainsDequant(gainsIndices.slice(0, k + 1), ch.lastGainIndex, conditional, k + 1)
+    const gainsDb = gains.map((g) => Math.log2(Math.max(g, 1) / 65536) * 10)
+    yield {
+      type: 'silk:gain',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      channel: channelIx,
+      subframe: k,
+      gains,
+      gainsDb,
+      description: `Gain subframe ${k} (ch ${sub}): ${gainsDb[k]!.toFixed(1)} dB${tail}`,
+    }
+  }
+  if (conditional) {
     gainsIndices[0] = yield* dec.decodeIcdf(new Uint8Array(DELTA_GAIN_ICDF), 8, `gain index subframe 0 (ch ${sub}, conditional)`)
+    yield* emitGain(0, ' — the frame\'s base level, delta-coded from the previous frame\'s last gain')
   } else {
     const msb = yield* dec.decodeIcdf(
       new Uint8Array(GAIN_ICDF.slice(signalType * 8, signalType * 8 + 8)),
@@ -112,9 +149,11 @@ export function* decodeSilkIndices(
     )
     const lsb = yield* dec.decodeIcdf(new Uint8Array(UNIFORM8_ICDF), 8, `gain index subframe 0 LSBs (ch ${sub})`)
     gainsIndices[0] = (msb << 3) + lsb
+    yield* emitGain(0, ` — the frame's base level from the ${['no-activity', 'unvoiced', 'voiced'][signalType]}-signal gain table`)
   }
   for (let i = 1; i < ch.nbSubfr; i++) {
     gainsIndices[i] = yield* dec.decodeIcdf(new Uint8Array(DELTA_GAIN_ICDF), 8, `gain delta subframe ${i} (ch ${sub})`)
+    yield* emitGain(i, ' — a delta from the previous subframe')
   }
 
   // ---- the NLSF codebook path ----
@@ -127,6 +166,25 @@ export function* decodeSilkIndices(
   )
   // The stage-2 entropy table selection for this stage-1 vector.
   const { ecIx } = nlsfUnpack(cb, nlsfIndices[0]!)
+  /** The estimated NLSF for display: the landed residuals exact, the
+   *  unread at their predicted values (a zero residual = the pure
+   *  prediction — exactly the stage-1 estimate). */
+  const emitLsf = function* (coefficient: number, desc: string): Generator<DecodeStep, void> {
+    if (decodeLbrr) return
+    yield {
+      type: 'silk:lsf',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      channel: channelIx,
+      stage: coefficient < 0 ? 'stage1' : 'residual',
+      coefficient: coefficient < 0 ? undefined : coefficient,
+      nlsfSoFar: nlsfDecode(nlsfIndices, cb),
+      description: desc,
+    }
+  }
+  yield* emitLsf(-1, `LSF stage-1 (ch ${sub}): codebook vector ${nlsfIndices[0]} — the coarse envelope; the residuals refine it coefficient by coefficient`)
   for (let i = 0; i < cb.order; i++) {
     let v = yield* dec.decodeIcdf(
       new Uint8Array(cb.ecIcdf.slice(ecIx[i]!, ecIx[i]! + 9)),
@@ -139,6 +197,7 @@ export function* decodeSilkIndices(
       v += yield* dec.decodeIcdf(new Uint8Array(NLSF_EXT_ICDF), 8, `LSF residual ${i} escape + (ch ${sub})`)
     }
     nlsfIndices[i + 1] = v - NLSF_QUANT_MAX_AMPLITUDE
+    yield* emitLsf(i, `LSF residual ${i + 1}/${cb.order} (ch ${sub}): coefficient ${i}'s notch refines${v === 0 || v === 2 * NLSF_QUANT_MAX_AMPLITUDE ? ' (an escape-extended residual)' : ''}`)
   }
 
   // ---- the LSF interpolation factor (20 ms+ frames only) ----
@@ -170,6 +229,21 @@ export function* decodeSilkIndices(
     ch.ecPrevLagIndex = lagIndex
 
     contourIndex = yield* dec.decodeIcdf(contourTableFor(ch.fs_kHz, ch.nbSubfr), 8, `pitch contour (ch ${sub})`)
+    if (!decodeLbrr) {
+      // The lags derive from the index + contour together — the dots
+      // land here, at their true bit position.
+      const lags = decodePitchLags(lagIndex, contourIndex, ch.fs_kHz, ch.nbSubfr)
+      yield {
+        type: 'silk:pitch',
+        category: 'silk',
+        bitStart: dec.bitPos(),
+        bitEnd: dec.bitPos(),
+        packetIndex: dec.packetIndex,
+        channel: channelIx,
+        lags,
+        description: `Pitch (ch ${sub}): ${(ch.fs_kHz * 1000 / (lags[0] ?? 1)).toFixed(0)} Hz — the lag index + contour resolve to ${ch.nbSubfr} subframe lags (${lags.join(', ')} samples)`,
+      }
+    }
 
     perIndex = yield* dec.decodeIcdf(new Uint8Array(LTP_PER_INDEX_ICDF), 8, `LTP codebook set (ch ${sub})`)
     for (let k = 0; k < ch.nbSubfr; k++) {

@@ -100,7 +100,9 @@ function* decodeShellBlock(
 
 /**
  * silk_decode_pulses: the excitation of one frame — the signed pulse
- * vector (one amplitude per sample).
+ * vector (one amplitude per sample). The amplitudes land one 16-sample
+ * block at a time (a step per block); the sign pass completes the
+ * signed vector at the end.
  */
 export function* decodeSilkPulses(
   dec: EcDecoder,
@@ -108,8 +110,25 @@ export function* decodeSilkPulses(
   quantOffsetType: number,
   frameLength: number,
   channelIx: number,
+  decodeLbrr = false,
 ): Generator<DecodeStep, number[]> {
   const sub = channelIx === 0 ? 'mid' : 'side'
+  /** One block's amplitudes landing (or refining). */
+  const emitBlock = function* (blockIndex: number, pulses: number[], offset: number, desc: string): Generator<DecodeStep, void> {
+    if (decodeLbrr) return
+    yield {
+      type: 'silk:pulses',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      channel: channelIx,
+      stage: 'block',
+      blockIndex,
+      pulses: pulses.slice(offset, offset + SHELL_CODEC_FRAME_LENGTH),
+      description: desc,
+    }
+  }
 
   // ---- the rate level ----
   const rateLevelIndex = yield* dec.decodeIcdf(
@@ -151,6 +170,10 @@ export function* decodeSilkPulses(
     if (sumPulses[i]! > 0) {
       yield* decodeShellBlock(dec, pulses, i * SHELL_CODEC_FRAME_LENGTH, sumPulses[i]!)
     }
+    yield* emitBlock(
+      i, pulses, i * SHELL_CODEC_FRAME_LENGTH,
+      `Excitation block ${i + 1}/${iter} (ch ${sub}): ${sumPulses[i]!} pulses split over 16 samples${sumPulses[i]! === 0 ? ' (all zero — nothing was read)' : ''}`,
+    )
   }
 
   // ---- the LSB refinement (large amplitudes carry extra bits) ----
@@ -170,6 +193,10 @@ export function* decodeSilkPulses(
         }
         pulses[base + k] = absQ
       }
+      yield* emitBlock(
+        i, pulses, base,
+        `Excitation block ${i + 1}/${iter} refined (ch ${sub}): ${nLS} LSB passes sharpen the large amplitudes`,
+      )
       // Mark the block's pulse count non-zero for sign decoding.
       sumPulses[i] = sumPulses[i]! | (nLS << 5)
     }
@@ -191,6 +218,20 @@ export function* decodeSilkPulses(
           }
         }
       }
+    }
+  }
+  if (!decodeLbrr) {
+    const nonZero = pulses.filter((p) => p !== 0).length
+    yield {
+      type: 'silk:pulses',
+      category: 'silk',
+      bitStart: dec.bitPos(),
+      bitEnd: dec.bitPos(),
+      packetIndex: dec.packetIndex,
+      channel: channelIx,
+      stage: 'signed',
+      pulses,
+      description: `Sign pass (ch ${sub}): the ${nonZero} non-zero amplitudes get their signs — the excitation is complete`,
     }
   }
 

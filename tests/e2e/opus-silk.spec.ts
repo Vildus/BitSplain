@@ -32,7 +32,7 @@ test.describe('Ogg Opus SILK packets', () => {
   })
 
   test('the frame parameters decode as steps: gains, LSFs, the envelope', async ({ page }) => {
-    // Jump to the first LSF step — the spectral envelope landing.
+    // Jump to the first LSF stage-1 step — the coarse envelope landing.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
@@ -40,17 +40,16 @@ test.describe('Ogg Opus SILK packets', () => {
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
       const steps = pinia._s.get('file').activeOpusScope.steps
-      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:lsf'))
+      timeline.goTo(
+        steps.findIndex(
+          (s: { type: string; stage?: string }) => s.type === 'silk:lsf' && s.stage === 'stage1',
+        ),
+      )
     })
-    await expect(page.getByTestId('step-inspector')).toContainText('LSFs (ch mid)')
-    await expect(page.getByTestId('step-inspector')).toContainText('spectral envelope')
+    await expect(page.getByTestId('step-inspector')).toContainText('LSF stage-1 (ch mid)')
+    await expect(page.getByTestId('step-inspector')).toContainText('coarse envelope')
 
-    // And the gains before it.
-    await page.keyboard.press('ArrowLeft')
-    await expect(page.getByTestId('step-inspector')).toContainText('Gains (ch mid)')
-    await expect(page.getByTestId('step-inspector')).toContainText('delta-coded')
-
-    // The side-information summary follows.
+    // And the gains before it — one subframe per landing.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
@@ -58,9 +57,27 @@ test.describe('Ogg Opus SILK packets', () => {
       const pinia = app.__vue_app__.config.globalProperties.$pinia
       const timeline = pinia._s.get('timeline')
       const steps = pinia._s.get('file').activeOpusScope.steps
-      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:indices'))
+      timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:gain'))
     })
-    await expect(page.getByTestId('step-inspector')).toContainText('SILK indices (ch mid)')
+    await expect(page.getByTestId('step-inspector')).toContainText('Gain subframe')
+    await expect(page.getByTestId('step-inspector')).toContainText('dB')
+
+    // The residuals refine coefficient by coefficient after the stage 1.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(
+        steps.findIndex(
+          (s: { type: string; stage?: string }) => s.type === 'silk:lsf' && s.stage === 'residual',
+        ),
+      )
+    })
+    await expect(page.getByTestId('step-inspector')).toContainText('LSF residual')
+    await expect(page.getByTestId('step-inspector')).toContainText("notch refines")
   })
 
   test('the pulses land as a step, then the synthesis walks its stages', async ({ page }) => {
@@ -75,8 +92,8 @@ test.describe('Ogg Opus SILK packets', () => {
       const steps = pinia._s.get('file').activeOpusScope.steps
       timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'silk:pulses'))
     })
-    await expect(page.getByTestId('step-inspector')).toContainText('Excitation pulses')
-    await expect(page.getByTestId('step-inspector')).toContainText('non-zero')
+    await expect(page.getByTestId('step-inspector')).toContainText('Excitation block')
+    await expect(page.getByTestId('step-inspector')).toContainText('16 samples')
 
     // The synthesis follows as staged steps: excitation → pitch → LPC.
     await page.evaluate(() => {
@@ -108,6 +125,126 @@ test.describe('Ogg Opus SILK packets', () => {
     })
     await expect(page.getByTestId('step-inspector')).toContainText('LPC synthesis')
     await expect(page.getByTestId('step-inspector')).toContainText("the LSFs' resonators")
+  })
+
+  test('the parameters fill sequentially: gains, envelope, pulses', async ({ page }) => {
+    await page.getByTestId('tab-silk').click()
+    await expect(page.getByTestId('silk-panel')).toBeVisible()
+
+    const goToNth = async (predicate: string, occurrence: number): Promise<void> => {
+      await page.evaluate(
+        ([pred, n]) => {
+          const app = document.querySelector('#app') as HTMLElement & {
+            __vue_app__: { config: { globalProperties: { $pinia: any } } }
+          }
+          const pinia = app.__vue_app__.config.globalProperties.$pinia
+          const timeline = pinia._s.get('timeline')
+          const steps = pinia._s.get('file').activeOpusScope.steps
+          const fn = new Function('s', `return (${pred})(s)`) as (s: unknown) => boolean
+          let seen = 0
+          const idx = steps.findIndex((s: unknown) => {
+            if (fn(s)) {
+              seen++
+              return seen === n
+            }
+            return false
+          })
+          timeline.goTo(idx)
+        },
+        [predicate, occurrence],
+      )
+      await page.waitForTimeout(120)
+    }
+    const ink = async (id: string): Promise<number> =>
+      page.evaluate((testId) => {
+        const canvas = document.querySelector(`[data-testid="${testId}"]`) as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        let lit = 0
+        for (let i = 0; i < data.length; i += 4) {
+          // Tolerance: the current-frame highlight tints the whole
+          // canvas ~6% — count only clearly-drawn pixels (the bars,
+          // curves, stems), not that wash.
+          if (
+            data[i + 3]! > 0 &&
+            (Math.abs(data[i]! - 15) > 16 || Math.abs(data[i + 1]! - 23) > 16 || Math.abs(data[i + 2]! - 42) > 16)
+          ) lit++
+        }
+        return lit
+      }, id)
+
+    // After subframe 1's gain lands (of 4), the gains panel has ONE
+    // bar more than after subframe 0's — the bars fill one at a time.
+    // (Skip the silent start: its gains sit at the −10 dB floor with
+    // zero-height bars. Find the first frame whose base gain is above
+    // the floor, then its subframe-1 landing.)
+    const activeFrame = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      const base = steps.find(
+        (s: { type: string; subframe: number; gainsDb: number[]; packetIndex: number; channel: number }) =>
+          s.type === 'silk:gain' && s.subframe === 0 && (s.gainsDb[0] ?? -99) > -9,
+      ) as
+        | { packetIndex: number; channel: number }
+        | undefined
+      return base ? { packetIndex: base.packetIndex, channel: base.channel } : null
+    })
+    expect(activeFrame).not.toBeNull()
+    await goToNth(
+      `s => s.type === 'silk:gain' && s.subframe === 0 && s.packetIndex === ${activeFrame!.packetIndex} && s.channel === ${activeFrame!.channel}`,
+      1,
+    )
+    const gains0 = await ink('silk-gains')
+    await goToNth(
+      `s => s.type === 'silk:gain' && s.subframe === 1 && s.packetIndex === ${activeFrame!.packetIndex} && s.channel === ${activeFrame!.channel}`,
+      1,
+    )
+    const gains1 = await ink('silk-gains')
+    expect(gains1).toBeGreaterThan(gains0)
+
+    // The envelope appears at the stage-1 step (the coarse estimate)
+    // — before any residual has landed.
+    await goToNth("s => s.type === 'silk:lsf' && s.stage === 'stage1'", 1)
+    expect(await ink('silk-envelope')).toBeGreaterThan(200)
+    // And it GROWS as the residuals refine it (the curve sharpens).
+    const env1 = await ink('silk-envelope')
+    await goToNth("s => s.type === 'silk:lsf' && s.stage === 'residual'", 1)
+    expect(await ink('silk-envelope')).toBeGreaterThan(env1)
+
+    // The pulse stems fill block by block: after the frame's first
+    // block only its 16 samples are inked; after the sign pass (the
+    // frame's last pulse step) all the stems stand. (Pick a frame
+    // whose excitation extends beyond block 0 — the silent start has
+    // all-zero excitation.)
+    const activePulseFrame = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      const signed = steps.find(
+        (s: { type: string; stage: string; pulses: number[]; packetIndex: number; channel: number }) =>
+          s.type === 'silk:pulses' &&
+          s.stage === 'signed' &&
+          s.pulses.slice(16).some((p) => p !== 0),
+      ) as { packetIndex: number; channel: number } | undefined
+      return signed ? { packetIndex: signed.packetIndex, channel: signed.channel } : null
+    })
+    expect(activePulseFrame).not.toBeNull()
+    await goToNth(
+      `s => s.type === 'silk:pulses' && s.stage === 'block' && s.blockIndex === 0 && s.packetIndex === ${activePulseFrame!.packetIndex} && s.channel === ${activePulseFrame!.channel}`,
+      1,
+    )
+    const pulses0 = await ink('silk-pulses')
+    await goToNth(
+      `s => s.type === 'silk:pulses' && s.stage === 'signed' && s.packetIndex === ${activePulseFrame!.packetIndex} && s.channel === ${activePulseFrame!.channel}`,
+      1,
+    )
+    const pulsesSigned = await ink('silk-pulses')
+    expect(pulsesSigned).toBeGreaterThan(pulses0)
   })
 
   test('the SILK tab walks the speech model: envelope, pitch, excitation', async ({ page }) => {

@@ -169,7 +169,7 @@ export function* decodeSilkPayload(
         // redundancy only matters when a frame is actually lost.
         const lbrrIndices = yield* decodeSilkIndices(dec, ch, i, condCoding, n, true)
         yield* decodeSilkPulses(
-          dec, lbrrIndices.signalType, lbrrIndices.quantOffsetType, ch.frameLength, n,
+          dec, lbrrIndices.signalType, lbrrIndices.quantOffsetType, ch.frameLength, n, true,
         )
       }
     }
@@ -226,35 +226,9 @@ export function* decodeSilkPayload(
       }
       const indices = yield* decodeSilkIndices(dec, ch, frameIx, condCoding, n)
       const params = yield* decodeSilkParameters(dec, ch, indices, condCoding, n)
-      const pulseBitStart = dec.bitPos()
       const pulses = yield* decodeSilkPulses(
         dec, indices.signalType, indices.quantOffsetType, ch.frameLength, n,
       )
-      {
-        // The pulse vector lands the moment its bits are read — well
-        // before the synthesis runs (it consumes no bits), so the
-        // excitation view fills mid-frame.
-        yield {
-          type: 'silk:pulses',
-          category: 'silk',
-          bitStart: pulseBitStart,
-          bitEnd: dec.bitPos(),
-          packetIndex,
-          channel: n,
-          pulses,
-          description: `Excitation pulses (ch ${n === 0 ? 'mid' : 'side'}): ${pulses.filter((p) => p !== 0).length} non-zero of ${ch.frameLength} — the shape-encoded amplitudes, decoded shell by shell`,
-        }
-      }
-      yield {
-        type: 'silk:indices',
-        category: 'silk',
-        bitStart: dec.bitPos(),
-        bitEnd: dec.bitPos(),
-        packetIndex,
-        channel: n,
-        indices,
-        description: `SILK indices (ch ${n === 0 ? 'mid' : 'side'}): ${['no-activity', 'unvoiced', 'voiced'][indices.signalType]} frame, quantizer offset ${indices.quantOffsetType}, seed ${indices.seed}`,
-      }
       const pcm = yield* decodeSilkCore(dec, ch, indices, params, pulses, n, frameIx)
       results.push({ indices, params, channel: n, pcm, predQ13: framePredQ13, frameIndex: frameIx })
       ch.nFramesDecoded++

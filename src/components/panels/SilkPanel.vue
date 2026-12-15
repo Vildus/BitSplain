@@ -8,13 +8,13 @@ import type {
   SilkAudioStep,
   SilkFlagsStep,
   SilkGainStep,
-  SilkIndicesStep,
   SilkLsfStep,
-  SilkPulsesStep,
+  SilkPitchStep,
   SilkSynthesisStep,
+  SilkTypeStep,
 } from '@/lib/steps'
 import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
-import { decodePitchLags } from '@/lib/opus/silk/indices'
+import { nlsf2a } from '@/lib/opus/silk/nlsf'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -63,10 +63,17 @@ const channels = computed(() => (tocStep.value?.stereo ? 2 : 1))
 interface FrameView {
   frameIndex: number
   channel: number
+  type?: SilkTypeStep
+  /** The latest gain landing — the partial vector grows per subframe. */
   gain?: SilkGainStep
+  pitch?: SilkPitchStep
+  /** The latest LSF landing — the estimate refines per coefficient,
+   *  the final step carrying the exact vector + LPC halves. */
   lsf?: SilkLsfStep
-  pulses?: SilkPulsesStep
-  indices?: SilkIndicesStep
+  /** The pulse magnitudes per landed 16-sample block. */
+  pulseBlocks: number[][]
+  /** The full signed vector (the sign pass's result). */
+  pulseSigned?: number[]
   synthesis: Partial<Record<SilkSynthesisStep['stage'], SilkSynthesisStep>>
 }
 
@@ -74,31 +81,39 @@ const framesSoFar = computed<FrameView[]>(() => {
   const views: FrameView[] = []
   const perChannel = new Map<number, FrameView>()
   for (const step of stepsSoFar.value) {
-    if (step.type === 'silk:gain') {
+    if (step.type === 'silk:type') {
+      // The frame's first landing: the signal type read opens the view.
       const ch = step.channel
       const cur = perChannel.get(ch)
-      // A gain step always starts a new frame (the emission order is
-      // gain → lsf → pulses → indices → synthesis per frame).
       const view: FrameView = {
         frameIndex: cur ? cur.frameIndex + 1 : 0,
         channel: ch,
+        pulseBlocks: [],
         synthesis: {},
       }
-      view.gain = step
+      view.type = step
       views.push(view)
       perChannel.set(ch, view)
+    } else if (step.type === 'silk:gain') {
+      const view = perChannel.get(step.channel)
+      if (view) view.gain = step
+    } else if (step.type === 'silk:pitch') {
+      const view = perChannel.get(step.channel)
+      if (view) view.pitch = step
     } else if (step.type === 'silk:lsf') {
       const view = perChannel.get(step.channel)
       if (view) view.lsf = step
     } else if (step.type === 'silk:pulses') {
       const view = perChannel.get(step.channel)
-      if (view) view.pulses = step
+      if (!view) continue
+      if (step.stage === 'block') {
+        view.pulseBlocks[step.blockIndex ?? 0] = step.pulses
+      } else {
+        view.pulseSigned = step.pulses
+      }
     } else if (step.type === 'silk:synthesis') {
       const view = perChannel.get(step.channel)
       if (view) view.synthesis[step.stage] = step
-    } else if (step.type === 'silk:indices') {
-      const view = perChannel.get(step.channel)
-      if (view) view.indices = step
     }
   }
   return views
@@ -141,15 +156,7 @@ const TYPE_NAMES = ['no activity', 'unvoiced', 'voiced'] as const
 /** The pitch lags per subframe for the frames walked so far (voiced
  *  frames only) — [frame][subframe] in samples. */
 const pitchTrack = computed(() => {
-  return framesSoFar.value.map((f) => {
-    if (!f.indices || f.indices.indices.signalType !== 2) return null
-    return decodePitchLags(
-      f.indices.indices.lagIndex,
-      f.indices.indices.contourIndex,
-      fsKHz.value,
-      f.gain ? f.gain.gains.length : 4,
-    )
-  })
+  return framesSoFar.value.map((f) => f.pitch?.lags ?? null)
 })
 
 /** The per-frame gains in dB across the packet (for the gain row). */
@@ -210,12 +217,6 @@ function drawEnvelope(): void {
   const fs = fsKHz.value * 1000
   const points = 256
   const dbRange = 40 // dB below the peak
-  // The frame's two halves: the interpolated a0 (first half) and the
-  // final a1 — the envelope they describe.
-  const env0 = envelopeDb(lsf.predCoef[0], points)
-  const env1 = envelopeDb(lsf.predCoef[1], points)
-  const peak = Math.max(...env1, ...env0)
-  const yOf = (db: number) => ((peak - db) / dbRange) * (h - 24)
   const xOf = (i: number) => (i / (points - 1)) * w
 
   // Frequency grid: 0..fs/2 with nice Hz ticks.
@@ -233,7 +234,8 @@ function drawEnvelope(): void {
     ctx.fillText(label, x + 2, h - 3)
   }
 
-  const strokeEnv = (env: number[], color: string, dash: number[]) => {
+  const strokeEnv = (env: number[], peak: number, color: string, dash: number[]) => {
+    const yOf = (db: number) => ((peak - db) / dbRange) * (h - 24)
     ctx.strokeStyle = color
     ctx.lineWidth = 1.5
     ctx.setLineDash(dash)
@@ -246,8 +248,6 @@ function drawEnvelope(): void {
     ctx.stroke()
     ctx.setLineDash([])
   }
-  strokeEnv(env0, '#64748b', [4, 3])
-  strokeEnv(env1, '#38bdf8', [])
 
   // The LSFs: vertical ticks where the two curves agree (every LSF
   // is a zero of A(z) or A(-z) — the envelope's notches).
@@ -263,8 +263,26 @@ function drawEnvelope(): void {
       ctx.stroke()
     }
   }
-  drawLsfs(lsf.nlsf, 'rgba(56, 189, 248, 0.45)')
-  if (lsf.interpolated) drawLsfs(lsf.nlsf0, 'rgba(100, 116, 139, 0.35)')
+
+  if (lsf.stage !== 'final') {
+    // The estimate refining: the landed coefficients exact, the unread
+    // at their predicted values — the curve sharpens per landing.
+    const a1 = nlsf2a(lsf.nlsfSoFar!, lsf.nlsfSoFar!.length)
+    const env = envelopeDb(a1, points)
+    const peak = Math.max(...env)
+    strokeEnv(env, peak, '#38bdf8', [])
+    drawLsfs(lsf.nlsfSoFar!, 'rgba(56, 189, 248, 0.45)')
+  } else {
+    // The final: the frame's two halves — the interpolated a0 (first
+    // half) and the exact a1.
+    const env0 = envelopeDb(lsf.predCoef![0], points)
+    const env1 = envelopeDb(lsf.predCoef![1], points)
+    const peak = Math.max(...env1, ...env0)
+    strokeEnv(env0, peak, '#64748b', [4, 3])
+    strokeEnv(env1, peak, '#38bdf8', [])
+    drawLsfs(lsf.nlsf!, 'rgba(56, 189, 248, 0.45)')
+    if (lsf.interpolated) drawLsfs(lsf.nlsf0!, 'rgba(100, 116, 139, 0.35)')
+  }
 
   // The hover crosshair.
   if (envelopeHover.value) {
@@ -287,7 +305,11 @@ function onEnvelopeHover(event: PointerEvent): void {
   const frame = currentFrame.value
   let db = NaN
   if (frame?.lsf) {
-    const env = envelopeDb(frame.lsf.predCoef[1], 256)
+    const a =
+      frame.lsf.stage === 'final'
+        ? frame.lsf.predCoef![1]
+        : nlsf2a(frame.lsf.nlsfSoFar!, frame.lsf.nlsfSoFar!.length)
+    const env = envelopeDb(a, 256)
     const i = Math.round((x / rect.width) * 255)
     db = env[Math.max(0, Math.min(255, i))]!
   }
@@ -334,7 +356,10 @@ function drawPitch(): void {
     ctx.fillText('pitch appears as the frames decode…', 30, h / 2)
     return
   }
-  const subs = frames[0]?.gain?.gains.length ?? 4
+  // NB: the subframe count comes from the TOC's frame duration — the
+  // partial gain vector grows as the subframes land, which would
+  // rescale the axis mid-frame.
+  const subs = tocStep.value && tocStep.value.frameDurationMs <= 10 ? 2 : 4
   const total = frames.length * subs
   const fs = fsKHz.value
   const curFrame = frames.length - 1
@@ -397,7 +422,10 @@ function drawGains(): void {
     ctx.fillText('gains appear as the frames decode…', 30, h / 2)
     return
   }
-  const subs = frames[0]?.gain?.gains.length ?? 4
+  // NB: the subframe count comes from the TOC's frame duration — the
+  // partial gain vector grows as the subframes land, which would
+  // rescale the axis mid-frame.
+  const subs = tocStep.value && tocStep.value.frameDurationMs <= 10 ? 2 : 4
   const total = frames.length * subs
   const curFrame = frames.length - 1
   ctx.fillStyle = 'rgba(52, 211, 153, 0.06)'
@@ -418,7 +446,7 @@ const pulsesRef = ref<HTMLCanvasElement | null>(null)
 
 function drawPulses(): void {
   const canvas = pulsesRef.value
-  const step = currentFrame.value?.pulses
+  const frame = currentFrame.value
   if (!canvas) return
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(1, Math.floor(canvas.clientWidth))
@@ -434,16 +462,39 @@ function drawPulses(): void {
   ctx.moveTo(0, h / 2 + 0.5)
   ctx.lineTo(w, h / 2 + 0.5)
   ctx.stroke()
-  if (!step) return
-  const n = step.pulses.length
-  const maxAbs = Math.max(1, ...step.pulses.map((v) => Math.abs(v)))
+  if (!frame) return
+  const signed = frame.pulseSigned
+  if (signed) {
+    // The sign pass completed the vector — the final blue/red stems.
+    const maxAbs = Math.max(1, ...signed.map((v) => Math.abs(v)))
+    const colW = w / signed.length
+    for (let i = 0; i < signed.length; i++) {
+      const v = signed[i]!
+      if (v === 0) continue
+      const barH = (Math.abs(v) / maxAbs) * (h / 2 - 4)
+      ctx.fillStyle = v > 0 ? '#38bdf8' : '#f87171'
+      ctx.fillRect(i * colW, v > 0 ? h / 2 - barH : h / 2, Math.max(1, colW * 0.8), barH)
+    }
+    return
+  }
+  // The blocks landing one at a time — magnitudes only, the signs
+  // come later (a neutral slate until then).
+  const n = frame.pulseBlocks.length * 16
+  if (n === 0) return
+  let maxAbs = 1
+  for (const block of frame.pulseBlocks) {
+    for (const v of block) maxAbs = Math.max(maxAbs, Math.abs(v))
+  }
   const colW = w / n
-  for (let i = 0; i < n; i++) {
-    const v = step.pulses[i]!
-    if (v === 0) continue
-    const barH = (Math.abs(v) / maxAbs) * (h / 2 - 4)
-    ctx.fillStyle = v > 0 ? '#38bdf8' : '#f87171'
-    ctx.fillRect(i * colW, v > 0 ? h / 2 - barH : h / 2, Math.max(1, colW * 0.8), barH)
+  for (let b = 0; b < frame.pulseBlocks.length; b++) {
+    const block = frame.pulseBlocks[b]!
+    for (let i = 0; i < 16; i++) {
+      const v = block[i]!
+      if (v === 0) continue
+      const barH = (Math.abs(v) / maxAbs) * (h / 2 - 4)
+      ctx.fillStyle = '#64748b'
+      ctx.fillRect((b * 16 + i) * colW, h / 2 - barH, Math.max(1, colW * 0.8), barH)
+    }
   }
 }
 
@@ -707,15 +758,10 @@ watch(
           "
         >
           <span class="text-slate-500">f{{ frame.frameIndex }}</span>
-          <span v-if="frame.indices">{{ TYPE_NAMES[frame.indices.indices.signalType] }}</span>
+          <span v-if="frame.type">{{ TYPE_NAMES[frame.type.signalType] }}</span>
           <span v-else class="text-slate-600">…</span>
-          <span v-if="frame.indices && frame.indices.indices.signalType === 2" class="text-amber-300">
-            {{ Math.round((fsKHz * 1000) / (decodePitchLags(
-              frame.indices.indices.lagIndex,
-              frame.indices.indices.contourIndex,
-              fsKHz,
-              frame.gain ? frame.gain.gains.length : 4,
-            )?.[0] ?? 1)) }} Hz
+          <span v-if="frame.pitch" class="text-amber-300">
+            {{ Math.round((fsKHz * 1000) / (frame.pitch.lags[0] ?? 1)) }} Hz
           </span>
         </div>
         <p
