@@ -85,7 +85,7 @@ describe('file store wiring for webp', () => {
     const { fileStore, timeline } = setup('webp-groups')
     const model = fileStore.model
     if (model?.kind !== 'webp') throw new Error('expected webp')
-    expect(model.groups.length).toBeGreaterThan(1)
+    expect(model.groups.filter((g) => g.image === 'main').length).toBeGreaterThan(1)
     // Find a pixel step and check the selection follows its group.
     let checked = 0
     for (let i = 0; i < timeline.steps.length && checked < 3; i++) {
@@ -93,7 +93,7 @@ describe('file store wiring for webp', () => {
       if (step.type !== 'webp:pixel:literal' || step.image !== 'main') continue
       timeline.goTo(i)
       const selected = fileStore.scopeBlocks.find(
-        (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === step.groupIndex,
+        (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === step.groupIndex,
       )
       expect(selected).toBeDefined()
       checked++
@@ -104,6 +104,46 @@ describe('file store wiring for webp', () => {
     const last = model.groups[model.groups.length - 1]!
     timeline.goTo(timeline.steps.length - 1)
     expect(last.stepEnd).toBe(model.steps.length)
+  })
+
+  it('exposes the sub-image code groups as blocks with their own keys', () => {
+    const { fileStore } = setup()
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    const subGroups = model.groups.filter((g) => g.image !== 'main')
+    expect(subGroups.length).toBeGreaterThanOrEqual(2) // predictor + color maps
+    for (const g of subGroups) {
+      expect(g.index).toBe(0) // one group per sub-image
+      expect(g.memberIndex).toBeGreaterThan(0)
+      expect(g.tableSteps.green).toBeDefined()
+    }
+    // Keys stay unique across images: main group 0 vs sub-image groups.
+    const keys = new Set(model.groups.map((g) => `${g.memberIndex}:${g.index}`))
+    expect(keys.size).toBe(model.groups.length)
+    // The groups partition the whole log: sorted, non-overlapping, and
+    // the last one covers the pixel data.
+    let prevEnd = 0
+    for (const g of model.groups) {
+      expect(g.stepStart).toBeLessThan(g.stepEnd)
+      expect(g.stepStart).toBeGreaterThanOrEqual(prevEnd)
+      prevEnd = g.stepEnd
+    }
+    expect(model.groups[model.groups.length - 1]!.stepEnd).toBe(model.steps.length)
+  })
+
+  it('selects a sub-image code group while its map decodes', () => {
+    const { fileStore, timeline } = setup()
+    const step = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:literal' && s.image === 'predictor',
+    )
+    expect(step).toBeGreaterThanOrEqual(0)
+    timeline.goTo(step!)
+    const selected = fileStore.scopeBlocks.find(
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'predictor',
+    )
+    expect(selected).toBeDefined()
+    expect(selected!.stepStart).toBeLessThanOrEqual(step!)
+    expect(selected!.stepEnd).toBeGreaterThan(step!)
   })
 
   it('exposes the sub-image views with per-role row completion', () => {
@@ -212,6 +252,8 @@ describe('WebpBlockDetail', () => {
   it('renders the five prefix code tables of the selected group', () => {
     const { pinia, fileStore, timeline } = setup()
     goToType(timeline, 'webp:code-table', 0)
+    // The first code-table step in the log belongs to a sub-image group
+    // (the predictor map decodes before the main image's codes).
     const block = fileStore.scopeBlocks[0]!
     const wrapper = mount(WebpBlockDetail, {
       props: { block: block as never },
@@ -221,6 +263,7 @@ describe('WebpBlockDetail', () => {
     const tables = wrapper.findAllComponents({ name: 'HuffmanTableView' })
     expect(tables.length).toBe(5)
     expect(wrapper.text()).toContain('green + length + cache')
+    expect(wrapper.text()).toContain('the predictor map')
   })
 
   it('highlights the symbol the current step decodes, in tables and trees', async () => {
@@ -232,7 +275,7 @@ describe('WebpBlockDetail', () => {
     expect(litStep).toBeGreaterThanOrEqual(0)
     timeline.goTo(litStep!)
     const block = fileStore.scopeBlocks.find(
-      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === 0,
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === 0,
     )!
     const wrapper = mount(WebpBlockDetail, {
       props: { block: block as never },
@@ -260,7 +303,7 @@ describe('WebpBlockDetail', () => {
     const step = timeline.steps[clStep]!
     if (step.type !== 'webp:code-length') throw new Error('expected code-length')
     const block = fileStore.scopeBlocks.find(
-      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === step.groupIndex,
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === step.groupIndex,
     )!
     const wrapper = mount(WebpBlockDetail, {
       props: { block: block as never },
@@ -280,7 +323,7 @@ describe('WebpBlockDetail', () => {
     expect(copyStep).toBeGreaterThanOrEqual(0)
     timeline.goTo(copyStep!)
     const block = fileStore.scopeBlocks.find(
-      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === 0,
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === 0,
     )!
     const wrapper = mount(WebpBlockDetail, {
       props: { block: block as never },

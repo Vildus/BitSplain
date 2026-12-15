@@ -6,7 +6,7 @@
  * "blocks" of the Blocks & Codes tab.
  */
 import { replayOutput } from '../model'
-import type { DecodeStep, WebpCodeWhich } from '../steps'
+import type { DecodeStep, WebpCodeWhich, WebpImageRole } from '../steps'
 import { decodeWebpSteps, type WebpDecodeResult, type WebpTransformInfo } from './decode-vp8l'
 import { applyInverseTransforms, argbToRgba, type TransformRecord } from './transforms'
 
@@ -22,16 +22,25 @@ export interface WebpTransformModel extends WebpTransformInfo {
   stepIndex: number
 }
 
-/** One prefix code group — the Blocks & Codes unit. */
+/** One prefix code group — the Blocks & Codes unit. The main image has
+ *  one per meta-huffman entry; every sub-image (transform maps, the
+ *  entropy image, the palette) has exactly one of its own, decoded
+ *  before the main image's. `memberIndex` encodes WHICH image (the
+ *  block key member:index stays unique): main = 0, predictor = 1,
+ *  color = 2, entropy = 3, palette = 4. */
 export interface WebpGroupModel {
   kind: 'webpGroup'
-  memberIndex: 0
+  memberIndex: number
   index: number
+  /** The image whose pixels these codes decode. */
+  image: WebpImageRole
   /** Step log range of the group's five code reads [stepStart, stepEnd). */
   stepStart: number
   stepEnd: number
   /** Step indices of the five webp:code-table steps. */
   tableSteps: Partial<Record<WebpCodeWhich, number>>
+  /** The image's color cache bits (sizes the green alphabet). */
+  cacheBits: number
 }
 
 export interface WebpRowModel {
@@ -121,10 +130,22 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   const transforms: WebpTransformModel[] = []
   const rows: WebpRowModel[] = []
   const groups: WebpGroupModel[] = []
-  // Code-reading steps of the main image, bucketed per group.
-  const groupFirst = new Map<number, number>()
-  const groupLast = new Map<number, number>()
+  // Code-reading steps, bucketed per (image, group). Sub-images have a
+  // single group each; the main image has one per meta-huffman entry.
+  const groupFirst = new Map<string, number>()
+  const groupLast = new Map<string, number>()
   const tableSteps = new Map<string, number>()
+  // memberIndex encodes which image a group belongs to.
+  const IMAGE_ORDINAL: Record<string, number> = {
+    main: 0,
+    predictor: 1,
+    color: 2,
+    entropy: 3,
+    palette: 4,
+  }
+  // The color-cache size of each image role (sizes the green alphabet);
+  // the cache step precedes its image's code steps in the log.
+  const imageCacheBits = new Map<string, number>()
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]!
@@ -153,46 +174,53 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
           stepIndex: i,
         })
         break
+      case 'webp:color-cache':
+        imageCacheBits.set(step.image, step.bits ?? 0)
+        break
       case 'webp:simple-code':
       case 'webp:cl-length':
       case 'webp:code-length':
       case 'webp:code-length-repeat':
-        if (step.image === 'main') {
-          groupFirst.set(step.groupIndex, Math.min(groupFirst.get(step.groupIndex) ?? i, i))
-          groupLast.set(step.groupIndex, Math.max(groupLast.get(step.groupIndex) ?? i, i))
+      case 'webp:code-table': {
+        const key = `${step.image}:${step.groupIndex}`
+        groupFirst.set(key, Math.min(groupFirst.get(key) ?? i, i))
+        groupLast.set(key, Math.max(groupLast.get(key) ?? i, i))
+        if (step.type === 'webp:code-table') {
+          tableSteps.set(`${key}:${step.which}`, i)
         }
         break
-      case 'webp:code-table':
-        if (step.image === 'main') {
-          groupFirst.set(step.groupIndex, Math.min(groupFirst.get(step.groupIndex) ?? i, i))
-          groupLast.set(step.groupIndex, Math.max(groupLast.get(step.groupIndex) ?? i, i))
-          tableSteps.set(`${step.groupIndex}:${step.which}`, i)
-        }
-        break
+      }
     }
   }
-  const groupIndices = [...groupFirst.keys()].sort((a, b) => a - b)
-  for (const g of groupIndices) {
+  for (const key of groupFirst.keys()) {
+    const [image, indexStr] = key.split(':') as [WebpImageRole, string]
+    const index = Number(indexStr)
     groups.push({
       kind: 'webpGroup',
-      memberIndex: 0,
-      index: g,
-      stepStart: groupFirst.get(g)!,
-      stepEnd: groupLast.get(g)! + 1,
+      memberIndex: IMAGE_ORDINAL[image] ?? 0,
+      index,
+      image,
+      stepStart: groupFirst.get(key)!,
+      stepEnd: groupLast.get(key)! + 1,
       tableSteps: {
-        green: tableSteps.get(`${g}:green`),
-        red: tableSteps.get(`${g}:red`),
-        blue: tableSteps.get(`${g}:blue`),
-        alpha: tableSteps.get(`${g}:alpha`),
-        dist: tableSteps.get(`${g}:dist`),
+        green: tableSteps.get(`${key}:green`),
+        red: tableSteps.get(`${key}:red`),
+        blue: tableSteps.get(`${key}:blue`),
+        alpha: tableSteps.get(`${key}:alpha`),
+        dist: tableSteps.get(`${key}:dist`),
       },
+      cacheBits: imageCacheBits.get(image) ?? 0,
     })
   }
-  // The last group's log extends over the pixel data it decodes — the
-  // Blocks & Codes tab keeps its selection instead of going blank once
-  // the image data starts (pixel steps refine it to their own group).
-  if (groups.length > 0) {
-    groups[groups.length - 1]!.stepEnd = steps.length
+  // Partition the whole log between the groups (sorted by first step):
+  // each group extends over its own image's pixel steps until the next
+  // group's codes begin, and the last (a main-image group) extends over
+  // the main pixel data — the Blocks & Codes tab keeps its selection
+  // instead of going blank once the image data starts.
+  groups.sort((a, b) => a.stepStart - b.stepStart)
+  for (let i = 0; i < groups.length; i++) {
+    groups[i]!.stepEnd =
+      i + 1 < groups.length ? Math.max(groups[i]!.stepEnd, groups[i + 1]!.stepStart) : steps.length
   }
 
   // Sub-image views: per-role row completion, reconstructed from the

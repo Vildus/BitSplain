@@ -57,6 +57,12 @@ test.describe('WebP images', () => {
     await page.getByTestId('tab-blocks').click()
     await expect(page.getByTestId('webp-block-detail')).toContainText('green + length + cache')
     await expect(page.getByTestId('huffman-table').first()).toBeVisible()
+
+    // The sub-image code groups (the palette's own five codes) are listed
+    // and selectable — the detail names which image they decode.
+    await expect(page.getByTestId('webp-sidebar')).toContainText('sub-image codes')
+    await page.getByTestId('sub-block-palette').click()
+    await expect(page.getByTestId('webp-block-detail')).toContainText('the palette')
   })
 
   test('the bit stream tab annotates a copy step with code vs extra bits', async ({ page }) => {

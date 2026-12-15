@@ -106,17 +106,18 @@ export const useViewStore = defineStore('view', () => {
     if (blocks.length === 0) return null
     // WebP: a pixel step selects the prefix code group that is actually
     // decoding it — scrubbing pixels then hops between the spatially
-    // variant code groups, which is the point of the entropy image.
+    // variant code groups (and into the sub-images' groups), which is
+    // the point of the entropy image.
     const step = timeline.currentStep
     if (
       step &&
       (step.type === 'webp:pixel:literal' ||
         step.type === 'webp:pixel:cache' ||
-        step.type === 'webp:pixel:copy') &&
-      step.image === 'main'
+        step.type === 'webp:pixel:copy')
     ) {
       const byGroup = blocks.find(
-        (b): b is WebpGroupModel => 'kind' in b && b.kind === 'webpGroup' && b.index === step.groupIndex,
+        (b): b is WebpGroupModel =>
+          'kind' in b && b.kind === 'webpGroup' && b.image === step.image && b.index === step.groupIndex,
       )
       if (byGroup) return byGroup
     }

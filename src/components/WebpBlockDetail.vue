@@ -30,6 +30,15 @@ const model = computed(() => {
 
 const WHICH_ORDER: readonly WebpCodeWhich[] = ['green', 'red', 'blue', 'alpha', 'dist']
 
+/** Which image a group decodes pixels of. */
+const IMAGE_LABELS: Record<string, string> = {
+  main: 'the main image',
+  predictor: 'the predictor map',
+  color: 'the color map',
+  entropy: 'the entropy image',
+  palette: 'the palette',
+}
+
 const currentStep = computed(() => timeline.currentStep)
 
 /** The current step belongs to THIS group (a pixel it decodes, or a code
@@ -42,7 +51,7 @@ const stepInGroup = computed(() => {
     step.type === 'webp:pixel:cache' ||
     step.type === 'webp:pixel:copy'
   ) {
-    return step.image === 'main' && step.groupIndex === props.block.index ? step : null
+    return step.image === props.block.image && step.groupIndex === props.block.index ? step : null
   }
   if (
     step.type === 'webp:simple-code' ||
@@ -51,15 +60,16 @@ const stepInGroup = computed(() => {
     step.type === 'webp:code-length-repeat' ||
     step.type === 'webp:code-table'
   ) {
-    return step.image === 'main' && step.groupIndex === props.block.index ? step : null
+    return step.image === props.block.image && step.groupIndex === props.block.index ? step : null
   }
   return null
 })
 
-/** The alphabet size of one of the five codes. */
+/** The alphabet size of one of the five codes (this group's image's
+ *  color cache sizes the green alphabet). */
 function alphabetSize(which: WebpCodeWhich): number {
   if (which === 'green') {
-    return 256 + 24 + (model.value?.colorCacheBits ? 1 << model.value.colorCacheBits : 0)
+    return 256 + 24 + (props.block.cacheBits ? 1 << props.block.cacheBits : 0)
   }
   return which === 'dist' ? 40 : 256
 }
@@ -135,7 +145,7 @@ const construction = computed(() => {
     ) {
       continue
     }
-    if (s.image !== 'main' || s.groupIndex !== props.block.index || s.which !== which) continue
+    if (s.image !== props.block.image || s.groupIndex !== props.block.index || s.which !== which) continue
     if (s.type === 'webp:simple-code') {
       lengths.fill(0)
       lengths[s.symbol0] = 1
@@ -204,7 +214,9 @@ void currentStep
   <div data-testid="webp-block-detail" class="flex flex-col gap-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-sm text-slate-300">
-        Prefix code group <span class="font-bold text-sky-300">#{{ block.index }}</span>
+        Prefix code group
+        <span class="font-bold text-sky-300">#{{ block.index }}</span>
+        of {{ IMAGE_LABELS[block.image] ?? block.image }}
         <span class="text-slate-500"> · {{ stepCount }} steps building its five codes</span>
       </p>
       <button
@@ -221,9 +233,11 @@ void currentStep
       (doubling as the length/cache selector), then red, blue and alpha for
       literals — the distance code only for backward references. A group with
       a single-leaf code reads those symbols with <em>zero</em> bits. The
-      tables below highlight the symbol the current step decodes; scrub the
-      timeline over pixels to watch the selection follow the spatially variant
-      groups.
+      sub-images the decoder walks before the main image (the transform
+      maps, the entropy image, the palette) each bring their own group,
+      shown here too. The tables below highlight the symbol the current step
+      decodes; scrub the timeline over pixels to watch the selection follow
+      the spatially variant groups.
     </p>
 
     <!-- The current backward reference, prefix-decoded step by step. -->

@@ -32,6 +32,13 @@ const transformLabel = (t: WebpTransformModel): string => {
   }
 }
 
+const SUB_IMAGE_LABELS: Record<string, string> = {
+  predictor: 'predictor map codes',
+  color: 'color map codes',
+  entropy: 'entropy image codes',
+  palette: 'palette codes',
+}
+
 const palette = computed(() => {
   const t = model.value?.transforms.find((tr) => tr.type === 'color-indexing')
   return t?.palette ?? null
@@ -130,7 +137,7 @@ const pixelStats = computed(() => {
     <section v-if="model.groups.length">
       <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">prefix code groups</h3>
       <ul class="space-y-0.5">
-        <li v-for="g in model.groups" :key="g.index">
+        <li v-for="g in model.groups.filter((g) => g.image === 'main')" :key="`g-${g.index}`">
           <button
             type="button"
             class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors hover:border-sky-700 hover:bg-sky-950/40"
@@ -139,6 +146,26 @@ const pixelStats = computed(() => {
             @click="viewStore.selectBlock(0, g.index); viewStore.setTab('blocks')"
           >
             group {{ g.index }}
+          </button>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="model.groups.some((g) => g.image !== 'main')">
+      <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+        sub-image codes
+      </h3>
+      <ul class="space-y-0.5">
+        <li v-for="g in model.groups.filter((g) => g.image !== 'main')" :key="`s-${g.image}`">
+          <button
+            type="button"
+            class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors hover:border-sky-700 hover:bg-sky-950/40"
+            :class="viewStore.selectedBlockKey === `${g.memberIndex}:${g.index}` ? 'border-sky-600 bg-sky-950/40' : 'border-slate-800'"
+            :data-testid="`sub-block-${g.image}`"
+            :title="`the five codes the ${g.image} image decodes through — read before the main image's`"
+            @click="viewStore.selectBlock(g.memberIndex, g.index); viewStore.setTab('blocks')"
+          >
+            {{ SUB_IMAGE_LABELS[g.image] ?? g.image }}
           </button>
         </li>
       </ul>
