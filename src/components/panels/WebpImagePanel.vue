@@ -3,15 +3,19 @@
  * The WebP lossless Image tab: the final image painted row by row as
  * the entropy decode completes scanlines (the inverse transforms are
  * row-local, so a finished residual row means a finished final row),
- * with the pre-transform residual view, the live decode highlight, a
- * predictor strip and the per-pixel prediction-math inspector.
+ * with the pre-transform residual view, the live decode highlight, and
+ * the per-pixel prediction-math inspector.
  *
  * The view chips switch between the main image and the sub-images the
  * decoder walked on its way there (the predictor/color maps, the
  * entropy image, the palette) — "auto" follows whichever image the
- * timeline is currently decoding. Transparency is composited over the
- * checkerboard (so transparent ≠ opaque black), with a grayscale
- * alpha-channel view for close inspection.
+ * timeline is decoding. The right-hand column overlays those maps onto
+ * the final image at a chosen opacity (with per-mode legends), and the
+ * bottom toolbox explains hovered pixels — the prediction math on the
+ * main image, the cell's meaning (predictor mode, color multipliers,
+ * code group, palette entry) on the maps. Transparency is composited
+ * over the checkerboard, with a grayscale alpha-channel view for close
+ * inspection.
  */
 import { computed, ref } from 'vue'
 
@@ -37,8 +41,15 @@ const model = computed(() => {
 })
 
 type ViewRole = 'main' | WebpSubImageView['role']
+type OverlayRole = 'off' | 'predictor' | 'color' | 'entropy'
 /** Which view to show; 'auto' follows the step being decoded. */
 const viewMode = ref<'auto' | ViewRole>('auto')
+/** Which map (if any) is superimposed on the final main image. */
+const overlayRole = ref<OverlayRole>('off')
+/** The overlay blend strength (quantized to 5% steps — dragging the
+ *  slider must not re-blend a multi-megapixel buffer per pixel of
+ *  slider movement). */
+const overlayOpacityPct = ref(50)
 
 const subImages = computed(() => model.value?.subImages ?? [])
 
@@ -77,6 +88,20 @@ const showResidual = ref(false)
 /** Render the alpha channel as grayscale instead of RGB (main). */
 const showAlpha = ref(false)
 
+/** The overlay is a final-main-view feature (the residual stream has a
+ *  different, palette-packed geometry; the alpha view replaces RGB). */
+const overlayable = computed(
+  () => activeRole.value === 'main' && !showResidual.value && !showAlpha.value,
+)
+
+const overlayView = computed<WebpSubImageView | null>(() =>
+  overlayRole.value !== 'off' && overlayable.value
+    ? (subImages.value.find((v) => v.role === overlayRole.value) ?? null)
+    : null,
+)
+
+const overlayOpacity = computed(() => Math.round(overlayOpacityPct.value / 5) * 5 / 100)
+
 // --- per-view pixels / geometry ---
 
 const info = computed<PngImageInfo>(() => ({
@@ -87,12 +112,48 @@ const info = computed<PngImageInfo>(() => ({
   interlaced: false,
 }))
 
-/** The main image's display bytes: final or residual, alpha or RGB. */
+/** The color a map cell renders as (shared by the sub-image views and
+ *  the main-image overlay): predictor → mode palette, entropy → group
+ *  index, everything else → the cell's own ARGB. */
+function roleColor(role: WebpSubImageView['role'], px: number): readonly [number, number, number] {
+  if (role === 'predictor') {
+    return PREDICTOR_COLORS[(px >>> 8) & 0xff] ?? [100, 116, 139]
+  }
+  if (role === 'entropy') {
+    return groupIndexColor((px >>> 8) & 0xffff)
+  }
+  return [(px >>> 16) & 0xff, (px >>> 8) & 0xff, px & 0xff]
+}
+
+/** The main image's display bytes: final or residual, alpha or RGB,
+ *  with the map overlay blended in when one is active. */
 const mainPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
   const base = showResidual.value ? m.residual : m.pixels
-  if (!showAlpha.value) return base
+  if (!showAlpha.value) {
+    const view = overlayView.value
+    if (!view) return base
+    // Blend each map cell's color over the final pixels it covers —
+    // the block sizes account for palette-packing (packed maps cover
+    // 2^widthBits final columns per cell).
+    const t = overlayOpacity.value
+    const out = new Uint8Array(base.length)
+    for (let y = 0; y < m.height; y++) {
+      const mapRow = Math.min((y / view.blockH) | 0, view.height - 1)
+      const rowBase = mapRow * view.width
+      for (let x = 0; x < m.width; x++) {
+        const mapX = Math.min((x / view.blockW) | 0, view.width - 1)
+        const rgb = roleColor(view.role, view.argb[rowBase + mapX]!)
+        const o = (y * m.width + x) * 4
+        out[o] = base[o]! * (1 - t) + rgb[0] * t
+        out[o + 1] = base[o + 1]! * (1 - t) + rgb[1] * t
+        out[o + 2] = base[o + 2]! * (1 - t) + rgb[2] * t
+        out[o + 3] = base[o + 3]!
+      }
+    }
+    return out
+  }
   const out = new Uint8Array(base.length)
   for (let i = 0; i < base.length; i += 4) {
     out[i] = out[i + 1] = out[i + 2] = base[i + 3]!
@@ -107,15 +168,7 @@ const subPixels = computed<Uint8Array>(() => {
   if (!view) return new Uint8Array(0)
   const out = new Uint8Array(view.argb.length * 4)
   for (let i = 0; i < view.argb.length; i++) {
-    const px = view.argb[i]!
-    let rgb: readonly [number, number, number]
-    if (view.role === 'predictor') {
-      rgb = PREDICTOR_COLORS[(px >>> 8) & 0xff] ?? [100, 116, 139]
-    } else if (view.role === 'entropy') {
-      rgb = groupIndexColor((px >>> 8) & 0xffff)
-    } else {
-      rgb = [(px >>> 16) & 0xff, (px >>> 8) & 0xff, px & 0xff]
-    }
+    const rgb = roleColor(view.role, view.argb[i]!)
     out[i * 4] = rgb[0]
     out[i * 4 + 1] = rgb[1]
     out[i * 4 + 2] = rgb[2]
@@ -147,8 +200,6 @@ const scanlines = computed(() => {
       filterType: 0,
     }))
   }
-  const width = showResidual.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)
-  void width
   return (model.value?.rows ?? []).map((r) => ({
     pass: 0,
     rowIndex: r.rowIndex,
@@ -222,22 +273,45 @@ const cursorInfo = computed(() => {
   return null
 })
 
-// --- predictor strip: one cell per row, colored by its block's mode ---
-const predictorTransform = computed(() =>
-  model.value?.transforms.find((t) => t.type === 'predictor') ?? null,
-)
-
-/** The predictor mode of the first block a row passes through. */
-function rowPredictor(rowIndex: number): number {
-  const t = predictorTransform.value
-  if (!t?.map) return -1
-  const mapW = t.mapWidth ?? 1
-  return (t.map[(rowIndex >> (t.sizeBits ?? 2)) * mapW]! >> 8) & 0xff
+// --- overlay legends ---
+const OVERLAY_LABELS: Record<OverlayRole, string> = {
+  off: 'off',
+  predictor: 'predictor map',
+  color: 'color map',
+  entropy: 'entropy image',
 }
 
-const maxStripCells = 2048
+const overlayLegend = computed(() => {
+  if (!overlayView.value) return null
+  const view = overlayView.value
+  if (view.role === 'predictor') {
+    // The modes actually present in the map.
+    const present = new Set<number>()
+    for (const px of view.argb) present.add((px >>> 8) & 0xff)
+    return {
+      kind: 'predictor' as const,
+      entries: [...present].sort((a, b) => a - b).map((mode) => ({
+        mode,
+        name: PREDICTOR_NAMES[mode] ?? `mode ${mode}`,
+        color: PREDICTOR_COLORS[mode] ?? [100, 116, 139],
+      })),
+    }
+  }
+  if (view.role === 'entropy') {
+    const present = new Set<number>()
+    for (const px of view.argb) present.add((px >>> 8) & 0xffff)
+    return {
+      kind: 'entropy' as const,
+      entries: [...present].sort((a, b) => a - b).map((group) => ({
+        group,
+        color: groupIndexColor(group),
+      })),
+    }
+  }
+  return null
+})
 
-// --- hover prediction-math inspector (main view only) ---
+// --- hover inspector ---
 const hovered = ref<{ x: number; y: number } | null>(null)
 
 function onHover(pixel: { x: number; y: number } | null): void {
@@ -271,10 +345,79 @@ function rgbaAt(x: number, y: number): [number, number, number, number] | null {
   return [m.pixels[o]!, m.pixels[o + 1]!, m.pixels[o + 2]!, m.pixels[o + 3]!]
 }
 
-const hoverInfo = computed(() => {
+/** The main-image region a map cell covers (for hover explanations). */
+function cellRegion(view: WebpSubImageView, cx: number, cy: number): string {
+  const m = model.value!
+  const x0 = cx * view.blockW
+  const x1 = Math.min((cx + 1) * view.blockW, m.width) - 1
+  const y0 = cy * view.blockH
+  const y1 = Math.min((cy + 1) * view.blockH, m.height) - 1
+  return `main-image pixels x ${x0}–${x1}, rows ${y0}–${y1}`
+}
+
+function toSigned(v: number): number {
+  return v >= 128 ? v - 256 : v
+}
+
+const hoverSub = computed(() => {
   const m = model.value
   const h = hovered.value
-  if (!m || !h || activeRole.value !== 'main') return null
+  if (!m || !h) return null
+  // Sub-image views: explain the hovered CELL's meaning.
+  const view = activeSubImage.value
+  if (!view) return null
+  if (h.x >= view.width || h.y >= view.height) return null
+  const row = view.rows[h.y]
+  if (!row || row.stepIndex > timeline.current) return null
+  const px = view.argb[h.y * view.width + h.x]!
+  if (view.role === 'predictor') {
+    const mode = (px >>> 8) & 0xff
+    return {
+      swatch: roleColor('predictor', px) as [number, number, number],
+      title: `predictor map cell (${h.x}, ${h.y})`,
+      lines: [
+        `prediction mode ${mode}: ${PREDICTOR_NAMES[mode] ?? '?'}`,
+        cellRegion(view, h.x, h.y),
+      ],
+    }
+  }
+  if (view.role === 'color') {
+    const g2r = toSigned(px & 0xff)
+    const g2b = toSigned((px >>> 8) & 0xff)
+    const r2b = toSigned((px >>> 16) & 0xff)
+    return {
+      swatch: roleColor('color', px) as [number, number, number],
+      title: `color map cell (${h.x}, ${h.y})`,
+      lines: [
+        `green_to_red ${g2r} · green_to_blue ${g2b} · red_to_blue ${r2b} (3.5 fixed-point)`,
+        `red += (g2r × green) >> 5 · blue += (g2b × green + r2b × red) >> 5 — over ${cellRegion(view, h.x, h.y)}`,
+      ],
+    }
+  }
+  if (view.role === 'entropy') {
+    const group = (px >>> 8) & 0xffff
+    return {
+      swatch: roleColor('entropy', px) as [number, number, number],
+      title: `entropy image cell (${h.x}, ${h.y})`,
+      lines: [
+        `meta prefix code group #${group} — those pixels decode through this group's five codes`,
+        cellRegion(view, h.x, h.y),
+      ],
+    }
+  }
+  // palette
+  return {
+    swatch: [(px >>> 16) & 0xff, (px >>> 8) & 0xff, px & 0xff] as [number, number, number],
+    title: `palette index ${h.x}`,
+    lines: [`#${px.toString(16).padStart(8, '0')} — alpha ${(px >>> 24) & 0xff}`],
+  }
+})
+
+const hoverMain = computed(() => {
+  const m = model.value
+  const h = hovered.value
+  if (!m || !h || activeSubImage.value) return null
+  // The main image: RGBA + the prediction math.
   if (m.pixels.length === 0) return null
   if (h.x >= m.width || h.y >= m.height) return null
   const row = m.rows[h.y]
@@ -286,9 +429,7 @@ const hoverInfo = computed(() => {
     h.y > 0 && h.x < m.width - 1 ? rgbaAt(h.x + 1, h.y - 1) : h.y > 0 && h.x === m.width - 1 ? rgbaAt(0, h.y) : null
   const upLeft = h.x > 0 && h.y > 0 ? rgbaAt(h.x - 1, h.y - 1) : null
 
-  // The predictor math (when the transform is present and the pixel is
-  // not on a border where the special rules apply).
-  const pt = predictorTransform.value
+  const pt = m.transforms.find((t) => t.type === 'predictor')
   let prediction: { mode: number; pred: [number, number, number, number] } | null = null
   if (pt?.map && h.x > 0 && h.y > 0) {
     const mapW = pt.mapWidth ?? 1
@@ -324,7 +465,6 @@ const transformSummary = computed(() => {
 })
 
 function roleCss(role: ViewRole): string {
-  // chip colors per role
   switch (role) {
     case 'main':
       return 'bg-sky-600 text-white'
@@ -426,30 +566,70 @@ function roleCss(role: ViewRole): string {
         <p v-else class="p-4 text-xs text-slate-500">No image data decoded (decode error).</p>
       </div>
 
-      <!-- Predictor strip: one cell per row, color = the row's first block's mode -->
+      <!-- Overlay column: superimpose the maps onto the final image -->
       <div
-        v-if="predictorTransform && activeRole === 'main'"
-        class="flex w-24 shrink-0 flex-col gap-2"
-        data-testid="predictor-strip"
+        v-if="activeRole === 'main' && !showResidual && !showAlpha"
+        class="flex w-36 shrink-0 flex-col gap-2"
+        data-testid="overlay-panel"
       >
-        <p class="text-[10px] uppercase tracking-wider text-slate-500">predictors</p>
-        <div class="flex min-h-0 flex-1 flex-wrap content-start gap-px overflow-y-auto">
+        <p class="text-[10px] uppercase tracking-wider text-slate-500">overlay</p>
+        <div class="flex flex-col gap-1">
           <button
-            v-for="(row, i) in model?.rows.slice(0, maxStripCells) ?? []"
-            :key="i"
+            v-for="(_, role) in OVERLAY_LABELS"
+            :key="role"
             type="button"
-            class="h-2 w-2 rounded-[1px]"
-            :style="{ backgroundColor: `rgb(${(PREDICTOR_COLORS[rowPredictor(row.rowIndex)] ?? [100, 116, 139]).join(',')})`, opacity: row.stepIndex <= timeline.current ? 1 : 0.2 }"
-            :title="`row ${row.rowIndex}: predictor ${PREDICTOR_NAMES[rowPredictor(row.rowIndex)] ?? '?'} — click to jump`"
-            @click="timeline.pause(); timeline.goTo(row.stepIndex)"
-          />
+            class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+            :class="overlayRole === role ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+            :data-testid="`overlay-${role}`"
+            :disabled="role !== 'off' && !subImages.some((v) => v.role === role)"
+            :title="role === 'off' ? 'No overlay' : `Superimpose the ${OVERLAY_LABELS[role]} onto the final image`"
+            @click="overlayRole = role"
+          >
+            {{ OVERLAY_LABELS[role] }}
+          </button>
         </div>
-        <div class="space-y-0.5 text-[9px] text-slate-500">
-          <p class="flex items-center gap-1">
-            <span class="inline-block h-2 w-3 rounded-sm bg-orange-600" />
-            one cell per row
-          </p>
-          <p>color = block's mode</p>
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+          opacity {{ overlayOpacityPct }}%
+          <input
+            v-model.number="overlayOpacityPct"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="accent-sky-500"
+            data-testid="overlay-opacity"
+            :disabled="overlayRole === 'off'"
+          />
+        </label>
+        <div v-if="overlayLegend" class="min-h-0 flex-1 space-y-1 overflow-y-auto text-[9px] text-slate-500" data-testid="overlay-legend">
+          <template v-if="overlayLegend.kind === 'predictor'">
+            <p
+              v-for="entry in overlayLegend.entries"
+              :key="entry.mode"
+              class="flex items-center gap-1.5 leading-tight"
+            >
+              <span
+                class="inline-block size-2.5 shrink-0 rounded-[2px] border border-black/30"
+                :style="{ backgroundColor: `rgb(${entry.color.join(',')})` }"
+              />
+              <span class="min-w-0 break-words">
+                {{ entry.mode }}: {{ entry.name }}
+              </span>
+            </p>
+          </template>
+          <template v-else>
+            <p
+              v-for="entry in overlayLegend.entries"
+              :key="entry.group"
+              class="flex items-center gap-1.5"
+            >
+              <span
+                class="inline-block size-2.5 shrink-0 rounded-[2px] border border-black/30"
+                :style="{ backgroundColor: `rgb(${entry.color.join(',')})` }"
+              />
+              group #{{ entry.group }}
+            </p>
+          </template>
         </div>
       </div>
     </div>
@@ -463,75 +643,93 @@ function roleCss(role: ViewRole): string {
       {{ cursorInfo.text }}
     </div>
 
-    <!-- Hover prediction-math inspector -->
+    <!-- Hover inspector: the cell's meaning on the sub-image views, the
+         prediction math on the main image -->
     <div
-      v-if="hoverInfo"
+      v-if="hoverSub || hoverMain"
       class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs"
       data-testid="predictor-math"
     >
-      <p class="mb-1 text-slate-300">
-        pixel ({{ hovered!.x }}, {{ hovered!.y }}) — row {{ hoverInfo.rowIndex }}
-        <template v-if="hoverInfo.prediction">
-          — predictor <span class="font-bold text-sky-300">{{ PREDICTOR_NAMES[hoverInfo.prediction.mode] }}</span>
-        </template>
-      </p>
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
-        <span class="flex items-center gap-1 text-slate-400">
-          RGBA:
+      <!-- Sub-image cell explanation -->
+      <template v-if="hoverSub">
+        <p class="mb-1 flex items-center gap-2 text-slate-300">
           <span
             class="inline-block size-3 rounded-sm border border-black/30"
-            :style="{ backgroundColor: `rgb(${hoverInfo.rgba[0]}, ${hoverInfo.rgba[1]}, ${hoverInfo.rgba[2]})` }"
+            :style="{ backgroundColor: `rgb(${hoverSub.swatch.join(',')})` }"
           />
-          {{ hoverInfo.rgba.join(', ') }}
-        </span>
-        <span class="flex items-center gap-1 text-slate-500">
-          L:
-          <span
-            v-if="hoverInfo.left"
-            class="inline-block size-3 rounded-sm border border-black/30"
-            :style="{ backgroundColor: `rgb(${hoverInfo.left[0]}, ${hoverInfo.left[1]}, ${hoverInfo.left[2]})` }"
-          />
-          {{ hoverInfo.left?.slice(0, 3).join(', ') ?? '—' }}
-        </span>
-        <span class="flex items-center gap-1 text-slate-500">
-          T:
-          <span
-            v-if="hoverInfo.up"
-            class="inline-block size-3 rounded-sm border border-black/30"
-            :style="{ backgroundColor: `rgb(${hoverInfo.up[0]}, ${hoverInfo.up[1]}, ${hoverInfo.up[2]})` }"
-          />
-          {{ hoverInfo.up?.slice(0, 3).join(', ') ?? '—' }}
-        </span>
-        <span class="flex items-center gap-1 text-slate-500">
-          TR:
-          <span
-            v-if="hoverInfo.upRight"
-            class="inline-block size-3 rounded-sm border border-black/30"
-            :style="{ backgroundColor: `rgb(${hoverInfo.upRight[0]}, ${hoverInfo.upRight[1]}, ${hoverInfo.upRight[2]})` }"
-          />
-          {{ hoverInfo.upRight?.slice(0, 3).join(', ') ?? '—' }}
-        </span>
-        <span class="flex items-center gap-1 text-slate-500">
-          TL:
-          <span
-            v-if="hoverInfo.upLeft"
-            class="inline-block size-3 rounded-sm border border-black/30"
-            :style="{ backgroundColor: `rgb(${hoverInfo.upLeft[0]}, ${hoverInfo.upLeft[1]}, ${hoverInfo.upLeft[2]})` }"
-          />
-          {{ hoverInfo.upLeft?.slice(0, 3).join(', ') ?? '—' }}
-        </span>
-      </div>
-      <p v-if="hoverInfo.prediction" class="mt-1 text-[11px] leading-relaxed text-slate-500">
-        final = predicted + residual, per channel mod 256 — predicted
-        {{ hoverInfo.prediction.pred.join(', ') }} + residual
-        {{ hoverInfo.residualDelta!.join(', ') }}.
-        The swatches are the reconstructed neighbors the predictor read (TR wraps
-        to the row start at the right edge).
-      </p>
-      <p v-else class="mt-1 text-[11px] text-slate-500">
-        The pixel's alpha is composited over the checkerboard in the canvas —
-        fully transparent shows the checker, opaque black shows black.
-      </p>
+          {{ hoverSub.title }}
+        </p>
+        <p v-for="line in hoverSub.lines" :key="line" class="text-[11px] leading-relaxed text-slate-400">
+          {{ line }}
+        </p>
+      </template>
+
+      <!-- Main image: RGBA + prediction math -->
+      <template v-else-if="hoverMain">
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hovered!.x }}, {{ hovered!.y }}) — row {{ hoverMain.rowIndex }}
+          <template v-if="hoverMain.prediction">
+            — predictor <span class="font-bold text-sky-300">{{ PREDICTOR_NAMES[hoverMain.prediction.mode] }}</span>
+          </template>
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+          <span class="flex items-center gap-1 text-slate-400">
+            RGBA:
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverMain.rgba[0]}, ${hoverMain.rgba[1]}, ${hoverMain.rgba[2]})` }"
+            />
+            {{ hoverMain.rgba.join(', ') }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            L:
+            <span
+              v-if="hoverMain.left"
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverMain.left[0]}, ${hoverMain.left[1]}, ${hoverMain.left[2]})` }"
+            />
+            {{ hoverMain.left?.slice(0, 3).join(', ') ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            T:
+            <span
+              v-if="hoverMain.up"
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverMain.up[0]}, ${hoverMain.up[1]}, ${hoverMain.up[2]})` }"
+            />
+            {{ hoverMain.up?.slice(0, 3).join(', ') ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            TR:
+            <span
+              v-if="hoverMain.upRight"
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverMain.upRight[0]}, ${hoverMain.upRight[1]}, ${hoverMain.upRight[2]})` }"
+            />
+            {{ hoverMain.upRight?.slice(0, 3).join(', ') ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            TL:
+            <span
+              v-if="hoverMain.upLeft"
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverMain.upLeft[0]}, ${hoverMain.upLeft[1]}, ${hoverMain.upLeft[2]})` }"
+            />
+            {{ hoverMain.upLeft?.slice(0, 3).join(', ') ?? '—' }}
+          </span>
+        </div>
+        <p v-if="hoverMain.prediction" class="mt-1 text-[11px] leading-relaxed text-slate-500">
+          final = predicted + residual, per channel mod 256 — predicted
+          {{ hoverMain.prediction.pred.join(', ') }} + residual
+          {{ hoverMain.residualDelta!.join(', ') }}.
+          The swatches are the reconstructed neighbors the predictor read (TR wraps
+          to the row start at the right edge).
+        </p>
+        <p v-else class="mt-1 text-[11px] text-slate-500">
+          The pixel's alpha is composited over the checkerboard in the canvas —
+          fully transparent shows the checker, opaque black shows black.
+        </p>
+      </template>
     </div>
   </div>
 </template>

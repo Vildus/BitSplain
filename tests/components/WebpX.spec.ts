@@ -7,6 +7,7 @@ import WebpSidebar from '@/components/WebpSidebar.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
+import { PREDICTOR_COLORS } from '@/lib/webp/constants'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -224,7 +225,10 @@ describe('WebpImagePanel', () => {
     goToType(timeline, 'webp:scanline', 10)
     const after = completedAt(timeline.current)
     expect(after).toBeGreaterThan(before)
-    expect(wrapper.text()).toContain('predictors')
+    // The predictor strip is gone (predictors are per-block, not per-row);
+    // the overlay column replaced it.
+    expect(wrapper.find('[data-testid="predictor-strip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="overlay-panel"]').exists()).toBe(true)
   })
 
   it('toggles between final and residual views', async () => {
@@ -300,6 +304,91 @@ describe('WebpImagePanel', () => {
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     await wrapper.find('[data-testid="alpha-toggle"]').trigger('click')
     expect(wrapper.text()).toContain('alpha channel')
+  })
+
+  it('superimposes the predictor map over the final image at the chosen opacity', async () => {
+    const { pinia, fileStore } = setup()
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+
+    // No overlay: the raw final pixels pass through.
+    expect(canvas.props('pixels')).toBe(model.pixels)
+
+    // Predictor overlay at the default 50%: each pixel is the blend of
+    // its final color and its map cell's mode color.
+    await wrapper.find('[data-testid="overlay-predictor"]').trigger('click')
+    await nextTick()
+    const view = model.subImages.find((v) => v.role === 'predictor')!
+    const blended = canvas.props('pixels') as Uint8Array
+    const probe = (x: number, y: number) => {
+      const mapX = Math.min((x / view.blockW) | 0, view.width - 1)
+      const mapY = Math.min((y / view.blockH) | 0, view.height - 1)
+      const mode = (view.argb[mapY * view.width + mapX]! >>> 8) & 0xff
+      const color = PREDICTOR_COLORS[mode]!
+      const o = (y * model.width + x) * 4
+      for (let c = 0; c < 3; c++) {
+        const expected = model.pixels[o + c]! * 0.5 + color[c]! * 0.5
+        // The blend lands in a Uint8Array — truncation vs rounding ±1.
+        expect(Math.abs(blended[o + c]! - expected), `pixel (${x},${y}) channel ${c}`).toBeLessThanOrEqual(1)
+      }
+      expect(blended[o + 3]!).toBe(model.pixels[o + 3]!) // alpha untouched
+    }
+    probe(10, 10)
+    probe(90, 70)
+    probe(0, 0)
+
+    // The opacity slider re-blends; the legend lists the modes in use.
+    await wrapper.find('[data-testid="overlay-opacity"]').setValue(100)
+    await nextTick()
+    const solid = canvas.props('pixels') as Uint8Array
+    const o2 = (10 * model.width + 10) * 4
+    const mapX = Math.min((10 / view.blockW) | 0, view.width - 1)
+    const mode = (view.argb[mapX]! >>> 8) & 0xff
+    expect(solid[o2]).toBe(PREDICTOR_COLORS[mode]![0])
+    // The legend lists the modes actually present in the map (this
+    // sample uses a single mode for its one block).
+    expect(wrapper.find('[data-testid="overlay-legend"]').text()).toContain('ClampAddSubtractFull')
+
+    // The residual view leaves the overlay behind (different geometry).
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(canvas.props('pixels')).toBe(model.residual)
+  })
+
+  it('explains hovered sub-image cells in the bottom toolbox', async () => {
+    const { pinia, fileStore } = setup()
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const timeline = useTimelineStore()
+
+    // Lock onto the predictor map and finish its decode, then hover a cell.
+    const chips = wrapper.findAll('[data-testid="webp-view-chips"] button')
+    await chips.find((b) => b.text().includes('predictor map'))!.trigger('click')
+    const lastPredRow = model.subImages.find((v) => v.role === 'predictor')!.rows.at(-1)!
+    timeline.goTo(lastPredRow.stepIndex)
+    await nextTick()
+    canvas.vm.$emit('hover', { x: 0, y: 0 })
+    await nextTick()
+    let box = wrapper.find('[data-testid="predictor-math"]')
+    expect(box.text()).toContain('predictor map cell')
+    expect(box.text()).toContain('prediction mode')
+    expect(box.text()).toContain('main-image pixels')
+
+    // The color map explains its multipliers (advance past its decode —
+    // it is read after the predictor map).
+    await chips.find((b) => b.text().includes('color map'))!.trigger('click')
+    const lastColorRow = model.subImages.find((v) => v.role === 'color')!.rows.at(-1)!
+    timeline.goTo(lastColorRow.stepIndex)
+    await nextTick()
+    canvas.vm.$emit('hover', { x: 0, y: 0 })
+    await nextTick()
+    box = wrapper.find('[data-testid="predictor-math"]')
+    expect(box.text()).toContain('color map cell')
+    expect(box.text()).toContain('green_to_red')
   })
 })
 

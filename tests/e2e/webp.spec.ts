@@ -12,10 +12,12 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('webp-sidebar')).toContainText('VP8L')
     await expect(page.getByTestId('webp-sidebar')).toContainText('predictor')
 
-    // The Image tab renders a canvas and the predictor strip.
+    // The Image tab renders a canvas and the overlay column (which
+    // replaced the per-row predictor strip — predictors are per-block).
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('image-canvas')).toBeVisible()
-    await expect(page.getByTestId('predictor-strip')).toBeVisible()
+    await expect(page.getByTestId('overlay-panel')).toBeVisible()
+    await expect(page.getByTestId('predictor-strip')).toHaveCount(0)
 
     // At the start nothing is painted; jump to the last scanline step.
     const initial = await sample(page, 48, 36)
@@ -36,6 +38,11 @@ test.describe('WebP images', () => {
     // The hover inspector shows the prediction math.
     await page.getByTestId('image-canvas').hover({ position: { x: 100, y: 100 } })
     await expect(page.getByTestId('predictor-math')).toContainText('RGBA')
+
+    // The predictor map superimposes over the final image, with a legend.
+    await page.getByTestId('overlay-predictor').click()
+    await expect(page.getByTestId('overlay-legend')).toContainText('ClampAddSubtractFull')
+    await page.getByTestId('overlay-off').click()
 
     // The residual toggle swaps the pixel stream view.
     await page.getByTestId('residual-toggle').click()

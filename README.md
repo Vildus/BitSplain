@@ -212,11 +212,17 @@ doubles as a consistency check.
   image (colored by prefix code group) and the palette — with an *auto*
   mode that follows whichever image the timeline is decoding. The current
   step's pixels glow sky-blue (a literal lights one pixel; a copy lights a
-  strip across rows); the predictor strip navigates by row with one
-  color-coded cell per row (its block's prediction mode). Hover any pixel
-  for its RGBA value and the **prediction math**: the L/T/TR/TL swatches,
-  the predictor formula it used, and the predicted + residual = final
-  arithmetic. Click a pixel to jump to its row's step. In Blocks & Codes,
+  strip across rows). The right-hand column superimposes the maps onto
+  the final image at a chosen opacity — the predictor map (colored by
+  prediction mode, with a legend of the modes in use), the color map,
+  or the entropy image (colored by prefix code group) — with block
+  sizes that account for palette packing. Hover any pixel for its RGBA
+  value and the **prediction math**: the L/T/TR/TL swatches, the
+  predictor formula it used, and the predicted + residual = final
+  arithmetic; hover a map cell to have its meaning explained (the
+  prediction mode and the main-image region it governs, the color
+  multipliers, the code group, the palette entry). Click a pixel to
+  jump to its row's step. In Blocks & Codes,
   the five code tables per group highlight the symbol being decoded (the
   selection follows the spatially variant groups as you scrub pixels),
   the code-length grid fills in as the table is read, and every table

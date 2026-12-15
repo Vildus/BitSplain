@@ -61,6 +61,11 @@ export interface WebpSubImageView {
   argb: Uint32Array
   /** The step index at which each row completed decoding. */
   rows: { rowIndex: number; stepIndex: number }[]
+  /** How many FINAL-image pixels one map cell covers (for overlays):
+   *  the block size, scaled by the color-indexing width factor when the
+   *  map was read after the palette transform. 1 for the palette. */
+  blockW: number
+  blockH: number
 }
 
 export interface WebpFileModel {
@@ -267,15 +272,21 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
 
   const subImages: WebpSubImageView[] = []
   if (result) {
+    // A map read after the color-indexing transform lives in packed
+    // columns — its cells then cover 2^widthBits FINAL pixels each.
+    let widthFactor = 1
     for (const t of result.transforms) {
-      if ((t.type === 'predictor' || t.type === 'cross-color') && t.map) {
+      if (t.type === 'predictor' || t.type === 'cross-color') {
+        const block = 1 << (t.sizeBits ?? 2)
         subImages.push({
           role: t.type === 'predictor' ? 'predictor' : 'color',
           label: t.type === 'predictor' ? 'predictor map' : 'color map',
           width: t.mapWidth ?? 1,
           height: t.mapHeight ?? 1,
-          argb: t.map,
+          argb: t.map!,
           rows: roleRows.get(t.type === 'predictor' ? 'predictor' : 'color') ?? [],
+          blockW: block * widthFactor,
+          blockH: block,
         })
       }
       if (t.type === 'color-indexing' && t.palette) {
@@ -286,10 +297,14 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
           height: 1,
           argb: t.palette,
           rows: roleRows.get('palette') ?? [],
+          blockW: 1,
+          blockH: 1,
         })
+        widthFactor *= 1 << (t.widthBits ?? 0)
       }
     }
     if (result.metaPrefix.present && result.metaPrefix.map) {
+      const block = 1 << result.metaPrefix.prefixBits
       subImages.push({
         role: 'entropy',
         label: 'entropy image',
@@ -297,6 +312,8 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
         height: result.metaPrefix.mapHeight,
         argb: result.metaPrefix.map,
         rows: roleRows.get('entropy') ?? [],
+        blockW: block * widthFactor,
+        blockH: block,
       })
     }
   }
