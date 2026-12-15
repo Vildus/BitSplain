@@ -222,7 +222,9 @@ describe('WebpImagePanel', () => {
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('predictor map')
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('color map')
 
-    // Jump onto a pixel step of the predictor map: auto-follow shows it.
+    // Jump onto a pixel step of the predictor map: auto-follow shows it,
+    // and the decode cursor (the byteRange the canvas highlights) is
+    // derived from the step's pixel position.
     const predStep = timeline.steps.findIndex(
       (s) => s.type === 'webp:pixel:literal' && s.image === 'predictor',
     )
@@ -230,6 +232,39 @@ describe('WebpImagePanel', () => {
     timeline.goTo(predStep!)
     await nextTick()
     expect(wrapper.text()).toContain('predictor map')
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    expect(canvas.exists()).toBe(true)
+    const range = canvas.props('byteRange') as readonly [number, number] | null
+    expect(range).not.toBeNull()
+    const step = timeline.steps[predStep!]!
+    if (step.type === 'webp:pixel:literal') {
+      expect(range![0]).toBe((step.y * 50 + step.x) * 4)
+      expect(range![1]).toBe(range![0] + 4)
+    }
+
+    // A copy step in a sub-image lights its whole run.
+    const predCopy = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:copy' && s.image === 'predictor',
+    )
+    if (predCopy >= 0) {
+      timeline.goTo(predCopy)
+      await nextTick()
+      const copyRange = canvas.props('byteRange') as readonly [number, number] | null
+      const copyStep = timeline.steps[predCopy]!
+      if (copyStep.type === 'webp:pixel:copy') {
+        expect(copyRange).not.toBeNull()
+        expect(copyRange![1] - copyRange![0]).toBe(4 * copyStep.length)
+      }
+    }
+
+    // A code step carries no cursor (same as the main image).
+    const codeStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:simple-code' && s.image === 'predictor',
+    )
+    expect(codeStep).toBeGreaterThanOrEqual(0)
+    timeline.goTo(codeStep!)
+    await nextTick()
+    expect(canvas.props('byteRange')).toBeNull()
 
     // Lock onto the main image: stays there even on predictor steps.
     const chips = wrapper.findAll('[data-testid="webp-view-chips"] button')

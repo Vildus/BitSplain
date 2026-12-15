@@ -171,16 +171,30 @@ const completedCount = computed(() => {
 })
 
 const byteRange = computed<readonly [number, number] | null>(() => {
-  if (activeSubImage.value) return null
   const current = timeline.currentStep
   if (!current) return null
-  if (current.type === 'webp:pixel:literal' || current.type === 'webp:pixel:cache') {
-    return current.outputStart !== undefined ? [current.outputStart, current.outputStart + 4] : null
+  if (
+    current.type !== 'webp:pixel:literal' &&
+    current.type !== 'webp:pixel:cache' &&
+    current.type !== 'webp:pixel:copy'
+  ) {
+    return null
   }
-  if (current.type === 'webp:pixel:copy' && current.outputStart !== undefined) {
-    return [current.outputStart, current.outputStart + 4 * current.length]
+  const view = activeSubImage.value
+  if (view) {
+    // Sub-image steps write no output bytes; synthesize their stream
+    // position from the pixel coordinates — the scanline math maps the
+    // byte range [pos·4, (pos+len)·4) to exactly those pixels.
+    if (current.image !== view.role) return null
+    const pos = current.y * view.width + current.x
+    const len = current.type === 'webp:pixel:copy' ? current.length : 1
+    return [pos * 4, (pos + len) * 4]
   }
-  return null
+  if (current.image !== 'main') return null
+  if (current.outputStart === undefined) return null
+  return current.type === 'webp:pixel:copy'
+    ? [current.outputStart, current.outputStart + 4 * current.length]
+    : [current.outputStart, current.outputStart + 4]
 })
 
 /** The live decode readout: which pixels the current step is writing. */
