@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { replayBzBlock } from '@/lib/bzip2/replay'
+import { runDigits } from '@/lib/bzip2/mtf'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
 import { displayChar } from '@/utils/format'
@@ -29,8 +30,9 @@ const list = computed<number[]>(() => replay.value?.list ?? [])
 const runMath = computed(() => {
   const run = replay.value?.lastRun
   if (!run) return null
-  const terms = run.digits.map((d, k) => `${d}·2^${k}`)
-  return { terms: terms.join(' + '), count: run.runCount, byte: run.byte, digits: run.digits }
+  const digits = runDigits(run.runCount)
+  const terms = digits.map((d, k) => `${d}·2^${k}`)
+  return { terms: terms.join(' + '), count: run.runCount, byte: run.byte, digits }
 })
 
 const currentMtf = computed(() => {
@@ -214,9 +216,9 @@ onBeforeUnmount(() => {
             <p class="text-slate-300">
               digits
               <span class="text-amber-300">
-                {{ currentRun.digits.map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join(' + ') }}</span
+                {{ runDigits(currentRun.runCount).map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join(' + ') }}</span
               >
-              = {{ currentRun.digits.map((d, k) => `${d}·2^${k}`).join(' + ') }} =
+              = {{ runDigits(currentRun.runCount).map((d, k) => `${d}·2^${k}`).join(' + ') }} =
               <span class="text-amber-300">{{ currentRun.runCount.toLocaleString() }}</span> ×
               0x{{ currentRun.byte.toString(16).padStart(2, '0') }} (the front byte)
             </p>

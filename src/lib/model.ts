@@ -154,7 +154,8 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
   for (const step of steps) {
     switch (step.type) {
       case 'deflate:token:literal':
-        pushByte(step.byte)
+        // The symbol IS the byte for literals (0-255).
+        pushByte(step.symbol)
         break
       case 'deflate:token:match': {
         if (len + step.length > out.length) grow(step.length)

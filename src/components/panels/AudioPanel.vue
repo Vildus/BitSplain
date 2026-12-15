@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stepDescription } from '@/lib/step-description'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
@@ -749,7 +750,7 @@ const hoverStepText = computed(() => {
   const index = meta.byteStepIndex[byte]
   if (index === undefined) return null
   const step = timeline.steps[index]
-  return step && 'description' in step ? (step.description as string) : null
+  return step ? stepDescription(step) : null
 })
 </script>
 

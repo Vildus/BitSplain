@@ -1,0 +1,168 @@
+/**
+ * Lazy step descriptions — the memory diet's other half.
+ *
+ * Hot per-symbol steps (millions per file) no longer materialize their
+ * `description` string: a unique 60–120-byte template string per step
+ * dominated the step log's size (measured: ~322 B/step on a photo PNG,
+ * of which ~64–90 B was the description). Instead, the ONE description
+ * the UI ever shows — the current step's — is derived here, on demand,
+ * exactly like the bit-field layouts (src/lib/bit-fields.ts).
+ *
+ * Cold structural steps (block headers, tables, chunks) keep their
+ * materialized descriptions: they are per-block (cheap) and may embed
+ * decode-time context that is not on the step.
+ */
+import { runDigits } from './bzip2/mtf'
+import { DISTANCE_MAP } from './webp/constants'
+import type { DecodeStep } from './steps'
+
+const DISTANCE_MAP_X = DISTANCE_MAP.map((d) => d[0])
+const DISTANCE_MAP_Y = DISTANCE_MAP.map((d) => d[1])
+
+/** A code value + length → the display binary, MSB first. */
+function binary(code: number, len: number): string {
+  return len === 0 ? '' : (code >>> 0).toString(2).padStart(len, '0')
+}
+
+/** DEFLATE/zstd printable byte: `"e"` or `0xNN`. */
+function printableByte(symbol: number): string {
+  return symbol >= 0x20 && symbol < 0x7f
+    ? `"${String.fromCharCode(symbol)}"`
+    : `0x${symbol.toString(16).padStart(2, '0')}`
+}
+
+function hex2(value: number): string {
+  return `0x${value.toString(16).padStart(2, '0')}`
+}
+
+/** The description of any step: materialized when present, derived
+ *  otherwise. Falls back to a type label for steps this module does not
+ *  (yet) derive. */
+export function stepDescription(step: DecodeStep): string {
+  if (step.description !== undefined) return step.description
+  switch (step.type) {
+    // ---- DEFLATE (gzip / PNG / zlib / zip entries) ----
+    case 'deflate:token:literal':
+      return `Literal ${printableByte(step.symbol)} — Huffman code "${binary(step.code, step.codeLen)}" → output byte ${step.outputStart}`
+    case 'deflate:token:match':
+      return `Match: copy ${step.length} bytes from ${step.distance} back (len sym ${step.lengthSymbol}+${step.lengthExtraCount} extra bits, dist sym ${step.distSymbol}+${step.distExtraCount} extra bits)`
+
+    // ---- Zstandard ----
+    case 'zstd:literal':
+      return `Literal ${printableByte(step.symbol)} — Huffman code "${binary(step.code, step.codeLen)}"${step.streamIndex > 0 ? ` (stream ${step.streamIndex + 1})` : ''} → literals buffer position ${step.position}`
+    case 'zstd:sequence':
+      return `Sequence #${step.sequenceIndex}: LL state ${step.stateLL} → code ${step.llCode} (+${step.llExtra} extra = ${step.literalsLength} literals), OF state ${step.stateOF} → code ${step.ofCode} (+${step.ofExtra} = offset ${step.offsetValue}), ML state ${step.stateML} → code ${step.mlCode} (+${step.mlExtra} = ${step.matchLength}-byte match${step.offsetValue <= 3 ? `, repeat code ${step.offsetValue}` : ''})`
+
+    // ---- LZMA (.lzma / xz / 7z) ----
+    case 'lzma:bit':
+      return `${step.context} (${step.variable} cell ${step.index}): bit ${step.bit}, prob ${step.probBefore} → ${step.probAfter}${step.renormBytes ? `, renormalized ${step.renormBytes} byte${step.renormBytes > 1 ? 's' : ''}` : ''}`
+    case 'lzma:literal':
+      return step.matchByteMode
+        ? `Literal ${hex2(step.byte)} in match-byte mode against ${hex2(step.matchByte ?? 0)}`
+        : `Literal ${hex2(step.byte)}`
+    case 'lzma:match':
+      return step.short
+        ? `Short rep: 1 byte from distance ${step.distance + 1} (rep0)`
+        : `${step.repIndex >= 0 ? `Long rep[${step.repIndex}]` : 'Match'}: length ${step.length}, distance ${step.distance + 1}${step.repIndex >= 0 ? ` (rep${step.repIndex})` : ''}`
+
+    // ---- Brotli ----
+    case 'br:literal':
+      return `Literal ${hex2(step.byte)} (context ${step.context} → tree ${step.htreeIndex})`
+    case 'br:distance':
+      return `Distance code ${step.code} + extra → ${step.distance}`
+    case 'br:copy':
+      return `Copy ${step.length} B from distance ${step.distance}`
+
+    // ---- JPEG ----
+    case 'jpeg:dc':
+      return `DC: category ${step.magnitudeCategory}${step.magnitudeCategory ? `, bits ${binary(step.bits, step.magnitudeCategory)}` : ''} → diff ${step.diff} → level ${step.value}`
+    case 'jpeg:ac':
+      return step.size === 0
+        ? 'ZRL: a run of zero coefficients'
+        : `AC: ${step.run} zero${step.run === 1 ? '' : 's'}, category ${step.size}, bits ${binary(step.bits, step.size)} → ${step.value} (zigzag ${step.natural})`
+    case 'jpeg:eob':
+      return `EOB: the remaining coefficients are zero`
+    case 'jpeg:eob-run':
+      return `EOB${step.r}: run of ${step.runLength} block${step.runLength === 1 ? '' : 's'} with an all-zero band (2^${step.r}${step.r ? ` + ${step.extraBits}` : ''})`
+    case 'jpeg:refine-dc':
+      return `DC refinement: raw bit ${step.bit ? 1 : 0} → ${step.bit ? `sets bit ${step.al} → level ${step.value}` : 'unchanged'}`
+    case 'jpeg:refine-bit':
+      return `Correction bit ${step.bit ? 1 : 0} for coefficient ${step.natural}: ${step.value}`
+
+    // ---- FLAC ----
+    case 'flac:sample':
+      switch (step.kind) {
+        case 'constant':
+          return `Constant subframe (value ${step.value}) × stereo reconstruction → output ${step.outputValue}`
+        case 'verbatim':
+        case 'warmup': {
+          const label = step.kind === 'warmup' ? 'Warmup sample' : 'Sample'
+          const raw = (step as { raw?: number }).raw
+          const wasted = (step as { wastedBits?: number }).wastedBits ?? 0
+          if (raw !== undefined) {
+            return `${label} ${step.index}: verbatim ${raw}${wasted ? ` << ${wasted} = ${step.value}` : ''}`
+          }
+          return `${label} ${step.index}: verbatim ${step.value}`
+        }
+        case 'residual':
+          if (step.riceParameter !== undefined && step.quotient !== undefined) {
+            const wasted = (step as { wastedBits?: number }).wastedBits ?? 0
+            return `Sample ${step.index}: Rice ${step.quotient}·2^${step.riceParameter}+${step.remainder ?? 0}=${step.folded ?? 0} → residual ${step.residual} + prediction ${step.predicted} = ${step.value}${wasted ? ` (<< ${wasted})` : ''}`
+          }
+          return `Sample ${step.index}: raw residual ${step.residual} + prediction ${step.predicted} = ${step.value}`
+      }
+      break
+    // ---- LZ4 ----
+    case 'lz4:literals':
+      return step.length === 0
+        ? `No literals (the token's literal nibble was 0)`
+        : `Literals: ${step.length.toLocaleString()} B copied verbatim`
+    case 'lz4:match':
+      return `Match: ${step.length.toLocaleString()} B from offset ${step.offset}${step.offset < step.length ? ` (overlapping — the pattern repeats every ${step.offset} B)` : ''}`
+
+    // ---- WebP lossless ----
+    case 'webp:pixel:literal':
+      return `Literal pixel (${step.x}, ${step.y}): g ${step.green}, r ${step.red}, b ${step.blue}, a ${step.alpha} → #${(((step.alpha << 24) | (step.red << 16) | (step.green << 8) | step.blue) >>> 0).toString(16).padStart(8, '0')}`
+    case 'webp:pixel:cache':
+      return `Color cache hit (${step.x}, ${step.y}): slot ${step.cacheIndex} → #${step.argb.toString(16).padStart(8, '0')}`
+    case 'webp:pixel:copy': {
+      const source =
+        step.distCode <= 120
+          ? `(${step.x - planeX(step.distCode)}, ${step.y - planeY(step.distCode)}) — distance code ${step.distCode} = 2D offset (${planeX(step.distCode)}, ${planeY(step.distCode)})`
+          : `${step.distance} pixels back (raw distance code ${step.distCode})`
+      return `Copy ${step.length} pixel${step.length === 1 ? '' : 's'} from ${source}${step.distance < step.length ? ` (overlapping — repeats every ${step.distance} pixels)` : ''}`
+    }
+    case 'webp:code-length':
+      return `symbol ${step.position}: code length ${step.symbol}${step.symbol === 0 ? ' (unused)' : ''}`
+    case 'webp:code-length-repeat':
+      return step.op === 16
+        ? `Repeat previous length ${step.value} ×${step.repeat}`
+        : `Repeat zero length ×${step.repeat}`
+    case 'webp:scanline':
+      return `Row ${step.rowIndex} complete: ${(step.residualEnd - step.residualStart) / 4} residual pixels — the inverse transforms can now build its final pixels`
+
+    // ---- xz / 7z conversion filters ----
+    case 'xz:filter-branch':
+      return `${step.filterName} BCJ: branch at +${step.offset} — relative target 0x${(step.before >>> 0).toString(16)} → absolute 0x${(step.after >>> 0).toString(16)}`
+    case 'xz:filter-delta':
+      return `Delta filter (distance ${step.dist}): chunk ${step.chunkIndex} — ${step.bytes.length.toLocaleString()} B, each byte + the byte ${step.dist} back`
+
+    // ---- bzip2 ----
+    case 'bz:run':
+      return `Run: ${runDigits(step.runCount).map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join('+')} = ${step.runCount.toLocaleString()} × byte ${hex2(step.byte)} (the MTF front)`
+
+    default:
+      return step.type
+  }
+}
+
+/** The 2D plane-code offsets of distance codes 1..120 (WebP). */
+function planeX(distCode: number): number {
+  if (distCode > 120) return 0
+  return DISTANCE_MAP_X[distCode - 1] ?? 0
+}
+
+function planeY(distCode: number): number {
+  if (distCode > 120) return 0
+  return DISTANCE_MAP_Y[distCode - 1] ?? 0
+}

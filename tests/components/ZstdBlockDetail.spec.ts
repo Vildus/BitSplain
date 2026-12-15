@@ -175,7 +175,7 @@ describe('ZstdBlockDetail (grid + huffman views)', () => {
     const row = wrapper.find(`[data-testid="zstd-huffman-row-${step.symbol}"]`)
     expect(row.exists()).toBe(true)
     expect(row.classes()).toContain('bg-sky-900/60')
-    expect(wrapper.text()).toContain(`"${step.codeBinary}"`)
+    expect(wrapper.text()).toContain(`"${(step.code >>> 0).toString(2).padStart(step.codeLen, '0')}"`)
   })
 
   it('shows the weight-FSE grid and highlights the table row during weight decoding', async () => {

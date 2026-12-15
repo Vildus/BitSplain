@@ -26,6 +26,7 @@ import {
   PREDICTOR_NAMES,
   TRANSFORM_NAMES,
   groupIndexColor,
+  planeOffsetOf,
 } from '@/lib/webp/constants'
 import { predictWithMode } from '@/lib/webp/transforms'
 import type { WebpSubImageView } from '@/lib/webp/webp-model'
@@ -262,10 +263,10 @@ const cursorInfo = computed(() => {
     return { text: `writing pixel (${current.x}, ${current.y}) — a color-cache hit (slot ${current.cacheIndex})` }
   }
   if (current.type === 'webp:pixel:copy') {
-    const from =
-      current.distCode <= 120
-        ? `(${current.x - current.distX}, ${current.y - current.distY}) via 2D distance code ${current.distCode}`
-        : `${current.distance} pixels back`
+    const offset = planeOffsetOf(current.distCode)
+    const from = offset
+      ? `(${current.x - offset[0]}, ${current.y - offset[1]}) via 2D distance code ${current.distCode}`
+      : `${current.distance} pixels back`
     return {
       text: `copying ${current.length} pixels → (${current.x}, ${current.y})…(${current.x + current.length - 1}, ${current.y}) from ${from}`,
     }

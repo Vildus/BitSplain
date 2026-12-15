@@ -59,9 +59,10 @@ function outputRange(steps: DecodeStep[], from: number, to: number): { start: nu
   for (let i = from; i < to && i < steps.length; i++) {
     const step = steps[i]!
     if (step.type === 'lz4:literals' || step.type === 'lz4:match' || step.type === 'lz4:raw-block') {
-      if (step.outputEnd > step.outputStart) {
+      const outputEnd = step.outputStart + step.length
+      if (outputEnd > step.outputStart) {
         if (start === -1 || step.outputStart < start) start = step.outputStart
-        end = Math.max(end, step.outputEnd)
+        end = Math.max(end, outputEnd)
       }
     }
   }

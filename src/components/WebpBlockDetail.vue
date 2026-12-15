@@ -13,7 +13,7 @@ import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 import type { WebpCodeWhich } from '@/lib/steps'
-import { CODE_WHICH_NAMES } from '@/lib/webp/constants'
+import { CODE_WHICH_NAMES, planeOffsetOf } from '@/lib/webp/constants'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -265,10 +265,10 @@ void currentStep
         </template>
         → distance code {{ currentCopy.step.distCode }}
         <template v-if="currentCopy.step.distCode <= 120">
-          = 2D offset ({{ currentCopy.step.distX }}, {{ currentCopy.step.distY }})
+          = 2D offset ({{ planeOffsetOf(currentCopy.step.distCode)?.[0] }}, {{ planeOffsetOf(currentCopy.step.distCode)?.[1] }})
         </template>
         → {{ currentCopy.step.distance }} pixels back
-        <template v-if="currentCopy.step.overlapping">(overlapping — repeats every {{ currentCopy.step.distance }})</template>
+        <template v-if="currentCopy.step.distance < currentCopy.step.length">(overlapping — repeats every {{ currentCopy.step.distance }})</template>
       </p>
     </section>
 

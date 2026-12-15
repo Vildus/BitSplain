@@ -195,10 +195,10 @@ function highlightOf(step: DecodeStep): OutputHighlight {
     case 'lz4:raw-block':
       return {
         start: step.outputStart,
-        end: step.outputEnd,
+        end: step.outputStart + step.length,
         isMatch: false,
         freshStart: step.outputStart,
-        freshEnd: step.outputEnd,
+        freshEnd: step.outputStart + step.length,
         sourceStart: 0,
         sourceEnd: 0,
       }
@@ -206,7 +206,7 @@ function highlightOf(step: DecodeStep): OutputHighlight {
       const lz4SourceStart = step.outputStart - step.offset
       return {
         start: step.outputStart,
-        end: step.outputEnd,
+        end: step.outputStart + step.length,
         isMatch: true,
         freshStart: step.outputStart,
         freshEnd: step.outputStart,
@@ -263,7 +263,7 @@ function highlightOf(step: DecodeStep): OutputHighlight {
       const sourceStart = step.outputStart - step.distance
       return {
         start: step.outputStart,
-        end: step.outputEnd,
+        end: step.outputStart + step.length,
         isMatch: true,
         freshStart: step.outputStart,
         freshEnd: step.outputStart,

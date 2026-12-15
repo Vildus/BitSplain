@@ -48,12 +48,12 @@ const position = computed(() => {
     if (step?.type === 'lzma:match') return step.outputStart + step.length
     if (step?.type === 'lzma2:uncompressed-chunk') return step.outputStart + step.length
     if (step?.type === 'br:literal') return step.outputStart + 1
-    if (step?.type === 'br:copy') return step.outputEnd
+    if (step?.type === 'br:copy') return step.outputStart + step.length
     if (step?.type === 'br:dictionary') return step.outputEnd
     if (step?.type === 'br:uncompressed') return step.outputEnd
-    if (step?.type === 'lz4:literals') return step.outputEnd
-    if (step?.type === 'lz4:match') return step.outputEnd
-    if (step?.type === 'lz4:raw-block') return step.outputEnd
+    if (step?.type === 'lz4:literals') return step.outputStart + step.length
+    if (step?.type === 'lz4:match') return step.outputStart + step.length
+    if (step?.type === 'lz4:raw-block') return step.outputStart + step.length
   }
   return 0
 })

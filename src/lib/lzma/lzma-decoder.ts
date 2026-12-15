@@ -172,7 +172,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     index: number,
     variable: LzmaProbVariable,
     context: string,
-    note: string,
   ): Generator<DecodeStep, 0 | 1> {
     const result = rc.bit(probs, index)
     const { bitStart, bitEnd } = anchorBits()
@@ -189,13 +188,12 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       bound: result.bound,
       renormBytes: result.renormBytes,
       context,
-      description: `${note}: bit ${result.bit}, prob ${result.probBefore} → ${result.probAfter}${result.renormBytes ? `, renormalized ${result.renormBytes} byte${result.renormBytes > 1 ? 's' : ''}` : ''}`,
     }
     return result.bit
   }
 
   /** One fixed-probability (0.5) direct bit. */
-  const directBit = function* (note: string): Generator<DecodeStep, 0 | 1> {
+  const directBit = function* (): Generator<DecodeStep, 0 | 1> {
     const result = rc.directBit()
     const { bitStart, bitEnd } = anchorBits()
     yield {
@@ -211,7 +209,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       bound: 0,
       renormBytes: result.renormBytes,
       context: 'direct bit (fixed 0.5)',
-      description: `${note}: bit ${result.bit} (fixed 0.5 probability)`,
     }
     return result.bit
   }
@@ -226,7 +223,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
   ): Generator<DecodeStep, number> {
     let symbol = 1
     for (let i = 0; i < numBits; i++) {
-      const bit = yield* decision(probs, base + symbol, variable, context, `tree node ${symbol.toString(2)}`)
+      const bit = yield* decision(probs, base + symbol, variable, context)
       symbol = (symbol << 1) | bit
     }
     return symbol - (1 << numBits)
@@ -243,7 +240,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     let m = 1
     let symbol = 0
     for (let i = 0; i < numBits; i++) {
-      const bit = yield* decision(probs, base + m, variable, context, `reverse tree node ${m}`)
+      const bit = yield* decision(probs, base + m, variable, context)
       m = (m << 1) | bit
       symbol |= bit << i
     }
@@ -262,9 +259,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         probs,
         litBase + symbol,
         'literal',
-        'literal tree',
-        `literal bit, node ${symbol}`,
-      )
+        'literal tree')
       symbol = (symbol << 1) | bit
     }
     return symbol & 0xff
@@ -281,9 +276,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       probs.choice,
       0,
       `${prefix}Choice` as LzmaProbVariable,
-      'length coder',
-      'length: 2-9 (low) or longer?',
-    )
+      'length coder')
     if (choice === 0) {
       return (yield* tree(probs.low, posState * 8, 3, `${prefix}Low` as LzmaProbVariable, `length low tree, posState ${posState}`)) + 2
     }
@@ -291,9 +284,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       probs.choice2,
       0,
       `${prefix}Choice2` as LzmaProbVariable,
-      'length coder',
-      'length: 10-17 (mid) or 18+ (high)?',
-    )
+      'length coder')
     if (choice2 === 0) {
       return (yield* tree(probs.mid, posState * 8, 3, `${prefix}Mid` as LzmaProbVariable, `length mid tree, posState ${posState}`)) + 10
     }
@@ -312,9 +303,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       state.isMatch,
       (state.state << 4) + posState,
       'isMatch',
-      `state ${state.state}, posState ${posState}`,
-      `literal or match (state ${state.state})`,
-    )
+      `state ${state.state}, posState ${posState}`)
 
     if (isMatchBit === 0) {
       // ================ LITERAL ================
@@ -341,9 +330,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
             state.literal,
             litBase + ((1 + matchBit) << 8) + symbol,
             'literal',
-            `match-byte tree, matchBit ${matchBit}`,
-            `literal bit (match-byte mode, matchBit ${matchBit})`,
-          )
+            `match-byte tree, matchBit ${matchBit}`)
           symbol = (symbol << 1) | bit
           if (matchBit !== bit) diverged = true
         }
@@ -364,7 +351,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
           litState,
           matchByteMode: true,
           matchByte,
-          description: `Literal 0x${byte.toString(16).padStart(2, '0')} in match-byte mode against 0x${matchByte.toString(16).padStart(2, '0')}`,
         }
         outPos++
         continue
@@ -382,7 +368,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         outputStart: outPos,
         litState,
         matchByteMode: false,
-        description: `Literal 0x${byte.toString(16).padStart(2, '0')}`,
       }
       outPos++
       continue
@@ -395,19 +380,17 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     let repIndex: number
     let short = false
 
-    const isRepBit = yield* decision(state.isRep, state.state, 'isRep', `state ${state.state}`, 'fresh match or rep?')
+    const isRepBit = yield* decision(state.isRep, state.state, 'isRep', `state ${state.state}`)
 
     if (isRepBit === 1) {
       // ---- *REP packet ----
-      const repG0Bit = yield* decision(state.isRepG0, state.state, 'isRepG0', `state ${state.state}`, 'rep0 or older rep?')
+      const repG0Bit = yield* decision(state.isRepG0, state.state, 'isRepG0', `state ${state.state}`)
       if (repG0Bit === 0) {
         const rep0LongBit = yield* decision(
           state.isRep0Long,
           (state.state << 4) + posState,
           'isRep0Long',
-          `state ${state.state}, posState ${posState}`,
-          'short rep (1 byte) or long rep0?',
-        )
+          `state ${state.state}, posState ${posState}`)
         if (rep0LongBit === 0) {
           // SHORTREP: implicit 1-byte copy from rep0.
           distance = state.reps[0]!
@@ -429,7 +412,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
             stateBefore,
             stateAfter: state.state,
             outputStart: outPos,
-            description: `Short rep: 1 byte from distance ${distance + 1} (rep0)`,
           }
           outPos++
           continue
@@ -437,14 +419,14 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         repIndex = 0
         distance = state.reps[0]!
       } else {
-        const repG1Bit = yield* decision(state.isRepG1, state.state, 'isRepG1', `state ${state.state}`, 'rep1 or older?')
+        const repG1Bit = yield* decision(state.isRepG1, state.state, 'isRepG1', `state ${state.state}`)
         if (repG1Bit === 0) {
           repIndex = 1
           distance = state.reps[1]!
           state.reps[1] = state.reps[0]!
           state.reps[0] = distance
         } else {
-          const repG2Bit = yield* decision(state.isRepG2, state.state, 'isRepG2', `state ${state.state}`, 'rep2 or rep3?')
+          const repG2Bit = yield* decision(state.isRepG2, state.state, 'isRepG2', `state ${state.state}`)
           if (repG2Bit === 0) {
             repIndex = 2
             distance = state.reps[2]!
@@ -497,7 +479,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         } else {
           let direct = 0
           for (let i = 0; i < numDirectBits - 4; i++) {
-            const bit = yield* directBit(`distance direct bit ${i} of ${numDirectBits - 4}`)
+            const bit = yield* directBit()
             direct = (direct << 1) | bit
           }
           const align = yield* treeReverse(state.align, 0, 4, 'align', 'distance align bits')
@@ -542,7 +524,6 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       stateBefore,
       stateAfter: state.state,
       outputStart: outPos,
-      description: `${short ? 'Short rep' : repIndex >= 0 ? `Long rep[${repIndex}]` : 'Match'}: length ${length}, distance ${distance + 1}${repIndex >= 0 ? ` (rep${repIndex})` : ''}`,
     }
     outPos += length
   }

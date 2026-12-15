@@ -440,7 +440,6 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           outputStart: out.length - 1,
           huffmanCode: litHuffCode,
           codeLength: litCodeLen,
-          description: `Literal 0x${literal.toString(16).padStart(2, '0')} (context ${context} → tree ${htreeIndex})`,
         }
       }
 
@@ -536,7 +535,7 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
             codeLength: distCodeLen,
             distance,
             localFieldColors: true,
-            description: `Distance code ${dcode} + extra → ${distance}`,
+            
           }
         }
       }
@@ -577,8 +576,6 @@ export function* decodeBrotliSteps(bytes: Uint8Array): Generator<DecodeStep, Bro
           distance,
           length: copyLength,
           outputStart: copyStart,
-          outputEnd: out.length,
-          description: `Copy ${copyLength} B from distance ${distance}`,
         }
       } else if (
         copyLength >= MIN_DICT_WORD_LENGTH &&

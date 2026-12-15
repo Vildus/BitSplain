@@ -79,7 +79,14 @@ const highlight = computed<[number, number]>(() => {
 const bitFields = computed(() => (currentStep.value ? fieldsOfStep(currentStep.value) : []))
 
 /** The step colors its fields locally (distinct within the step). */
-const localColors = computed(() => currentStep.value?.localFieldColors ?? false)
+const localColors = computed(
+  () =>
+    currentStep.value?.localFieldColors ??
+    // Types whose fields are locally colored without a per-step flag
+    // (the flag was dropped from the hot steps to save memory).
+    (currentStep.value !== null &&
+      currentStep.value.type.startsWith('webp:pixel:')),
+)
 </script>
 
 <template>

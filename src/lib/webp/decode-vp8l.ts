@@ -92,19 +92,12 @@ function prefixValue(
 }
 
 /** Distance code → scan-line distance + the (xi, yi) neighborhood offsets. */
-function planeCodeToDistance(
-  xsize: number,
-  distCode: number,
-): { dist: number; x: number; y: number } {
-  if (distCode > 120) {
-    const dist = distCode - 120
-    const y = Math.floor(dist / xsize)
-    return { dist, x: dist - y * xsize, y }
-  }
+function planeCodeToDistance(xsize: number, distCode: number): number {
+  if (distCode > 120) return distCode - 120
   const [xi, yi] = DISTANCE_MAP[distCode - 1]!
   let dist = xi + yi * xsize
   if (dist < 1) dist = 1
-  return { dist, x: xi, y: yi }
+  return dist
 }
 
 /**
@@ -276,7 +269,6 @@ function* readHuffmanCode(
         which,
         position: symbol - 1,
         symbol: read.symbol,
-        description: `${CODE_WHICH_NAMES[which]} symbol ${symbol - 1}: code length ${read.symbol}${read.symbol === 0 ? ' (unused)' : ''}`,
       }
     } else {
       const slot = read.symbol - 16
@@ -302,11 +294,6 @@ function* readHuffmanCode(
         repeat,
         extraBitsRaw,
         value,
-        localFieldColors: true,
-        description:
-          read.symbol === 16
-            ? `Repeat previous length ${value} ×${repeat}`
-            : `Repeat zero length ×${repeat}`,
       }
       symbol += repeat
     }
@@ -603,7 +590,6 @@ function* decodeImageData(
         rowIndex: r,
         residualStart: r * width * 4,
         residualEnd: (r + 1) * width * 4,
-        description: `Row ${r} complete: ${width} residual pixels — the inverse transforms can now build its final pixels`,
       }
       emittedRows++
     }
@@ -647,8 +633,6 @@ function* decodeImageData(
         blueLen: blue.len,
         alphaLen: alpha.len,
         outputStart: isMain ? outStart : undefined,
-        localFieldColors: true,
-        description: `Literal pixel (${x}, ${y}): g ${s.symbol}, r ${red.symbol}, b ${blue.symbol}, a ${alpha.symbol} → #${argb.toString(16).padStart(8, '0')}`,
       }
       yield* emitCompletedRows(reader.bitPosition)
     } else if (s.symbol < 256 + 24) {
@@ -657,7 +641,7 @@ function* decodeImageData(
       const len = prefixValue(reader, lengthSymbol)
       const distRead = readSymbol(group[4]!, reader)
       const dist = prefixValue(reader, distRead.symbol)
-      const { dist: distance, x: dx, y: dy } = planeCodeToDistance(width, dist.value)
+      const distance = planeCodeToDistance(width, dist.value)
       const length = len.value
       if (pos + length > total) {
         throw new Error(
@@ -697,16 +681,7 @@ function* decodeImageData(
         distExtraCount: dist.extraCount,
         distCode: dist.value,
         distance,
-        distX: dx,
-        distY: dy,
         outputStart: isMain ? outStart : undefined,
-        overlapping: distance < length,
-        description:
-          `Copy ${length} pixel${length === 1 ? '' : 's'} from ` +
-          (dist.value <= 120
-            ? `(${x - dx}, ${y - dy}) — distance code ${dist.value} = 2D offset (${dx}, ${dy})`
-            : `${distance} pixels back (raw distance code ${dist.value})`) +
-          (distance < length ? ` (overlapping — repeats every ${distance} pixels)` : ''),
       }
       yield* emitCompletedRows(reader.bitPosition)
     } else {
@@ -732,8 +707,6 @@ function* decodeImageData(
         argb,
         greenLen: s.len,
         outputStart: isMain ? outStart : undefined,
-        localFieldColors: true,
-        description: `Color cache hit (${x}, ${y}): slot ${cacheIndex} → #${argb.toString(16).padStart(8, '0')}`,
       }
       yield* emitCompletedRows(reader.bitPosition)
     }

@@ -329,7 +329,7 @@ export function* decodeXzSteps(bytes: Uint8Array): Generator<DecodeStep, XzDecod
               bytes: Uint8Array.from(range.subarray(at, at + size)),
               bitStart: blockDataStart * 8,
               bitEnd: blockCompressedEnd * 8,
-              description: `Delta filter (distance ${dist}): chunk ${chunkIndex} — ${size.toLocaleString()} B, each byte + the byte ${dist} back`,
+              
             }
             chunkIndex++
             at += size
@@ -370,7 +370,7 @@ export function* decodeXzSteps(bytes: Uint8Array): Generator<DecodeStep, XzDecod
               bytes: conv.written,
               bitStart: blockDataStart * 8,
               bitEnd: blockCompressedEnd * 8,
-              description: `${filter.name} BCJ: branch at +${conv.offset} — relative target 0x${(conv.before >>> 0).toString(16)} → absolute 0x${(conv.after >>> 0).toString(16)}`,
+              
             }
           }
           conversions = list.length

@@ -387,4 +387,8 @@ The suite covers:
 
 Files are decoded eagerly in memory: the app hard-refuses compressed inputs
 above **10 MiB** and shows a dismissible warning when the output exceeds
-**1 MiB** (the step log grows with it).
+**1 MiB** (the step log grows with it). The step log runs lean: hot
+per-symbol steps carry no materialized descriptions or code strings (both
+derive on demand — ~105 B/step on a photo PNG, roughly a third of the
+pre-diet cost), so multi-million-step files stay well inside the envelope
+that the virtualized step log (roadmap) will eventually lift entirely.

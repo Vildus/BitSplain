@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stepDescription } from '@/lib/step-description'
 import { computed } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
@@ -231,7 +232,7 @@ function hex(v: number): string {
           </span>
         </div>
         <p class="mt-2 text-[11px] leading-relaxed text-slate-400">
-          {{ step.description }}
+          {{ stepDescription(step) }}
         </p>
       </section>
 

@@ -133,7 +133,7 @@ describe('lz4 corpus (oracle: the reference lz4 CLI)', () => {
     const model = decodeLz4(new Uint8Array(fixture.compressed), 'runs.lz4')
     expect(model.error).toBeUndefined()
     // A long run of 'a' copies with offset 1 — the overlap case.
-    expect(model.steps.some((s) => s.type === 'lz4:match' && s.overlapping)).toBe(true)
+    expect(model.steps.some((s) => s.type === 'lz4:match' && s.offset < s.length)).toBe(true)
     // 30000-byte literal runs need 255-extension bytes.
     const longLiterals = model.steps.filter((s) => s.type === 'lz4:literals' && s.length > 255)
     expect(longLiterals.length).toBeGreaterThanOrEqual(0)

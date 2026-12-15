@@ -51,7 +51,8 @@ export interface DeflateStreamResult {
 interface DecodedSymbol {
   symbol: number
   /** Canonical code as binary string, MSB first. */
-  codeBinary: string
+  code: number
+  codeLen: number
   bitStart: number
   bitEnd: number
 }
@@ -77,7 +78,11 @@ export function* decodeDeflateStream(
         const symbol = table.symbolsSorted[index + (code - first)]!
         return {
           symbol,
-          codeBinary: code.toString(2).padStart(len, '0'),
+          // The code as a NUMBER + its length — hot steps must not
+          // materialize per-step strings (the description and the
+          // display binary both derive on demand).
+          code,
+          codeLen: len,
           bitStart,
           bitEnd: reader.bitPosition,
         }
@@ -287,10 +292,10 @@ export function* decodeDeflateStream(
               blockIndex,
               position: lengths.length - 1,
               symbol: decoded.symbol,
-              codeBinary: decoded.codeBinary,
+              codeBinary: decoded.code.toString(2).padStart(decoded.codeLen, '0'),
               length: decoded.symbol,
               bitFields: [
-                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.codeBinary} through the code-length table` },
+                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.code.toString(2).padStart(decoded.codeLen, '0')} through the code-length table` },
               ],
               description: `Code length for symbol #${lengths.length - 1}${lengths.length - 1 < hlit ? ` (literal/length)` : ` (distance #${lengths.length - 1 - hlit})`}: ${decoded.symbol} bits`,
             }
@@ -333,7 +338,7 @@ export function* decodeDeflateStream(
               repeat,
               extraBitsRaw,
               bitFields: [
-                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.codeBinary} (repeat operator ${decoded.symbol})` },
+                { group: 'code-length-alphabet', role: 'code', bitStart: decoded.bitStart, bitEnd: decoded.bitEnd, label: `Huffman code ${decoded.code.toString(2).padStart(decoded.codeLen, '0')} (repeat operator ${decoded.symbol})` },
                 { group: 'code-length-alphabet', role: 'argument', bitStart: decoded.bitEnd, bitEnd: reader.bitPosition, label: `+ raw bits: repeat count → ${repeat} lengths` },
               ],
               description: `Code-length repeat: symbol ${decoded.symbol} → ${meaning}`,
@@ -388,8 +393,6 @@ export function* decodeDeflateStream(
           out.pushByte(lit.symbol)
           stats.literals++
           stats.outputBytes++
-          const printable =
-            lit.symbol >= 0x20 && lit.symbol < 0x7f ? `"${String.fromCharCode(lit.symbol)}"` : `0x${lit.symbol.toString(16).padStart(2, '0')}`
           yield {
             type: 'deflate:token:literal',
             category: 'token',
@@ -397,10 +400,9 @@ export function* decodeDeflateStream(
             bitEnd: lit.bitEnd,
             blockIndex,
             symbol: lit.symbol,
-            codeBinary: lit.codeBinary,
-            byte: lit.symbol,
+            code: lit.code,
+            codeLen: lit.codeLen,
             outputStart,
-            description: `Literal ${printable} — Huffman code "${lit.codeBinary}" → output byte ${outputStart}`,
           }
         } else if (lit.symbol === 256) {
           yield {
@@ -409,8 +411,8 @@ export function* decodeDeflateStream(
             bitStart: lit.bitStart,
             bitEnd: lit.bitEnd,
             blockIndex,
-            codeBinary: lit.codeBinary,
-            description: `End of block (symbol 256, code "${lit.codeBinary}")`,
+            codeBinary: lit.code.toString(2).padStart(lit.codeLen, '0'),
+            description: `End of block (symbol 256, code "${lit.code.toString(2).padStart(lit.codeLen, '0')}")`,
           }
           break
         } else {
@@ -452,17 +454,18 @@ export function* decodeDeflateStream(
             bitEnd: reader.bitPosition, // includes length + distance extra bits
             blockIndex,
             lengthSymbol: lit.symbol,
-            lengthCodeBinary: lit.codeBinary,
+            lengthCode: lit.code,
+            lengthCodeLen: lit.codeLen,
             lengthExtraRaw,
             lengthExtraCount,
             length,
             distSymbol: dist.symbol,
-            distCodeBinary: dist.codeBinary,
+            distCode: dist.code,
+            distCodeLen: dist.codeLen,
             distExtraRaw,
             distExtraCount,
             distance,
             outputStart,
-            description: `Match: copy ${length} bytes from ${distance} back (len sym ${lit.symbol}+${lengthExtraCount} extra bits, dist sym ${dist.symbol}+${distExtraCount} extra bits)`,
           }
         }
       }

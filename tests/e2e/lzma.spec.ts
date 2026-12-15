@@ -29,7 +29,7 @@ test.describe('LZMA streams (.lzma)', () => {
     await page.getByTestId('next-step').click()
     await page.getByTestId('next-step').click()
     await page.getByTestId('next-step').click()
-    await expect(description).toContainText('literal')
+    await expect(description).toContainText('isMatch cell')
 
     // The LZ77 window shows the decoded output with literal/match coloring.
     await page.getByTestId('tab-lz77').click()

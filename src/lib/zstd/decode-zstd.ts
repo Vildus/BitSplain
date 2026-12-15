@@ -432,7 +432,8 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
           /** Per-literal decode records (Huffman literals only). */
           const literalRecords: {
             symbol: number
-            codeBinary: string
+            code: number
+            codeLen: number
             streamIndex: number
             position: number
             bitStart: number
@@ -494,7 +495,8 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                   (record, index) =>
                     literalRecords.push({
                       symbol: record.symbol,
-                      codeBinary: record.codeBinary,
+                      code: record.code,
+                      codeLen: record.codeLen,
                       streamIndex: 0,
                       position: index,
                       bitStart: record.bitStart,
@@ -534,7 +536,8 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                     (record, index) =>
                       literalRecords.push({
                         symbol: record.symbol,
-                        codeBinary: record.codeBinary,
+                        code: record.code,
+                        codeLen: record.codeLen,
                         streamIndex,
                         position: base + index,
                         bitStart: record.bitStart,
@@ -742,10 +745,6 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
 
           // Per-literal decode steps (Huffman literals only).
           for (const record of literalRecords) {
-            const printable =
-              record.symbol >= 0x20 && record.symbol < 0x7f
-                ? `"${String.fromCharCode(record.symbol)}"`
-                : `0x${record.symbol.toString(16).padStart(2, '0')}`
             yield {
               type: 'zstd:literal',
               category: 'literal',
@@ -754,10 +753,10 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
               frameIndex,
               blockIndex,
               symbol: record.symbol,
-              codeBinary: record.codeBinary,
+              code: record.code,
+              codeLen: record.codeLen,
               streamIndex: record.streamIndex,
               position: record.position,
-              description: `Literal ${printable} — Huffman code "${record.codeBinary}"${streamCount > 1 ? ` (stream ${record.streamIndex + 1})` : ''} → literals buffer position ${record.position}`,
             }
           }
 
@@ -1039,7 +1038,6 @@ export function* decodeZstdSteps(bytes: Uint8Array): Generator<DecodeStep> {
                 // boundaries (materialized fields OOM on big files).
                 updateLLBitEnd,
                 updateMLBitEnd,
-                description: `Sequence #${sequenceIndex}: LL state ${stateLLUsed} → code ${llCode} (+${llExtra} extra = ${literalsLength} literals), OF state ${stateOFUsed} → code ${ofCode} (+${ofExtra} = offset ${offsetValue}), ML state ${stateMLUsed} → code ${mlCode} (+${mlExtra} = ${matchLength}-byte match${offsetValue <= 3 ? `, repeat code ${offsetValue}` : ''})`,
               }
 
               literalCursor += literalsLength

@@ -377,12 +377,10 @@ export function* decodeBzip2Steps(bytes: Uint8Array): Generator<DecodeStep, BzDe
         if (next.sym === 0 || next.sym === 1) {
           // RUNA/RUNB run of the front byte.
           const runStart = next.bitStart
-          const digits: number[] = []
           let es = -1
           let n = 1
           do {
             const digit = next.sym === 0 ? 1 : 2
-            digits.push(digit)
             es += digit * n
             n *= 2
             if (n > 4 * 1024 * 1024) throw new Error('run length overflow')
@@ -398,12 +396,10 @@ export function* decodeBzip2Steps(bytes: Uint8Array): Generator<DecodeStep, BzDe
             bitStart: runStart,
             bitEnd: reader.position,
             blockIndex,
-            digits,
             runCount: es,
             byte,
             bwtStart: bwtString.length - es,
             bwtEnd: bwtString.length,
-            description: `Run: ${digits.map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join('+')} = ${es.toLocaleString()} × byte 0x${byte.toString(16).padStart(2, '0')} (the MTF front)`,
           }
           if (next.sym === EOB) continue
         }

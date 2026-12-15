@@ -291,7 +291,6 @@ export function* decodeFlacSegment(
         bitEnd: number,
         value: number,
         detail: Record<string, unknown> = {},
-        description = '',
       ): void => {
         const step = {
           type: 'flac:sample',
@@ -306,7 +305,6 @@ export function* decodeFlacSegment(
           outputValue: value,
           outputStart: outPos(i),
           outputEnd: outPos(i) + bpsBytes,
-          description,
         } as DecodeStep
         Object.assign(step, detail)
         frameSteps.push(step)
@@ -338,15 +336,10 @@ export function* decodeFlacSegment(
           const from = reader.position
           const raw = reader.readSigned(effectiveDepth)
           values[i] = raw // stripped space; un-wasted below
-          sampleStep(
-            i,
-            'verbatim',
-            from,
-            reader.position,
-            raw * (1 << wastedBits),
-            {},
-            `Sample ${i}: verbatim ${raw}${wastedBits ? ` << ${wastedBits} = ${raw * (1 << wastedBits)}` : ''}`,
-          )
+          sampleStep(i, 'verbatim', from, reader.position, raw * (1 << wastedBits), {
+            raw,
+            wastedBits,
+          })
         }
       } else {
         // FIXED or LPC: warmup samples, then the coded residual. The
@@ -356,15 +349,10 @@ export function* decodeFlacSegment(
           const from = reader.position
           const raw = reader.readSigned(effectiveDepth)
           values[i] = raw
-          sampleStep(
-            i,
-            'warmup',
-            from,
-            reader.position,
-            raw * (1 << wastedBits),
-            {},
-            `Warmup sample ${i}: verbatim ${raw}${wastedBits ? ` << ${wastedBits} = ${raw * (1 << wastedBits)}` : ''}`,
-          )
+          sampleStep(i, 'warmup', from, reader.position, raw * (1 << wastedBits), {
+            raw,
+            wastedBits,
+          })
         }
 
         if (subframeType === 'lpc') {
@@ -437,15 +425,11 @@ export function* decodeFlacSegment(
               const predicted = predict(subframeType, order, model.coefficients, model.shift, values, index)
               const stripped = predicted + residual
               values[index] = stripped
-              sampleStep(
-                index,
-                'residual',
-                from,
-                reader.position,
-                stripped * (1 << wastedBits),
-                { residual, predicted: predicted * (1 << wastedBits) },
-                `Sample ${index}: raw residual ${residual} + prediction ${predicted} = ${stripped}`,
-              )
+              sampleStep(index, 'residual', from, reader.position, stripped * (1 << wastedBits), {
+                residual,
+                predicted: predicted * (1 << wastedBits),
+                raw: stripped,
+              })
             }
           } else {
             const k = paramRaw
@@ -473,22 +457,16 @@ export function* decodeFlacSegment(
               const predicted = predict(subframeType, order, model.coefficients, model.shift, values, index)
               const stripped = predicted + residual
               values[index] = stripped
-              sampleStep(
-                index,
-                'residual',
-                from,
-                reader.position,
-                stripped * (1 << wastedBits),
-                {
-                  riceParameter: k,
-                  quotient,
-                  remainder,
-                  folded,
-                  residual,
-                  predicted: predicted * (1 << wastedBits),
-                },
-                `Sample ${index}: Rice ${quotient}·2^${k}+${remainder}=${folded} → residual ${residual} + prediction ${predicted} = ${stripped}${wastedBits ? ` << ${wastedBits} = ${stripped * (1 << wastedBits)}` : ''}`,
-              )
+              sampleStep(index, 'residual', from, reader.position, stripped * (1 << wastedBits), {
+                riceParameter: k,
+                quotient,
+                remainder,
+                folded,
+                residual,
+                predicted: predicted * (1 << wastedBits),
+                raw: stripped,
+                wastedBits,
+              })
             }
           }
         }
@@ -568,7 +546,6 @@ export function* decodeFlacSegment(
             outputStart: outPos,
             outputEnd: outPos + step.bytesPerSample,
             partnerValue: subframeValues[partner]![s]!,
-            description: `Constant subframe (value ${step.value}) × stereo reconstruction → output ${finalsCh[s]}`,
           })
         }
         step.outputEnd = step.outputStart // empty range — the sample steps own the output

@@ -2,11 +2,18 @@
  * Structured field extraction for the step inspector: turns any DecodeStep
  * into label/value rows for display. Pure and unit-tested.
  */
+import { runDigits } from '@/lib/bzip2/mtf'
+import { planeOffsetOf } from '@/lib/webp/constants'
 import type { DecodeStep } from '@/lib/steps'
 
 export interface StepField {
   label: string
   value: string
+}
+
+/** A code value + length → the display binary, MSB first. */
+function binary(code: number, len: number): string {
+  return len === 0 ? '' : (code >>> 0).toString(2).padStart(len, '0')
 }
 
 export function stepFields(step: DecodeStep): StepField[] {
@@ -110,21 +117,21 @@ export function stepFields(step: DecodeStep): StepField[] {
     case 'deflate:token:literal': {
       push('block', `#${step.blockIndex}`)
       push('symbol', `${step.symbol}`)
-      push('Huffman code', step.codeBinary)
+      push('Huffman code', binary(step.code, step.codeLen))
       const ch =
-        step.byte >= 0x20 && step.byte < 0x7f ? `"${String.fromCharCode(step.byte)}"` : '(non-printable)'
-      push('byte', `0x${step.byte.toString(16).padStart(2, '0')} ${ch}`)
+        step.symbol >= 0x20 && step.symbol < 0x7f ? `"${String.fromCharCode(step.symbol)}` : '(non-printable)'
+      push('byte', `0x${step.symbol.toString(16).padStart(2, '0')} ${ch}`)
       push('output position', `${step.outputStart}`)
       break
     }
     case 'deflate:token:match':
       push('block', `#${step.blockIndex}`)
       push('length symbol', `${step.lengthSymbol}`)
-      push('length code', step.lengthCodeBinary)
+      push('length code', binary(step.lengthCode, step.lengthCodeLen))
       push('length extra bits', `${step.lengthExtraRaw} (${step.lengthExtraCount} bits)`)
       push('length', `${step.length}`)
       push('distance symbol', `${step.distSymbol}`)
-      push('distance code', step.distCodeBinary)
+      push('distance code', binary(step.distCode, step.distCodeLen))
       push('distance extra bits', `${step.distExtraRaw} (${step.distExtraCount} bits)`)
       push('distance', `${step.distance}`)
       push('output range', `${step.outputStart}–${step.outputStart + step.length}`)
@@ -284,7 +291,7 @@ export function stepFields(step: DecodeStep): StepField[] {
           ? `"${String.fromCharCode(step.symbol)}"`
           : '(non-printable)'
       push('symbol', `${step.symbol} ${ch}`)
-      push('Huffman code', step.codeBinary)
+      push('Huffman code', binary(step.code, step.codeLen))
       push('stream', `${step.streamIndex + 1}`)
       push('buffer position', `${step.position}`)
       break
@@ -582,7 +589,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       break
     case 'bz:run':
       push('block', `#${step.blockIndex}`)
-      push('digits', step.digits.map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join('+'))
+      push('digits', runDigits(step.runCount).map((d) => (d === 1 ? 'RUNA' : 'RUNB')).join('+'))
       push('run count', step.runCount)
       push('byte', `0x${step.byte.toString(16).padStart(2, '0')} (the MTF front)`)
       push('BWT range', `${step.bwtStart}–${step.bwtEnd}`)
@@ -870,7 +877,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('block', `#${step.blockIndex}`)
       push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
       push('length', step.length)
-      push('output', `${step.outputStart}–${step.outputEnd}`)
+      push('output', `${step.outputStart}–${step.outputStart + step.length}`)
       break
     case 'lz4:token':
       push('frame', `#${step.frameIndex}`)
@@ -886,7 +893,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('sequence', `#${step.sequenceIndex}`)
       push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
       push('length', step.length)
-      push('output', `${step.outputStart}–${step.outputEnd}`)
+      push('output', `${step.outputStart}–${step.outputStart + step.length}`)
       break
     case 'lz4:match':
       push('frame', `#${step.frameIndex}`)
@@ -894,9 +901,9 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('sequence', `#${step.sequenceIndex}`)
       push('offset', step.offset)
       push('length', step.length)
-      push('overlapping', step.overlapping ? 'yes — the copy source is inside the destination' : 'no')
+      push('overlapping', step.offset < step.length ? 'yes — the copy source is inside the destination' : 'no')
       push('source', `${step.outputStart - step.offset}–${step.outputStart - step.offset + step.length}`)
-      push('output', `${step.outputStart}–${step.outputEnd}`)
+      push('output', `${step.outputStart}–${step.outputStart + step.length}`)
       break
     case 'lz4:block-checksum':
       push('frame', `#${step.frameIndex}`)
@@ -1055,7 +1062,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('distance', step.distance)
       push('length', step.length)
       push('source', `${step.outputStart - step.distance}–${step.outputStart - step.distance + step.length}`)
-      push('output', `${step.outputStart}–${step.outputEnd}`)
+      push('output', `${step.outputStart}–${step.outputStart + step.length}`)
       break
     case 'br:dictionary':
       push('meta-block', `#${step.blockIndex}`)
@@ -1182,10 +1189,10 @@ export function stepFields(step: DecodeStep): StepField[] {
         push('distance extra', `+${step.distExtraCount} bits (raw ${step.distExtraRaw}) → code ${step.distCode}`)
       }
       if (step.distCode <= 120) {
-        push('2D offset', `(${step.distX}, ${step.distY}) — distance code ${step.distCode}`)
+        push('2D offset', `(${planeOffsetOf(step.distCode)?.[0]}, ${planeOffsetOf(step.distCode)?.[1]}) — distance code ${step.distCode}`)
       }
       push('distance', `${step.distance} pixels`)
-      if (step.overlapping) push('overlap', `repeats every ${step.distance} pixels`)
+      if (step.distance < step.length) push('overlap', `repeats every ${step.distance} pixels`)
       if (step.outputStart !== undefined) push('output', `bytes ${step.outputStart}–${step.outputStart + 4 * step.length}`)
       break
     }

@@ -62,6 +62,11 @@ const lengthsHighlight = computed<{ start: number; length: number } | null>(() =
   return null
 })
 
+/** A code value + length → the display binary, MSB first. */
+function binary(code: number, len: number): string {
+  return len === 0 ? '' : (code >>> 0).toString(2).padStart(len, '0')
+}
+
 /** Look up a symbol's canonical code in a table (for steps that don't carry it). */
 function codeForSymbol(
   table: BlockModel['tables']['cl'],
@@ -77,13 +82,13 @@ const blockHighlight = computed(() => {
   if (!('blockIndex' in step) || step.blockIndex !== block.index) return {}
   switch (step.type) {
     case 'deflate:token:literal':
-      return { litlenSymbol: step.symbol, litlenCode: step.codeBinary }
+      return { litlenSymbol: step.symbol, litlenCode: binary(step.code, step.codeLen) }
     case 'deflate:token:match':
       return {
         litlenSymbol: step.lengthSymbol,
-        litlenCode: step.lengthCodeBinary,
+        litlenCode: binary(step.lengthCode, step.lengthCodeLen),
         distSymbol: step.distSymbol,
-        distCode: step.distCodeBinary,
+        distCode: binary(step.distCode, step.distCodeLen),
       }
     case 'deflate:eob':
       return { litlenSymbol: 256, litlenCode: step.codeBinary }

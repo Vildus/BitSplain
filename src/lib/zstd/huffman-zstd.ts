@@ -306,8 +306,10 @@ function completeAndBuild(weights: number[]): ZstdHuffmanTable {
 /** One recorded literal decode from a Huffman stream. */
 export interface HuffmanLiteralRecord {
   symbol: number
-  codeBinary: string
-  codeLength: number
+  /** The code's value + length (MSB first) — numbers; hot steps must not
+   *  carry per-step strings. */
+  code: number
+  codeLen: number
   bitStart: number
   bitEnd: number
 }
@@ -334,8 +336,8 @@ export function decodeHuffmanStream(
     onSymbol?.(
       {
         symbol,
-        codeBinary: (index >>> (table.maxBits - length)).toString(2).padStart(length, '0'),
-        codeLength: length,
+        code: index >>> (table.maxBits - length),
+        codeLen: length,
         bitStart: reader.absoluteBitPosition,
         bitEnd,
       },

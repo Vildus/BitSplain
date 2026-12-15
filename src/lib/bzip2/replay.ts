@@ -9,6 +9,7 @@
  * (including every run digit and the EOB) drive the 50-symbol group
  * rotation of the Huffman tables.
  */
+import { runDigits } from './mtf'
 import type { BzBlockModel } from './bzip2-model'
 import type { BzRunStep, DecodeStep } from '../steps'
 
@@ -53,7 +54,7 @@ export function replayBzBlock(block: BzBlockModel, steps: DecodeStep[], cursor: 
         break
       }
       case 'bz:run': {
-        symbolReads += step.digits.length
+        symbolReads += runDigits(step.runCount).length
         positions.push(0)
         bwtLength += step.runCount
         lastRun = step

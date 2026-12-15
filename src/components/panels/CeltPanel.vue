@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stepDescription } from '@/lib/step-description'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
@@ -813,7 +814,7 @@ const progressLabel = computed(() => {
             hybrid packet: bands 0–16 are SILK's speech band — the CELT decode starts at band 17
           </span>
           <span v-if="allocationStep" class="font-mono text-[10px] font-normal normal-case text-slate-400">
-            {{ allocationStep.description }}
+            {{ stepDescription(allocationStep) }}
           </span>
           <span v-else class="font-mono text-[10px] font-normal normal-case text-slate-600">
             flags + energies decode first — watch the bars fill
@@ -932,7 +933,7 @@ const progressLabel = computed(() => {
           the centered energies don't show. hover a band for its exact numbers.
         </p>
         <p v-if="currentEnergy && currentEnergy.type === 'celt:energy'" class="mt-1 font-mono text-[10px] text-slate-400">
-          {{ currentEnergy.description }}
+          {{ stepDescription(currentEnergy) }}
         </p>
       </section>
 

@@ -92,9 +92,16 @@ export const PREDICTOR_COLORS: readonly (readonly [number, number, number])[] = 
   [192, 38, 211], // 13                — fuchsia-600
 ]
 
+/** The 2D plane-code offsets of a WebP distance code 1..120: (xi, yi)
+ *  means "xi pixels left, yi rows up" (xi may be negative — right).
+ *  Returns null for raw codes above 120. */
+export function planeOffsetOf(distCode: number): readonly [number, number] | null {
+  if (distCode > 120) return null
+  return DISTANCE_MAP[distCode - 1] ?? null
+}
+
 /** A stable, distinct color per entropy group index (golden-angle hue
- *  walk — neighboring indices stay visually separate). */
-export function groupIndexColor(index: number): readonly [number, number, number] {
+ *  walk — neighboring indices stay visually separate). */export function groupIndexColor(index: number): readonly [number, number, number] {
   const hue = (index * 137.508) % 360
   const s = 0.62
   const l = 0.55

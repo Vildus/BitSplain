@@ -58,8 +58,15 @@ export interface StepBase {
   /** Bit range of the input file this step consumed (or covers). */
   bitStart: number
   bitEnd: number
-  /** Human-readable one-liner shown in the timeline and inspector. */
-  description: string
+  /**
+   * Human-readable one-liner shown in the timeline and inspector —
+   * OPTIONAL on hot per-symbol steps (millions per file): those derive
+   * theirs lazily via `stepDescription()` (src/lib/step-description.ts),
+   * the same treatment the bit-field layouts got. Cold structural steps
+   * keep their materialized description (they may embed decode-time
+   * context that is not on the step).
+   */
+  description?: string
   /**
    * Optional sub-ranges of [bitStart, bitEnd), each with its own color
    * and fill in the Bit Stream view (code vs argument bits, per-field
@@ -245,8 +252,10 @@ export interface DeflateLiteralStep extends StepBase {
   type: 'deflate:token:literal'
   blockIndex: number
   symbol: number
-  codeBinary: string
-  byte: number
+  /** The canonical Huffman code value and its length (MSB first) —
+   *  numbers, not a string: the display binary derives on demand. */
+  code: number
+  codeLen: number
   outputStart: number
 }
 
@@ -255,7 +264,9 @@ export interface DeflateMatchStep extends StepBase {
   blockIndex: number
   /** Length symbol (257..285). */
   lengthSymbol: number
-  lengthCodeBinary: string
+  /** The length code's value + length (numbers; display derives). */
+  lengthCode: number
+  lengthCodeLen: number
   /** Raw extra-bits value and how many extra bits were consumed. */
   lengthExtraRaw: number
   lengthExtraCount: number
@@ -263,7 +274,8 @@ export interface DeflateMatchStep extends StepBase {
   length: number
   /** Distance symbol (0..29). */
   distSymbol: number
-  distCodeBinary: string
+  distCode: number
+  distCodeLen: number
   distExtraRaw: number
   distExtraCount: number
   /** Final distance (base + extra). */
@@ -561,8 +573,10 @@ export interface ZstdLiteralStep extends StepBase {
   frameIndex: number
   blockIndex: number
   symbol: number
-  /** The Huffman code consumed, MSB first. */
-  codeBinary: string
+  /** The Huffman code's value + length (MSB first) — numbers, not a
+   *  string; the display binary derives on demand. */
+  code: number
+  codeLen: number
   streamIndex: number
   /** Position within the literals buffer. */
   position: number
@@ -1192,9 +1206,8 @@ export interface BzTableStep extends StepBase {
 export interface BzRunStep extends StepBase {
   type: 'bz:run'
   blockIndex: number
-  /** RUNA(1)/RUNB(2) digits, LSB first. */
-  digits: number[]
-  /** The decoded run count (copies of the front byte). */
+  /** The decoded run count (copies of the front byte). The RUNA/RUNB
+   *  digits derive from it (bijective base 2) — see runDigits(). */
   runCount: number
   /** The byte emitted (the MTF front). */
   byte: number
@@ -1706,7 +1719,6 @@ export interface Lz4RawBlockStep extends StepBase {
   byteOffset: number
   length: number
   outputStart: number
-  outputEnd: number
 }
 
 /** The token byte (+ literal-length extension bytes) of one sequence. */
@@ -1729,7 +1741,6 @@ export interface Lz4LiteralsStep extends StepBase {
   byteOffset: number
   length: number
   outputStart: number
-  outputEnd: number
 }
 
 export interface Lz4MatchStep extends StepBase {
@@ -1739,10 +1750,7 @@ export interface Lz4MatchStep extends StepBase {
   sequenceIndex: number
   offset: number
   length: number
-  /** True when offset < length — the copy overlaps itself. */
-  overlapping: boolean
   outputStart: number
-  outputEnd: number
 }
 
 export interface Lz4BlockChecksumStep extends StepBase {
@@ -2369,7 +2377,6 @@ export interface BrCopyStep extends StepBase {
   distance: number
   length: number
   outputStart: number
-  outputEnd: number
 }
 
 export interface BrDictionaryStep extends StepBase {
@@ -2584,12 +2591,7 @@ export interface WebpPixelCopyStep extends StepBase {
   distCode: number
   /** Final scan-line distance in pixels. */
   distance: number
-  /** Plane-code offsets (codes ≤ 120; otherwise the raw decomposition). */
-  distX: number
-  distY: number
   outputStart?: number
-  /** distance < length — the copy feeds itself (the pattern repeats). */
-  overlapping: boolean
 }
 
 /** One row of the main image completed: the inverse transform chain can
@@ -2898,12 +2900,13 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputStart + step.bytes.length]
     case 'lz4:literals':
     case 'lz4:raw-block':
-      return [step.outputStart, step.outputEnd]
+      return [step.outputStart, step.outputStart + step.length]
     case 'lz4:match':
-      return [step.outputStart, step.outputEnd]
+      return [step.outputStart, step.outputStart + step.length]
     case 'br:literal':
       return [step.outputStart, step.outputStart + 1]
     case 'br:copy':
+      return [step.outputStart, step.outputStart + step.length]
     case 'br:dictionary':
     case 'br:uncompressed':
       return [step.outputStart, step.outputEnd]

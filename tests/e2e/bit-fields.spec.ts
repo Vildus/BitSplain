@@ -49,16 +49,16 @@ test.describe('bit stream per-field highlighting', () => {
       timeline.goTo(index)
       const step = timeline.currentStep as {
         bitStart: number
-        lengthCodeBinary: string
+        lengthCodeLen: number
         lengthExtraCount: number
       }
       // The field boundaries the view derives on demand: the length
       // code, then its extra bits, then the distance code.
       return {
         bitStart: step.bitStart,
-        lengthCodeWidth: step.lengthCodeBinary.length,
-        argumentStart: step.bitStart + step.lengthCodeBinary.length,
-        distanceCodeStart: step.bitStart + step.lengthCodeBinary.length + step.lengthExtraCount,
+        lengthCodeWidth: step.lengthCodeLen,
+        argumentStart: step.bitStart + step.lengthCodeLen,
+        distanceCodeStart: step.bitStart + step.lengthCodeLen + step.lengthExtraCount,
       }
     })) as { bitStart: number; lengthCodeWidth: number; argumentStart: number; distanceCodeStart: number }
 

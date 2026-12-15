@@ -451,7 +451,7 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
             by symbol
           </button>
           <span v-if="currentLiteral" class="text-sky-300">
-            current: code "{{ currentLiteral.codeBinary }}" (stream {{ currentLiteral.streamIndex + 1 }})
+            current: code "{{ (currentLiteral.code >>> 0).toString(2).padStart(currentLiteral.codeLen, '0') }}" (stream {{ currentLiteral.streamIndex + 1 }})
           </span>
         </div>
         <p class="text-[11px] leading-relaxed text-slate-600">
@@ -505,7 +505,7 @@ const frame = computed(() => model.value?.frames[props.block.frameIndex] ?? null
         <HuffmanTree
           v-if="huffmanTreeTable"
           :table="huffmanTreeTable"
-          :highlight-code="currentLiteral?.codeBinary"
+          :highlight-code="currentLiteral ? (currentLiteral.code >>> 0).toString(2).padStart(currentLiteral.codeLen, '0') : undefined"
         />
 
         <!-- Weight-compression FSE tables: TWO interleaved state streams

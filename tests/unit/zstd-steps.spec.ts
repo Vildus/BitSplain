@@ -70,8 +70,8 @@ describe('zstd: per-literal step emission', () => {
     // verify every literal step's code is non-empty and matches its length.
     for (const step of model.steps) {
       if (step.type !== 'zstd:literal') continue
-      expect(step.codeBinary).toMatch(/^[01]+$/)
-      expect(step.codeBinary.length).toBeGreaterThan(0)
+      expect(step.codeLen).toBeGreaterThan(0)
+      expect((step.code >>> 0).toString(2).length).toBeLessThanOrEqual(step.codeLen)
     }
   })
 
@@ -216,7 +216,7 @@ describe('zstd: Huffman table info carries real codes', () => {
     // Encode "0145" as in the zstd-core spec test and verify codes in records.
     const stream = Uint8Array.from([0b00000001, 0b00001101])
     decodeHuffmanStream(table, stream, 0, 2, 4, (record) =>
-      records.push({ symbol: record.symbol, codeBinary: record.codeBinary }),
+      records.push({ symbol: record.symbol, codeBinary: (record.code >>> 0).toString(2).padStart(record.codeLen, '0') }),
     )
     expect(records.map((r) => r.symbol)).toEqual([0, 1, 4, 5])
     expect(records.map((r) => r.codeBinary)).toEqual(['1', '01', '0000', '0001'])
@@ -343,10 +343,9 @@ describe('zstd: literal steps anchor to the exact code bits', () => {
         for (let b = step.bitEnd - 1; b >= step.bitStart; b--) {
           bits.push((bytes[b >> 3]! >>> (b & 7)) & 1)
         }
-        expect(bits.join(''), `symbol ${step.symbol} at step ${checked}`).toBe(step.codeBinary)
-        expect(step.bitEnd - step.bitStart, `symbol ${step.symbol} code length`).toBe(
-          step.codeBinary.length,
-        )
+        const code = (step.code >>> 0).toString(2).padStart(step.codeLen, '0')
+        expect(bits.join(''), `symbol ${step.symbol} at step ${checked}`).toBe(code)
+        expect(step.bitEnd - step.bitStart, `symbol ${step.symbol} code length`).toBe(step.codeLen)
       }
       expect(checked).toBeGreaterThan(50)
     })

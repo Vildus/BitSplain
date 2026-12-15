@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 import type { StepCategory } from '@/lib/steps'
+import { stepDescription } from '@/lib/step-description'
 import { stepFields } from '@/lib/step-fields'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -88,7 +89,7 @@ const categoryClasses: Record<StepCategory, string> = {
         </span>
       </div>
       <p class="text-sm leading-snug text-slate-200" data-testid="step-description">
-        {{ timeline.currentStep.description }}
+        {{ stepDescription(timeline.currentStep) }}
       </p>
       <p class="text-[11px] tabular-nums text-slate-600">
         step {{ (timeline.current + 1).toLocaleString() }} of

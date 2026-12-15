@@ -258,7 +258,6 @@ export function* decodeLz4Steps(bytes: Uint8Array): Generator<DecodeStep, Lz4Dec
           byteOffset: dataStart,
           length: size,
           outputStart: blockOutputStart,
-          outputEnd: out.length,
           description: `Stored block: ${size.toLocaleString()} raw bytes copied verbatim (incompressible data)`,
         }
       } else {
@@ -422,11 +421,6 @@ function* decodeLz4Block(
       byteOffset: literalsStart,
       length: literalLength,
       outputStart: literalsOutputStart,
-      outputEnd: out.length,
-      description:
-        literalLength === 0
-          ? `No literals (the token's literal nibble was 0)`
-          : `Literals: ${literalLength.toLocaleString()} B copied verbatim`,
     }
 
     // The last sequence stops right after its literals.
@@ -475,10 +469,6 @@ function* decodeLz4Block(
       offset,
       length: matchLength,
       outputStart: matchOutputStart,
-      outputEnd: out.length,
-      localFieldColors: true,
-      overlapping: offset < matchLength,
-      description: `Match: ${matchLength.toLocaleString()} B from offset ${offset}${offset < matchLength ? ` (overlapping — the pattern repeats every ${offset} B)` : ''}`,
     }
 
     sequence++

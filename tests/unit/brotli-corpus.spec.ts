@@ -241,7 +241,8 @@ describe('brotli corpus (oracle: node zlib brotli)', () => {
         expect(byteIsMatch[step.outputStart]).toBe(0)
         literal++
       } else if (step.type === 'br:copy' || step.type === 'br:dictionary') {
-        for (let b = step.outputStart; b < step.outputEnd; b++) {
+        const end = step.type === 'br:copy' ? step.outputStart + step.length : step.outputEnd
+        for (let b = step.outputStart; b < end; b++) {
           expect(byteIsMatch[b]).toBe(1)
         }
         copied++

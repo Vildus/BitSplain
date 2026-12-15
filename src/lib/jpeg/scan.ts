@@ -66,9 +66,6 @@ export function* decodeJpegScanSteps(
   /** libjpeg's padded natural-order table: indices past 63 clamp to 63. */
   const natural = (k: number): number => ZIGZAG[Math.min(k, 63)]!
 
-  /** ZIGZAG position of a natural index (for descriptions). */
-  const zigOf = (naturalIndex: number): number => (ZIGZAG as readonly number[]).indexOf(naturalIndex)
-
   // ------------------------------------------------------------------
   // Sequential (baseline) block: DC + full AC band.
   // ------------------------------------------------------------------
@@ -105,7 +102,6 @@ export function* decodeJpegScanSteps(
       coefficientAt: coeffAt(compIndex, block, 0),
       localFieldColors: true,
       codeBitEnd: dcCodeEnd,
-      description: `DC: category ${category}${category ? `, bits ${bits.toString(2).padStart(category, '0')}` : ''} → diff ${diff} → level ${comp.dcPred}`,
     }
 
     // ---- AC ----
@@ -127,7 +123,7 @@ export function* decodeJpegScanSteps(
           coefficientCount: written,
           localFieldColors: true,
           codeBitEnd: acCodeEnd,
-          description: `EOB: the remaining ${64 - k} coefficients are zero (${written} total)`,
+          
         }
         return
       }
@@ -151,7 +147,7 @@ export function* decodeJpegScanSteps(
           al: 0,
           localFieldColors: true,
           codeBitEnd: acCodeEnd,
-          description: 'ZRL: sixteen zero coefficients in a row',
+          
         }
         continue
       }
@@ -183,7 +179,7 @@ export function* decodeJpegScanSteps(
         al: 0,
         localFieldColors: true,
         codeBitEnd: acCodeEnd,
-        description: `AC: ${run} zero${run === 1 ? '' : 's'}, category ${size}, bits ${amplitudeBits.toString(2).padStart(size, '0')} → ${value} (zigzag ${k})`,
+        
       }
       k++
     }
@@ -224,7 +220,6 @@ export function* decodeJpegScanSteps(
       coefficientAt: coeffAt(compIndex, block, 0),
       localFieldColors: true,
       codeBitEnd: dcCodeEnd,
-      description: `DC (first scan): category ${category}${category ? `, bits ${bits.toString(2).padStart(category, '0')}` : ''} → diff ${diff} → level ${comp.dcPred}${al ? ` << ${al} = ${value}` : ''}`,
     }
   }
 
@@ -257,7 +252,7 @@ export function* decodeJpegScanSteps(
       al,
       value,
       coefficientAt: coeffAt(compIndex, block, 0),
-      description: `DC refinement: raw bit ${bit}${bit ? ` → sets bit ${al} → level ${value}` : ' → unchanged'}`,
+      
     }
   }
 
@@ -308,7 +303,7 @@ export function* decodeJpegScanSteps(
           al,
           localFieldColors: true,
           codeBitEnd: acCodeEnd,
-          description: `AC (first scan): ${r} zero${r === 1 ? '' : 's'}, category ${s} → ${magnitude}${al ? ` << ${al} = ${value}` : ''} (zigzag ${k})`,
+          
         }
         k++
       } else if (r === 15) {
@@ -331,7 +326,7 @@ export function* decodeJpegScanSteps(
           al,
           localFieldColors: true,
           codeBitEnd: acCodeEnd,
-          description: 'ZRL: fifteen zero coefficients in the band',
+          
         }
         k++
       } else {
@@ -353,7 +348,7 @@ export function* decodeJpegScanSteps(
           runLength,
           localFieldColors: true,
           codeBitEnd: acCodeEnd,
-          description: `EOB${r}: run of ${runLength} block${runLength === 1 ? '' : 's'} with an all-zero band (2^${r}${r ? ` + ${extraBits}` : ''})`,
+          
         }
         break
       }
@@ -407,7 +402,7 @@ export function* decodeJpegScanSteps(
         value,
         coefficientAt: coeffAt(compIndex, block, naturalIndex),
         inEobTail,
-        description: `Correction bit ${bit} for coefficient ${naturalIndex} (zigzag ${zigOf(naturalIndex)}): ${before}${delta ? ` ${delta > 0 ? '+' : '−'}${Math.abs(delta)} → ${value}` : ' → unchanged'}${inEobTail ? ' [EOB tail]' : ''}`,
+        
       }
     }
 
@@ -449,7 +444,7 @@ export function* decodeJpegScanSteps(
             runLength,
             localFieldColors: true,
             codeBitEnd: acCodeEnd,
-            description: `EOB${r}: run of ${runLength} block${runLength === 1 ? '' : 's'} — their band tails carry correction bits (2^${r}${r ? ` + ${extraBits}` : ''})`,
+            
           }
           break bandWalk
         }
@@ -490,7 +485,7 @@ export function* decodeJpegScanSteps(
             al,
             localFieldColors: true,
             codeBitEnd: acCodeEnd,
-            description: `Newly significant coefficient (zigzag ${k}): sign bit ${newValue > 0 ? 1 : 0} → ${newValue}`,
+            
           }
         }
         k++

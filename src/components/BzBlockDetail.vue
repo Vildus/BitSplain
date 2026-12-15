@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { runDigits } from '@/lib/bzip2/mtf'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import { replayBzBlock } from '@/lib/bzip2/replay'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -53,7 +54,10 @@ const activeSymbol = computed<number | null>(() => {
   const step = timeline.currentStep
   if (!step || !('blockIndex' in step) || step.blockIndex !== props.block.blockIndex) return null
   if (step.type === 'bz:mtf') return step.position + 1
-  if (step.type === 'bz:run') return step.digits.length > 0 ? (step.digits[0] === 1 ? 0 : 1) : 0
+  if (step.type === 'bz:run') {
+    const digits = runDigits(step.runCount)
+    return digits.length > 0 ? (digits[0] === 1 ? 0 : 1) : 0
+  }
   if (step.type === 'bz:eob') return eobSymbol.value
   return null
 })

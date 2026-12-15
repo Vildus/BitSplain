@@ -19,6 +19,11 @@
 import { LL_CODES, ML_CODES } from './zstd/constants'
 import type { DecodeStep, StepBitField } from './steps'
 
+/** A code value + length → the display binary, MSB first. */
+function binary(code: number, len: number): string {
+  return len === 0 ? '' : (code >>> 0).toString(2).padStart(len, '0')
+}
+
 /** Shorthand for building a field. */
 function field(
   group: string,
@@ -39,21 +44,21 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
     // ---- DEFLATE (shared with PNG/zlib/zip entries) ----
     case 'deflate:token:literal':
       return [
-        field('length', 'code', step.bitStart, step.bitEnd, `literal code ${step.codeBinary}`),
+        field('length', 'code', step.bitStart, step.bitEnd, `literal code ${binary(step.code, step.codeLen)}`),
       ]
 
     case 'deflate:token:match': {
-      // Boundaries from the stored code strings + extra-bit counts.
-      const lenCodeEnd = step.bitStart + step.lengthCodeBinary.length
+      // Boundaries from the stored code lengths + extra-bit counts.
+      const lenCodeEnd = step.bitStart + step.lengthCodeLen
       const lenExtraEnd = lenCodeEnd + step.lengthExtraCount
-      const distCodeEnd = lenExtraEnd + step.distCodeBinary.length
+      const distCodeEnd = lenExtraEnd + step.distCodeLen
       const fields = [
-        field('length', 'code', step.bitStart, lenCodeEnd, `length code ${step.lengthCodeBinary} (symbol ${step.lengthSymbol})`),
+        field('length', 'code', step.bitStart, lenCodeEnd, `length code ${binary(step.lengthCode, step.lengthCodeLen)} (symbol ${step.lengthSymbol})`),
       ]
       if (step.lengthExtraCount > 0) {
         fields.push(field('length', 'argument', lenCodeEnd, lenExtraEnd, `+ ${step.lengthExtraCount} bits → length ${step.length}`))
       }
-      fields.push(field('distance', 'code', lenExtraEnd, distCodeEnd, `distance code ${step.distCodeBinary} (symbol ${step.distSymbol})`))
+      fields.push(field('distance', 'code', lenExtraEnd, distCodeEnd, `distance code ${binary(step.distCode, step.distCodeLen)} (symbol ${step.distSymbol})`))
       if (step.distExtraCount > 0) {
         fields.push(field('distance', 'argument', distCodeEnd, step.bitEnd, `+ ${step.distExtraCount} bits → distance ${step.distance}`))
       }
@@ -63,7 +68,7 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
     // ---- zstd ----
     case 'zstd:literal':
       return [
-        field('literals', 'code', step.bitStart, step.bitEnd, `literal Huffman code ${step.codeBinary}`),
+        field('literals', 'code', step.bitStart, step.bitEnd, `literal Huffman code ${binary(step.code, step.codeLen)}`),
       ]
 
     case 'zstd:sequence': {
