@@ -186,7 +186,7 @@ test.describe('Ogg Opus SILK packets', () => {
       const steps = pinia._s.get('file').activeOpusScope.steps
       const base = steps.find(
         (s: { type: string; subframe: number; gainsDb: number[]; packetIndex: number; channel: number }) =>
-          s.type === 'silk:gain' && s.subframe === 0 && (s.gainsDb[0] ?? -99) > -9,
+          s.type === 'silk:gain' && s.subframe === 0 && (s.gainsDb[0] ?? -99) > 10,
       ) as
         | { packetIndex: number; channel: number }
         | undefined
@@ -375,6 +375,38 @@ test.describe('Ogg Opus SILK packets', () => {
     await page.getByTestId('silk-synthesis-stage-ltp').click()
     await page.waitForTimeout(150)
     expect(await ink()).toBeGreaterThan(100)
+
+    // The formula line spells out the pipeline.
+    await expect(page.getByTestId('silk-synthesis-formula')).toContainText('1/A formant filter')
+
+    // The LTP tap strip: on a VOICED frame's pitch stage the 5 taps
+    // per subframe draw (the lag-annotated bar groups).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(
+        steps.findIndex(
+          (s: { type: string; stage: string; ltpTaps?: unknown[] }) =>
+            s.type === 'silk:synthesis' && s.stage === 'ltp' && (s.ltpTaps?.length ?? 0) > 0,
+        ),
+      )
+    })
+    await page.waitForTimeout(150)
+    const ltpInk = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="silk-ltp"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! > 0 && (data[i]! !== 15 || data[i + 1]! !== 23 || data[i + 2]! !== 42)) lit++
+      }
+      return lit
+    })
+    expect(ltpInk).toBeGreaterThan(20)
   })
 
   test('the audio path strips show the resampled 48 kHz chunk', async ({ page }) => {

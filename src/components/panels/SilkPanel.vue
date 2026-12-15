@@ -403,10 +403,12 @@ function drawGains(): void {
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
   const frames = framesSoFar.value
-  // The axis: −10..+40 dB, labels on the left.
-  const gY = (db: number) => h - 8 - ((db + 10) / 50) * (h - 20)
+  // The axis: 0..90 dB true dB — the codec's own quantizer spans
+  // 2..88 dB (64 levels, ~1.36 dB/step), so the whole legal range
+  // fits with headroom and quiet/loud frames compare honestly.
+  const gY = (db: number) => h - 8 - (Math.min(Math.max(db, 0), 90) / 90) * (h - 20)
   ctx.strokeStyle = '#1e293b'
-  for (const db of [-10, 0, 20, 40]) {
+  for (const db of [0, 20, 40, 60, 80]) {
     ctx.beginPath()
     ctx.moveTo(24, gY(db) + 0.5)
     ctx.lineTo(w, gY(db) + 0.5)
@@ -414,7 +416,7 @@ function drawGains(): void {
   }
   ctx.fillStyle = '#475569'
   ctx.font = '8px ui-monospace, monospace'
-  for (const db of [-10, 0, 20, 40]) {
+  for (const db of [0, 20, 40, 60, 80]) {
     ctx.fillText(`${db}`, 2, gY(db) + 3)
   }
   ctx.fillText('dB', 2, 9)
@@ -625,6 +627,66 @@ function drawSpeech(): void {
   ctx.fillText(`${ms.toFixed(0)} ms`, w - 34, h - 3)
 }
 
+/** The LTP tap strip: the pitch predictor's 5 coefficients per
+ *  subframe — the b[] that weight the lag-delayed history in
+ *  afterPitch[n] = excitation[n] + Σ b[j]·afterPitch[n − lag + 2 − j].
+ *  Lands with the 'after pitch' stage; unvoiced frames have none. */
+const ltpRef = ref<HTMLCanvasElement | null>(null)
+
+function drawLtp(): void {
+  const canvas = ltpRef.value
+  if (!canvas) return
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(1, Math.floor(canvas.clientWidth))
+  const h = Math.max(1, Math.floor(canvas.clientHeight))
+  canvas.width = w * dpr
+  canvas.height = h * dpr
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, w, h)
+  ctx.strokeStyle = '#1e293b'
+  ctx.beginPath()
+  ctx.moveTo(0, h / 2 + 0.5)
+  ctx.lineTo(w, h / 2 + 0.5)
+  ctx.stroke()
+  const step = currentFrame.value?.synthesis.ltp
+  const taps = step?.ltpTaps
+  ctx.font = '8px ui-monospace, monospace'
+  if (!taps || taps.length === 0) {
+    ctx.fillStyle = '#475569'
+    ctx.fillText(
+      step ? 'unvoiced — no pitch predictor' : 'the taps land with the after-pitch stage…',
+      8,
+      h / 2 - 3,
+    )
+    return
+  }
+  // One group per subframe: 5 centered bars (Q14, signed) + the lag
+  // in samples at the internal rate.
+  const gw = w / taps.length
+  let maxAbs = 1
+  for (const g of taps) for (const v of g.b) maxAbs = Math.max(maxAbs, Math.abs(v))
+  for (let g = 0; g < taps.length; g++) {
+    const { lag, b } = taps[g]!
+    const bw = gw / b.length
+    for (let i = 0; i < b.length; i++) {
+      const v = b[i]!
+      if (v === 0) continue
+      const barH = (Math.abs(v) / maxAbs) * (h / 2 - 12)
+      ctx.fillStyle = v > 0 ? '#38bdf8' : '#f87171'
+      ctx.fillRect(
+        g * gw + i * bw + bw * 0.15,
+        v > 0 ? h / 2 - barH : h / 2,
+        Math.max(1, bw * 0.7),
+        barH,
+      )
+    }
+    ctx.fillStyle = '#64748b'
+    ctx.fillText(`lag ${lag}`, g * gw + 2, 8)
+  }
+}
+
 // ---- the audio path: MS→LR and the resampled 48 kHz chunk ----
 
 const mslrRef = ref<HTMLCanvasElement | null>(null)
@@ -700,6 +762,7 @@ function redraw(): void {
   drawGains()
   drawPulses()
   drawSpeech()
+  drawLtp()
   drawMslr()
   drawResample()
 }
@@ -714,6 +777,7 @@ onMounted(() => {
     gainsRef.value,
     pulsesRef.value,
     speechRef.value,
+    ltpRef.value,
     mslrRef.value,
     resampleRef.value,
   ]) {
@@ -875,10 +939,19 @@ watch(
             </button>
           </span>
         </h4>
+        <p class="font-mono text-[9px] text-slate-500" data-testid="silk-synthesis-formula">
+          excitation + pitch prediction (5 LTP taps × the lag-delayed history) → the envelope's
+          1/A formant filter → × subframe gain → output
+        </p>
         <canvas
           ref="speechRef"
           data-testid="silk-speech"
           class="h-20 w-full rounded-xl border border-slate-800"
+        />
+        <canvas
+          ref="ltpRef"
+          data-testid="silk-ltp"
+          class="h-14 w-full rounded-xl border border-slate-800"
         />
       </section>
 

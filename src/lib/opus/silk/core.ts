@@ -204,7 +204,20 @@ export function* decodeSilkCore(
     const chName = channelIx === 0 ? 'mid' : 'side'
     const voiced = indices.signalType === TYPE_VOICED
     const nz = pulses.filter((p) => p !== 0).length
-    const emitStage = (stage: 'excitation' | 'ltp' | 'xq', values: number[], description: string): DecodeStep => ({
+    /** The pitch predictor's taps per subframe, for the ltp stage's
+     *  strip: the lag + the 5 Q14 coefficients that weight the
+     *  lag-delayed history. */
+    const ltpTaps = voiced
+      ? Array.from({ length: ch.nbSubfr }, (_, k) => ({
+          lag: params.pitchL[k] ?? 0,
+          b: params.ltpCoef.slice(k * LTP_ORDER, (k + 1) * LTP_ORDER),
+        }))
+      : undefined
+    const emitStage = (
+      stage: 'excitation' | 'ltp' | 'xq',
+      values: number[],
+      description: string,
+    ): DecodeStep => ({
       type: 'silk:synthesis',
       category: 'silk',
       bitStart: pos,
@@ -214,6 +227,7 @@ export function* decodeSilkCore(
       stage,
       frameIndex,
       values: [...values],
+      ltpTaps: stage === 'ltp' ? ltpTaps : undefined,
       description,
     })
     yield emitStage(
@@ -225,13 +239,13 @@ export function* decodeSilkCore(
       'ltp',
       ltpSignal,
       voiced
-        ? `Pitch prediction (ch ${chName}, Q14): the long-term filter adds each period's history (the ${params.pitchL.map((l) => (l ? Math.round((ch.fs_kHz * 1000) / l) : 0)).filter(Boolean).join('/')} Hz lag × the LTP coefficients) to the excitation`
+        ? `Pitch prediction (ch ${chName}, Q14): afterPitch[n] = excitation[n] + Σ b[j]·afterPitch[n − lag + 2 − j] — the 5 LTP taps over the lag-delayed history (the ${params.pitchL.map((l) => (l ? Math.round((ch.fs_kHz * 1000) / l) : 0)).filter(Boolean).join('/')} Hz period) reinforce the excitation, period by period`
         : `Pitch prediction (ch ${chName}, Q14): ${['no-activity', 'unvoiced'][indices.signalType] ?? 'unvoiced'} frame — no pitch, the excitation passes through unchanged`,
     )
     yield emitStage(
       'xq',
       xq,
-      `LPC synthesis (ch ${chName}): the formant filter 1/A (the LSFs' resonators) + the per-subframe gains shape it into ${frameLength} samples at ${ch.fs_kHz} kHz — the frame's speech`,
+      `LPC synthesis (ch ${chName}): the all-pole recursion y[n] = (excitation + pitch)[n] + Σ a[j]·y[n−1−j] — the formant filter 1/A (the LSFs' resonators, the envelope view's curve), then scaled by the per-subframe gains into ${frameLength} samples at ${ch.fs_kHz} kHz`,
     )
   }
   return xq

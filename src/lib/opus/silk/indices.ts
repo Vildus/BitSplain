@@ -124,7 +124,9 @@ export function* decodeSilkIndices(
   const emitGain = function* (k: number, tail: string): Generator<DecodeStep, void> {
     if (decodeLbrr) return
     const { gains } = gainsDequant(gainsIndices.slice(0, k + 1), ch.lastGainIndex, conditional, k + 1)
-    const gainsDb = gains.map((g) => Math.log2(Math.max(g, 1) / 65536) * 10)
+    // True dB of the Q16 amplitude gain — the codec's own quantizer is
+    // uniform in this scale (2..88 dB, 64 levels ≈ 1.36 dB/step).
+    const gainsDb = gains.map((g) => 20 * Math.log10(Math.max(g, 1) / 65536))
     yield {
       type: 'silk:gain',
       category: 'silk',

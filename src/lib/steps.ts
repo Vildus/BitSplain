@@ -2039,6 +2039,11 @@ export interface SilkSynthesisStep extends StepBase {
   /** The signal at this stage. excitation/ltp are in the Q14 domain
    *  (pre-gain); xq is int16 at the internal rate. */
   values: number[]
+  /** ltp only: the pitch predictor's taps per subframe — the lag (in
+   *  samples at the internal rate) and the 5 Q14 coefficients b[0..4]
+   *  that weight the lag-delayed history. Absent for unvoiced frames
+   *  (no pitch predictor runs). */
+  ltpTaps?: Array<{ lag: number; b: number[] }>
 }
 
 /** The audio path after the synthesis (dec_API.c): the stereo MS→LR
