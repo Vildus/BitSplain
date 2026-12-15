@@ -11,9 +11,9 @@ import { computed } from 'vue'
 
 import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
-import type { HuffmanTableInfo } from '@/lib/huffman'
-import type { WebpCodeWhich } from '@/lib/steps'
-import { CODE_WHICH_NAMES, planeOffsetOf } from '@/lib/webp/constants'
+import { HuffmanTable, type HuffmanTableInfo } from '@/lib/huffman'
+import type { DecodeStep, WebpCodeWhich } from '@/lib/steps'
+import { CODE_LENGTH_CODE_ORDER, CODE_WHICH_NAMES, planeOffsetOf } from '@/lib/webp/constants'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -176,6 +176,113 @@ const construction = computed(() => {
 })
 
 // ---------------------------------------------------------------------------
+// Stage 1 of the construction: the CODE-LENGTH CODE — the 19-symbol
+// meta-tree read first (numCodes × 3-bit lengths in the permuted order
+// 17, 18, 0, 1, 2, …), exactly DEFLATE's HCLEN stage. Everything derives
+// from the webp:cl-length steps already in the log; the finished table
+// builds canonically from them once the reads complete.
+// ---------------------------------------------------------------------------
+
+const clStage = computed(() => {
+  const step = stepInGroup.value
+  if (!step) return null
+  if (step.type === 'webp:simple-code') return null // simple codes skip the meta-tree
+  if (
+    step.type !== 'webp:cl-length' &&
+    step.type !== 'webp:code-length' &&
+    step.type !== 'webp:code-length-repeat'
+  ) {
+    return null
+  }
+  const which = step.which
+  const m = model.value
+  if (!m) return null
+
+  const matches = (s: DecodeStep): s is Extract<DecodeStep, { type: 'webp:cl-length' }> =>
+    s.type === 'webp:cl-length' &&
+    s.image === props.block.image &&
+    s.groupIndex === props.block.index &&
+    s.which === which
+
+  // The read count is known up front (a 4-bit value precedes the reads),
+  // so the grid can show every cell from the start — dark until read.
+  let total = 0
+  let lastReadStep = -1
+  for (let i = props.block.stepStart; i < props.block.stepEnd; i++) {
+    const s = m.steps[i]
+    if (s && matches(s)) {
+      total++
+      lastReadStep = i
+    }
+  }
+  if (total === 0) return null
+
+  const clLengths = new Array<number>(19).fill(0)
+  let read = 0
+  for (let i = props.block.stepStart; i <= timeline.current && i < props.block.stepEnd; i++) {
+    const s = m.steps[i]
+    if (!s || !matches(s)) continue
+    clLengths[s.symbol] = s.value
+    read++
+  }
+  const complete = timeline.current >= lastReadStep
+
+  // The finished meta-table, once its reads are done — it decodes every
+  // length read below (and its rows highlight the symbol being read).
+  let table: HuffmanTableInfo | null = null
+  let highlightSymbol: number | undefined
+  let highlightCode: string | undefined
+  if (complete) {
+    try {
+      const built = HuffmanTable.fromLengths(clLengths)
+      table = built.toInfo('code-length code (19)')
+      // The current step, read THROUGH this table: a code-length read's
+      // symbol (0..15) or a repeat's op (16..18).
+      if (step.type === 'webp:code-length') highlightSymbol = step.symbol
+      else if (step.type === 'webp:code-length-repeat') highlightSymbol = step.op
+      if (highlightSymbol !== undefined) {
+        highlightCode = table.entries.find((e) => e.symbol === highlightSymbol)?.codeBinary
+      }
+    } catch {
+      table = null // incomplete mid-state — grid only
+    }
+  }
+
+  return {
+    which,
+    total,
+    read,
+    complete,
+    cells: Array.from({ length: total }, (_, i) => {
+      const symbol = CODE_LENGTH_CODE_ORDER[i]!
+      return { symbol, value: clLengths[symbol]! }
+    }),
+    currentReadIndex: step.type === 'webp:cl-length' ? step.readIndex : -1,
+    table,
+    highlightSymbol,
+    highlightCode,
+  }
+})
+
+/** The max_symbol truncation of the code being built, when the encoder
+ *  set one (read off the finished code-table step). */
+const constructionMaxSymbol = computed(() => {
+  const step = stepInGroup.value
+  if (
+    !step ||
+    (step.type !== 'webp:cl-length' &&
+      step.type !== 'webp:code-length' &&
+      step.type !== 'webp:code-length-repeat')
+  ) {
+    return undefined
+  }
+  const tableStepIndex = props.block.tableSteps[step.which]
+  if (tableStepIndex === undefined) return undefined
+  const s = model.value?.steps[tableStepIndex]
+  return s?.type === 'webp:code-table' ? s.maxSymbol : undefined
+})
+
+// ---------------------------------------------------------------------------
 // The current backward reference's prefix-coding math.
 // ---------------------------------------------------------------------------
 
@@ -272,16 +379,69 @@ void currentStep
       </p>
     </section>
 
-    <!-- Code-length construction: the grid filling in as the steps decode. -->
+    <!-- Code construction: stage 1 (the code-length code), then the
+         lengths grid filling in as the steps decode. -->
     <section
-      v-if="construction && construction.highlightStart >= 0"
+      v-if="construction && (construction.highlightStart >= 0 || clStage)"
       class="rounded-xl border border-violet-900/50 bg-violet-950/20 p-3"
       data-testid="webp-code-construction"
     >
       <p class="mb-2 text-[10px] uppercase tracking-wider text-violet-400">
-        building the {{ CODE_WHICH_NAMES[construction.which] }} code — {{ construction.written }} of
-        {{ construction.lengths.length }} lengths read
+        building the {{ CODE_WHICH_NAMES[construction.which] }} code
+        <template v-if="clStage">
+          — first its code-length code, then {{ construction.written }} of
+          {{ construction.lengths.length }} lengths read<template v-if="constructionMaxSymbol">
+            (max_symbol {{ constructionMaxSymbol }} — the length list is truncated)</template
+          >
+        </template>
+        <template v-else-if="construction.highlightStart >= 0">
+          — {{ construction.written }} of {{ construction.lengths.length }} lengths read<template v-if="constructionMaxSymbol">
+            (max_symbol {{ constructionMaxSymbol }} — the length list is truncated)</template
+          >
+        </template>
       </p>
+
+      <!-- Stage 1: the 19-symbol code-length code (DEFLATE's HCLEN stage):
+           numCodes × 3-bit lengths in the permuted order, then the built
+           meta-table that decodes every length read below. -->
+      <div v-if="clStage" class="mb-3" data-testid="webp-cl-stage">
+        <div class="flex flex-wrap gap-1" data-testid="webp-cl-grid">
+          <span
+            v-for="(cell, i) in clStage.cells"
+            :key="i"
+            class="flex h-6 min-w-8 flex-col items-center justify-center rounded-[2px] px-1 font-mono text-[10px] leading-none"
+            :class="[
+              i === clStage.currentReadIndex
+                ? 'bg-sky-500 font-bold text-slate-950'
+                : i < clStage.read
+                  ? 'bg-violet-900/70 text-violet-200'
+                  : 'bg-slate-800/60 text-slate-600',
+            ]"
+            :title="`read ${i + 1}: symbol ${cell.symbol} gets a ${cell.value}-bit code`"
+          >
+            <span class="text-[8px] opacity-70">{{ cell.symbol }}</span>
+            <span>{{ cell.value }}</span>
+          </span>
+        </div>
+        <p class="mt-1 text-[10px] leading-relaxed text-violet-300/80">
+          {{ clStage.read }} of {{ clStage.total }} reads of 3 bits each, in the permuted order
+          17, 18, 0, 1, 2, … — the small number is the symbol, the large one its code length.
+        </p>
+        <div v-if="clStage.table" class="mt-2 space-y-1">
+          <p class="text-[10px] text-violet-300/80">
+            the 19-symbol code-length code those lengths build — every length read below goes
+            through it:
+          </p>
+          <HuffmanTableView
+            :table="clStage.table"
+            alphabet="cl"
+            :highlight-symbol="clStage.highlightSymbol"
+          />
+          <HuffmanTree :table="clStage.table" :highlight-code="clStage.highlightCode" />
+        </div>
+      </div>
+
+      <!-- Stage 2: the code's own lengths. -->
       <div class="flex flex-wrap gap-px">
         <span
           v-for="(len, i) in construction.lengths.slice(0, Math.max(construction.written, 0))"

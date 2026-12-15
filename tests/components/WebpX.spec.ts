@@ -459,6 +459,86 @@ describe('WebpBlockDetail', () => {
     expect(grid.text()).toContain('building the')
   })
 
+  it('shows the code-length code stage with its meta-table and tree', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    // A cl-length read of the main image: stage 1's grid shows, filling in.
+    const firstCl = timeline.steps.findIndex(
+      (s) => s.type === 'webp:cl-length' && s.image === 'main',
+    )
+    expect(firstCl).toBeGreaterThanOrEqual(0)
+    const step = timeline.steps[firstCl]!
+    if (step.type !== 'webp:cl-length') throw new Error('expected cl-length')
+    const block = fileStore.scopeBlocks.find(
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === step.groupIndex,
+    )!
+    const wrapper = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+
+    // At the first read: the stage exists, one cell read, none complete.
+    timeline.goTo(firstCl!)
+    await nextTick()
+    const stage = wrapper.find('[data-testid="webp-cl-stage"]')
+    expect(stage.exists()).toBe(true)
+    expect(stage.text()).toContain('reads of 3 bits')
+    const readAt = () =>
+      stage.findAll('[data-testid="webp-cl-grid"] span').filter((c) => c.classes().some((k) => k.startsWith('bg-violet') || k === 'bg-sky-500')).length
+    const firstCount = readAt()
+    expect(firstCount).toBeGreaterThanOrEqual(1)
+
+    // Stepping through the reads fills the grid; the current read is sky.
+    const step2 = timeline.steps.findIndex(
+      (s, i) => i > firstCl! && s.type === 'webp:cl-length' && s.image === 'main' && s.groupIndex === step.groupIndex && s.which === step.which,
+    )
+    if (step2 >= 0) {
+      timeline.goTo(step2)
+      await nextTick()
+      expect(readAt()).toBeGreaterThan(firstCount)
+    }
+
+    // Past the last cl read of this code: the 19-symbol meta-table and
+    // its tree render, sharing DEFLATE's cl meanings.
+    let lastCl = firstCl!
+    for (let i = firstCl!; i < timeline.steps.length; i++) {
+      const s = timeline.steps[i]!
+      if (
+        s.type === 'webp:cl-length' &&
+        s.image === 'main' &&
+        s.groupIndex === step.groupIndex &&
+        s.which === step.which
+      ) {
+        lastCl = i
+      }
+    }
+    timeline.goTo(lastCl + 1)
+    await nextTick()
+    const table = wrapper.find('[data-testid="webp-cl-stage"]').findComponent({ name: 'HuffmanTableView' })
+    expect(table.exists()).toBe(true)
+    expect(table.text()).toContain('code-length code (19)')
+    expect(table.text()).toContain('write code length')
+    expect(wrapper.find('[data-testid="webp-cl-stage"]').findComponent({ name: 'HuffmanTree' }).exists()).toBe(true)
+
+    // On a length read, the symbol read through the meta-table highlights.
+    const lengthRead = timeline.steps.findIndex(
+      (s, i) =>
+        i > lastCl &&
+        s.type === 'webp:code-length' &&
+        s.image === 'main' &&
+        s.groupIndex === step.groupIndex &&
+        s.which === step.which,
+    )
+    expect(lengthRead).toBeGreaterThan(lastCl)
+    timeline.goTo(lengthRead!)
+    await nextTick()
+    const readStep = timeline.steps[lengthRead]!
+    if (readStep.type === 'webp:code-length') {
+      const row = wrapper.find(`[data-testid="huffman-row-${readStep.symbol}"]`)
+      expect(row.exists()).toBe(true)
+      expect(row.classes()).toContain('bg-sky-900/60')
+    }
+  })
+
   it('shows the prefix-coding math for the current backward reference', async () => {
     const { pinia, fileStore, timeline } = setup()
     const copyStep = timeline.steps.findIndex(
