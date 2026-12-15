@@ -6,7 +6,7 @@
  * only thing that triggers decompression, mirroring real unzip behaviour.
  */
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, triggerRef } from 'vue'
 
 import { detectFormat, registry } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
@@ -49,7 +49,16 @@ export const useFileStore = defineStore('file', () => {
   const status = ref<LoadStatus>('idle')
   const fileName = ref('')
   const bytes = ref<Uint8Array | null>(null)
-  const model = ref<LoadedFileModel | null>(null)
+  /**
+   * The decoded model — a SHALLOW ref on purpose: the step log holds
+   * millions of objects, and a deep ref would wrap every one in a
+   * reactive Proxy as the UI touches it (the timeline's filter loop
+   * reads them all), and give the Vue devtools extension a giant
+   * reactive tree to walk. Only `model.value = …` assignments trigger
+   * here; internal mutations (lazy decodes caching into the model, the
+   * opus error paths) call triggerRef(model) explicitly.
+   */
+  const model = shallowRef<LoadedFileModel | null>(null)
   const error = ref<string | null>(null)
   /** Dismissible "this file is big" warning. */
   const warning = ref<string | null>(null)
@@ -421,6 +430,7 @@ export const useFileStore = defineStore('file', () => {
       // The caller positions the timeline (the scope's packetStepIndex).
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
@@ -447,6 +457,7 @@ export const useFileStore = defineStore('file', () => {
       }
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
@@ -467,6 +478,7 @@ export const useFileStore = defineStore('file', () => {
       )
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
@@ -504,6 +516,7 @@ export const useFileStore = defineStore('file', () => {
       activeGifFrame.value = openGifFrame(m, frameIndex)
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
@@ -523,6 +536,7 @@ export const useFileStore = defineStore('file', () => {
       activeJpegScan.value = openJpegScan(raw, m, scanIndex)
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
@@ -534,6 +548,7 @@ export const useFileStore = defineStore('file', () => {
       activeSevenzFolder.value = openSevenzFolder(raw, m, folderIndex)
     } catch (error) {
       m.error = error instanceof Error ? error.message : String(error)
+      triggerRef(model)
     }
   }
 
