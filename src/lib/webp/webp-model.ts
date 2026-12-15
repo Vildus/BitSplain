@@ -252,10 +252,13 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     if (!w) continue
     const posStart = step.y * w + step.x
     const posEnd = posStart + (step.type === 'webp:pixel:copy' ? step.length : 1)
-    const endRow = Math.floor((posEnd - 1) / w)
+    // A row is complete only once its END is reached (posEnd ≥ (r+1)·w),
+    // mirroring the decoder's own emission for the main image — a step
+    // that merely lands in row r must not complete it.
+    const completeRows = Math.floor(posEnd / w)
     const rows = roleRows.get(step.image) ?? (roleRows.set(step.image, []), roleRows.get(step.image)!)
     let cursor = roleCursor.get(step.image) ?? 0
-    while (cursor <= endRow) {
+    while (cursor < completeRows) {
       rows.push({ rowIndex: cursor, stepIndex: i })
       cursor++
     }

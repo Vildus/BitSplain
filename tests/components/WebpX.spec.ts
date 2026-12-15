@@ -159,6 +159,26 @@ describe('file store wiring for webp', () => {
       for (let i = 1; i < view.rows.length; i++) {
         expect(view.rows[i]!.stepIndex).toBeGreaterThan(view.rows[i - 1]!.stepIndex)
       }
+      // A row completes only at the step whose write reaches its END —
+      // a step that merely lands in the row must not complete it (the
+      // amber border then trails the decode cursor, like every other
+      // format's image view).
+      for (const row of view.rows) {
+        const s = model.steps[row.stepIndex]
+        expect(
+          s &&
+            (s.type === 'webp:pixel:literal' ||
+              s.type === 'webp:pixel:cache' ||
+              s.type === 'webp:pixel:copy') &&
+            s.image === view.role,
+        ).toBe(true)
+        if (s && s.type !== 'webp:scanline' && 'x' in s) {
+          const posEnd = s.y * view.width + s.x + (s.type === 'webp:pixel:copy' ? s.length : 1)
+          expect(posEnd, `${view.role} row ${row.rowIndex}`).toBeGreaterThanOrEqual(
+            (row.rowIndex + 1) * view.width,
+          )
+        }
+      }
     }
   })
 })
