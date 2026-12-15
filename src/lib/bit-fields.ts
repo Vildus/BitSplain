@@ -203,6 +203,50 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
       return fields
     }
 
+    // ---- WebP lossless (per-pixel steps) ----
+    case 'webp:pixel:literal': {
+      // green | red | blue | alpha codes, in read order.
+      const fields: StepBitField[] = []
+      let at = step.bitStart
+      const parts: [string, number, string][] = [
+        ['green', step.greenLen, `green code → ${step.green}`],
+        ['red', step.redLen, `red code → ${step.red}`],
+        ['blue', step.blueLen, `blue code → ${step.blue}`],
+        ['alpha', step.alphaLen, `alpha code → ${step.alpha}`],
+      ]
+      for (const [group, len, label] of parts) {
+        if (len > 0) fields.push(field(group, 'code', at, at + len, label))
+        at += len
+      }
+      return fields
+    }
+
+    case 'webp:pixel:cache':
+      return step.greenLen > 0
+        ? [field('cache', 'code', step.bitStart, step.bitStart + step.greenLen, `green code → cache slot ${step.cacheIndex}`)]
+        : []
+
+    case 'webp:pixel:copy': {
+      // green (length) code | length extra | distance code | distance extra.
+      const lenCodeEnd = step.bitStart + step.lengthCodeLen
+      const lenExtraEnd = lenCodeEnd + step.lengthExtraCount
+      const distCodeEnd = lenExtraEnd + step.distCodeLen
+      const fields: StepBitField[] = []
+      if (step.lengthCodeLen > 0) {
+        fields.push(field('length', 'code', step.bitStart, lenCodeEnd, `length code ${step.lengthSymbol}`))
+      }
+      if (step.lengthExtraCount > 0) {
+        fields.push(field('length', 'argument', lenCodeEnd, lenExtraEnd, `+ ${step.lengthExtraCount} bits → length ${step.length}`))
+      }
+      if (step.distCodeLen > 0) {
+        fields.push(field('distance', 'code', lenExtraEnd, distCodeEnd, `distance code ${step.distSymbol}`))
+      }
+      if (step.distExtraCount > 0) {
+        fields.push(field('distance', 'argument', distCodeEnd, step.bitEnd, `+ ${step.distExtraCount} bits → distance code ${step.distCode}`))
+      }
+      return fields
+    }
+
     default:
       return undefined
   }

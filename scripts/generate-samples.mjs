@@ -348,6 +348,19 @@ function makeGifSamples() {
 
 const gifSamples = makeGifSamples()
 
+// --- WebP samples (produced by the reference cwebp CLI, deterministic) ---
+function makeWebpSamples() {
+  const tmp = '/tmp/opencode'
+  execFileSync('python3', [join(here, 'make-webp-samples.py')], { stdio: 'pipe' })
+  return {
+    'webp-photo': readFileSync(join(tmp, 'webp-photo.webp')),
+    'webp-palette': readFileSync(join(tmp, 'webp-palette.webp')),
+    'webp-tiny': readFileSync(join(tmp, 'webp-tiny.webp')),
+  }
+}
+
+const webpSamples = makeWebpSamples()
+
 // --- 7z samples (created by the reference 7-Zip CLI) ---
 function make7zSamples() {
   const tmp = '/tmp/opencode/7z-samples'
@@ -629,7 +642,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,

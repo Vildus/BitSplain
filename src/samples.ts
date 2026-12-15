@@ -233,6 +233,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['gif', 'lzw'],
   },
   {
+    id: 'webp-photo',
+    fileName: 'sample-photo.webp',
+    title: 'WebP: lossless photo',
+    description:
+      'A cwebp-encoded lossless photo: predictor + cross-color transforms, spatially-variant prefix codes, a color cache and 2D LZ77 distances. The Image tab paints row by row and explains each pixel\u2019s prediction on hover; toggle the residual view to see what the entropy coder actually coded.',
+    tags: ['webp', 'vp8l', 'predictor'],
+  },
+  {
+    id: 'webp-palette',
+    fileName: 'sample-palette.webp',
+    title: 'WebP: palette image',
+    description:
+      'A 5-color image: the color-indexing transform bundles two pixels per green byte (2 bits each), then entropy-codes the indices. Compare the final and residual views on the Image tab.',
+    tags: ['webp', 'vp8l', 'palette'],
+  },
+  {
+    id: 'webp-tiny',
+    fileName: 'sample-tiny.webp',
+    title: 'WebP: tiny image',
+    description:
+      'A 2\u00d72 image: single-leaf prefix codes that read their symbols with ZERO bits — the whole pixel data is almost empty. The clearest possible view of how spatial coding degenerates for trivial images.',
+    tags: ['webp', 'vp8l', 'simple codes'],
+  },
+  {
     id: 'gif-interlaced',
     fileName: 'sample-interlaced.gif',
     title: 'GIF: interlaced',

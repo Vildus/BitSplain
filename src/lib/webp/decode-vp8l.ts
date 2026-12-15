@@ -1,0 +1,853 @@
+/**
+ * The WebP lossless (VP8L) decoder: RIFF container walk, the VP8L image
+ * header, the four reversible transforms, spatially-variant prefix codes
+ * (meta-huffman entropy image), the color cache and the LZ77 pixel loop
+ * with 2D distance mapping — every decision recorded as a timeline step.
+ *
+ * The bitstream is LSB-first like DEFLATE (canonical prefix codes read
+ * MSB-of-code first), so the shared BitReader and HuffmanTable apply.
+ *
+ * Everything follows the WebP lossless bitstream specification
+ * (developers.google.com/speed/webp, 2023-03-09 revision). The decoded
+ * "output" is the entropy-decoded pixel stream of the MAIN image
+ * (pre-transform residuals, BGRA per pixel — analogous to PNG's filtered
+ * stream); the inverse transforms then rebuild the final image.
+ */
+import { BitReader } from '../bit-reader'
+import { HuffmanTable } from '../huffman'
+import type { DecodeStep, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
+import {
+  CODE_LENGTH_CODE_ORDER,
+  CODE_LENGTH_REPEAT_EXTRA_BITS,
+  CODE_LENGTH_REPEAT_OFFSETS,
+  CODE_WHICH_NAMES,
+  DISTANCE_MAP,
+  divRoundUp,
+} from './constants'
+import { paletteFromDeltas, type TransformRecord } from './transforms'
+
+/**
+ * Hard pixel cap: every pixel is at least one step, so a crafted
+ * 16384×16384 stream would produce a step log in the hundreds of
+ * millions. 4 Mi pixels (~2048×2048) sits at the proven envelope
+ * (a 1.5 MB PNG decodes to 2.56M steps today).
+ */
+export const WEBP_MAX_PIXELS = 1 << 22
+
+/** The color-cache hash multiplier (the spec's constant). */
+const CACHE_HASH_MULTIPLIER = 0x1e35a7bd
+
+export interface WebpTransformInfo extends TransformRecord {
+  /** Transform read order in the bitstream (0-based). */
+  index: number
+}
+
+export interface WebpMetaPrefixInfo {
+  present: boolean
+  prefixBits: number
+  mapWidth: number
+  mapHeight: number
+  numGroups: number
+  map?: Uint32Array
+}
+
+interface StreamResult {
+  /** The image's entropy-decoded pixels (for sub-images: the map itself). */
+  pixels: Uint32Array
+  /** Transform records in bitstream read order (main image only). */
+  transforms: WebpTransformInfo[]
+  metaPrefix: WebpMetaPrefixInfo
+  colorCacheBits: number
+}
+
+export interface WebpDecodeResult extends StreamResult {
+  width: number
+  height: number
+  alphaIsUsed: boolean
+  /** VP8L payload byte range in the file. */
+  byteStart: number
+  byteEnd: number
+  /** The residual image's width (palette-packed when color-indexing). */
+  residualWidth: number
+}
+
+function readLe32(bytes: Uint8Array, at: number): number {
+  return (bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24)) >>> 0
+}
+
+function fourCC(bytes: Uint8Array, at: number): string {
+  return String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
+}
+
+/** LZ77 prefix-coded value → the numeric value (length / distance code). */
+function prefixValue(
+  reader: BitReader,
+  prefixCode: number,
+): { value: number; extraRaw: number; extraCount: number } {
+  if (prefixCode < 4) return { value: prefixCode + 1, extraRaw: 0, extraCount: 0 }
+  const extraBits = (prefixCode - 2) >> 1
+  const offset = (2 + (prefixCode & 1)) << extraBits
+  const extraRaw = reader.readBits(extraBits)
+  return { value: offset + extraRaw + 1, extraRaw, extraCount: extraBits }
+}
+
+/** Distance code → scan-line distance + the (xi, yi) neighborhood offsets. */
+function planeCodeToDistance(
+  xsize: number,
+  distCode: number,
+): { dist: number; x: number; y: number } {
+  if (distCode > 120) {
+    const dist = distCode - 120
+    const y = Math.floor(dist / xsize)
+    return { dist, x: dist - y * xsize, y }
+  }
+  const [xi, yi] = DISTANCE_MAP[distCode - 1]!
+  let dist = xi + yi * xsize
+  if (dist < 1) dist = 1
+  return { dist, x: xi, y: yi }
+}
+
+/**
+ * Read one symbol through a prefix code. A single-leaf code (exactly one
+ * symbol) consumes ZERO bits — solid-color images encode their pixels
+ * entirely through this.
+ */
+function readSymbol(table: HuffmanTable, reader: BitReader): { symbol: number; len: number } {
+  if (table.symbolCount === 1) {
+    for (let s = 0; s < table.lengths.length; s++) {
+      if (table.lengths[s]! > 0) return { symbol: s, len: 0 }
+    }
+  }
+  const { symbol, codeLength } = table.decodeWithLength(reader)
+  return { symbol, len: codeLength }
+}
+
+function tableLength(table: HuffmanTable): number {
+  let max = 0
+  for (let i = 1; i <= 15; i++) if (table.count[i]! > 0) max = i
+  return max
+}
+
+/** Build + validate: codes must be complete, except the single leaf. */
+function buildValidatedTable(lengths: number[], which: WebpCodeWhich): HuffmanTable {
+  const table = HuffmanTable.fromLengths(lengths)
+  if (!table.complete) {
+    let singleLeaf = false
+    if (table.symbolCount === 1) {
+      for (const len of table.lengths) {
+        if (len === 1) singleLeaf = true
+        else if (len > 1) singleLeaf = false
+      }
+    }
+    if (!singleLeaf) {
+      throw new Error(`incomplete prefix code for ${CODE_WHICH_NAMES[which]} (not a full tree)`)
+    }
+  }
+  return table
+}
+
+// ---------------------------------------------------------------------------
+// Prefix code reading (spec section 6.2.1)
+// ---------------------------------------------------------------------------
+
+function* readHuffmanCode(
+  reader: BitReader,
+  alphabetSize: number,
+  image: WebpImageRole,
+  groupIndex: number,
+  which: WebpCodeWhich,
+): Generator<DecodeStep, HuffmanTable> {
+  const bitStart = reader.bitPosition
+  const simple = reader.readBit()
+  let lengths: number[]
+
+  if (simple) {
+    // Simple code: 1 or 2 symbols, both code length 1.
+    const numSymbols = (reader.readBits(1) + 1) as 1 | 2
+    const is8Bit = reader.readBit() === 1
+    const symbol0 = reader.readBits(is8Bit ? 8 : 1)
+    let symbol1: number | undefined
+    if (numSymbols === 2) symbol1 = reader.readBits(8)
+    if (symbol0 >= alphabetSize || (symbol1 !== undefined && symbol1 >= alphabetSize)) {
+      throw new Error(
+        `simple prefix code symbol ${Math.max(symbol0, symbol1 ?? 0)} exceeds the ${CODE_WHICH_NAMES[which]} alphabet (${alphabetSize})`,
+      )
+    }
+    yield {
+      type: 'webp:simple-code',
+      category: 'table',
+      bitStart,
+      bitEnd: reader.bitPosition,
+      image,
+      groupIndex,
+      which,
+      numSymbols,
+      is8Bit,
+      symbol0,
+      symbol1,
+      localFieldColors: true,
+      description: `Simple ${CODE_WHICH_NAMES[which]} code: ${numSymbols} symbol${numSymbols === 1 ? '' : 's'} (${symbol0}${numSymbols === 2 ? `, ${symbol1}` : ''}), both length 1`,
+    }
+    lengths = new Array<number>(alphabetSize).fill(0)
+    lengths[symbol0] = 1
+    if (symbol1 !== undefined) lengths[symbol1] = 1
+    const table = buildValidatedTable(lengths, which)
+    yield {
+      type: 'webp:code-table',
+      category: 'table',
+      bitStart,
+      bitEnd: reader.bitPosition,
+      image,
+      groupIndex,
+      which,
+      table: table.toInfo(`${CODE_WHICH_NAMES[which]} (${alphabetSize})`),
+      description: `${CODE_WHICH_NAMES[which]} code: ${table.symbolCount} symbol${table.symbolCount === 1 ? ' (single leaf — decoding it reads 0 bits)' : 's'}`,
+    }
+    return table
+  }
+
+  // Normal code: the code lengths are themselves prefix-coded.
+  const numCodes = reader.readBits(4) + 4
+  const clLengths = new Array<number>(19).fill(0)
+  for (let i = 0; i < numCodes; i++) {
+    const symbol = CODE_LENGTH_CODE_ORDER[i]!
+    const value = reader.readBits(3)
+    clLengths[symbol] = value
+    yield {
+      type: 'webp:cl-length',
+      category: 'table',
+      bitStart: reader.bitPosition - 3,
+      bitEnd: reader.bitPosition,
+      image,
+      groupIndex,
+      which,
+      readIndex: i,
+      symbol,
+      value,
+      description: `Code-length code for ${CODE_WHICH_NAMES[which]}: symbol ${symbol} gets length ${value}`,
+    }
+  }
+  const clTable = buildValidatedTable(clLengths, which)
+
+  // max_symbol: an explicit cap lets encoders truncate the length list.
+  let maxSymbol: number
+  let maxSymbolRead = false
+  if (reader.readBit()) {
+    const lengthNbits = 2 + 2 * reader.readBits(3)
+    maxSymbol = 2 + reader.readBits(lengthNbits)
+    if (maxSymbol > alphabetSize) {
+      throw new Error(
+        `max_symbol ${maxSymbol} exceeds the ${CODE_WHICH_NAMES[which]} alphabet (${alphabetSize})`,
+      )
+    }
+    maxSymbolRead = true
+  } else {
+    maxSymbol = alphabetSize
+  }
+
+  const codeLengths = new Array<number>(alphabetSize).fill(0)
+  let symbol = 0
+  let prevCodeLen = 8 // the spec's default when code 16 comes first
+  while (symbol < alphabetSize) {
+    if (maxSymbol === 0) break
+    maxSymbol--
+    const read = readSymbol(clTable, reader)
+    const stepBitStart = reader.bitPosition - read.len
+    if (read.symbol < 16) {
+      codeLengths[symbol] = read.symbol
+      symbol++
+      if (read.symbol !== 0) prevCodeLen = read.symbol
+      yield {
+        type: 'webp:code-length',
+        category: 'table',
+        bitStart: stepBitStart,
+        bitEnd: reader.bitPosition,
+        image,
+        groupIndex,
+        which,
+        position: symbol - 1,
+        symbol: read.symbol,
+        description: `${CODE_WHICH_NAMES[which]} symbol ${symbol - 1}: code length ${read.symbol}${read.symbol === 0 ? ' (unused)' : ''}`,
+      }
+    } else {
+      const slot = read.symbol - 16
+      const extraBits = CODE_LENGTH_REPEAT_EXTRA_BITS[slot]!
+      const repeatOffset = CODE_LENGTH_REPEAT_OFFSETS[slot]!
+      const extraBitsRaw = reader.readBits(extraBits)
+      const repeat = repeatOffset + extraBitsRaw
+      if (symbol + repeat > alphabetSize) {
+        throw new Error(`code-length repeat ${read.symbol} overruns the alphabet`)
+      }
+      const value = read.symbol === 16 ? prevCodeLen : 0
+      codeLengths.fill(value, symbol, symbol + repeat)
+      yield {
+        type: 'webp:code-length-repeat',
+        category: 'table',
+        bitStart: stepBitStart,
+        bitEnd: reader.bitPosition,
+        image,
+        groupIndex,
+        which,
+        position: symbol,
+        op: read.symbol as 16 | 17 | 18,
+        repeat,
+        extraBitsRaw,
+        value,
+        localFieldColors: true,
+        description:
+          read.symbol === 16
+            ? `Repeat previous length ${value} ×${repeat}`
+            : `Repeat zero length ×${repeat}`,
+      }
+      symbol += repeat
+    }
+  }
+  lengths = codeLengths
+
+  const table = buildValidatedTable(lengths, which)
+  yield {
+    type: 'webp:code-table',
+    category: 'table',
+    bitStart,
+    bitEnd: reader.bitPosition,
+    image,
+    groupIndex,
+    which,
+    table: table.toInfo(`${CODE_WHICH_NAMES[which]} (${alphabetSize})`),
+    maxSymbol: maxSymbolRead ? maxSymbol : undefined,
+    description: `${CODE_WHICH_NAMES[which]} code: ${table.symbolCount} symbols, max length ${tableLength(table)}`,
+  }
+  return table
+}
+
+// ---------------------------------------------------------------------------
+// Image stream decoding (spec sections 5 + 6)
+// ---------------------------------------------------------------------------
+
+function* decodeImageStream(
+  reader: BitReader,
+  xsize: number,
+  ysize: number,
+  isLevel0: boolean,
+  image: WebpImageRole,
+): Generator<DecodeStep, StreamResult> {
+  // Transforms — only for the main (level-0) image.
+  let curWidth = xsize
+  const transforms: WebpTransformInfo[] = []
+  if (isLevel0) {
+    while (reader.readBit()) {
+      const bitStart = reader.bitPosition - 1
+      const typeCode = reader.readBits(2)
+      const transformType: WebpTransformType =
+        typeCode === 0
+          ? 'predictor'
+          : typeCode === 1
+            ? 'cross-color'
+            : typeCode === 2
+              ? 'subtract-green'
+              : 'color-indexing'
+      const record: WebpTransformInfo = {
+        type: transformType,
+        index: transforms.length,
+        widthOut: curWidth,
+        widthIn: curWidth,
+        bitStart,
+        bitEnd: reader.bitPosition,
+      }
+      if (transformType === 'predictor' || transformType === 'cross-color') {
+        const sizeBits = reader.readBits(3) + 2
+        const mapWidth = divRoundUp(curWidth, 1 << sizeBits)
+        const mapHeight = divRoundUp(ysize, 1 << sizeBits)
+        yield {
+          type: 'webp:transform',
+          category: 'structure',
+          bitStart,
+          bitEnd: reader.bitPosition,
+          index: record.index,
+          transformType,
+          sizeBits,
+          description: `${transformType === 'predictor' ? 'Predictor' : 'Cross-color'} transform: ${1 << sizeBits}×${1 << sizeBits}-pixel blocks, a ${mapWidth}×${mapHeight} selection map follows`,
+        }
+        const sub = yield* decodeImageStream(
+          reader,
+          mapWidth,
+          mapHeight,
+          false,
+          transformType === 'predictor' ? 'predictor' : 'color',
+        )
+        record.sizeBits = sizeBits
+        record.mapWidth = mapWidth
+        record.mapHeight = mapHeight
+        record.map = sub.pixels
+      } else if (transformType === 'color-indexing') {
+        const colorTableSize = reader.readBits(8) + 1
+        const widthBits =
+          colorTableSize <= 2 ? 3 : colorTableSize <= 4 ? 2 : colorTableSize <= 16 ? 1 : 0
+        record.colorTableSize = colorTableSize
+        record.widthBits = widthBits
+        record.widthIn = divRoundUp(curWidth, 1 << widthBits)
+        yield {
+          type: 'webp:transform',
+          category: 'structure',
+          bitStart,
+          bitEnd: reader.bitPosition,
+          index: record.index,
+          transformType,
+          colorTableSize,
+          widthBits,
+          description: `Color-indexing transform: ${colorTableSize}-entry palette${widthBits > 0 ? `, pixels bundled ${1 << widthBits} per green byte (${8 >> widthBits} bits each), width ${curWidth} → ${record.widthIn}` : ''}`,
+        }
+        const sub = yield* decodeImageStream(reader, colorTableSize, 1, false, 'palette')
+        record.palette = paletteFromDeltas(sub.pixels)
+        curWidth = record.widthIn
+      } else {
+        yield {
+          type: 'webp:transform',
+          category: 'structure',
+          bitStart,
+          bitEnd: reader.bitPosition,
+          index: record.index,
+          transformType,
+          description: 'Subtract-green transform: red −= green, blue −= green (no data)',
+        }
+      }
+      record.bitEnd = reader.bitPosition
+      transforms.push(record)
+    }
+  }
+
+  // Color cache info (every image role).
+  const cachePresent = reader.readBit() === 1
+  let cacheBits = 0
+  if (cachePresent) {
+    cacheBits = reader.readBits(4)
+    if (cacheBits < 1 || cacheBits > 11) {
+      throw new Error(`invalid color cache size ${cacheBits} bits (1..11)`)
+    }
+  }
+  yield {
+    type: 'webp:color-cache',
+    category: 'structure',
+    bitStart: reader.bitPosition - (cachePresent ? 5 : 1),
+    bitEnd: reader.bitPosition,
+    image,
+    present: cachePresent,
+    bits: cachePresent ? cacheBits : undefined,
+    description: cachePresent
+      ? `Color cache: ${1 << cacheBits} entries (${cacheBits} bits), index = (0x1e35a7bd × ARGB) >> ${32 - cacheBits}`
+      : 'Color cache: off',
+  }
+
+  // Meta prefix (the entropy image) — main image only.
+  let metaPrefix: WebpMetaPrefixInfo = {
+    present: false,
+    prefixBits: 0,
+    mapWidth: 0,
+    mapHeight: 0,
+    numGroups: 1,
+  }
+  if (isLevel0) {
+    const metaBitStart = reader.bitPosition
+    if (reader.readBit()) {
+      const prefixBits = reader.readBits(3) + 2
+      const mapWidth = divRoundUp(curWidth, 1 << prefixBits)
+      const mapHeight = divRoundUp(ysize, 1 << prefixBits)
+      const sub = yield* decodeImageStream(reader, mapWidth, mapHeight, false, 'entropy')
+      const map = sub.pixels
+      let max = 0
+      for (const px of map) max = Math.max(max, (px >>> 8) & 0xffff)
+      metaPrefix = { present: true, prefixBits, mapWidth, mapHeight, numGroups: max + 1, map }
+      yield {
+        type: 'webp:meta-prefix',
+        category: 'structure',
+        bitStart: metaBitStart,
+        bitEnd: reader.bitPosition,
+        present: true,
+        prefixBits,
+        mapWidth,
+        mapHeight,
+        numGroups: metaPrefix.numGroups,
+        description: `Meta prefix codes: a ${mapWidth}×${mapHeight} entropy image picks between ${metaPrefix.numGroups} prefix code groups per ${1 << prefixBits}×${1 << prefixBits} block`,
+      }
+    } else {
+      yield {
+        type: 'webp:meta-prefix',
+        category: 'structure',
+        bitStart: metaBitStart,
+        bitEnd: reader.bitPosition,
+        present: false,
+        description: 'Meta prefix codes: one group for the whole image',
+      }
+    }
+  }
+
+  // The prefix code groups: green (+lengths +cache), red, blue, alpha, dist.
+  const greenAlphabet = 256 + 24 + (cachePresent ? 1 << cacheBits : 0)
+  const numGroups = metaPrefix.present ? metaPrefix.numGroups : 1
+  const groups: HuffmanTable[][] = []
+  for (let g = 0; g < numGroups; g++) {
+    const five: HuffmanTable[] = []
+    for (const which of ['green', 'red', 'blue', 'alpha', 'dist'] as const) {
+      const alphabetSize = which === 'green' ? greenAlphabet : which === 'dist' ? 40 : 256
+      five.push(yield* readHuffmanCode(reader, alphabetSize, image, g, which))
+    }
+    groups.push(five)
+  }
+
+  const pixels = yield* decodeImageData(
+    reader,
+    curWidth,
+    ysize,
+    groups,
+    metaPrefix.present ? metaPrefix.map : undefined,
+    metaPrefix.prefixBits,
+    cacheBits,
+    image,
+  )
+
+  return { pixels, transforms, metaPrefix, colorCacheBits: cacheBits }
+}
+
+function* decodeImageData(
+  reader: BitReader,
+  width: number,
+  height: number,
+  groups: HuffmanTable[][],
+  entropyMap: Uint32Array | undefined,
+  prefixBits: number,
+  cacheBits: number,
+  image: WebpImageRole,
+): Generator<DecodeStep, Uint32Array> {
+  const isMain = image === 'main'
+  const total = width * height
+  if (isMain && total > WEBP_MAX_PIXELS) {
+    throw new Error(
+      `image is ${width}×${height} (${total.toLocaleString()} pixels) — above the ${WEBP_MAX_PIXELS.toLocaleString()}-pixel limit for this visualizer`,
+    )
+  }
+  const pixels = new Uint32Array(total)
+  const cache = cacheBits > 0 ? new Uint32Array(1 << cacheBits) : null
+  const insertCache = (argb: number) => {
+    if (cache) cache[Math.imul(CACHE_HASH_MULTIPLIER, argb) >>> (32 - cacheBits)] = argb
+  }
+
+  const metaMapWidth = entropyMap ? divRoundUp(width, 1 << prefixBits) : 0
+  const groupAt = (x: number, y: number): number => {
+    if (!entropyMap) return 0
+    const pos = (y >> prefixBits) * metaMapWidth + (x >> prefixBits)
+    return (entropyMap[pos]! >>> 8) & 0xffff
+  }
+
+  // Scanline (row-completion) bookkeeping — main image only.
+  let emittedRows = 0
+  const rowFirstBit = new Array<number>(height).fill(-1)
+  const noteRowStart = (fromPos: number, toPos: number, bitStart: number) => {
+    const fromRow = Math.floor(fromPos / width)
+    const toRow = Math.floor((toPos - 1) / width)
+    for (let r = fromRow; r <= toRow; r++) {
+      if (rowFirstBit[r] === -1) rowFirstBit[r] = bitStart
+    }
+  }
+  function* emitCompletedRows(bitEnd: number): Generator<DecodeStep, void> {
+    if (!isMain) return
+    while (emittedRows < height && (emittedRows + 1) * width <= pos) {
+      const r = emittedRows
+      yield {
+        type: 'webp:scanline',
+        category: 'structure',
+        bitStart: rowFirstBit[r] === -1 ? bitEnd : rowFirstBit[r],
+        bitEnd,
+        rowIndex: r,
+        residualStart: r * width * 4,
+        residualEnd: (r + 1) * width * 4,
+        description: `Row ${r} complete: ${width} residual pixels — the inverse transforms can now build its final pixels`,
+      }
+      emittedRows++
+    }
+  }
+
+  let pos = 0
+  while (pos < total) {
+    const x = pos % width
+    const y = Math.floor(pos / width)
+    const groupIndex = groupAt(x, y)
+    const group = groups[groupIndex]!
+    const stepBitStart = reader.bitPosition
+
+    const s = readSymbol(group[0]!, reader)
+    if (s.symbol < 256) {
+      // Literal pixel: green (already read), then red, blue, alpha.
+      const red = readSymbol(group[1]!, reader)
+      const blue = readSymbol(group[2]!, reader)
+      const alpha = readSymbol(group[3]!, reader)
+      const argb = (alpha.symbol << 24) | (red.symbol << 16) | (s.symbol << 8) | blue.symbol
+      pixels[pos] = argb
+      insertCache(argb)
+      noteRowStart(pos, pos + 1, stepBitStart)
+      const outStart = pos * 4
+      pos++
+      yield {
+        type: 'webp:pixel:literal',
+        category: 'literal',
+        bitStart: stepBitStart,
+        bitEnd: reader.bitPosition,
+        image,
+        groupIndex,
+        x,
+        y,
+        green: s.symbol,
+        red: red.symbol,
+        blue: blue.symbol,
+        alpha: alpha.symbol,
+        greenLen: s.len,
+        redLen: red.len,
+        blueLen: blue.len,
+        alphaLen: alpha.len,
+        outputStart: isMain ? outStart : undefined,
+        localFieldColors: true,
+        description: `Literal pixel (${x}, ${y}): g ${s.symbol}, r ${red.symbol}, b ${blue.symbol}, a ${alpha.symbol} → #${argb.toString(16).padStart(8, '0')}`,
+      }
+      yield* emitCompletedRows(reader.bitPosition)
+    } else if (s.symbol < 256 + 24) {
+      // LZ77 backward reference: length then distance, both prefix-coded.
+      const lengthSymbol = s.symbol - 256
+      const len = prefixValue(reader, lengthSymbol)
+      const distRead = readSymbol(group[4]!, reader)
+      const dist = prefixValue(reader, distRead.symbol)
+      const { dist: distance, x: dx, y: dy } = planeCodeToDistance(width, dist.value)
+      const length = len.value
+      if (pos + length > total) {
+        throw new Error(
+          `backward reference of ${length} pixels overruns the image (${total - pos} left)`,
+        )
+      }
+      if (distance > pos) {
+        throw new Error(`distance ${distance} reaches before the start of the image`)
+      }
+      // Copy pixel by pixel (self-overlapping copies repeat the pattern).
+      const src = pos - distance
+      for (let i = 0; i < length; i++) {
+        const argb = pixels[src + i]!
+        pixels[pos + i] = argb
+        insertCache(argb)
+      }
+      noteRowStart(pos, pos + length, stepBitStart)
+      const outStart = pos * 4
+      pos += length
+      yield {
+        type: 'webp:pixel:copy',
+        category: 'sequence',
+        bitStart: stepBitStart,
+        bitEnd: reader.bitPosition,
+        image,
+        groupIndex,
+        x,
+        y,
+        lengthSymbol,
+        lengthCodeLen: s.len,
+        lengthExtraRaw: len.extraRaw,
+        lengthExtraCount: len.extraCount,
+        length,
+        distSymbol: distRead.symbol,
+        distCodeLen: distRead.len,
+        distExtraRaw: dist.extraRaw,
+        distExtraCount: dist.extraCount,
+        distCode: dist.value,
+        distance,
+        distX: dx,
+        distY: dy,
+        outputStart: isMain ? outStart : undefined,
+        overlapping: distance < length,
+        description:
+          `Copy ${length} pixel${length === 1 ? '' : 's'} from ` +
+          (dist.value <= 120
+            ? `(${x - dx}, ${y - dy}) — distance code ${dist.value} = 2D offset (${dx}, ${dy})`
+            : `${distance} pixels back (raw distance code ${dist.value})`) +
+          (distance < length ? ` (overlapping — repeats every ${distance} pixels)` : ''),
+      }
+      yield* emitCompletedRows(reader.bitPosition)
+    } else {
+      // Color cache hit.
+      const cacheIndex = s.symbol - 256 - 24
+      if (!cache) throw new Error('color cache code with no cache present')
+      const argb = cache[cacheIndex]!
+      pixels[pos] = argb
+      insertCache(argb)
+      noteRowStart(pos, pos + 1, stepBitStart)
+      const outStart = pos * 4
+      pos++
+      yield {
+        type: 'webp:pixel:cache',
+        category: 'literal',
+        bitStart: stepBitStart,
+        bitEnd: reader.bitPosition,
+        image,
+        groupIndex,
+        x,
+        y,
+        cacheIndex,
+        argb,
+        greenLen: s.len,
+        outputStart: isMain ? outStart : undefined,
+        localFieldColors: true,
+        description: `Color cache hit (${x}, ${y}): slot ${cacheIndex} → #${argb.toString(16).padStart(8, '0')}`,
+      }
+      yield* emitCompletedRows(reader.bitPosition)
+    }
+  }
+
+  return pixels
+}
+
+// ---------------------------------------------------------------------------
+// The file-level generator: RIFF walk + VP8L header + main image
+// ---------------------------------------------------------------------------
+
+export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpDecodeResult> {
+  if (bytes.length < 12) throw new Error('file too small for a RIFF header')
+  if (fourCC(bytes, 0) !== 'RIFF') throw new Error('not a RIFF file')
+  const riffSize = readLe32(bytes, 4)
+  if (fourCC(bytes, 8) !== 'WEBP') throw new Error('not a WebP file (RIFF form type is not WEBP)')
+  yield {
+    type: 'webp:signature',
+    category: 'webpContainer',
+    bitStart: 0,
+    bitEnd: 96,
+    riffSize,
+    description: `RIFF ${riffSize.toLocaleString()} B — a WebP container`,
+  }
+
+  // Walk the chunks, looking for the lossless VP8L payload.
+  let at = 12
+  let vp8l: { byteStart: number; byteEnd: number } | null = null
+  while (at + 8 <= bytes.length) {
+    const cc = fourCC(bytes, at)
+    const size = readLe32(bytes, at + 4)
+    const payloadStart = at + 8
+    const payloadEnd = payloadStart + size
+    if (payloadEnd > bytes.length) {
+      throw new Error(`chunk ${cc} at byte ${at} overruns the file`)
+    }
+    const padded = size % 2 === 1
+    if (cc === 'VP8L') {
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description: `Chunk VP8L: ${size.toLocaleString()} B of lossless bitstream — decoded below`,
+      }
+      vp8l = { byteStart: payloadStart, byteEnd: payloadEnd }
+      break
+    }
+    yield {
+      type: 'webp:chunk',
+      category: 'webpContainer',
+      bitStart: at * 8,
+      bitEnd: payloadStart * 8,
+      fourCC: cc,
+      size,
+      byteStart: payloadStart,
+      padded,
+      description: `Chunk ${cc}: ${size.toLocaleString()} B${cc === 'VP8X' ? ' (extended-format header)' : cc === 'VP8 ' ? ' (lossy VP8!)' : cc === 'ANMF' ? ' (animation frame!)' : ''} — skipped`,
+    }
+    if (cc === 'VP8 ' || cc === 'ANMF') {
+      throw new Error(
+        `this is ${cc === 'VP8 ' ? 'a lossy (VP8) WebP' : 'an animated WebP'} — only lossless VP8L streams are supported`,
+      )
+    }
+    at = payloadEnd + (padded ? 1 : 0)
+  }
+  if (!vp8l) {
+    throw new Error('no VP8L chunk found (lossy VP8 / animated / metadata-only WebP?)')
+  }
+
+  // VP8L image header.
+  const reader = new BitReader(bytes, vp8l.byteStart * 8, vp8l.byteEnd * 8)
+  const sigStart = reader.bitPosition
+  const signature = reader.readBits(8)
+  if (signature !== 0x2f) {
+    throw new Error(`bad VP8L signature 0x${signature.toString(16)} (expected 0x2f)`)
+  }
+  yield {
+    type: 'webp:header-field',
+    category: 'webpContainer',
+    bitStart: sigStart,
+    bitEnd: reader.bitPosition,
+    field: 'vp8l-signature',
+    raw: [signature],
+    value: signature,
+    meaning: '0x2f marks a lossless VP8L bitstream',
+    description: 'VP8L signature: 0x2f',
+  }
+  const width = reader.readBits(14) + 1
+  yield {
+    type: 'webp:header-field',
+    category: 'webpContainer',
+    bitStart: reader.bitPosition - 14,
+    bitEnd: reader.bitPosition,
+    field: 'width',
+    value: width,
+    meaning: `${width} pixels wide`,
+    description: `Image width: ${width} (14-bit value + 1)`,
+  }
+  const height = reader.readBits(14) + 1
+  yield {
+    type: 'webp:header-field',
+    category: 'webpContainer',
+    bitStart: reader.bitPosition - 14,
+    bitEnd: reader.bitPosition,
+    field: 'height',
+    value: height,
+    meaning: `${height} pixels tall`,
+    description: `Image height: ${height} (14-bit value + 1)`,
+  }
+  const alphaIsUsed = reader.readBit() === 1
+  yield {
+    type: 'webp:header-field',
+    category: 'webpContainer',
+    bitStart: reader.bitPosition - 1,
+    bitEnd: reader.bitPosition,
+    field: 'alpha',
+    value: alphaIsUsed,
+    meaning: alphaIsUsed ? 'some pixel has alpha ≠ 255' : 'all pixels are opaque',
+    description: `alpha_is_used: ${alphaIsUsed ? 1 : 0}`,
+  }
+  const version = reader.readBits(3)
+  if (version !== 0) throw new Error(`unsupported VP8L version ${version} (must be 0)`)
+  yield {
+    type: 'webp:header-field',
+    category: 'webpContainer',
+    bitStart: reader.bitPosition - 3,
+    bitEnd: reader.bitPosition,
+    field: 'version',
+    raw: [version],
+    value: version,
+    meaning: 'must be 0',
+    description: 'Version: 0',
+  }
+
+  // The main image stream (transforms + entropy-coded pixels).
+  const stream = yield* decodeImageStream(reader, width, height, true, 'main')
+  const packedWidth = stream.transforms.reduce(
+    (w, t) => (t.type === 'color-indexing' ? t.widthIn : w),
+    width,
+  )
+
+  return {
+    width,
+    height,
+    alphaIsUsed,
+    byteStart: vp8l.byteStart,
+    byteEnd: vp8l.byteEnd,
+    transforms: stream.transforms,
+    metaPrefix: stream.metaPrefix,
+    colorCacheBits: stream.colorCacheBits,
+    pixels: stream.pixels,
+    residualWidth: packedWidth,
+  }
+}

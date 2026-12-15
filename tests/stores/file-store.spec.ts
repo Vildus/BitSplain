@@ -124,9 +124,11 @@ describe('fileStore', () => {
                               ? model.result.metablocks.length
                               : model?.kind === 'lz4'
                                 ? model.blocks.length
-                                : model?.kind === 'opus'
-                                  ? model.container.audioPackets.length
-                                  : gzipModel(store).members.length
+                                : model?.kind === 'webp'
+                                  ? model.groups.length
+                                  : model?.kind === 'opus'
+                                    ? model.container.audioPackets.length
+                                    : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

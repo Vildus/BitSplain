@@ -123,6 +123,11 @@ const lz4Model = computed(() => {
   return m?.kind === 'lz4' ? m : null
 })
 
+const webpModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'webp' ? m : null
+})
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -1004,6 +1009,61 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           distance ring, the <span class="text-slate-200">LZ77 window</span> the matches and
           dictionary words, and the bit stream (LSB-first, like DEFLATE) the insert-and-copy
           commands.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ webp ============ -->
+    <template v-else-if="webpModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">image</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼️ {{ webpModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            WebP lossless (VP8L) · {{ webpModel.width }}×{{ webpModel.height }} ·
+            {{ (webpModel.width * webpModel.height).toLocaleString() }} pixels ·
+            {{ webpModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">entropy coding</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ webpModel.groups.length }} prefix code group{{ webpModel.groups.length === 1 ? '' : 's' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ webpModel.transforms.map((t) => t.type).join(' · ') || 'no transforms' }} ·
+            color cache {{ webpModel.colorCacheBits ? `${1 << webpModel.colorCacheBits} entries` : 'off' }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decode</p>
+          <p class="mt-1 font-mono text-sm text-amber-300">
+            {{ webpModel.steps.length.toLocaleString() }} steps
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ webpModel.rows.length.toLocaleString() }} scanlines ·
+            {{ (webpModel.width * webpModel.height * 4 / Math.max(1, webpModel.fileSize)).toFixed(1) }}× ratio
+          </p>
+        </div>
+      </section>
+
+      <section v-if="webpModel.error" class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300">
+        {{ webpModel.error }}
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          WebP lossless is DEFLATE's cousin tuned for pixels: the image goes through reversible
+          transforms (predictors that leave only residuals, color decorrelation, or a palette with
+          bundled indices) — read in one order, undone in reverse — and the residual pixels are then
+          coded with spatially-variant prefix codes plus LZ77 copies whose distances are
+          <em>two-dimensional</em> plane codes (up, up-left, up-right…) and a hash-based
+          <span class="text-slate-200">color cache</span> of recently seen pixels. The bitstream is
+          LSB-first like DEFLATE's; a group whose code has a single leaf reads that symbol with
+          zero bits. The Image tab paints the final image row by row (all transforms are
+          row-local), shows the pre-transform residual, and explains each pixel's prediction on
+          hover. The decode is pixel-exact with libwebp (the cwebp/PIL reference).
         </p>
       </section>
     </template>

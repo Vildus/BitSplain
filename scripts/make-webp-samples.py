@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Generates the WebP built-in samples with the reference cwebp CLI
+(libwebp). cwebp is deterministic (no timestamps), so regeneration is
+byte-stable. Files land in /tmp/opencode/.
+"""
+from PIL import Image
+
+OUT = "/tmp/opencode"
+
+
+def main():
+    # A gradient photo: predictors + cross-color decorrelation.
+    img = Image.new("RGB", (96, 72))
+    px = img.load()
+    for y in range(72):
+        for x in range(96):
+            px[x, y] = ((x * 3) % 256, (y * 4) % 256, ((x * y) // 6) % 256)
+    img.save(f"{OUT}/webp-photo-src.png")
+
+    # A palette image: 5 colors, bundled 2 pixels per green byte.
+    pal = [(230, 57, 70), (29, 53, 87), (42, 157, 143), (244, 162, 97), (46, 46, 46)]
+    img = Image.new("RGB", (64, 48))
+    px = img.load()
+    for y in range(48):
+        for x in range(64):
+            px[x, y] = pal[(x // 8 + y // 6) % 5]
+    img.save(f"{OUT}/webp-palette-src.png")
+
+    # A tiny image: single-leaf codes, near-empty bitstream.
+    img = Image.new("RGB", (2, 2))
+    px = img.load()
+    px[0, 0] = (255, 0, 0)
+    px[1, 0] = (0, 255, 0)
+    px[0, 1] = (0, 0, 255)
+    px[1, 1] = (255, 255, 0)
+    img.save(f"{OUT}/webp-tiny-src.png")
+
+    import subprocess
+
+    for name in ("photo", "palette", "tiny"):
+        subprocess.run(
+            [
+                "cwebp", "-quiet", "-lossless", "-exact",
+                f"{OUT}/webp-{name}-src.png", "-o", f"{OUT}/webp-{name}.webp",
+            ],
+            check=True,
+            capture_output=True,
+        )
+    print("webp samples done")
+
+
+if __name__ == "__main__":
+    main()

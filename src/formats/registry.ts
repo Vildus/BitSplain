@@ -24,6 +24,7 @@ import { decodeJpeg } from '@/lib/jpeg/jpeg-model'
 import { decodeBrotli, type BrotliFileModel } from '@/lib/brotli/brotli-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
+import { decodeWebp } from '@/lib/webp/webp-model'
 
 export interface FormatPlugin {
   id: string
@@ -349,11 +350,38 @@ export const lz4Format: FormatPlugin = {
   },
 }
 
+export const webpFormat: FormatPlugin = {
+  id: 'webp',
+  name: 'WebP (RIFF/VP8L — lossless)',
+  extensions: ['webp'],
+  detect(bytes) {
+    // "RIFF" + any size + "WEBP" form type. WAV/AVI files carry other
+    // form types, so this is unambiguous. Lossy/animated WebPs are
+    // detected too — decode() then rejects them with a clear error
+    // naming the chunk (better than a generic "unsupported format").
+    return (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 && // R
+      bytes[1] === 0x49 && // I
+      bytes[2] === 0x46 && // F
+      bytes[3] === 0x46 && // F
+      bytes[8] === 0x57 && // W
+      bytes[9] === 0x45 && // E
+      bytes[10] === 0x42 && // B
+      bytes[11] === 0x50 // P
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeWebp(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
   zstdFormat,
   pngFormat,
+  webpFormat,
   lzmaFormat,
   xzFormat,
   flacFormat,

@@ -148,6 +148,15 @@ export class HuffmanTable {
    * (only possible for incomplete tables).
    */
   decode(reader: BitReader): number {
+    return this.decodeWithLength(reader).symbol
+  }
+
+  /**
+   * Like `decode`, but also reports how many bits the code consumed —
+   * VP8L single-leaf codes consume zero bits (handled by the caller) and
+   * the WebP bit-field annotation needs the code/data boundary.
+   */
+  decodeWithLength(reader: BitReader): { symbol: number; codeLength: number } {
     let code = 0
     let first = 0
     let index = 0
@@ -155,7 +164,7 @@ export class HuffmanTable {
       code |= reader.readBit()
       const c = this.count[len]!
       if (code - first < c) {
-        return this.symbolsSorted[index + (code - first)]!
+        return { symbol: this.symbolsSorted[index + (code - first)]!, codeLength: len }
       }
       index += c
       first = (first + c) << 1

@@ -29,6 +29,7 @@ export type StepCategory =
   | 'oggContainer'
   | 'brContainer'
   | 'lz4Container'
+  | 'webpContainer'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -2389,6 +2390,218 @@ export interface BrDictionaryStep extends StepBase {
   outputEnd: number
 }
 
+// ---------------------------------------------------------------------------
+// WebP lossless steps (VP8L — RIFF container + transforms + prefix codes)
+// ---------------------------------------------------------------------------
+
+/** Which image a step belongs to: the main ARGB image, or one of the
+ *  sub-images (transform block maps, the entropy image, the palette). */
+export type WebpImageRole = 'main' | 'predictor' | 'color' | 'entropy' | 'palette'
+
+export interface WebpSignatureStep extends StepBase {
+  type: 'webp:signature'
+  /** The RIFF size field (file size − 8). */
+  riffSize: number
+}
+
+export interface WebpChunkStep extends StepBase {
+  type: 'webp:chunk'
+  fourCC: string
+  /** Payload size in bytes. */
+  size: number
+  /** Payload byte offset. */
+  byteStart: number
+  /** Whether a pad byte follows the payload (RIFF pads odd sizes). */
+  padded: boolean
+}
+
+export type WebpHeaderField = 'vp8l-signature' | 'width' | 'height' | 'alpha' | 'version'
+
+export interface WebpHeaderFieldStep extends StepBase {
+  type: 'webp:header-field'
+  field: WebpHeaderField
+  raw?: number[]
+  value?: number | boolean
+  meaning: string
+}
+
+export type WebpTransformType =
+  | 'predictor'
+  | 'cross-color'
+  | 'subtract-green'
+  | 'color-indexing'
+
+export interface WebpTransformStep extends StepBase {
+  type: 'webp:transform'
+  /** Bitstream read order (0-based). */
+  index: number
+  transformType: WebpTransformType
+  /** predictor / cross-color: block size = 1 << sizeBits (4..32). */
+  sizeBits?: number
+  /** color-indexing: number of palette entries. */
+  colorTableSize?: number
+  /** color-indexing: pixel-bundling width bits (0-3; 0 = no bundling). */
+  widthBits?: number
+}
+
+export interface WebpColorCacheStep extends StepBase {
+  type: 'webp:color-cache'
+  image: WebpImageRole
+  present: boolean
+  /** Cache size = 1 << bits entries (1..11), when present. */
+  bits?: number
+}
+
+export interface WebpMetaPrefixStep extends StepBase {
+  type: 'webp:meta-prefix'
+  /** The 1-bit flag itself was read (only for the main image). */
+  present: boolean
+  /** Entropy-image subsampling (3-bit read + 2), when present. */
+  prefixBits?: number
+  mapWidth?: number
+  mapHeight?: number
+  /** Number of prefix code groups (max meta code + 1), when present. */
+  numGroups?: number
+}
+
+/** Which of a prefix code group's five codes a step belongs to. */
+export type WebpCodeWhich = 'green' | 'red' | 'blue' | 'alpha' | 'dist'
+
+export interface WebpSimpleCodeStep extends StepBase {
+  type: 'webp:simple-code'
+  image: WebpImageRole
+  groupIndex: number
+  which: WebpCodeWhich
+  numSymbols: 1 | 2
+  /** Whether the first symbol was read with 8 bits (vs 1). */
+  is8Bit: boolean
+  symbol0: number
+  symbol1?: number
+}
+
+export interface WebpClLengthStep extends StepBase {
+  type: 'webp:cl-length'
+  image: WebpImageRole
+  groupIndex: number
+  which: WebpCodeWhich
+  /** Read index in kCodeLengthCodeOrder (0..numCodes-1). */
+  readIndex: number
+  /** The code-length symbol this 3-bit value belongs to. */
+  symbol: number
+  value: number
+}
+
+export interface WebpCodeLengthStep extends StepBase {
+  type: 'webp:code-length'
+  image: WebpImageRole
+  groupIndex: number
+  which: WebpCodeWhich
+  /** Alphabet position the read length was written to. */
+  position: number
+  /** The code length (0..15). */
+  symbol: number
+}
+
+export interface WebpCodeLengthRepeatStep extends StepBase {
+  type: 'webp:code-length-repeat'
+  image: WebpImageRole
+  groupIndex: number
+  which: WebpCodeWhich
+  position: number
+  /** 16 = repeat previous nonzero, 17/18 = repeat zero. */
+  op: 16 | 17 | 18
+  /** Total lengths written. */
+  repeat: number
+  /** Raw extra-bits value (the repeat count is offset + this). */
+  extraBitsRaw: number
+  /** The code length that was repeated. */
+  value: number
+}
+
+export interface WebpCodeTableStep extends StepBase {
+  type: 'webp:code-table'
+  image: WebpImageRole
+  groupIndex: number
+  which: WebpCodeWhich
+  table: HuffmanTableInfo
+  /** The effective alphabet cap (max_symbol) used while reading. */
+  maxSymbol?: number
+}
+
+export interface WebpPixelLiteralStep extends StepBase {
+  type: 'webp:pixel:literal'
+  image: WebpImageRole
+  groupIndex: number
+  x: number
+  y: number
+  green: number
+  red: number
+  blue: number
+  alpha: number
+  /** Code lengths of the four reads — the Bit Stream view derives the
+   *  field layout from these (codes can be zero-bit single leaves). */
+  greenLen: number
+  redLen: number
+  blueLen: number
+  alphaLen: number
+  /** Output byte offset (main image only; the stream is BGRA LE per pixel). */
+  outputStart?: number
+}
+
+export interface WebpPixelCacheStep extends StepBase {
+  type: 'webp:pixel:cache'
+  image: WebpImageRole
+  groupIndex: number
+  x: number
+  y: number
+  /** The color-cache slot (S − 280). */
+  cacheIndex: number
+  /** The cached ARGB pixel value. */
+  argb: number
+  greenLen: number
+  outputStart?: number
+}
+
+export interface WebpPixelCopyStep extends StepBase {
+  type: 'webp:pixel:copy'
+  image: WebpImageRole
+  groupIndex: number
+  x: number
+  y: number
+  /** Length prefix code (the green symbol − 256, 0..23). */
+  lengthSymbol: number
+  lengthCodeLen: number
+  lengthExtraRaw: number
+  lengthExtraCount: number
+  /** Pixels copied. */
+  length: number
+  /** Distance prefix code (0..39). */
+  distSymbol: number
+  distCodeLen: number
+  distExtraRaw: number
+  distExtraCount: number
+  /** The distance code value before the plane mapping. */
+  distCode: number
+  /** Final scan-line distance in pixels. */
+  distance: number
+  /** Plane-code offsets (codes ≤ 120; otherwise the raw decomposition). */
+  distX: number
+  distY: number
+  outputStart?: number
+  /** distance < length — the copy feeds itself (the pattern repeats). */
+  overlapping: boolean
+}
+
+/** One row of the main image completed: the inverse transform chain can
+ *  now produce that row's final pixels (all transforms are row-local). */
+export interface WebpScanlineStep extends StepBase {
+  type: 'webp:scanline'
+  rowIndex: number
+  /** The residual (entropy-decoded) byte range the row came from. */
+  residualStart: number
+  residualEnd: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -2585,6 +2798,21 @@ export type DecodeStep =
   | CeltEnergyStep
   | CeltAllocationStep
   | CeltBoostStep
+  | WebpSignatureStep
+  | WebpChunkStep
+  | WebpHeaderFieldStep
+  | WebpTransformStep
+  | WebpColorCacheStep
+  | WebpMetaPrefixStep
+  | WebpSimpleCodeStep
+  | WebpClLengthStep
+  | WebpCodeLengthStep
+  | WebpCodeLengthRepeatStep
+  | WebpCodeTableStep
+  | WebpPixelLiteralStep
+  | WebpPixelCacheStep
+  | WebpPixelCopyStep
+  | WebpScanlineStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -2607,6 +2835,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'jpegContainer', label: 'jpeg container' },
   { id: 'brContainer', label: 'brotli container' },
   { id: 'lz4Container', label: 'lz4 container' },
+  { id: 'webpContainer', label: 'webp container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },
@@ -2685,6 +2914,15 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return step.coefficientAt >= 0 ? [step.coefficientAt, step.coefficientAt + 2] : null
     case '7z:folder-end':
       return step.outputEnd > step.outputStart ? [step.outputStart, step.outputEnd] : null
+    case 'webp:pixel:literal':
+    case 'webp:pixel:cache':
+      // One pixel = 4 output bytes (BGRA, little-endian ARGB).
+      return step.outputStart !== undefined ? [step.outputStart, step.outputStart + 4] : null
+    case 'webp:pixel:copy':
+      return step.outputStart !== undefined ? [step.outputStart, step.outputStart + 4 * step.length] : null
+    case 'webp:scanline':
+      // The residual bytes the pixel steps already wrote (highlight only).
+      return [step.residualStart, step.residualEnd]
     default:
       return null
   }

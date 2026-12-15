@@ -9,6 +9,7 @@ import BzBlockDetail from '@/components/BzBlockDetail.vue'
 import GifFrameDetail from '@/components/GifFrameDetail.vue'
 import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import BrBlockDetail from '@/components/BrBlockDetail.vue'
+import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { BlockModel } from '@/lib/model'
@@ -17,6 +18,7 @@ import type { XzChunkModel } from '@/lib/xz/xz-model'
 import type { FlacFrameModel } from '@/lib/flac/decode-segment'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
+import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useViewStore } from '@/stores/view-store'
 
 const viewStore = useViewStore()
@@ -56,8 +58,13 @@ const brBlock = computed<BrMetablockModel | null>(() => {
   return block && block.kind === 'brMetablock' ? block : null
 })
 
+const webpGroup = computed<WebpGroupModel | null>(() => {
+  const block = viewStore.selectedBlock as unknown as WebpGroupModel | null
+  return block && block.kind === 'webpGroup' ? block : null
+})
+
 const deflateBlock = computed<BlockModel | null>(() => {
-  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || brBlock.value) {
+  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || brBlock.value || webpGroup.value) {
     return null
   }
   return viewStore.selectedBlock as unknown as BlockModel | null
@@ -73,6 +80,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <GifFrameDetail v-else-if="gifFrame" :frame="gifFrame" />
     <SevenzFolderDetail v-else-if="sevenzFolder" :folder="sevenzFolder" />
     <BrBlockDetail v-else-if="brBlock" :block="brBlock" />
+    <WebpBlockDetail v-else-if="webpGroup" :block="webpGroup" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

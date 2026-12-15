@@ -1065,6 +1065,134 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('dictionary offset', step.wordOffset)
       push('output', `${step.outputStart}–${step.outputEnd}`)
       break
+
+    // ---- WebP lossless ----
+    case 'webp:signature':
+      push('RIFF size', `${step.riffSize} B (file size − 8)`)
+      break
+    case 'webp:chunk':
+      push('chunk', step.fourCC)
+      push('size', `${step.size} B`)
+      push('payload at', `byte ${step.byteStart}`)
+      if (step.padded) push('padding', '1 byte (odd size)')
+      break
+    case 'webp:header-field':
+      push('field', step.field)
+      if (step.raw) push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
+      if (step.value !== undefined) push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'webp:transform':
+      push('transform', `#${step.index} (${step.transformType})`)
+      if (step.sizeBits !== undefined) push('block size', `${1 << step.sizeBits}×${1 << step.sizeBits} pixels`)
+      if (step.colorTableSize !== undefined) push('palette size', `${step.colorTableSize} colors`)
+      if (step.widthBits !== undefined && step.widthBits > 0) {
+        push('pixel bundling', `${1 << step.widthBits} pixels per green byte (${8 >> step.widthBits} bits each)`)
+      }
+      break
+    case 'webp:color-cache':
+      push('image', step.image)
+      push('present', step.present ? 'yes' : 'no')
+      if (step.bits !== undefined) push('cache size', `${1 << step.bits} entries (${step.bits} bits)`)
+      break
+    case 'webp:meta-prefix':
+      push('present', step.present ? 'yes (spatially variant)' : 'no (one group)')
+      if (step.present) {
+        push('prefix bits', step.prefixBits!)
+        push('entropy image', `${step.mapWidth}×${step.mapHeight}`)
+        push('groups', step.numGroups!)
+      }
+      break
+    case 'webp:simple-code':
+      push('image', step.image)
+      push('group', `#${step.groupIndex}`)
+      push('code', step.which)
+      push('symbols', `${step.symbol0}${step.symbol1 !== undefined ? `, ${step.symbol1}` : ''}`)
+      push('symbol count', step.numSymbols)
+      push('first symbol read', step.is8Bit ? '8 bits' : '1 bit')
+      break
+    case 'webp:cl-length':
+      push('image', step.image)
+      push('group', `#${step.groupIndex}`)
+      push('code', step.which)
+      push('read index', step.readIndex)
+      push('code-length symbol', step.symbol)
+      push('length', step.value)
+      break
+    case 'webp:code-length':
+      push('image', step.image)
+      push('group', `#${step.groupIndex}`)
+      push('code', step.which)
+      push('alphabet position', step.position)
+      push('code length', step.symbol)
+      break
+    case 'webp:code-length-repeat':
+      push('image', step.image)
+      push('group', `#${step.groupIndex}`)
+      push('code', step.which)
+      push('op', step.op)
+      push('repeat', step.repeat)
+      push('extra bits raw', step.extraBitsRaw)
+      push('repeated length', step.value)
+      break
+    case 'webp:code-table':
+      push('image', step.image)
+      push('group', `#${step.groupIndex}`)
+      push('code', step.which)
+      push('symbols', step.table.symbolCount)
+      push('complete', step.table.complete ? 'yes' : 'no')
+      if (step.maxSymbol !== undefined) push('max_symbol', step.maxSymbol)
+      break
+    case 'webp:pixel:literal':
+      push('image', step.image)
+      if (step.image === 'main') {
+        push('pixel', `(${step.x}, ${step.y})`)
+        push('group', `#${step.groupIndex}`)
+        push('green', `${step.green} (code ${step.greenLen} bit${step.greenLen === 1 ? '' : 's'})`)
+        push('red', `${step.red} (code ${step.redLen} bit${step.redLen === 1 ? '' : 's'})`)
+        push('blue', `${step.blue} (code ${step.blueLen} bit${step.blueLen === 1 ? '' : 's'})`)
+        push('alpha', `${step.alpha} (code ${step.alphaLen} bit${step.alphaLen === 1 ? '' : 's'})`)
+        push('ARGB', `#${((step.alpha << 24) | (step.red << 16) | (step.green << 8) | step.blue).toString(16).padStart(8, '0')}`)
+        push('output', `bytes ${step.outputStart}–${step.outputStart! + 4}`)
+      } else {
+        push('map pixel', `(${step.x}, ${step.y})`)
+        push('green/red/blue/alpha', `${step.green}, ${step.red}, ${step.blue}, ${step.alpha}`)
+      }
+      break
+    case 'webp:pixel:cache':
+      push('image', step.image)
+      push('pixel', `(${step.x}, ${step.y})`)
+      push('group', `#${step.groupIndex}`)
+      push('cache slot', step.cacheIndex)
+      push('green code', `${step.greenLen} bit${step.greenLen === 1 ? '' : 's'}`)
+      push('ARGB', `#${step.argb.toString(16).padStart(8, '0')}`)
+      if (step.outputStart !== undefined) push('output', `bytes ${step.outputStart}–${step.outputStart + 4}`)
+      break
+    case 'webp:pixel:copy': {
+      push('image', step.image)
+      push('pixel', `(${step.x}, ${step.y})`)
+      push('group', `#${step.groupIndex}`)
+      push('length code', `${step.lengthSymbol} (${step.lengthCodeLen} bits)`)
+      if (step.lengthExtraCount > 0) {
+        push('length extra', `+${step.lengthExtraCount} bits (raw ${step.lengthExtraRaw}) → ${step.length}`)
+      }
+      push('length', step.length)
+      push('distance code', `${step.distSymbol} (${step.distCodeLen} bits)`)
+      if (step.distExtraCount > 0) {
+        push('distance extra', `+${step.distExtraCount} bits (raw ${step.distExtraRaw}) → code ${step.distCode}`)
+      }
+      if (step.distCode <= 120) {
+        push('2D offset', `(${step.distX}, ${step.distY}) — distance code ${step.distCode}`)
+      }
+      push('distance', `${step.distance} pixels`)
+      if (step.overlapping) push('overlap', `repeats every ${step.distance} pixels`)
+      if (step.outputStart !== undefined) push('output', `bytes ${step.outputStart}–${step.outputStart + 4 * step.length}`)
+      break
+    }
+    case 'webp:scanline':
+      push('row', step.rowIndex)
+      push('residual range', `bytes ${step.residualStart}–${step.residualEnd}`)
+      break
   }
   return rows
 }

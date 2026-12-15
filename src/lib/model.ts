@@ -107,6 +107,7 @@ export type LoadedFileModel =
   | import('./brotli/brotli-model').BrotliFileModel
   | import('./lz4/lz4-model').Lz4FileModel
   | import('./opus/opus-model').OpusFileModel
+  | import('./webp/webp-model').WebpFileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -358,6 +359,32 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         grow(step.outputEnd)
         out.set(step.bytes, step.outputStart)
         len = Math.max(len, step.outputEnd)
+        break
+      }
+      case 'webp:pixel:literal':
+      case 'webp:pixel:cache': {
+        // Main image only — sub-image pixels live on the model, not in
+        // the output stream. Each pixel is 4 bytes, BGRA (LE of ARGB).
+        if (step.image !== 'main' || step.outputStart === undefined) break
+        const argb =
+          step.type === 'webp:pixel:literal'
+            ? (step.alpha << 24) | (step.red << 16) | (step.green << 8) | step.blue
+            : step.argb
+        grow(4)
+        out[len++] = argb & 0xff
+        out[len++] = (argb >>> 8) & 0xff
+        out[len++] = (argb >>> 16) & 0xff
+        out[len++] = (argb >>> 24) & 0xff
+        break
+      }
+      case 'webp:pixel:copy': {
+        if (step.image !== 'main' || step.outputStart === undefined) break
+        const n = 4 * step.length
+        const extra = n - (out.length - len)
+        if (extra > 0) grow(extra)
+        const src = len - step.distance * 4
+        for (let i = 0; i < n; i++) out[len + i] = out[src + i]!
+        len += n
         break
       }
     }
@@ -729,6 +756,8 @@ export function buildOutputMeta(
       if (step.type === 'lz4:match') byteIsMatch[byte] = 1
       // LZMA matches (shared by .lzma, xz and 7z scopes).
       if (step.type === 'lzma:match') byteIsMatch[byte] = 1
+      // WebP back-references (the residual pixel stream).
+      if (step.type === 'webp:pixel:copy') byteIsMatch[byte] = 1
     }
   }
   return { byteStepIndex, byteIsMatch }

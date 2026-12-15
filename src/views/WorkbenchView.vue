@@ -20,6 +20,7 @@ import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
 import OpusSidebar from '@/components/OpusSidebar.vue'
+import WebpSidebar from '@/components/WebpSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -92,7 +93,7 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus) &&
@@ -189,6 +190,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <ZipSidebar v-if="fileStore.isZip && scopeKind === 'zip'" />
         <ZstdSidebar v-else-if="scopeKind === 'zstd'" />
         <PngSidebar v-else-if="fileStore.isPng" />
+        <WebpSidebar v-else-if="fileStore.isWebp" />
         <XzSidebar v-else-if="scopeKind === 'xz' || scopeKind === 'lzma'" />
         <FlacSidebar v-else-if="fileStore.isFlac" />
         <BzSidebar v-else-if="scopeKind === 'bzip2'" />

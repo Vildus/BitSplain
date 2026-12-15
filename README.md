@@ -14,7 +14,7 @@ timeline of decoder steps.
 How does gzip actually work? What does the zip central directory contain? Why
 does zstd read its bitstream backwards? What does the Burrows–Wheeler
 Transform *look like*? Unzipped answers all of that interactively: it decodes
-13 compressed file formats — lossless ones bit-exact, lossy ones down to the
+15 compressed file formats — lossless ones bit-exact, lossy ones down to the
 last rounding — and replays every internal decision of the decoder as a
 step you can inspect, filter and scrub through, like a debugger for
 decompression.
@@ -22,7 +22,7 @@ decompression.
 > **Nothing is ever uploaded.** Every decoder runs locally in your browser —
 > there is no backend. Drop a file, and it never leaves your machine.
 
-## The 13 formats
+## The 15 formats
 
 | Format | Extensions | What you can watch |
 | --- | --- | --- |
@@ -40,11 +40,13 @@ decompression.
 | **Brotli** | `.br` | Context maps, meta-blocks, the static 122 KB dictionary + word transforms |
 | **Ogg Opus** | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags fields, the packet index from the lacing table, and the full CELT decode — EC range coder, band energies, PVQ, stereo, synthesis — with an Audio tab (waveform + band-energy map); verified against libopus to ±1 LSB |
 | **LZ4** | `.lz4` | Frame + block format, token literals/lengths, xxhash32 verification |
+| **WebP** | `.webp` | RIFF chunks, the VP8L header, all four transforms (predictor, cross-color, subtract-green, color-indexing with bundled indices), prefix code groups, the color cache, and 2D LZ77 distances — the image painted row by row with the prediction math on hover |
 
 Every decoder is an independent from-scratch implementation, **verified
 byte-exact against a reference** (node's zlib, Python's `zipfile`/PIL, the
 `zstd`/`xz`/`flac`/`bzip2`/`lz4` CLIs, libjpeg-turbo's decoder ported for
-JPEG). No third-party decompression library ships to production.
+JPEG, cwebp/PIL for WebP lossless). No third-party decompression library
+ships to production.
 
 ## Quick start
 
@@ -196,6 +198,18 @@ doubles as a consistency check.
 - **Contexts tab (Brotli)** — the context LUT as a live heat map with the
   current insert/copy command's context ringsed, plus meta-block and
   distance-ring sidebars.
+- **Image tab (WebP)** — a Photoshop-style zoomable canvas (the PNG
+  treatment: wheel zoom, pan, pixel grid, minimap) where the image paints
+  **strictly from completed rows** — every inverse transform is row-local,
+  so a finished residual row means a finished final row. A toggle switches
+  between the final image and the **pre-transform residual** (what the
+  entropy coder actually coded — palette indices, predictor residuals).
+  The current step's pixels glow sky-blue (a literal lights one pixel; a
+  copy lights a strip across rows); the predictor strip navigates by row
+  with one color-coded cell per row (its block's prediction mode). Hover
+  any pixel for its RGBA value and the **prediction math**: the L/T/TR/TL
+  swatches, the predictor formula it used, and the predicted + residual =
+  final arithmetic. Click a pixel to jump to its row's step.
 
 The **member/block tree** on the left navigates the file structure, and the
 **step inspector** at the bottom shows the full details of the current step.
@@ -257,6 +271,14 @@ src/
 │   │   ├── replay.ts      #   checkpointed cursor replay of the distance ring
 │   │   └── brotli-model.ts#   BrotliFileModel + selectable meta-block blocks
 │   ├── lz4/               # LZ4: eager frames (byte-exact, frame format v1.6)
+│   ├── webp/              # WebP lossless (VP8L): eager image + transforms
+│   │   ├── decode-vp8l.ts #   the RIFF walk + image-stream decoder (step generator)
+│   │   ├── prefix codes   #   via the shared Huffman machinery + simple/
+│   │   │                  #     normal code reading, single-leaf zero-bit codes
+│   │   ├── transforms.ts  #   predictor / cross-color / subtract-green /
+│   │   │                  #     color-indexing inverses (all row-local)
+│   │   ├── constants.ts   #   the 120-entry 2D distance map, code-length order
+│   │   └── webp-model.ts  #   WebpFileModel: chunks, groups, rows, pixel replay
 │   ├── byte-filters/      # xz/7z conversion filters (liblzma ports):
 │   │   └── filters.ts     #   delta + BCJ x86/ARM/ARMThumb/ARM64/PowerPC/
 │   │                      #   SPARC/RISC-V, per-conversion written bytes
@@ -264,7 +286,7 @@ src/
 │   ├── model.ts           #   gzip model + block aggregation + output replay
 │   ├── steps.ts           #   the step model (discriminated union of ~30 types)
 │   └── limits.ts          #   size guards (10 MiB hard cap, 1 MiB warning)
-├── formats/              # the plugin registry: all 13 formats, detection + models
+├── formats/              # the plugin registry: all 15 formats, detection + models
 ├── stores/               # Pinia: file (model + scopes), timeline (playback),
 │                         #        view (tabs/selection)
 ├── components/           # presentational components + tab panels
@@ -295,7 +317,11 @@ Key design decisions:
   for a 12-fixture zip inner-methods corpus** (bzip2, LZMA and zstd entries,
   data-descriptor variants, the deprecated zstd method 20 — spliced, since
   no writer emits it — and hand-built xz-95 archives around real liblzma
-  streams). No third-party decompression library ships to production.
+  streams), and **cwebp + PIL for a 22-fixture WebP corpus** (all four
+  transforms, pixel bundling at 1/2/4 bits, color caches, meta-huffman
+  entropy images, single-leaf zero-bit codes, tiny/odd/aspect-extreme
+  sizes, and −z 0/6/9 effort variants). No third-party decompression
+  library ships to production.
 
 ## Testing
 
@@ -334,6 +360,8 @@ The suite covers:
 - bzip2 follow-ups: multi-stream input files with mixed levels.
 - GIF follow-ups: zoom/pan + hover inspector on the image canvas (the PNG
   PixelCanvas treatment), plain-text extensions.
+- WebP follow-ups: lossy VP8 (the intra-frame codec behind `VP8 `),
+  animated WebP (ANMF frames + MUX).
 - FLAC follow-ups: whole-file MD5 verification (needs a full decode), Ogg
   FLAC.
 - Per-step documentation cards linking decisions to RFC sections.

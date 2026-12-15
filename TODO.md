@@ -1,5 +1,38 @@
 # Known issues & deferred work
 
+## WebP: accepted scope limits
+
+**Status:** the lossless VP8L decode is pixel-exact and fully wired —
+RIFF chunk walk, the four transforms (predictor, cross-color,
+subtract-green, color-indexing with bundled indices), the five-code
+prefix groups (simple + normal code-length reading, spatially-variant
+meta-huffman, single-leaf codes that read zero bits), the color cache
+and 2D-plane LZ77 distances — each as scrubbable steps. The Image tab
+paints row by row (all inverse transforms are row-local), toggles to the
+pre-transform residual view, and shows the prediction math on hover.
+Verified against cwebp/PIL (libwebp) over a 22-fixture corpus: every
+transform combination, bundling widths, caches, entropy images and
+effort levels, pixel-exact RGBA. Deliberate exclusions:
+
+- **Lossy VP8** is rejected with a clear error naming the `VP8 ` chunk —
+  it is a full intra-frame video codec (boolean decoder, prediction
+  modes, loop filter), a project of its own. Same for **animated WebP**
+  (`ANMF` chunks named in the error).
+- **Metadata chunks after the VP8L payload** (EXIF/XMP/ICCP) are not
+  walked — the decode stops at the VP8L chunk, which is all the
+  visualizer needs. VP8X-wrapped lossless files (extended format) decode
+  fine; the VP8X canvas fields are shown as a chunk step only.
+- **Images above 4 Mi pixels** are rejected — every pixel is at least one
+  step, so a crafted 16384×16384 stream would produce a step log in the
+  hundreds of millions (the proven envelope is ~2.5M steps for a 1.5 MB
+  PNG).
+- **Near-lossless** (`-near_lossless`) files decode fine (the format is
+  the same VP8L) but are not part of the corpus — the visualizer only
+  promises bit-exact lossless.
+
+**Where:** `src/lib/webp/`, `scripts/make-webp-corpus.py`
+(cwebp/PIL fixtures).
+
 ## Opus: staged build-out (CELT)
 
 **Status:** stages 1–6 are in — the Ogg Opus *container* decodes fully

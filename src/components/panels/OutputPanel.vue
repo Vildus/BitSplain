@@ -214,6 +214,41 @@ function highlightOf(step: DecodeStep): OutputHighlight {
         sourceEnd: lz4SourceStart + step.length,
       }
     }
+    case 'webp:pixel:literal':
+    case 'webp:pixel:cache':
+      if (step.outputStart === undefined) return NONE
+      return {
+        start: step.outputStart,
+        end: step.outputStart + 4,
+        isMatch: false,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart + 4,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
+    case 'webp:pixel:copy': {
+      if (step.outputStart === undefined) return NONE
+      const srcStart = step.outputStart - step.distance * 4
+      return {
+        start: step.outputStart,
+        end: step.outputStart + 4 * step.length,
+        isMatch: true,
+        freshStart: step.outputStart,
+        freshEnd: step.outputStart,
+        sourceStart: srcStart,
+        sourceEnd: srcStart + 4 * step.length,
+      }
+    }
+    case 'webp:scanline':
+      return {
+        start: step.residualStart,
+        end: step.residualEnd,
+        isMatch: false,
+        freshStart: step.residualStart,
+        freshEnd: step.residualEnd,
+        sourceStart: 0,
+        sourceEnd: 0,
+      }
     case 'br:literal':
       return {
         start: step.outputStart,
@@ -291,6 +326,12 @@ function jump(stepIndex: number): void {
       For PNG this is the <span class="text-slate-300">filtered scanline stream</span> (the
       DEFLATE output, before unfiltering) — each scanline's filter byte is byte 0 of its
       highlighted range. Click a byte to jump to the scanline step that owns it.
+    </p>
+    <p v-else-if="fileStore.isWebp" class="shrink-0 px-1 pb-2 text-[11px] text-slate-500">
+      For WebP this is the <span class="text-slate-300">entropy-decoded pixel stream</span> (the
+      pre-transform residuals, before the inverse transforms rebuild the image) — BGRA, 4 bytes
+      per pixel. Blue = freshly coded literals/cache hits, amber = LZ77-copied pixels. Click a
+      byte to jump to its step.
     </p>
     <OutputView
       :output="output"

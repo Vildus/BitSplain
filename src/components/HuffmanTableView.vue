@@ -8,7 +8,7 @@ import { literalMeaning } from '@/utils/format'
 const props = defineProps<{
   table: HuffmanTableInfo
   /** Which alphabet this table decodes — controls the "meaning" column. */
-  alphabet: 'litlen' | 'dist' | 'cl'
+  alphabet: 'litlen' | 'dist' | 'cl' | 'webp-green' | 'webp-literal' | 'webp-dist'
   highlightSymbol?: number
 }>()
 
@@ -19,6 +19,15 @@ const entries = computed(() => {
   if (!query) return props.table.entries
   return props.table.entries.filter((e) => String(e.symbol).includes(query))
 })
+
+/** VP8L prefix-coding of a value: <4 → literal, else offset + extra bits. */
+function vp8lPrefixMeaning(code: number): string {
+  if (code < 4) return `value ${code + 1}`
+  const extraBits = (code - 2) >> 1
+  const offset = (2 + (code & 1)) << extraBits
+  const base = offset + 1
+  return `values ${base.toLocaleString()}–${(base + (1 << extraBits) - 1).toLocaleString()} (+${extraBits} extra bit${extraBits === 1 ? '' : 's'})`
+}
 
 function meaning(symbol: number): string {
   if (props.alphabet === 'litlen') {
@@ -37,6 +46,17 @@ function meaning(symbol: number): string {
       return `distance ${DIST_BASE[symbol]}${extra ? ` +${extra} extra bits` : ''}`
     }
     return 'invalid'
+  }
+  if (props.alphabet === 'webp-green') {
+    if (symbol < 256) return `literal green ${symbol}`
+    if (symbol < 256 + 24) return `copy length code ${symbol - 256}: ${vp8lPrefixMeaning(symbol - 256)} pixels`
+    return `color cache slot ${symbol - 280}`
+  }
+  if (props.alphabet === 'webp-literal') {
+    return `literal value ${symbol}`
+  }
+  if (props.alphabet === 'webp-dist') {
+    return `distance code ${symbol}: ${vp8lPrefixMeaning(symbol)}`
   }
   if (symbol < 16) return `write code length ${symbol}`
   if (symbol === 16) return 'copy previous length ×3–6'

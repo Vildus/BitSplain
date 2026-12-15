@@ -17,6 +17,7 @@ import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
+import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -143,6 +144,9 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is an LZ4 frame file. */
   const isLz4 = computed(() => model.value?.kind === 'lz4')
 
+  /** True when the loaded file is a WebP (lossless) image. */
+  const isWebp = computed(() => model.value?.kind === 'webp')
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
@@ -176,7 +180,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -205,7 +209,7 @@ export const useFileStore = defineStore('file', () => {
   const scopeOutput = computed<Uint8Array>(() => {
     const m = model.value
     if (!m) return new Uint8Array(0)
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4') return m.output
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') return m.output
     if (m.kind === 'opus') {
       const seg = activeOpusSegment.value
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
@@ -226,13 +230,14 @@ export const useFileStore = defineStore('file', () => {
 
   /** Blocks of the current scope (empty for the zip container). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel)[]
   >(() => {
     const m = model.value
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
     if (m.kind === 'zstd') return m.frames.flatMap((frame) => frame.blocks)
     if (m.kind === 'png') return m.blocks
+    if (m.kind === 'webp') return m.groups
     if (m.kind === 'xz') return m.streams.flatMap((stream) => stream.blocks.flatMap((block) => block.chunks))
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
@@ -585,6 +590,7 @@ export const useFileStore = defineStore('file', () => {
     isJpeg,
     isBrotli,
     isLz4,
+    isWebp,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,

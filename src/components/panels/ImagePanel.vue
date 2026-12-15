@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import GifImagePanel from '@/components/panels/GifImagePanel.vue'
 import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
+import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
 import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
@@ -216,6 +217,8 @@ function passCellClass(pass: number, cell: number): string {
   <GifImagePanel v-if="fileStore.isGif" />
   <!-- JPEG files get their own image panel (channels, block progress). -->
   <JpegImagePanel v-else-if="fileStore.isJpeg" />
+  <!-- WebP files get their own image panel (residual view, predictor math). -->
+  <WebpImagePanel v-else-if="fileStore.isWebp" />
   <div v-else data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
     <!-- Image + filter strip -->
     <div class="flex min-h-0 flex-1 gap-3">

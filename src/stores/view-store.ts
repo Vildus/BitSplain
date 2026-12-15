@@ -19,6 +19,7 @@ import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
+import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -82,6 +83,7 @@ export const useViewStore = defineStore('view', () => {
       | JpegScanModel
       | BrMetablockModel
       | Lz4BlockModel
+      | WebpGroupModel
     )[]
   >(() => fileStore.scopeBlocks)
 
@@ -97,6 +99,7 @@ export const useViewStore = defineStore('view', () => {
     | JpegScanModel
     | BrMetablockModel
     | Lz4BlockModel
+    | WebpGroupModel
     | null
   >(() => {
     const blocks = scopeBlocks.value

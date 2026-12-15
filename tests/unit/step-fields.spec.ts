@@ -77,6 +77,7 @@ describe('stepFields', () => {
         'jpegContainer',
         'brContainer',
         'lz4Container',
+        'webpContainer',
         'literal',
         'sequence',
       ]

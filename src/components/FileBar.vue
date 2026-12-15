@@ -86,6 +86,16 @@ const stats = computed(() => {
       steps: model.steps.length,
     }
   }
+  if (model.kind === 'webp') {
+    return {
+      compressed: model.fileSize,
+      output: model.width * model.height,
+      members: 1,
+      membersLabel: `${model.width}×${model.height} image`,
+      blocks: model.groups.length,
+      steps: model.steps.length,
+    }
+  }
   if (model.kind === 'brotli') {
     const mb = model.result.metablocks
     return {
