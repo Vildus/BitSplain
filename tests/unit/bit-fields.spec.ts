@@ -18,6 +18,7 @@ import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { decodePng } from '@/lib/png/png-model'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
+import { decodeWebp } from '@/lib/webp/webp-model'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { makeGz, repetitiveText } from '../helpers/gz'
 
@@ -386,5 +387,69 @@ describe('Brotli bit-field annotations (distance code vs extra bits)', () => {
       }
     }
     expect(sawExtra).toBeGreaterThan(0)
+  })
+})
+
+describe('WebP bit-field annotations', () => {
+  const model = decodeWebp(getSampleBytes('webp-photo')!, 'sample-photo.webp')
+  const steps = model.steps
+
+  it('splits the code-length repeat into code + extra bits', () => {
+    const repeats = steps.filter((s) => s.type === 'webp:code-length-repeat')
+    expect(repeats.length).toBeGreaterThan(0)
+    for (const step of repeats) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      const fields = fieldsOf(step)
+      // The trailing extra bits are the argument; the repeat op is coded.
+      expect(fields[fields.length - 1]!.role).toBe('argument')
+      if (fields.length === 2) expect(fields[0]!.role).toBe('code')
+    }
+  })
+
+  it('annotates the code-length reads as single code fields', () => {
+    const reads = steps.filter((s) => s.type === 'webp:code-length')
+    expect(reads.length).toBeGreaterThan(0)
+    for (const step of reads) {
+      if (step.bitEnd > step.bitStart) {
+        assertFieldsWellFormed(step)
+        assertFieldsTileStep(step)
+        expect(fieldsOf(step)[0]!.group).toBe('code-length')
+      }
+    }
+  })
+
+  it('tiles literal pixels with the four channel codes', () => {
+    const literals = steps.filter(
+      (s) => s.type === 'webp:pixel:literal' && s.image === 'main',
+    )
+    for (const step of literals.slice(0, 200)) {
+      assertFieldsWellFormed(step)
+      // Zero-bit single-leaf codes legitimately leave the range empty.
+      if (step.bitEnd > step.bitStart) assertFieldsTileStep(step)
+    }
+  })
+
+  it('tiles copy steps with length/distance codes and extra bits', () => {
+    const copies = steps.filter((s) => s.type === 'webp:pixel:copy' && s.image === 'main')
+    expect(copies.length).toBeGreaterThan(0)
+    for (const step of copies) {
+      assertFieldsWellFormed(step)
+      if (step.bitEnd > step.bitStart) assertFieldsTileStep(step)
+    }
+  })
+
+  it('materializes the structural fields of cold steps', () => {
+    const transform = steps.find((s) => s.type === 'webp:transform')
+    expect(transform).toBeDefined()
+    expect(fieldsOf(transform!)[0]!.role).toBe('structure')
+    const cache = steps.find((s) => s.type === 'webp:color-cache')
+    expect(cache).toBeDefined()
+    expect(fieldsOf(cache!).length).toBeGreaterThan(0)
+    const simple = steps.find((s) => s.type === 'webp:simple-code')
+    expect(simple).toBeDefined()
+    const simpleFields = fieldsOf(simple!)
+    expect(simpleFields.length).toBeGreaterThanOrEqual(4)
+    assertFieldsTileStep(simple!)
   })
 })

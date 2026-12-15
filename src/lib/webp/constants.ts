@@ -73,6 +73,46 @@ export const CODE_WHICH_NAMES: Record<string, string> = {
   dist: 'distance',
 }
 
+/** Display colors for the 14 prediction modes (shared by the strip and
+ *  the predictor-map image view). */
+export const PREDICTOR_COLORS: readonly (readonly [number, number, number])[] = [
+  [100, 116, 139], // 0 black          — slate-500
+  [190, 18, 60], // 1 L               — rose-700
+  [234, 88, 12], // 2 T               — orange-600
+  [217, 119, 6], // 3 TR              — amber-600
+  [202, 138, 4], // 4 TL              — yellow-600
+  [132, 204, 22], // 5                 — lime-600
+  [22, 163, 74], // 6                 — green-600
+  [5, 150, 105], // 7                 — emerald-600
+  [13, 148, 136], // 8                 — teal-600
+  [2, 132, 199], // 9                 — sky-600
+  [37, 99, 235], // 10                — blue-600
+  [79, 70, 229], // 11                — indigo-600
+  [124, 58, 237], // 12                — violet-600
+  [192, 38, 211], // 13                — fuchsia-600
+]
+
+/** A stable, distinct color per entropy group index (golden-angle hue
+ *  walk — neighboring indices stay visually separate). */
+export function groupIndexColor(index: number): readonly [number, number, number] {
+  const hue = (index * 137.508) % 360
+  const s = 0.62
+  const l = 0.55
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1))
+  const m = l - c / 2
+  let r = 0
+  let g = 0
+  let b = 0
+  if (hue < 60) [r, g, b] = [c, x, 0]
+  else if (hue < 120) [r, g, b] = [x, c, 0]
+  else if (hue < 180) [r, g, b] = [0, c, x]
+  else if (hue < 240) [r, g, b] = [0, x, c]
+  else if (hue < 300) [r, g, b] = [x, 0, c]
+  else [r, g, b] = [c, 0, x]
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
+}
+
 /** DIV_ROUND_UP from the spec. */
 export function divRoundUp(num: number, den: number): number {
   return (num + den - 1) / den | 0

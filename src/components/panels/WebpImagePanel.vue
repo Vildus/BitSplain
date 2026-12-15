@@ -5,13 +5,26 @@
  * row-local, so a finished residual row means a finished final row),
  * with the pre-transform residual view, the live decode highlight, a
  * predictor strip and the per-pixel prediction-math inspector.
+ *
+ * The view chips switch between the main image and the sub-images the
+ * decoder walked on its way there (the predictor/color maps, the
+ * entropy image, the palette) — "auto" follows whichever image the
+ * timeline is currently decoding. Transparency is composited over the
+ * checkerboard (so transparent ≠ opaque black), with a grayscale
+ * alpha-channel view for close inspection.
  */
 import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import type { PngImageInfo } from '@/lib/png/pixels'
-import { PREDICTOR_NAMES, TRANSFORM_NAMES } from '@/lib/webp/constants'
+import {
+  PREDICTOR_COLORS,
+  PREDICTOR_NAMES,
+  TRANSFORM_NAMES,
+  groupIndexColor,
+} from '@/lib/webp/constants'
 import { predictWithMode } from '@/lib/webp/transforms'
+import type { WebpSubImageView } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -23,37 +36,132 @@ const model = computed(() => {
   return m?.kind === 'webp' ? m : null
 })
 
-/** Show the pre-transform residual image instead of the final one. */
+type ViewRole = 'main' | WebpSubImageView['role']
+/** Which view to show; 'auto' follows the step being decoded. */
+const viewMode = ref<'auto' | ViewRole>('auto')
+
+const subImages = computed(() => model.value?.subImages ?? [])
+
+/** The image role the current step belongs to (sub-image steps carry
+ *  their role; everything else is the main image). */
+function roleOfStep(): ViewRole {
+  const step = timeline.currentStep
+  if (!step) return 'main'
+  if (
+    step.type === 'webp:pixel:literal' ||
+    step.type === 'webp:pixel:cache' ||
+    step.type === 'webp:pixel:copy' ||
+    step.type === 'webp:simple-code' ||
+    step.type === 'webp:cl-length' ||
+    step.type === 'webp:code-length' ||
+    step.type === 'webp:code-length-repeat' ||
+    step.type === 'webp:code-table' ||
+    step.type === 'webp:color-cache'
+  ) {
+    const role = step.image
+    if (role !== 'main' && subImages.value.some((v) => v.role === role)) return role
+  }
+  return 'main'
+}
+
+const activeRole = computed<ViewRole>(() =>
+  viewMode.value === 'auto' ? roleOfStep() : viewMode.value,
+)
+
+const activeSubImage = computed(
+  () => subImages.value.find((v) => v.role === activeRole.value) ?? null,
+)
+
+/** Show the pre-transform residual image instead of the final one (main). */
 const showResidual = ref(false)
+/** Render the alpha channel as grayscale instead of RGB (main). */
+const showAlpha = ref(false)
+
+// --- per-view pixels / geometry ---
 
 const info = computed<PngImageInfo>(() => ({
-  width: showResidual.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0),
-  height: model.value?.height ?? 0,
+  width: activeSubImage.value?.width ?? (showResidual.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)),
+  height: activeSubImage.value?.height ?? (model.value?.height ?? 0),
   bitDepth: 8,
   colorType: 6,
   interlaced: false,
 }))
 
+/** The main image's display bytes: final or residual, alpha or RGB. */
+const mainPixels = computed<Uint8Array>(() => {
+  const m = model.value
+  if (!m) return new Uint8Array(0)
+  const base = showResidual.value ? m.residual : m.pixels
+  if (!showAlpha.value) return base
+  const out = new Uint8Array(base.length)
+  for (let i = 0; i < base.length; i += 4) {
+    out[i] = out[i + 1] = out[i + 2] = base[i + 3]!
+    out[i + 3] = 255
+  }
+  return out
+})
+
+/** A sub-image's display bytes, colored by its role's semantics. */
+const subPixels = computed<Uint8Array>(() => {
+  const view = activeSubImage.value
+  if (!view) return new Uint8Array(0)
+  const out = new Uint8Array(view.argb.length * 4)
+  for (let i = 0; i < view.argb.length; i++) {
+    const px = view.argb[i]!
+    let rgb: readonly [number, number, number]
+    if (view.role === 'predictor') {
+      rgb = PREDICTOR_COLORS[(px >>> 8) & 0xff] ?? [100, 116, 139]
+    } else if (view.role === 'entropy') {
+      rgb = groupIndexColor((px >>> 8) & 0xffff)
+    } else {
+      rgb = [(px >>> 16) & 0xff, (px >>> 8) & 0xff, px & 0xff]
+    }
+    out[i * 4] = rgb[0]
+    out[i * 4 + 1] = rgb[1]
+    out[i * 4 + 2] = rgb[2]
+    out[i * 4 + 3] = 255
+  }
+  return out
+})
+
+const pixels = computed<Uint8Array>(() =>
+  activeSubImage.value ? subPixels.value : mainPixels.value,
+)
+
 /**
  * Scanline-likes for PixelCanvas: the row's residual byte range, with a
  * VIRTUAL filter byte in front (filteredStart − 1) so the shared canvas
  * math — which reserves byte 0 of each row — maps pixel i to exactly the
- * 4 bytes [i·4, i·4+4).
+ * 4 bytes [i·4, i·4+4). Sub-image rows have no output bytes; their
+ * ranges are synthesized (only the completion step matters).
  */
-const scanlines = computed(() =>
-  (model.value?.rows ?? []).map((r) => ({
+const scanlines = computed(() => {
+  const view = activeSubImage.value
+  if (view) {
+    return view.rows.map((r) => ({
+      pass: 0,
+      rowIndex: r.rowIndex,
+      filteredStart: r.rowIndex * view.width * 4 - 1,
+      filteredEnd: (r.rowIndex + 1) * view.width * 4,
+      stepIndex: r.stepIndex,
+      filterType: 0,
+    }))
+  }
+  const width = showResidual.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)
+  void width
+  return (model.value?.rows ?? []).map((r) => ({
     pass: 0,
     rowIndex: r.rowIndex,
     filteredStart: r.residualStart - 1,
     filteredEnd: r.residualEnd,
     stepIndex: r.stepIndex,
     filterType: 0,
-  })),
-)
+  }))
+})
 
 const completedCount = computed(() => {
-  const rows = model.value?.rows ?? []
   const current = timeline.current
+  const rows = activeSubImage.value?.rows ?? model.value?.rows ?? []
   let count = 0
   for (const row of rows) {
     if (row.stepIndex <= current) count++
@@ -62,11 +170,8 @@ const completedCount = computed(() => {
   return count
 })
 
-const pixels = computed(() =>
-  showResidual.value ? (model.value?.residual ?? new Uint8Array(0)) : (model.value?.pixels ?? new Uint8Array(0)),
-)
-
 const byteRange = computed<readonly [number, number] | null>(() => {
+  if (activeSubImage.value) return null
   const current = timeline.currentStep
   if (!current) return null
   if (current.type === 'webp:pixel:literal' || current.type === 'webp:pixel:cache') {
@@ -84,7 +189,9 @@ const cursorInfo = computed(() => {
   const current = timeline.currentStep
   if (!m || !current) return null
   if (current.type === 'webp:pixel:literal') {
-    return { text: `writing pixel (${current.x}, ${current.y}) — a literal: green, red, blue, alpha codes` }
+    return {
+      text: `writing pixel (${current.x}, ${current.y})${current.image === 'main' ? '' : ` of the ${current.image} image`} — a literal: green, red, blue, alpha codes`,
+    }
   }
   if (current.type === 'webp:pixel:cache') {
     return { text: `writing pixel (${current.x}, ${current.y}) — a color-cache hit (slot ${current.cacheIndex})` }
@@ -111,31 +218,12 @@ function rowPredictor(rowIndex: number): number {
   const t = predictorTransform.value
   if (!t?.map) return -1
   const mapW = t.mapWidth ?? 1
-  const blockY = rowIndex >> (t.sizeBits ?? 2)
-  const mode = (t.map[blockY * mapW]! >> 8) & 0xff
-  return mode
+  return (t.map[(rowIndex >> (t.sizeBits ?? 2)) * mapW]! >> 8) & 0xff
 }
-
-const PREDICTOR_STRIP_COLORS = [
-  'bg-slate-600',
-  'bg-rose-700',
-  'bg-orange-600',
-  'bg-amber-600',
-  'bg-yellow-600',
-  'bg-lime-600',
-  'bg-green-600',
-  'bg-emerald-600',
-  'bg-teal-600',
-  'bg-sky-600',
-  'bg-blue-600',
-  'bg-indigo-600',
-  'bg-violet-600',
-  'bg-fuchsia-600',
-]
 
 const maxStripCells = 2048
 
-// --- hover prediction-math inspector ---
+// --- hover prediction-math inspector (main view only) ---
 const hovered = ref<{ x: number; y: number } | null>(null)
 
 function onHover(pixel: { x: number; y: number } | null): void {
@@ -145,6 +233,15 @@ function onHover(pixel: { x: number; y: number } | null): void {
 function onPixelClick(pixel: { x: number; y: number }): void {
   const m = model.value
   if (!m) return
+  const view = activeSubImage.value
+  if (view) {
+    const row = view.rows[pixel.y]
+    if (row) {
+      timeline.pause()
+      timeline.goTo(row.stepIndex)
+    }
+    return
+  }
   const row = m.rows[pixel.y]
   if (row) {
     timeline.pause()
@@ -163,7 +260,8 @@ function rgbaAt(x: number, y: number): [number, number, number, number] | null {
 const hoverInfo = computed(() => {
   const m = model.value
   const h = hovered.value
-  if (!m || !h || m.pixels.length === 0) return null
+  if (!m || !h || activeRole.value !== 'main') return null
+  if (m.pixels.length === 0) return null
   if (h.x >= m.width || h.y >= m.height) return null
   const row = m.rows[h.y]
   if (!row || row.stepIndex > timeline.current) return null
@@ -210,28 +308,96 @@ const transformSummary = computed(() => {
     })
     .join(' · ')
 })
+
+function roleCss(role: ViewRole): string {
+  // chip colors per role
+  switch (role) {
+    case 'main':
+      return 'bg-sky-600 text-white'
+    case 'predictor':
+      return 'bg-violet-600 text-white'
+    case 'color':
+      return 'bg-fuchsia-600 text-white'
+    case 'entropy':
+      return 'bg-indigo-600 text-white'
+    case 'palette':
+      return 'bg-emerald-600 text-white'
+  }
+}
 </script>
 
 <template>
   <div data-testid="webp-image-panel" class="flex h-full flex-col gap-3 p-4">
+    <!-- View chips: the main image, the sub-images, auto-follow -->
+    <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="webp-view-chips">
+      <button
+        type="button"
+        class="rounded-full border px-2 py-0.5 transition-colors"
+        :class="viewMode === 'auto' ? 'border-sky-400 bg-slate-800 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        title="Follow whichever image the timeline is currently decoding"
+        @click="viewMode = 'auto'"
+      >
+        auto{{ viewMode === 'auto' ? ` · ${activeRole === 'main' ? 'main' : activeRole}` : '' }}
+      </button>
+      <button
+        type="button"
+        class="rounded-full border px-2 py-0.5 transition-colors"
+        :class="viewMode !== 'auto' && activeRole === 'main' ? roleCss('main') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        @click="viewMode = 'main'"
+      >
+        main image
+      </button>
+      <button
+        v-for="view in subImages"
+        :key="view.role"
+        type="button"
+        class="rounded-full border px-2 py-0.5 transition-colors"
+        :class="viewMode !== 'auto' && activeRole === view.role ? roleCss(view.role) : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        :title="`${view.width}×${view.height} — decoded before the main image`"
+        @click="viewMode = view.role"
+      >
+        {{ view.label }}
+      </button>
+      <!-- Main-image display toggles -->
+      <template v-if="activeRole === 'main'">
+        <button
+          type="button"
+          data-testid="residual-toggle"
+          class="ml-auto rounded border border-slate-700 px-2 py-0.5 transition-colors"
+          :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+          title="Toggle between the final image and the residual stream the entropy coder actually produced"
+          @click="showResidual = !showResidual"
+        >
+          {{ showResidual ? 'residual' : 'final' }} view
+        </button>
+        <button
+          type="button"
+          data-testid="alpha-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+          :class="showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+          title="Render the alpha channel alone as grayscale"
+          @click="showAlpha = !showAlpha"
+        >
+          alpha view
+        </button>
+      </template>
+    </div>
+
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">
         <div class="flex items-center gap-2 text-[11px] text-slate-500">
           <span v-if="model">
-            {{ showResidual ? model.residualWidth : model.width }}×{{ model.height }}
-            {{ showResidual ? 'residual (pre-transform)' : 'final image' }} ·
-            {{ transformSummary }}
+            <template v-if="activeSubImage">
+              {{ activeSubImage.label }} · {{ activeSubImage.width }}×{{ activeSubImage.height }}
+              <span v-if="activeSubImage.role === 'predictor'">· color = prediction mode</span>
+              <span v-else-if="activeSubImage.role === 'entropy'">· color = prefix code group</span>
+            </template>
+            <template v-else>
+              {{ showResidual ? model.residualWidth : model.width }}×{{ model.height }}
+              {{ showResidual ? 'residual (pre-transform)' : showAlpha ? 'alpha channel' : 'final image' }} ·
+              {{ transformSummary }}
+            </template>
           </span>
-          <button
-            type="button"
-            data-testid="residual-toggle"
-            class="ml-auto rounded border border-slate-700 px-2 py-0.5 text-[10px] transition-colors"
-            :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-            title="Toggle between the final image and the residual stream the entropy coder actually produced"
-            @click="showResidual = !showResidual"
-          >
-            {{ showResidual ? 'residual' : 'final' }} view
-          </button>
         </div>
         <PixelCanvas
           v-if="model"
@@ -247,7 +413,11 @@ const transformSummary = computed(() => {
       </div>
 
       <!-- Predictor strip: one cell per row, color = the row's first block's mode -->
-      <div v-if="predictorTransform" class="flex w-24 shrink-0 flex-col gap-2" data-testid="predictor-strip">
+      <div
+        v-if="predictorTransform && activeRole === 'main'"
+        class="flex w-24 shrink-0 flex-col gap-2"
+        data-testid="predictor-strip"
+      >
         <p class="text-[10px] uppercase tracking-wider text-slate-500">predictors</p>
         <div class="flex min-h-0 flex-1 flex-wrap content-start gap-px overflow-y-auto">
           <button
@@ -255,7 +425,7 @@ const transformSummary = computed(() => {
             :key="i"
             type="button"
             class="h-2 w-2 rounded-[1px]"
-            :class="[PREDICTOR_STRIP_COLORS[rowPredictor(row.rowIndex)] ?? 'bg-slate-600', row.stepIndex <= timeline.current ? 'opacity-100' : 'opacity-20']"
+            :style="{ backgroundColor: `rgb(${(PREDICTOR_COLORS[rowPredictor(row.rowIndex)] ?? [100, 116, 139]).join(',')})`, opacity: row.stepIndex <= timeline.current ? 1 : 0.2 }"
             :title="`row ${row.rowIndex}: predictor ${PREDICTOR_NAMES[rowPredictor(row.rowIndex)] ?? '?'} — click to jump`"
             @click="timeline.pause(); timeline.goTo(row.stepIndex)"
           />
@@ -343,6 +513,10 @@ const transformSummary = computed(() => {
         {{ hoverInfo.residualDelta!.join(', ') }}.
         The swatches are the reconstructed neighbors the predictor read (TR wraps
         to the row start at the right edge).
+      </p>
+      <p v-else class="mt-1 text-[11px] text-slate-500">
+        The pixel's alpha is composited over the checkerboard in the canvas —
+        fully transparent shows the checker, opaque black shows black.
       </p>
     </div>
   </div>

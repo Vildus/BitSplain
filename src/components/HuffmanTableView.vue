@@ -13,11 +13,17 @@ const props = defineProps<{
 }>()
 
 const filter = ref('')
+/** Row order: canonical (by code length, then symbol) or by symbol. */
+const sort = ref<'canonical' | 'symbol'>('canonical')
 
 const entries = computed(() => {
   const query = filter.value.trim()
-  if (!query) return props.table.entries
-  return props.table.entries.filter((e) => String(e.symbol).includes(query))
+  let list = props.table.entries
+  if (sort.value === 'symbol') {
+    list = [...list].sort((a, b) => a.symbol - b.symbol)
+  }
+  if (!query) return list
+  return list.filter((e) => String(e.symbol).includes(query))
 })
 
 /** VP8L prefix-coding of a value: <4 → literal, else offset + extra bits. */
@@ -82,6 +88,28 @@ function meaning(symbol: number): string {
         class="w-36 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200 placeholder:text-slate-600"
         aria-label="Filter symbols"
       />
+      <div class="flex items-center gap-1" role="group" aria-label="Sort order">
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 text-[10px]"
+          :class="sort === 'canonical' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'"
+          data-testid="huffman-sort-canonical"
+          title="Rows in canonical order: by code length, then symbol"
+          @click="sort = 'canonical'"
+        >
+          by code
+        </button>
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 text-[10px]"
+          :class="sort === 'symbol' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'"
+          data-testid="huffman-sort-symbol"
+          title="Rows ordered by symbol number"
+          @click="sort = 'symbol'"
+        >
+          by symbol
+        </button>
+      </div>
     </div>
 
     <div class="max-h-72 overflow-y-auto rounded-lg border border-slate-800">

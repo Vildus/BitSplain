@@ -206,9 +206,23 @@ function applyScanline(scanline: (typeof props.scanlines)[number]): void {
   const xStep = geometry ? geometry.xStep : 1
   for (let x = xStart; x < width; x += xStep) {
     const o = (y * width + x) * 4
-    data[o] = pixels[o]!
-    data[o + 1] = pixels[o + 1]!
-    data[o + 2] = pixels[o + 2]!
+    // Alpha is composited over the undecoded checkerboard cell beneath:
+    // transparent stays the checker (distinct from opaque black), partial
+    // alpha blends. Formats with meaningful RGB under full transparency
+    // (WebP lossless preserves it) would otherwise "bleed" that RGB.
+    const a = pixels[o + 3]!
+    if (a === 255) {
+      data[o] = pixels[o]!
+      data[o + 1] = pixels[o + 1]!
+      data[o + 2] = pixels[o + 2]!
+    } else {
+      const checker = (x + y) & 1 ? CHECKER_B : CHECKER_A
+      const t = a / 255
+      const inv = 1 - t
+      data[o] = pixels[o]! * t + checker[0] * inv
+      data[o + 1] = pixels[o + 1]! * t + checker[1] * inv
+      data[o + 2] = pixels[o + 2]! * t + checker[2] * inv
+    }
     data[o + 3] = 255
   }
 }

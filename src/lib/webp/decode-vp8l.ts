@@ -15,7 +15,7 @@
  */
 import { BitReader } from '../bit-reader'
 import { HuffmanTable } from '../huffman'
-import type { DecodeStep, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
+import type { DecodeStep, StepBitField, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
 import {
   CODE_LENGTH_CODE_ORDER,
   CODE_LENGTH_REPEAT_EXTRA_BITS,
@@ -186,6 +186,15 @@ function* readHuffmanCode(
       symbol0,
       symbol1,
       localFieldColors: true,
+      bitFields: [
+        { group: 'code-config', role: 'structure', bitStart, bitEnd: bitStart + 1, label: 'simple code flag (1)' },
+        { group: 'code-config', role: 'structure', bitStart: bitStart + 1, bitEnd: bitStart + 2, label: `num symbols − 1 = ${numSymbols - 1}` },
+        { group: 'code-config', role: 'structure', bitStart: bitStart + 2, bitEnd: bitStart + 3, label: is8Bit ? 'first symbol: 8 bits' : 'first symbol: 1 bit' },
+        { group: 'symbols', role: 'code', bitStart: bitStart + 3, bitEnd: bitStart + 3 + (is8Bit ? 8 : 1), label: `symbol0 = ${symbol0}` },
+        ...(symbol1 !== undefined
+          ? [{ group: 'symbols', role: 'code' as const, bitStart: bitStart + 3 + (is8Bit ? 8 : 1), bitEnd: bitStart + 3 + (is8Bit ? 8 : 1) + 8, label: `symbol1 = ${symbol1}` }]
+          : []),
+      ] satisfies StepBitField[],
       description: `Simple ${CODE_WHICH_NAMES[which]} code: ${numSymbols} symbol${numSymbols === 1 ? '' : 's'} (${symbol0}${numSymbols === 2 ? `, ${symbol1}` : ''}), both length 1`,
     }
     lengths = new Array<number>(alphabetSize).fill(0)
@@ -366,6 +375,12 @@ function* decodeImageStream(
           index: record.index,
           transformType,
           sizeBits,
+          localFieldColors: true,
+          bitFields: [
+            { group: 'transform', role: 'structure', bitStart, bitEnd: bitStart + 1, label: 'transform present' },
+            { group: 'transform', role: 'structure', bitStart: bitStart + 1, bitEnd: bitStart + 3, label: `type = ${transformType}` },
+            { group: 'transform', role: 'structure', bitStart: bitStart + 3, bitEnd: bitStart + 6, label: `block size 2^${sizeBits + 0} = ${1 << sizeBits} px` },
+          ],
           description: `${transformType === 'predictor' ? 'Predictor' : 'Cross-color'} transform: ${1 << sizeBits}×${1 << sizeBits}-pixel blocks, a ${mapWidth}×${mapHeight} selection map follows`,
         }
         const sub = yield* decodeImageStream(
@@ -395,6 +410,12 @@ function* decodeImageStream(
           transformType,
           colorTableSize,
           widthBits,
+          localFieldColors: true,
+          bitFields: [
+            { group: 'transform', role: 'structure', bitStart, bitEnd: bitStart + 1, label: 'transform present' },
+            { group: 'transform', role: 'structure', bitStart: bitStart + 1, bitEnd: bitStart + 3, label: 'type = color-indexing' },
+            { group: 'transform', role: 'structure', bitStart: bitStart + 3, bitEnd: bitStart + 11, label: `palette size − 1 = ${colorTableSize - 1}` },
+          ],
           description: `Color-indexing transform: ${colorTableSize}-entry palette${widthBits > 0 ? `, pixels bundled ${1 << widthBits} per green byte (${8 >> widthBits} bits each), width ${curWidth} → ${record.widthIn}` : ''}`,
         }
         const sub = yield* decodeImageStream(reader, colorTableSize, 1, false, 'palette')
@@ -408,6 +429,11 @@ function* decodeImageStream(
           bitEnd: reader.bitPosition,
           index: record.index,
           transformType,
+          localFieldColors: true,
+          bitFields: [
+            { group: 'transform', role: 'structure', bitStart, bitEnd: bitStart + 1, label: 'transform present' },
+            { group: 'transform', role: 'structure', bitStart: bitStart + 1, bitEnd: bitStart + 3, label: 'type = subtract-green (no data)' },
+          ],
           description: 'Subtract-green transform: red −= green, blue −= green (no data)',
         }
       }
@@ -433,6 +459,15 @@ function* decodeImageStream(
     image,
     present: cachePresent,
     bits: cachePresent ? cacheBits : undefined,
+    localFieldColors: true,
+    bitFields: cachePresent
+      ? [
+          { group: 'cache', role: 'structure', bitStart: reader.bitPosition - 5, bitEnd: reader.bitPosition - 4, label: 'color cache present' },
+          { group: 'cache', role: 'structure', bitStart: reader.bitPosition - 4, bitEnd: reader.bitPosition, label: `cache bits = ${cacheBits} (${1 << cacheBits} entries)` },
+        ]
+      : [
+          { group: 'cache', role: 'structure', bitStart: reader.bitPosition - 1, bitEnd: reader.bitPosition, label: 'color cache absent' },
+        ],
     description: cachePresent
       ? `Color cache: ${1 << cacheBits} entries (${cacheBits} bits), index = (0x1e35a7bd × ARGB) >> ${32 - cacheBits}`
       : 'Color cache: off',
@@ -467,6 +502,11 @@ function* decodeImageStream(
         mapWidth,
         mapHeight,
         numGroups: metaPrefix.numGroups,
+        localFieldColors: true,
+        bitFields: [
+          { group: 'meta', role: 'structure', bitStart: metaBitStart, bitEnd: metaBitStart + 1, label: 'meta prefix codes used' },
+          { group: 'meta', role: 'structure', bitStart: metaBitStart + 1, bitEnd: metaBitStart + 4, label: `prefix bits = ${prefixBits} (${1 << prefixBits}-pixel blocks)` },
+        ],
         description: `Meta prefix codes: a ${mapWidth}×${mapHeight} entropy image picks between ${metaPrefix.numGroups} prefix code groups per ${1 << prefixBits}×${1 << prefixBits} block`,
       }
     } else {
@@ -476,6 +516,9 @@ function* decodeImageStream(
         bitStart: metaBitStart,
         bitEnd: reader.bitPosition,
         present: false,
+        bitFields: [
+          { group: 'meta', role: 'structure', bitStart: metaBitStart, bitEnd: metaBitStart + 1, label: 'one code group for the whole image' },
+        ],
         description: 'Meta prefix codes: one group for the whole image',
       }
     }

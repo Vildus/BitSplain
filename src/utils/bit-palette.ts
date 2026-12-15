@@ -39,6 +39,8 @@ const GROUP_COLORS: Record<string, string> = {
   'rice-remainder': '#fbbf24', // amber
   // Brotli
   'br-distance': '#fbbf24', // amber
+  // WebP
+  'code-length': '#2dd4bf', // teal
   // Opus
   'opus-config': '#38bdf8', // sky
   'opus-stereo': '#fbbf24', // amber
@@ -77,6 +79,7 @@ const GROUP_LABELS: Record<string, string> = {
   'rice-quotient': 'Rice quotient (unary)',
   'rice-remainder': 'Rice remainder',
   'br-distance': 'distance',
+  'code-length': 'code-length code',
   'opus-config': 'config (mode + bandwidth + duration)',
   'opus-stereo': 'stereo flag',
   'opus-code': 'frame count code',

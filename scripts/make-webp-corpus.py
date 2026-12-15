@@ -72,6 +72,20 @@ def make_images():
     # Palette + long horizontal runs (copies over bundled pixels).
     palette_image("palette-runs", 4, 120, 40, lambda x, y: x // 30)
 
+    # Two very different halves → spatially variant prefix codes
+    # (meta-huffman): the entropy image picks per-block code groups.
+    import math
+
+    img = Image.new("RGB", (320, 240))
+    px = img.load()
+    for y in range(240):
+        for x in range(320):
+            if x < 160:
+                px[x, y] = (int(120 + 110 * math.sin(x / 9.0)), int(120 + 110 * math.sin(y / 7.0)), (x + y) % 256)
+            else:
+                px[x, y] = ((x * 29 + y * 13) % 256, int(90 + 80 * math.sin((x + y) / 11.0)), (y * 3) % 256)
+    imgs["meta-sinusoids"] = img
+
     # Random noise (incompressible, but lossless round-trips).
     import random
 
@@ -90,6 +104,16 @@ def make_images():
         for x in range(70):
             px[x, y] = (x * 3 % 256, y * 5 % 256, (x + y) % 256, (x * 3 + y * 4) % 256)
     imgs["alpha-gradient"] = img
+
+    # Fully transparent regions that still carry meaningful RGB (the
+    # lossless format preserves it — displayed opaque it would "bleed").
+    img = Image.new("RGBA", (80, 60))
+    px = img.load()
+    for y in range(60):
+        for x in range(80):
+            a = 0 if y < 30 else (255 if y > 40 else 128)
+            px[x, y] = ((x * 5) % 256, (y * 7) % 256, (x + 2 * y) % 256, a)
+    imgs["transparent-rgb"] = img
 
     # Repeating texture (long backward references, overlapping copies).
     img = Image.new("RGB", (90, 70))

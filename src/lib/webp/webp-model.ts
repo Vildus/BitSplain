@@ -41,6 +41,19 @@ export interface WebpRowModel {
   stepIndex: number
 }
 
+/** A decodable sub-image view: a transform's block map, the entropy
+ *  image, or the palette. The ARGB pixels are raw — the view colors
+ *  them per role (predictor modes, group indices, …). */
+export interface WebpSubImageView {
+  role: 'predictor' | 'color' | 'entropy' | 'palette'
+  label: string
+  width: number
+  height: number
+  argb: Uint32Array
+  /** The step index at which each row completed decoding. */
+  rows: { rowIndex: number; stepIndex: number }[]
+}
+
 export interface WebpFileModel {
   kind: 'webp'
   fileName: string
@@ -72,6 +85,8 @@ export interface WebpFileModel {
   /** The residual image's width (palette-packed when color-indexing). */
   residualWidth: number
   rows: WebpRowModel[]
+  /** The sub-image views (transform maps, entropy image, palette). */
+  subImages: WebpSubImageView[]
   /** The entropy-decoded pixel stream (BGRA per pixel). */
   output: Uint8Array
   error?: string
@@ -173,6 +188,87 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
       },
     })
   }
+  // The last group's log extends over the pixel data it decodes — the
+  // Blocks & Codes tab keeps its selection instead of going blank once
+  // the image data starts (pixel steps refine it to their own group).
+  if (groups.length > 0) {
+    groups[groups.length - 1]!.stepEnd = steps.length
+  }
+
+  // Sub-image views: per-role row completion, reconstructed from the
+  // sub-image pixel steps (positions grow strictly in scan-line order).
+  const roleWidth = new Map<string, number>()
+  if (result) {
+    for (const t of result.transforms) {
+      if (t.type === 'predictor' || t.type === 'cross-color') {
+        roleWidth.set(t.type === 'predictor' ? 'predictor' : 'color', t.mapWidth ?? 1)
+      }
+    }
+    if (result.metaPrefix.present) roleWidth.set('entropy', result.metaPrefix.mapWidth)
+    const paletteT = result.transforms.find((t) => t.type === 'color-indexing')
+    if (paletteT) roleWidth.set('palette', paletteT.colorTableSize ?? 1)
+  }
+  const roleRows = new Map<string, { rowIndex: number; stepIndex: number }[]>()
+  const roleCursor = new Map<string, number>()
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!
+    if (
+      step.type !== 'webp:pixel:literal' &&
+      step.type !== 'webp:pixel:cache' &&
+      step.type !== 'webp:pixel:copy'
+    ) {
+      continue
+    }
+    if (step.image === 'main') continue
+    const w = roleWidth.get(step.image)
+    if (!w) continue
+    const posStart = step.y * w + step.x
+    const posEnd = posStart + (step.type === 'webp:pixel:copy' ? step.length : 1)
+    const endRow = Math.floor((posEnd - 1) / w)
+    const rows = roleRows.get(step.image) ?? (roleRows.set(step.image, []), roleRows.get(step.image)!)
+    let cursor = roleCursor.get(step.image) ?? 0
+    while (cursor <= endRow) {
+      rows.push({ rowIndex: cursor, stepIndex: i })
+      cursor++
+    }
+    roleCursor.set(step.image, cursor)
+  }
+
+  const subImages: WebpSubImageView[] = []
+  if (result) {
+    for (const t of result.transforms) {
+      if ((t.type === 'predictor' || t.type === 'cross-color') && t.map) {
+        subImages.push({
+          role: t.type === 'predictor' ? 'predictor' : 'color',
+          label: t.type === 'predictor' ? 'predictor map' : 'color map',
+          width: t.mapWidth ?? 1,
+          height: t.mapHeight ?? 1,
+          argb: t.map,
+          rows: roleRows.get(t.type === 'predictor' ? 'predictor' : 'color') ?? [],
+        })
+      }
+      if (t.type === 'color-indexing' && t.palette) {
+        subImages.push({
+          role: 'palette',
+          label: 'palette',
+          width: t.colorTableSize ?? t.palette.length,
+          height: 1,
+          argb: t.palette,
+          rows: roleRows.get('palette') ?? [],
+        })
+      }
+    }
+    if (result.metaPrefix.present && result.metaPrefix.map) {
+      subImages.push({
+        role: 'entropy',
+        label: 'entropy image',
+        width: result.metaPrefix.mapWidth,
+        height: result.metaPrefix.mapHeight,
+        argb: result.metaPrefix.map,
+        rows: roleRows.get('entropy') ?? [],
+      })
+    }
+  }
 
   // Replay the residual stream from the step log, then verify it matches
   // what the decoder itself produced (the single-source-of-truth check).
@@ -221,6 +317,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     residual,
     residualWidth: result?.residualWidth ?? 0,
     rows,
+    subImages,
     output,
     error: globalError,
   }

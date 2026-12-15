@@ -203,13 +203,24 @@ doubles as a consistency check.
   **strictly from completed rows** — every inverse transform is row-local,
   so a finished residual row means a finished final row. A toggle switches
   between the final image and the **pre-transform residual** (what the
-  entropy coder actually coded — palette indices, predictor residuals).
-  The current step's pixels glow sky-blue (a literal lights one pixel; a
-  copy lights a strip across rows); the predictor strip navigates by row
-  with one color-coded cell per row (its block's prediction mode). Hover
-  any pixel for its RGBA value and the **prediction math**: the L/T/TR/TL
-  swatches, the predictor formula it used, and the predicted + residual =
-  final arithmetic. Click a pixel to jump to its row's step.
+  entropy coder actually coded — palette indices, predictor residuals), and
+  another renders the **alpha channel alone** as grayscale; transparency is
+  composited over the checkerboard, so transparent, semi-transparent and
+  opaque black are three different things. View chips switch between the
+  main image and the **sub-images** the decoder walked first — the
+  predictor map (colored by prediction mode), the color map, the entropy
+  image (colored by prefix code group) and the palette — with an *auto*
+  mode that follows whichever image the timeline is decoding. The current
+  step's pixels glow sky-blue (a literal lights one pixel; a copy lights a
+  strip across rows); the predictor strip navigates by row with one
+  color-coded cell per row (its block's prediction mode). Hover any pixel
+  for its RGBA value and the **prediction math**: the L/T/TR/TL swatches,
+  the predictor formula it used, and the predicted + residual = final
+  arithmetic. Click a pixel to jump to its row's step. In Blocks & Codes,
+  the five code tables per group highlight the symbol being decoded (the
+  selection follows the spatially variant groups as you scrub pixels),
+  the code-length grid fills in as the table is read, and every table
+  sorts by code or by symbol with its SVG tree beside it.
 
 The **member/block tree** on the left navigates the file structure, and the
 **step inspector** at the bottom shows the full details of the current step.

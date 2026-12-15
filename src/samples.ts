@@ -257,6 +257,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webp', 'vp8l', 'simple codes'],
   },
   {
+    id: 'webp-groups',
+    fileName: 'sample-groups.webp',
+    title: 'WebP: spatially variant codes',
+    description:
+      'Two very different halves: the entropy image carves the picture into blocks, each decoded through its own prefix code group. Scrub the pixels and watch the Blocks & Codes selection hop between groups; the Image tab\u2019s view chips switch to the entropy image itself.',
+    tags: ['webp', 'vp8l', 'meta-huffman'],
+  },
+  {
     id: 'gif-interlaced',
     fileName: 'sample-interlaced.gif',
     title: 'GIF: interlaced',

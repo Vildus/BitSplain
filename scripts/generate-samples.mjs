@@ -356,6 +356,7 @@ function makeWebpSamples() {
     'webp-photo': readFileSync(join(tmp, 'webp-photo.webp')),
     'webp-palette': readFileSync(join(tmp, 'webp-palette.webp')),
     'webp-tiny': readFileSync(join(tmp, 'webp-tiny.webp')),
+    'webp-groups': readFileSync(join(tmp, 'webp-groups.webp')),
   }
 }
 

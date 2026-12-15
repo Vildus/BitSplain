@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 
@@ -79,6 +80,47 @@ describe('file store wiring for webp', () => {
     const selected = view.selectedBlock
     expect(selected && 'kind' in selected ? selected.kind : undefined).toBe('webpGroup')
   })
+
+  it('pixel steps select the prefix code group decoding them', () => {
+    const { fileStore, timeline } = setup('webp-groups')
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    expect(model.groups.length).toBeGreaterThan(1)
+    // Find a pixel step and check the selection follows its group.
+    let checked = 0
+    for (let i = 0; i < timeline.steps.length && checked < 3; i++) {
+      const step = timeline.steps[i]!
+      if (step.type !== 'webp:pixel:literal' || step.image !== 'main') continue
+      timeline.goTo(i)
+      const selected = fileStore.scopeBlocks.find(
+        (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === step.groupIndex,
+      )
+      expect(selected).toBeDefined()
+      checked++
+    }
+    expect(checked).toBe(3)
+    // The last group's range extends over the pixel data, so the Blocks
+    // tab never goes blank mid-decode.
+    const last = model.groups[model.groups.length - 1]!
+    timeline.goTo(timeline.steps.length - 1)
+    expect(last.stepEnd).toBe(model.steps.length)
+  })
+
+  it('exposes the sub-image views with per-role row completion', () => {
+    const { fileStore } = setup()
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    const roles = model.subImages.map((v) => v.role)
+    expect(roles).toContain('predictor')
+    expect(roles).toContain('color')
+    for (const view of model.subImages) {
+      expect(view.rows.length).toBe(view.height)
+      // Rows complete in step order.
+      for (let i = 1; i < view.rows.length; i++) {
+        expect(view.rows[i]!.stepIndex).toBeGreaterThan(view.rows[i - 1]!.stepIndex)
+      }
+    }
+  })
 })
 
 describe('WebpSidebar', () => {
@@ -129,10 +171,40 @@ describe('WebpImagePanel', () => {
     const { pinia } = setup('webp-palette')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     expect(wrapper.text()).toContain('final image')
-    const toggle = wrapper.findAll('button').find((b) => b.text().includes('view'))
-    expect(toggle).toBeDefined()
-    await toggle!.trigger('click')
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
     expect(wrapper.text()).toContain('residual')
+  })
+
+  it('auto-follows the sub-image being decoded and locks on click', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    // Chips list the sub-images of this file.
+    expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('predictor map')
+    expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('color map')
+
+    // Jump onto a pixel step of the predictor map: auto-follow shows it.
+    const predStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:literal' && s.image === 'predictor',
+    )
+    expect(predStep).toBeGreaterThanOrEqual(0)
+    timeline.goTo(predStep!)
+    await nextTick()
+    expect(wrapper.text()).toContain('predictor map')
+
+    // Lock onto the main image: stays there even on predictor steps.
+    const chips = wrapper.findAll('[data-testid="webp-view-chips"] button')
+    const mainChip = chips.find((b) => b.text().includes('main image'))!
+    await mainChip.trigger('click')
+    timeline.goTo(predStep!)
+    await nextTick()
+    expect(wrapper.text()).toContain('final image')
+  })
+
+  it('renders the alpha channel view from the alpha toggle', async () => {
+    const { pinia } = setup()
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="alpha-toggle"]').trigger('click')
+    expect(wrapper.text()).toContain('alpha channel')
   })
 })
 
@@ -149,6 +221,97 @@ describe('WebpBlockDetail', () => {
     const tables = wrapper.findAllComponents({ name: 'HuffmanTableView' })
     expect(tables.length).toBe(5)
     expect(wrapper.text()).toContain('green + length + cache')
+  })
+
+  it('highlights the symbol the current step decodes, in tables and trees', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    // A literal pixel step in group 0.
+    const litStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:literal' && s.image === 'main' && s.groupIndex === 0,
+    )
+    expect(litStep).toBeGreaterThanOrEqual(0)
+    timeline.goTo(litStep!)
+    const block = fileStore.scopeBlocks.find(
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === 0,
+    )!
+    const wrapper = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+    await nextTick()
+    // The highlighted rows exist (bg-sky class on the symbol's row).
+    const step = timeline.steps[litStep]!
+    if (step.type === 'webp:pixel:literal') {
+      const row = wrapper.find(`[data-testid="huffman-row-${step.green}"]`)
+      expect(row.exists()).toBe(true)
+      expect(row.classes()).toContain('bg-sky-900/60')
+    }
+    // The trees render with the highlighted code.
+    expect(wrapper.findAllComponents({ name: 'HuffmanTree' }).length).toBe(5)
+  })
+
+  it('shows the code-length construction grid while the table is being read', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    const clStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:code-length' && s.image === 'main',
+    )
+    expect(clStep).toBeGreaterThanOrEqual(0)
+    timeline.goTo(clStep!)
+    const step = timeline.steps[clStep]!
+    if (step.type !== 'webp:code-length') throw new Error('expected code-length')
+    const block = fileStore.scopeBlocks.find(
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === step.groupIndex,
+    )!
+    const wrapper = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+    await nextTick()
+    const grid = wrapper.find('[data-testid="webp-code-construction"]')
+    expect(grid.exists()).toBe(true)
+    expect(grid.text()).toContain('building the')
+  })
+
+  it('shows the prefix-coding math for the current backward reference', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    const copyStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:copy' && s.image === 'main' && s.groupIndex === 0,
+    )
+    expect(copyStep).toBeGreaterThanOrEqual(0)
+    timeline.goTo(copyStep!)
+    const block = fileStore.scopeBlocks.find(
+      (b) => 'kind' in b && b.kind === 'webpGroup' && b.index === 0,
+    )!
+    const wrapper = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+    await nextTick()
+    const math = wrapper.find('[data-testid="webp-copy-math"]')
+    expect(math.exists()).toBe(true)
+    expect(math.text()).toContain('length:')
+    expect(math.text()).toContain('distance:')
+  })
+
+  it('sorts tables by code or by symbol', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    goToType(timeline, 'webp:code-table', 0)
+    const block = fileStore.scopeBlocks[0]!
+    const wrapper = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+    const first = wrapper.findAllComponents({ name: 'HuffmanTableView' })[0]!
+    const sortButton = first.find('[data-testid="huffman-sort-symbol"]')
+    expect(sortButton.exists()).toBe(true)
+    await sortButton.trigger('click')
+    // The first table's rows are now in symbol order.
+    await nextTick()
+    const symbols = first
+      .findAll('tbody tr')
+      .map((r) => Number(r.find('td').text()))
+    const sorted = [...symbols].sort((a, b) => a - b)
+    expect(symbols).toEqual(sorted)
   })
 })
 

@@ -104,6 +104,78 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('overview-panel')).toContainText('lossy')
   })
+
+  test('transparent pixels composite over the checkerboard (no bleed)', async ({ page }) => {
+    // The fixture: an 8×8 image whose top half is fully transparent with
+    // RGB (200,50,50) preserved underneath, bottom half opaque black.
+    // Displayed wrong (alpha forced opaque) the top half would be red.
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', 'tests/e2e/fixtures/transparent.webp')
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-image').click()
+
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(200)
+
+    const samples = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const cw = canvas.width
+      const ch = canvas.height
+      // Fit zoom for an 8×8 image; the image is centered.
+      const zoom = Math.min(cw / 8, ch / 8)
+      const offX = (cw - 8 * zoom) / 2
+      const offY = (ch - 8 * zoom) / 2
+      const at = (imgX: number, imgY: number) => {
+        const d = ctx.getImageData(
+          Math.round(offX + (imgX + 0.5) * zoom),
+          Math.round(offY + (imgY + 0.5) * zoom),
+          1,
+          1,
+        ).data
+        return [d[0]!, d[1]!, d[2]!] as const
+      }
+      return { top: at(4, 2), bottom: at(4, 6) }
+    })
+
+    // Top (transparent): the dark checkerboard shows — NOT the preserved
+    // red RGB. Bottom: opaque black stays black.
+    expect(samples.top[0]).toBeLessThan(80)
+    expect(samples.top[1]).toBeLessThan(80)
+    expect(samples.bottom).toEqual([0, 0, 0])
+
+    // The alpha view renders the alpha channel as grayscale.
+    await page.getByTestId('alpha-toggle').click()
+    await page.waitForTimeout(100)
+    const alphaSamples = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const cw = canvas.width
+      const ch = canvas.height
+      const zoom = Math.min(cw / 8, ch / 8)
+      const offX = (cw - 8 * zoom) / 2
+      const offY = (ch - 8 * zoom) / 2
+      const at = (imgX: number, imgY: number) => {
+        const d = ctx.getImageData(
+          Math.round(offX + (imgX + 0.5) * zoom),
+          Math.round(offY + (imgY + 0.5) * zoom),
+          1,
+          1,
+        ).data
+        return [d[0]!, d[1]!, d[2]!] as const
+      }
+      return { top: at(4, 2), bottom: at(4, 6) }
+    })
+    expect(alphaSamples.top[0]).toBe(0) // alpha 0 → black
+    expect(alphaSamples.bottom[0]).toBe(255) // opaque → white
+  })
 })
 
 /** Read one pixel of the image canvas (the PNG spec's helper shape). */

@@ -98,6 +98,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
       (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus) &&
       (tab.id !== 'celt' || scopeKind.value === 'opus') &&
+      (tab.id !== 'silk' || scopeKind.value === 'opus') &&
       (tab.id !== 'ec' || scopeKind.value === 'opus') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&

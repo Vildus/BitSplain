@@ -204,8 +204,32 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
     }
 
     // ---- WebP lossless (per-pixel steps) ----
-    case 'webp:pixel:literal': {
-      // green | red | blue | alpha codes, in read order.
+    case 'webp:code-length': {
+      // A single code-length-code read; zero-bit reads (single-leaf
+      // code-length table) carry no bits at all.
+      if (step.bitEnd <= step.bitStart) return []
+      return [
+        field('code-length', 'code', step.bitStart, step.bitEnd, `code-length code → symbol ${step.position} gets length ${step.symbol}`),
+      ]
+    }
+
+    case 'webp:code-length-repeat': {
+      // The repeat op (16/17/18) is read through the code-length code
+      // first, then 2/3/7 raw extra bits give the repeat count. The
+      // code/extra boundary follows from the step's total width.
+      const extraBits = [2, 3, 7][step.op - 16]!
+      const codeLen = step.bitEnd - step.bitStart - extraBits
+      const fields: StepBitField[] = []
+      if (codeLen > 0) {
+        fields.push(field('code-length', 'code', step.bitStart, step.bitStart + codeLen, `repeat code ${step.op}`))
+      }
+      fields.push(
+        field('code-length', 'argument', step.bitStart + codeLen, step.bitEnd, `+ ${extraBits} bits → repeat ×${step.repeat}`),
+      )
+      return fields
+    }
+
+    case 'webp:pixel:literal': {      // green | red | blue | alpha codes, in read order.
       const fields: StepBitField[] = []
       let at = step.bitStart
       const parts: [string, number, string][] = [
