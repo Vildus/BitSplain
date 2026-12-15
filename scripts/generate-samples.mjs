@@ -7,6 +7,15 @@
  * (data-descriptor entry) is hand-crafted per the PKWARE APPNOTE.
  * Embedding them in the bundle avoids servers transparently decompressing
  * `.gz` responses and keeps the app fully offline.
+ *
+ * Determinism policy: regenerating must NEVER churn the working tree on
+ * the same machine — two consecutive `npm run samples` runs are
+ * byte-identical (timestamps are pinned, the Ogg serial is normalized,
+ * the x86-code input is a committed fixture, not the live /usr/bin/xz).
+ * The bytes do track the producing toolchain by design — the reference
+ * implementations ARE the generators — so a node/zstd/xz/7z/... upgrade
+ * can churn a sample once, until it is re-committed. That is version
+ * drift of the oracle, not nondeterminism.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
@@ -15,6 +24,13 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
+
+// Real x86-64 machine code for the BCJ samples: a committed snapshot of
+// the first 40 000 bytes of an /usr/bin/xz build (a position-independent
+// ELF whose call/jump density is what BCJ conversion needs). Reading the
+// live binary instead made these samples churn on every system update
+// of xz — a fixture keeps regeneration byte-stable.
+const X86_CODE = readFileSync(join(here, 'fixtures', 'x86-code.bin'))
 
 const STORED_TEXT = `DEFLATE: stored blocks (BTYPE=00) are the escape hatch of the format.
 When data is incompressible, DEFLATE simply says "here are the next N bytes, verbatim".
@@ -490,7 +506,7 @@ const sevenzFilterSamples = (() => {
   const fixedTime = new Date('2024-01-01T00:00:00Z')
   utimesSync(join(tmp, 'src'), fixedTime, fixedTime)
   const codePath = join(tmp, 'src', 'code.bin')
-  writeFileSync(codePath, readFileSync('/usr/bin/xz').subarray(0, 30000))
+  writeFileSync(codePath, X86_CODE.subarray(0, 30000))
   utimesSync(codePath, fixedTime, fixedTime)
   const out = join(tmp, 'filtered.7z')
   execFileSync('7z', ['a', '-bd', '-m0=Delta:4', '-m1=BCJ', '-m2=LZMA2', out, 'src'], {
@@ -503,8 +519,9 @@ const sevenzFilterSamples = (() => {
 
 const xzFilterSamples = {
   'xz-delta': makeXzFilter(xzDeltaInput, ['--delta=dist=4', '--lzma2=preset=1']),
-  // Real x86 machine code: hundreds of call/jump conversions.
-  'xz-x86': makeXzFilter(readFileSync('/usr/bin/xz').subarray(0, 40000), ['--x86', '--lzma2=preset=1']),
+  // Real x86 machine code (the committed fixture): hundreds of
+  // call/jump conversions.
+  'xz-x86': makeXzFilter(X86_CODE, ['--x86', '--lzma2=preset=1']),
 }
 
 // --- lz4 samples (produced by the reference lz4 CLI) ---
