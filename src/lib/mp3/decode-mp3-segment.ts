@@ -1,0 +1,393 @@
+/**
+ * The MP3 segment decode: N frames decoded on demand (FLAC-segment
+ * style, LRU-cached), threading the bit reservoir and the per-channel
+ * IMDCT/QMF state forward from a snapshot. Steps cover each frame
+ * header, side info, scalefactors, Huffman reads, stereo, and synthesis;
+ * the PCM + per-granule spectra land on the segment model.
+ */
+import type { DecodeStep } from '../steps'
+import { FrameReader, MainDataReader, type DataSegment, type GrInfo } from './decode-mp3-core'
+import {
+  decodeHuffman,
+  decodeScalefactors,
+  imdctGranule,
+  intensityStereo,
+  midsideStereoPublic as midsideStereo,
+  reorderPublic as reorder,
+  antialiasPublic as antialias,
+  changeSignPublic as changeSign,
+  synthGranule,
+  type HuffmanStats,
+} from './decode-mp3-core'
+import type { FrameIndexEntry, FrameHeader } from './decode-mp3-container'
+
+export interface Mp3Spectrum {
+  frameIndex: number
+  granule: number
+  channel: number
+  values: Float32Array
+}
+
+export interface Mp3SegmentModel {
+  kind: 'mp3Segment'
+  /** Global frame indices [frameStart, frameEnd). */
+  frameStart: number
+  frameCount: number
+  stepStart: number
+  stepEnd: number
+  steps: DecodeStep[]
+  /** Interleaved PCM (the output stream). */
+  pcm: Int16Array
+  /** Per-granule-channel spectra (spectra[spectrumIndex]). */
+  spectra: Mp3Spectrum[]
+  sampleRateHz: number
+  channels: number
+}
+
+/** The cross-frame decode state, threaded through segments. */
+export interface Mp3DecodeState {
+  /** The reservoir as file byte ranges (≤ 511 bytes). */
+  reservoir: DataSegment[]
+  /** Per-channel IMDCT overlap (576/2... 9×32 floats) and QMF state. */
+  mdctOverlap: Float32Array[]
+  qmfState: Float32Array[]
+}
+
+export function initialMp3State(channels: number): Mp3DecodeState {
+  return {
+    reservoir: [],
+    mdctOverlap: Array.from({ length: channels }, () => new Float32Array(576)),
+    qmfState: Array.from({ length: channels }, () => new Float32Array(15 * 64)),
+  }
+}
+
+/** Deep-copy the state for a segment snapshot. */
+export function snapshotState(state: Mp3DecodeState): Mp3DecodeState {
+  return {
+    reservoir: state.reservoir.map((s) => ({ ...s })),
+    mdctOverlap: state.mdctOverlap.map((o) => new Float32Array(o)),
+    qmfState: state.qmfState.map((q) => new Float32Array(q)),
+  }
+}
+
+interface GranuleDecode {
+  gr: GrInfo
+  stats: HuffmanStats
+}
+
+/**
+ * Decode `frameCount` frames starting at global frame `frameStart`,
+ * mutating `state` (callers pass a snapshot). Returns the segment model.
+ */
+export function decodeMp3Segment(
+  bytes: Uint8Array,
+  frames: FrameIndexEntry[],
+  frameStart: number,
+  frameCount: number,
+  state: Mp3DecodeState,
+  stepsPrefix: number,
+): { model: Mp3SegmentModel; steps: DecodeStep[]; output: Int16Array } {
+  const steps: DecodeStep[] = []
+  const granules: Mp3Spectrum[] = []
+  const sampleRateHz = frames[frameStart]?.header.sampleRateHz ?? 44100
+  const channels = frames[frameStart]?.header.channelMode === 'mono' ? 1 : 2
+  const frameSamples = frames[frameStart]?.header.frameSamples ?? 1152
+  const pcm = new Int16Array(frameCount * frameSamples * channels)
+  const scratch = new Float32Array(576 * 2)
+  const lins = new Float32Array(33 * 64) // (18+15)*64, minimp3.s syn scratch
+  const istPos = [new Int8Array(40), new Int8Array(40)]
+
+  let pcmOff = 0
+
+  for (let fi = 0; fi < frameCount; fi++) {
+    const entry = frames[frameStart + fi]
+    if (!entry) break
+    const header = entry.header
+    const mono = header.channelMode === 'mono'
+    const nch = mono ? 1 : 2
+    const granuleCount = header.version === 'MPEG1' ? 2 : 1
+
+    // --- frame header step (per-field bit coloring comes via step-fields) ---
+    steps.push({
+      type: 'mp3:frame-header',
+      category: 'mp3Container',
+      bitStart: entry.byteStart * 8,
+      bitEnd: (entry.byteStart + 4) * 8,
+      frameIndex: entry.index,
+      version: header.version,
+      layer: header.layer,
+      bitrateKbps: header.bitrateKbps,
+      sampleRateHz: header.sampleRateHz,
+      padding: header.padding,
+      channelMode: header.channelMode,
+      msStereo: header.msStereo,
+      intensityStereo: header.intensityStereo,
+      protectedByCrc: header.protectedByCrc,
+      frameBytes: header.frameBytes,
+      description: `Frame ${entry.index}: ${header.version} Layer III, ${header.bitrateKbps} kbps @ ${header.sampleRateHz} Hz, ${header.channelMode}${header.msStereo ? ' (MS)' : ''}${header.intensityStereo ? ' (intensity)' : ''}, ${header.frameBytes} B`,
+    })
+
+    // --- side info (from the frame's own bytes) ---
+    let sideAt = entry.byteStart + 4 + (header.protectedByCrc ? 2 : 0)
+    const sideReader = new FrameReader(bytes, sideAt, entry.byteEnd)
+    let grInfo: GrInfo[][]
+    let mainDataBegin: number
+    try {
+      const side = readSideInfoSteps(sideReader, header, steps, entry.index)
+      grInfo = side.gr
+      mainDataBegin = side.mainDataBegin
+    } catch (error) {
+      steps.push(decodeErrorStep(entry, error, steps.length + stepsPrefix))
+      continue
+    }
+    sideAt = sideReader.bytePosition
+
+    // --- the bit reservoir: assemble this frame's main data ---
+    const frameDataStart = sideAt
+    const frameDataBytes = entry.byteEnd - frameDataStart
+    const segments: DataSegment[] = []
+    let bytesFromReservoir = 0
+    let oldestFrame = entry.index
+    if (mainDataBegin > 0) {
+      for (const seg of state.reservoir) {
+        segments.push({ ...seg })
+        bytesFromReservoir += seg.length
+        oldestFrame = Math.min(oldestFrame, oldestFrameOf(state, seg))
+      }
+      // Trim to exactly mainDataBegin bytes from the reservoir tail.
+      let excess = bytesFromReservoir - mainDataBegin
+      while (excess > 0 && segments.length > 0) {
+        const first = segments[0]!
+        if (first.length <= excess) {
+          excess -= first.length
+          bytesFromReservoir -= first.length
+          segments.shift()
+        } else {
+          first.fileStart += excess
+          first.length -= excess
+          bytesFromReservoir -= excess
+          excess = 0
+        }
+      }
+    } else {
+      state.reservoir = []
+    }
+    if (bytesFromReservoir !== mainDataBegin) {
+      // Reservoir underrun: the frame cannot decode (minimp3 zeroes it).
+      steps.push({
+        type: 'mp3:reservoir',
+        category: 'mp3Container',
+        bitStart: entry.byteStart * 8,
+        bitEnd: (entry.byteStart + 4) * 8,
+        frameIndex: entry.index,
+        mainDataBegin,
+        bytesFromReservoir,
+        bytesStoredAfter: 0,
+        oldestReservoirFrame: oldestFrame,
+        description: `Frame ${entry.index}: main_data_begin ${mainDataBegin} but only ${bytesFromReservoir} B in the reservoir — the frame cannot decode (decoded as silence)`,
+      })
+      pcm.fill(0, pcmOff, pcmOff + header.frameSamples * nch)
+      pcmOff += header.frameSamples * nch
+      state.reservoir = []
+      continue
+    }
+    segments.push({ fileStart: frameDataStart, length: frameDataBytes })
+    const reader = new MainDataReader(bytes, segments)
+
+    steps.push({
+      type: 'mp3:reservoir',
+      category: 'mp3Container',
+      bitStart: entry.byteStart * 8,
+      bitEnd: (entry.byteStart + 4) * 8,
+      frameIndex: entry.index,
+      mainDataBegin,
+      bytesFromReservoir,
+      bytesStoredAfter: 0,
+      oldestReservoirFrame: oldestFrame,
+      description:
+        mainDataBegin > 0
+          ? `Bit reservoir: main data begins ${mainDataBegin} B back — ${bytesFromReservoir} B from earlier frames (earliest: frame ${oldestFrame}) + ${frameDataBytes} B of this frame`
+          : `Bit reservoir: empty — all ${frameDataBytes} B of main data live in this frame`,
+    })
+
+    // --- decode the granules ---
+    const frameScratch = new Float32Array(576 * nch)
+    let success = true
+    const grStats: GranuleDecode[] = []
+    try {
+      for (let g = 0; g < granuleCount; g++) {
+        for (let ch = 0; ch < nch; ch++) {
+          const gr = grInfo[g]![ch]!
+          istPos[ch]!.fill(0)
+          const granuleStartPos = reader.pos
+          const scf = decodeScalefactors(header, reader, gr, ch, istPos[ch]!, steps, entry.index, g)
+          const dst = frameScratch.subarray(ch * 576, ch * 576 + 576)
+          dst.fill(0)
+          const stats: HuffmanStats = { bigValuePairs: 0, count1Quads: 0, rzero: 0 }
+          decodeHuffman(dst, reader, gr, scf, steps, entry.index, g, ch, header, stats, granuleStartPos)
+          grStats.push({ gr, stats })
+          const spectrumIndex = granules.length
+          granules.push({
+            frameIndex: entry.index,
+            granule: g,
+            channel: ch,
+            values: new Float32Array(dst),
+          })
+          steps.push({
+            type: 'mp3:granule',
+            category: 'structure',
+            bitStart: entry.byteStart * 8,
+            bitEnd: entry.byteEnd * 8,
+            frameIndex: entry.index,
+            granule: g,
+            channel: ch,
+            spectrumIndex,
+            bigValuePairs: stats.bigValuePairs,
+            count1Quads: stats.count1Quads,
+            rzero: stats.rzero,
+            description: `Granule ${g}, ch ${ch} decoded: ${stats.bigValuePairs} big-value pairs, ${stats.count1Quads} count1 quads, ${stats.rzero} zero lines`,
+          })
+        }
+        // Stereo processing (per granule).
+        if (header.intensityStereo && nch === 2) {
+          const gr0 = grInfo[g]![0]!
+          const top = intensityStereo(frameScratch, istPos[1]!, gr0, header, grInfo[g]![1]!.scalefacCompress)
+          steps.push({
+            type: 'mp3:stereo',
+            category: 'structure',
+            bitStart: entry.byteStart * 8,
+            bitEnd: entry.byteEnd * 8,
+            frameIndex: entry.index,
+            granule: g,
+            mode: 'intensity',
+            topBand: top,
+            description: `Granule ${g}: intensity stereo applied (top band ${top})`,
+          })
+        } else if (header.msStereo && nch === 2) {
+          midsideStereo(frameScratch)
+          steps.push({
+            type: 'mp3:stereo',
+            category: 'structure',
+            bitStart: entry.byteStart * 8,
+            bitEnd: entry.byteEnd * 8,
+            frameIndex: entry.index,
+            granule: g,
+            mode: 'mid/side',
+            description: `Granule ${g}: mid/side stereo unmatrixed`,
+          })
+        }
+        // Reorder / antialias / IMDCT per channel.
+        const scratch2 = new Float32Array(576)
+        for (let ch = 0; ch < nch; ch++) {
+          const gr = grInfo[g]![ch]!
+          const nLongBands =
+            (gr.mixedBlock ? 2 : 0) << (header.sampleRateHz === 32000 ? 1 : 0)
+          let aaBands = 31
+          if (gr.nShortSfb) {
+            aaBands = nLongBands - 1
+            const chOff = ch * 576
+            reorder(frameScratch, chOff + nLongBands * 18, scratch2, gr.sfbtab, gr.nLongSfb)
+          }
+          antialias(frameScratch, ch * 576, aaBands)
+          imdctGranule(
+            frameScratch,
+            ch * 576,
+            state.mdctOverlap[ch]!,
+            ch * 576,
+            gr.blockType,
+            nLongBands,
+          )
+          changeSign(frameScratch, ch * 576)
+        }
+        // Synthesis → PCM.
+        synthGranule(state.qmfState[0]!, frameScratch, 18, nch, pcm, pcmOff, lins)
+        pcmOff += 576 * nch
+      }
+    } catch (error) {
+      steps.push(decodeErrorStep(entry, error, steps.length + stepsPrefix))
+      success = false
+    }
+
+    // --- save the reservoir (the tail of the main data) ---
+    let pos = (reader.pos + 7) >> 3
+    let remains = (reader.limit >> 3) - pos
+    if (remains > 511) {
+      pos += remains - 511
+      remains = 511
+    }
+    const newReservoir: DataSegment[] = []
+    if (remains > 0) {
+      // Walk the segments collecting the tail [pos, limit).
+      let skip = pos
+      for (const seg of segments) {
+        if (skip >= seg.length) {
+          skip -= seg.length
+          continue
+        }
+        newReservoir.push({ fileStart: seg.fileStart + skip, length: seg.length - skip })
+        skip = 0
+      }
+    }
+    state.reservoir = newReservoir
+    const reservoirStep = steps.find(
+      (s) => s.type === 'mp3:reservoir' && s.frameIndex === entry.index,
+    ) as Extract<DecodeStep, { type: 'mp3:reservoir' }> | undefined
+    if (reservoirStep) reservoirStep.bytesStoredAfter = newReservoir.reduce((n, s) => n + s.length, 0)
+
+    void success
+    void scratch
+  }
+
+  return {
+    model: {
+      kind: 'mp3Segment',
+      frameStart,
+      frameCount: frames.length,
+      stepStart: stepsPrefix,
+      stepEnd: stepsPrefix + steps.length,
+      steps,
+      pcm,
+      spectra: granules,
+      sampleRateHz,
+      channels,
+    },
+    steps,
+    output: pcm,
+  }
+}
+
+function oldestFrameOf(state: Mp3DecodeState, seg: DataSegment): number {
+  // The reservoir carries frame origins via fileStart; the model
+  // resolves the owning frame at display time. Store a marker here.
+  void state
+  void seg
+  return Number.MAX_SAFE_INTEGER
+}
+
+// The side-info reader with steps, parameterized for the frame driver.
+import {
+  readSideInfo as readSideInfoCore,
+  type GrInfo as GrInfoT,
+} from './decode-mp3-core'
+
+function readSideInfoSteps(
+  reader: FrameReader,
+  header: FrameHeader,
+  steps: DecodeStep[],
+  frameIndex: number,
+): { gr: GrInfoT[][]; mainDataBegin: number } {
+  return readSideInfoCore(reader, header, steps, frameIndex)
+}
+
+function decodeErrorStep(entry: FrameIndexEntry, error: unknown, index: number): DecodeStep {
+  const message = error instanceof Error ? error.message : String(error)
+  return {
+    type: 'decode:error',
+    category: 'error',
+    bitStart: entry.byteStart * 8,
+    bitEnd: entry.byteEnd * 8,
+    stage: `mp3 frame ${entry.index}`,
+    message,
+    description: `frame ${entry.index} decode error: ${message} (step ${index})`,
+  }
+}

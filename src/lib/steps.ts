@@ -30,6 +30,7 @@ export type StepCategory =
   | 'brContainer'
   | 'lz4Container'
   | 'webpContainer'
+  | 'mp3Container'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -2604,6 +2605,159 @@ export interface WebpScanlineStep extends StepBase {
   residualEnd: number
 }
 
+// ---------------------------------------------------------------------------
+// MP3 steps (MPEG-1/2/2.5 Audio Layer III)
+// ---------------------------------------------------------------------------
+
+export interface Mp3Id3HeaderStep extends StepBase {
+  type: 'mp3:id3-header'
+  version: number
+  size: number
+}
+
+export interface Mp3Id3FrameStep extends StepBase {
+  type: 'mp3:id3-frame'
+  frameId: string
+  size: number
+  text?: string
+}
+
+export interface Mp3XingStep extends StepBase {
+  type: 'mp3:xing'
+  isVbr: boolean
+  frames?: number
+  bytes?: number
+  quality?: number
+}
+
+export type Mp3Version = 'MPEG1' | 'MPEG2' | 'MPEG2.5'
+export type Mp3ChannelMode = 'stereo' | 'joint stereo' | 'dual channel' | 'mono'
+
+export interface Mp3FrameHeaderStep extends StepBase {
+  type: 'mp3:frame-header'
+  frameIndex: number
+  version: Mp3Version
+  layer: number
+  bitrateKbps: number
+  sampleRateHz: number
+  padding: boolean
+  channelMode: Mp3ChannelMode
+  msStereo: boolean
+  intensityStereo: boolean
+  protectedByCrc: boolean
+  frameBytes: number
+}
+
+/** One granule-channel's side info (part2_3_length, big_values, …). */
+export interface Mp3SideInfoStep extends StepBase {
+  type: 'mp3:side-info'
+  frameIndex: number
+  granule: number
+  channel: number
+  part23Length: number
+  bigValues: number
+  globalGain: number
+  scalefacCompress: number
+  blockType: number
+  mixedBlock: boolean
+  windowSwitching: boolean
+  tableSelect: [number, number, number]
+  subblockGain: [number, number, number]
+  region0Count: number
+  region1Count: number
+  preflag: boolean
+  scalefacScale: boolean
+  count1Table: number
+  scfsi: number
+}
+
+/** The frame's bit reservoir use: where its main data begins, how many
+ *  bytes came from earlier frames, how many remain stored after. */
+export interface Mp3ReservoirStep extends StepBase {
+  type: 'mp3:reservoir'
+  frameIndex: number
+  mainDataBegin: number
+  bytesFromReservoir: number
+  bytesStoredAfter: number
+  /** The earliest frame the consumed reservoir bytes came from. */
+  oldestReservoirFrame: number
+}
+
+/** One scalefactor group read (slen-coded, or reused via scfsi). */
+export interface Mp3ScfStep extends StepBase {
+  type: 'mp3:scf'
+  frameIndex: number
+  granule: number
+  channel: number
+  group: number
+  values: number[]
+  reused: boolean
+}
+
+/** One Huffman pair decoded from the big_values regions. */
+export interface Mp3HuffmanStep extends StepBase {
+  type: 'mp3:huffman'
+  frameIndex: number
+  granule: number
+  channel: number
+  region: number
+  table: number
+  /** The (x, y) magnitudes (15 ⇒ escaped, extended by linbits). */
+  x: number
+  y: number
+  /** Raw linbits values appended to escaped components. */
+  xEscape?: number
+  yEscape?: number
+  /** The Huffman code's bit length. */
+  codeLen: number
+}
+
+/** One count1 quad (v, w, x, y — one bit each, tables A/B). */
+export interface Mp3Count1Step extends StepBase {
+  type: 'mp3:count1'
+  frameIndex: number
+  granule: number
+  channel: number
+  v: number
+  w: number
+  x: number
+  y: number
+  codeLen: number
+}
+
+/** A granule-channel's spectrum, fully decoded. */
+export interface Mp3GranuleStep extends StepBase {
+  type: 'mp3:granule'
+  frameIndex: number
+  granule: number
+  channel: number
+  /** Index into the segment model's spectra (Float32Array(576)). */
+  spectrumIndex: number
+  bigValuePairs: number
+  count1Quads: number
+  rzero: number
+}
+
+export interface Mp3StereoStep extends StepBase {
+  type: 'mp3:stereo'
+  frameIndex: number
+  granule: number
+  mode: 'mid/side' | 'intensity'
+  /** The highest nonzero scalefactor band in the side channel (intensity). */
+  topBand?: number
+}
+
+/** A frame's synthesis: IMDCT + polyphase filterbank → PCM. */
+export interface Mp3SynthesisStep extends StepBase {
+  type: 'mp3:synthesis'
+  frameIndex: number
+  samplesPerChannel: number
+  channels: number
+  /** Interleaved PCM for the frame (the output stream payload). */
+  pcm: Int16Array
+  outputStart: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -2815,6 +2969,18 @@ export type DecodeStep =
   | WebpPixelCacheStep
   | WebpPixelCopyStep
   | WebpScanlineStep
+  | Mp3Id3HeaderStep
+  | Mp3Id3FrameStep
+  | Mp3XingStep
+  | Mp3FrameHeaderStep
+  | Mp3SideInfoStep
+  | Mp3ReservoirStep
+  | Mp3ScfStep
+  | Mp3HuffmanStep
+  | Mp3Count1Step
+  | Mp3GranuleStep
+  | Mp3StereoStep
+  | Mp3SynthesisStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -2838,6 +3004,7 @@ export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
   { id: 'brContainer', label: 'brotli container' },
   { id: 'lz4Container', label: 'lz4 container' },
   { id: 'webpContainer', label: 'webp container' },
+  { id: 'mp3Container', label: 'mp3 container' },
   { id: 'structure', label: 'structure' },
   { id: 'blockHeader', label: 'block headers' },
   { id: 'table', label: 'Huffman tables' },

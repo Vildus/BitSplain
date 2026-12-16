@@ -1,5 +1,27 @@
 # Known issues & deferred work
 
+## MP3: work in progress — the decode core is ~90% reference-exact
+
+**Status:** the full Layer III pipeline is ported (from minimp3, the
+public-domain reference) and instrumented: ID3v2/v1 parsing, the frame
+sync scan with honest reservoir-as-file-segments bit anchoring, side
+info, slen-coded scalefactors (MPEG1 + MPEG2 LSF paths), the packed-tree
+Huffman walker with linbits escapes, MS/intensity stereo, reorder,
+antialias, IMDCT (long/short/mixed windows) and the polyphase synthesis
+filterbank — every decision a step. `src/lib/mp3/`, corpus via
+`scripts/make-mp3-corpus.py` (libmp3lame + ffmpeg-oracle fixtures).
+
+Verified against minimp3 directly (compiled with dump hooks): the frame
+scan, every side-info field, and the big-values Huffman regions are
+EXACT; whole-granule spectra are ~90% line-identical. The remaining
+delta is isolated to the COUNT1 region's scalefactor band-walk — values
+past the first few bands carry small power-of-two factor errors (the
+`one = *scf++` reload cadence in the quads loop), which also puts the
+PCM out of tolerance. Fixing that one loop is the next step, then the
+model/UI wiring (Overview, Audio, Spectrum, Bit-Reservoir tabs), tests
+and the README. Layers I/II and free-format are rejected with clear
+errors (planned).
+
 ## WebP: accepted scope limits
 
 **Status:** the lossless VP8L decode is pixel-exact and fully wired —
