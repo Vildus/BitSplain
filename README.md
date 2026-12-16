@@ -22,7 +22,7 @@ decompression.
 > **Nothing is ever uploaded.** Every decoder runs locally in your browser —
 > there is no backend. Drop a file, and it never leaves your machine.
 
-## The 15 formats
+## The 16 formats
 
 | Format | Extensions | What you can watch |
 | --- | --- | --- |
@@ -40,6 +40,7 @@ decompression.
 | **Brotli** | `.br` | Context maps, meta-blocks, the static 122 KB dictionary + word transforms |
 | **Ogg Opus** | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags fields, the packet index from the lacing table, and the full CELT decode — EC range coder, band energies, PVQ, stereo, synthesis — with an Audio tab (waveform + band-energy map); verified against libopus to ±1 LSB |
 | **LZ4** | `.lz4` | Frame + block format, token literals/lengths, xxhash32 verification |
+| **MP3** | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2 tags, the Xing/Info frame and its LAME gapless fields, side info, scalefactors (scfsi reuse included), every Huffman pair and count1 quad, per-granule MDCT spectra, mid/side + intensity stereo, the IMDCT + polyphase synthesis — with an Audio tab (waveform), a Spectrum tab and a Bit Reservoir ledger; verified against minimp3 and ffmpeg to ±2 LSB |
 | **WebP** | `.webp` | RIFF chunks, the VP8L header, all four transforms (predictor, cross-color, subtract-green, color-indexing with bundled indices), prefix code groups, the color cache, and 2D LZ77 distances — the image painted row by row with the prediction math on hover |
 
 Every decoder is an independent from-scratch implementation, **verified
@@ -150,6 +151,15 @@ doubles as a consistency check.
   for its exact value plus the prediction math of the step that produced
   it; click to jump to that step. A ▶ play button plays the segment
   through Web Audio with a playhead over the lanes.
+- **Audio tab (MP3)** — the decoded segment's waveform (zoom/pan/play,
+  like FLAC's) with the LAME gapless region bracketed: green dashes mark
+  the encoder delay at the head and the padding at the tail that players
+  trim. The **Spectrum tab** shows the current granule's 576 MDCT lines
+  (log-scale magnitude, positive/negative signs colored, hover for exact
+  line values and frequencies), and the **Bit Reservoir tab** is the
+  ledger of MP3's borrow/spend trick: one row per frame with
+  main_data_begin, bytes taken from earlier frames (and which frames
+  they were), and what remains stored for later.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current
@@ -289,6 +299,13 @@ src/
 │   │   └── brotli-model.ts#   BrotliFileModel + selectable meta-block blocks
 │   ├── lz4/               # LZ4: eager frames (byte-exact, frame format v1.6)
 │   ├── webp/              # WebP lossless (VP8L): eager image + transforms
+│   ├── mp3/               # MP3 (Layer III): eager container + frame index,
+│   │   ├── decode-mp3-container.ts #   ID3v2/v1, frame sync scan, Xing/Info + LAME tag
+│   │   ├── decode-mp3-core.ts       #   side info, scalefactors, Huffman, stereo, IMDCT
+│   │   │                            #     + polyphase synthesis (a faithful minimp3 port)
+│   │   ├── decode-mp3-segment.ts   #   the segment driver: reservoir + filter state
+│   │   ├── tables.ts                #   verbatim minimp3 tables (sfb bands, Huffman)
+│   │   └── mp3-model.ts             #   Mp3FileModel: LRU segments + state anchors
 │   │   ├── decode-vp8l.ts #   the RIFF walk + image-stream decoder (step generator)
 │   │   ├── prefix codes   #   via the shared Huffman machinery + simple/
 │   │   │                  #     normal code reading, single-leaf zero-bit codes
@@ -303,7 +320,7 @@ src/
 │   ├── model.ts           #   gzip model + block aggregation + output replay
 │   ├── steps.ts           #   the step model (discriminated union of ~30 types)
 │   └── limits.ts          #   size guards (10 MiB hard cap, 1 MiB warning)
-├── formats/              # the plugin registry: all 15 formats, detection + models
+├── formats/              # the plugin registry: all 16 formats, detection + models
 ├── stores/               # Pinia: file (model + scopes), timeline (playback),
 │                         #        view (tabs/selection)
 ├── components/           # presentational components + tab panels
@@ -313,8 +330,10 @@ src/
 Key design decisions:
 
 - **The decoders are generators.** Every decode is a lazy step generator —
-  zip entry decoding, 7z folders, FLAC segments, GIF frames, JPEG scans and
-  Brotli meta-blocks all decode on demand, cached LRU. Every step is anchored
+  zip entry decoding, 7z folders, FLAC segments, GIF frames, JPEG scans,
+  Brotli meta-blocks and MP3 segments all decode on demand, cached LRU
+  (MP3 segments chain through the bit reservoir and the per-channel filter
+  state, snapshotted per segment index). Every step is anchored
   to absolute bit positions in the input.
 - **The step log is the single source of truth.** Decoded output is
   *replayed* from the steps themselves (`replayOutput`), which doubles as a

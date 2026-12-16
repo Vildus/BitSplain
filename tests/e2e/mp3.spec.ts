@@ -1,0 +1,129 @@
+import { expect, test } from '@playwright/test'
+
+test.describe('MP3 audio', () => {
+  test('loads the tone sample with segments, tabs and step details', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp3-tone').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('file-name')).toContainText('sample-tone.mp3')
+
+    // The sidebar shows the stream summary and the segment scrubber.
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('Layer III')
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('44,100 Hz')
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('segments')
+    await expect(page.getByTestId('segment-scrubber')).toBeVisible()
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('segment 1 of')
+
+    // The gapless note is present (LAME tag parsed).
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('gapless')
+
+    // Segment 0 is decoded automatically: frames listed, current frame
+    // highlighted once the timeline enters a frame's steps.
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('frames in this segment')
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'mp3:huffman'))
+    })
+    await page.waitForTimeout(300)
+    const scrubberColors = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="segment-scrubber"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let slate = 0
+      let sky = 0
+      let amber = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        if (r === 11 && g === 18 && b === 32) continue // background
+        if (Math.abs(r - 51) < 10 && Math.abs(g - 65) < 10 && Math.abs(b - 85) < 10) slate++
+        else if (Math.abs(r - 14) < 12 && Math.abs(g - 165) < 20 && Math.abs(b - 233) < 20) sky++
+        else if (r > 200 && g > 140 && b < 100) amber++
+      }
+      return { slate, sky, amber }
+    })
+    expect(scrubberColors.sky).toBeGreaterThan(100) // active segment
+    expect(scrubberColors.amber).toBeGreaterThan(0) // current frame marker
+
+    // The step inspector shows the Huffman pair's fields.
+    await expect(page.getByTestId('step-inspector')).toContainText('Huffman pair')
+
+    // The Spectrum tab: the current granule's 576 lines, painted.
+    await page.getByTestId('tab-spectrum').click()
+    await expect(page.getByTestId('spectrum-panel')).toBeVisible()
+    await expect(page.getByTestId('spectrum-canvas')).toBeVisible()
+    await page.waitForTimeout(300)
+    const spectrumPainted = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="spectrum-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) lit++
+      return lit
+    })
+    expect(spectrumPainted).toBeGreaterThan(100)
+
+    // The Bit Reservoir tab: one row per frame in the segment.
+    await page.getByTestId('tab-reservoir').click()
+    await expect(page.getByTestId('reservoir-panel')).toBeVisible()
+    await expect(page.getByTestId('reservoir-panel')).toContainText('main data')
+
+    // The Audio tab renders the waveform canvas immediately on switch.
+    await page.getByTestId('tab-audio').click()
+    await expect(page.getByTestId('audio-panel')).toBeVisible()
+    await expect(page.getByTestId('waveform-canvas')).toBeVisible()
+    await page.waitForTimeout(300)
+    const paintedOnMount = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) lit++
+      return lit
+    })
+    expect(paintedOnMount).toBeGreaterThan(100)
+
+    // The Blocks tab shows the frame detail with side info summary.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('blocks-panel')).toBeVisible()
+    await expect(page.getByTestId('mp3-frame-detail')).toBeVisible()
+    await expect(page.getByTestId('mp3-frame-detail')).toContainText('main_data_begin')
+
+    // Clicking a frame in the sidebar jumps the timeline to its steps.
+    await page.getByTestId('block-0-2').click()
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('frame #2')
+
+    // The Overview tab shows the format cards and the pipeline prose.
+    await page.getByTestId('tab-overview').click()
+    await expect(page.getByTestId('overview-panel')).toContainText('bit reservoir')
+  })
+
+  test('the chords sample decodes joint stereo with a working reservoir view', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp3-chords').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('file-name')).toContainText('sample-chords.mp3')
+    await expect(page.getByTestId('mp3-sidebar')).toContainText('joint stereo')
+
+    // Jump the timeline to a granule step; the spectrum follows it.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'mp3:granule'))
+    })
+    await page.getByTestId('tab-spectrum').click()
+    await expect(page.getByTestId('spectrum-panel')).toContainText('granule')
+
+    // The reservoir ledger lists the frames of segment 0.
+    await page.getByTestId('tab-reservoir').click()
+    await expect(page.getByTestId('reservoir-panel')).toContainText('frame #0')
+  })
+})

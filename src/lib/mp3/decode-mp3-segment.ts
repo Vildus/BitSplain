@@ -28,7 +28,8 @@ export interface Mp3Spectrum {
   values: Float32Array
 }
 
-export interface Mp3SegmentModel {
+/** The driver-level segment result (raw PCM as Int16Array). */
+export interface Mp3DecodedSegment {
   kind: 'mp3Segment'
   /** Global frame indices [frameStart, frameEnd). */
   frameStart: number
@@ -36,7 +37,7 @@ export interface Mp3SegmentModel {
   stepStart: number
   stepEnd: number
   steps: DecodeStep[]
-  /** Interleaved PCM (the output stream). */
+  /** Interleaved PCM (the output stream payload). */
   pcm: Int16Array
   /** Per-granule-channel spectra (spectra[spectrumIndex]). */
   spectra: Mp3Spectrum[]
@@ -67,7 +68,7 @@ export function snapshotState(state: Mp3DecodeState): Mp3DecodeState {
   return {
     reservoir: state.reservoir.map((s) => ({ ...s })),
     mdctOverlap: state.mdctOverlap.map((o) => new Float32Array(o)),
-    qmfState: state.qmfState.map((q) => new Float32Array(q)),
+    qmfState: new Float32Array(state.qmfState),
   }
 }
 
@@ -87,7 +88,7 @@ export function decodeMp3Segment(
   frameCount: number,
   state: Mp3DecodeState,
   stepsPrefix: number,
-): { model: Mp3SegmentModel; steps: DecodeStep[]; output: Int16Array } {
+): { model: Mp3DecodedSegment; steps: DecodeStep[]; output: Int16Array } {
   const steps: DecodeStep[] = []
   const granules: Mp3Spectrum[] = []
   const sampleRateHz = frames[frameStart]?.header.sampleRateHz ?? 44100
@@ -153,7 +154,7 @@ export function decodeMp3Segment(
       for (const seg of state.reservoir) {
         segments.push({ ...seg })
         bytesFromReservoir += seg.length
-        oldestFrame = Math.min(oldestFrame, oldestFrameOf(state, seg))
+        if (seg.frameIndex !== undefined) oldestFrame = Math.min(oldestFrame, seg.frameIndex)
       }
       // Trim to exactly mainDataBegin bytes from the reservoir tail.
       let excess = bytesFromReservoir - mainDataBegin
@@ -188,11 +189,23 @@ export function decodeMp3Segment(
         description: `Frame ${entry.index}: main_data_begin ${mainDataBegin} but only ${bytesFromReservoir} B in the reservoir — the frame cannot decode (decoded as silence)`,
       })
       pcm.fill(0, pcmOff, pcmOff + header.frameSamples * nch)
+      steps.push({
+        type: 'mp3:synthesis',
+        category: 'structure',
+        bitStart: entry.byteStart * 8,
+        bitEnd: (entry.byteStart + 4) * 8,
+        frameIndex: entry.index,
+        samplesPerChannel: header.frameSamples,
+        channels: nch,
+        pcm: pcm.subarray(pcmOff, pcmOff + header.frameSamples * nch),
+        outputStart: pcmOff * 2,
+        description: `Frame ${entry.index}: reservoir underrun — ${header.frameSamples} samples of silence`,
+      })
       pcmOff += header.frameSamples * nch
       state.reservoir = []
       continue
     }
-    segments.push({ fileStart: frameDataStart, length: frameDataBytes })
+    segments.push({ fileStart: frameDataStart, length: frameDataBytes, frameIndex: entry.index })
     const reader = new MainDataReader(bytes, segments)
 
     steps.push({
@@ -207,12 +220,13 @@ export function decodeMp3Segment(
       oldestReservoirFrame: oldestFrame,
       description:
         mainDataBegin > 0
-          ? `Bit reservoir: main data begins ${mainDataBegin} B back — ${bytesFromReservoir} B from earlier frames (earliest: frame ${oldestFrame}) + ${frameDataBytes} B of this frame`
+          ? `Bit reservoir: main data begins ${mainDataBegin} B back — ${bytesFromReservoir} B from earlier frames${oldestFrame < entry.index ? ` (earliest: frame ${oldestFrame})` : ''} + ${frameDataBytes} B of this frame`
           : `Bit reservoir: empty — all ${frameDataBytes} B of main data live in this frame`,
     })
 
     // --- decode the granules ---
     const frameScratch = new Float32Array(576 * nch)
+    const framePcmStart = pcmOff
     let success = true
     const grStats: GranuleDecode[] = []
     try {
@@ -303,11 +317,41 @@ export function decodeMp3Segment(
         }
         // Synthesis → PCM.
         synthGranule(state.qmfState, frameScratch, 18, nch, pcm, pcmOff, lins)
+        steps.push({
+          type: 'mp3:synthesis',
+          category: 'structure',
+          bitStart: entry.byteStart * 8,
+          bitEnd: entry.byteEnd * 8,
+          frameIndex: entry.index,
+          samplesPerChannel: 576,
+          channels: nch,
+          pcm: pcm.subarray(pcmOff, pcmOff + 576 * nch),
+          outputStart: pcmOff * 2,
+          description: `Frame ${entry.index}, granule ${g}: IMDCT + polyphase synthesis → ${576 * nch} samples`,
+        })
         pcmOff += 576 * nch
       }
     } catch (error) {
       steps.push(decodeErrorStep(entry, error, steps.length + stepsPrefix))
       success = false
+      // The frame's remaining samples stay zero — emit them as output so
+      // the step log and the PCM stream stay aligned.
+      const remaining = header.frameSamples * nch - (pcmOff - framePcmStart)
+      if (remaining > 0) {
+        steps.push({
+          type: 'mp3:synthesis',
+          category: 'structure',
+          bitStart: entry.byteStart * 8,
+          bitEnd: entry.byteEnd * 8,
+          frameIndex: entry.index,
+          samplesPerChannel: remaining / nch,
+          channels: nch,
+          pcm: pcm.subarray(pcmOff, pcmOff + remaining),
+          outputStart: pcmOff * 2,
+          description: `Frame ${entry.index}: decode failed — ${remaining} samples of silence`,
+        })
+        pcmOff += remaining
+      }
     }
 
     // --- save the reservoir (the tail of the main data) ---
@@ -326,7 +370,11 @@ export function decodeMp3Segment(
           skip -= seg.length
           continue
         }
-        newReservoir.push({ fileStart: seg.fileStart + skip, length: seg.length - skip })
+        newReservoir.push({
+          fileStart: seg.fileStart + skip,
+          length: seg.length - skip,
+          frameIndex: seg.frameIndex,
+        })
         skip = 0
       }
     }
@@ -344,7 +392,7 @@ export function decodeMp3Segment(
     model: {
       kind: 'mp3Segment',
       frameStart,
-      frameCount: frames.length,
+      frameCount: Math.min(frameCount, frames.length - frameStart),
       stepStart: stepsPrefix,
       stepEnd: stepsPrefix + steps.length,
       steps,
@@ -356,14 +404,6 @@ export function decodeMp3Segment(
     steps,
     output: pcm,
   }
-}
-
-function oldestFrameOf(state: Mp3DecodeState, seg: DataSegment): number {
-  // The reservoir carries frame origins via fileStart; the model
-  // resolves the owning frame at display time. Store a marker here.
-  void state
-  void seg
-  return Number.MAX_SAFE_INTEGER
 }
 
 // The side-info reader with steps, parameterized for the frame driver.

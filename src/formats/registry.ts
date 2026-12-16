@@ -25,6 +25,8 @@ import { decodeBrotli, type BrotliFileModel } from '@/lib/brotli/brotli-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
 import { decodeWebp } from '@/lib/webp/webp-model'
+import { decodeMp3 } from '@/lib/mp3/mp3-model'
+import { hdrValid } from '@/lib/mp3/decode-mp3-container'
 
 export interface FormatPlugin {
   id: string
@@ -376,6 +378,26 @@ export const webpFormat: FormatPlugin = {
   },
 }
 
+export const mp3Format: FormatPlugin = {
+  id: 'mp3',
+  name: 'MP3 (MPEG-1/2/2.5 Layer III)',
+  extensions: ['mp3'],
+  detect(bytes) {
+    // ID3v2 tag followed by (presumably) frames — the leading case for
+    // tagged files. Plain frame-sync files start with a valid Layer III
+    // header directly (hdrValid checks the sync, layer and field ranges;
+    // the layer check needs the frames, which the decode rejects with a
+    // clear error if not Layer III).
+    if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+      return true
+    }
+    return bytes.length >= 4 && hdrValid(bytes, 0)
+  },
+  decode(bytes, fileName) {
+    return decodeMp3(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -392,6 +414,7 @@ export const registry: FormatPlugin[] = [
   brotliFormat,
   lz4Format,
   opusFormat,
+  mp3Format,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

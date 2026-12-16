@@ -21,12 +21,16 @@ import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
 import OpusSidebar from '@/components/OpusSidebar.vue'
 import WebpSidebar from '@/components/WebpSidebar.vue'
+import Mp3Sidebar from '@/components/Mp3Sidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
 import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
+import Mp3AudioPanel from '@/components/panels/Mp3AudioPanel.vue'
+import Mp3SpectrumPanel from '@/components/panels/Mp3SpectrumPanel.vue'
+import Mp3ReservoirPanel from '@/components/panels/Mp3ReservoirPanel.vue'
 import CeltPanel from '@/components/panels/CeltPanel.vue'
 import SilkPanel from '@/components/panels/SilkPanel.vue'
 import EcPanel from '@/components/panels/EcPanel.vue'
@@ -67,12 +71,16 @@ const panels = {
   lzw: LzwPanel,
   dct: DctPanel,
   contexts: BrotliPanel,
+  spectrum: Mp3SpectrumPanel,
+  reservoir: Mp3ReservoirPanel,
   output: OutputPanel,
 } as const
 
-const activePanel = computed(() =>
-  effectiveTab.value === 'audio' && fileStore.isOpus ? OpusAudioPanel : panels[effectiveTab.value],
-)
+const activePanel = computed(() => {
+  if (effectiveTab.value === 'audio' && fileStore.isOpus) return OpusAudioPanel
+  if (effectiveTab.value === 'audio' && fileStore.isMp3) return Mp3AudioPanel
+  return panels[effectiveTab.value]
+})
 
 /** The tab that actually renders: the active one, or overview when the
  *  active tab is not visible in this scope (opening a zip entry can make
@@ -96,17 +104,20 @@ const visibleTabs = computed(() =>
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
-      (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus) &&
+      (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus || fileStore.isMp3) &&
       (tab.id !== 'celt' || scopeKind.value === 'opus') &&
       (tab.id !== 'silk' || scopeKind.value === 'opus') &&
       (tab.id !== 'ec' || scopeKind.value === 'opus') &&
+      (tab.id !== 'spectrum' || scopeKind.value === 'mp3') &&
+      (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' ||
         (scopeKind.value !== 'flac' &&
           scopeKind.value !== 'bzip2' &&
           scopeKind.value !== 'gif' &&
-          scopeKind.value !== 'jpeg')) &&
+          scopeKind.value !== 'jpeg' &&
+          scopeKind.value !== 'mp3')) &&
       (tab.id !== 'bwt' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
@@ -201,6 +212,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <BrSidebar v-else-if="fileStore.isBrotli" />
         <Lz4Sidebar v-else-if="fileStore.isLz4" />
         <OpusSidebar v-else-if="scopeKind === 'opus'" />
+        <Mp3Sidebar v-else-if="scopeKind === 'mp3'" />
         <MemberTree
           v-else
           :members="gzipMembers"

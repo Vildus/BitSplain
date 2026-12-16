@@ -559,6 +559,115 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('channel mode', `${step.channelMode}`)
       push('file bytes', `to ${step.byteEnd}`)
       break
+    // ---- MP3 ----
+    case 'mp3:id3-header':
+      push('version', `ID3v2.${step.version}`)
+      push('size', `${step.size.toLocaleString()} B`)
+      break
+    case 'mp3:id3-frame':
+      push('frame ID', step.frameId)
+      push('size', `${step.size} B`)
+      if (step.text !== undefined) push('text', step.text)
+      break
+    case 'mp3:xing':
+      push('kind', step.isVbr ? 'Xing (VBR)' : 'Info (CBR)')
+      if (step.frames !== undefined) push('frames', step.frames.toLocaleString())
+      if (step.bytes !== undefined) push('stream bytes', step.bytes.toLocaleString())
+      if (step.quality !== undefined) push('quality', step.quality)
+      break
+    case 'mp3:segment':
+      push('segment', `#${step.segmentIndex + 1}`)
+      push('frames', `${step.frameStart}–${step.frameStart + step.frameCount - 1}`)
+      break
+    case 'mp3:frame-header':
+      push('frame', `#${step.frameIndex}`)
+      push('version', step.version)
+      push('layer', `III`)
+      push('bitrate', `${step.bitrateKbps} kbps`)
+      push('sample rate', `${step.sampleRateHz.toLocaleString()} Hz`)
+      push('channel mode', step.channelMode)
+      if (step.msStereo) push('mode extension', 'MS stereo')
+      if (step.intensityStereo) push('mode extension', 'intensity stereo')
+      push('padding', step.padding ? '1 (one byte more)' : '0')
+      push('CRC', step.protectedByCrc ? '16-bit protected' : 'none')
+      push('frame size', `${step.frameBytes} B`)
+      break
+    case 'mp3:side-info':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('channel', `${step.channel}`)
+      push('part2_3_length', `${step.part23Length} bits`)
+      push('big_values', `${step.bigValues} pairs`)
+      push('global_gain', `${step.globalGain}`)
+      push('scalefac_compress', `${step.scalefacCompress}`)
+      if (step.windowSwitching) {
+        push('block type', `${['?', 'start', '3 short', 'end'][step.blockType] ?? step.blockType}`)
+        push('mixed block', step.mixedBlock ? 'yes' : 'no')
+        push('subblock gain', step.subblockGain.join(', '))
+      }
+      push('tables', step.tableSelect.join(', '))
+      push('region0/1 counts', `${step.region0Count}, ${step.region1Count}`)
+      if (step.preflag) push('preflag', 'set')
+      push('scalefac scale', step.scalefacScale ? '×4' : '×2')
+      push('count1 table', step.count1Table ? 'B' : 'A')
+      if (step.scfsi) push('scfsi', `0b${step.scfsi.toString(2).padStart(4, '0')}`)
+      break
+    case 'mp3:reservoir':
+      push('frame', `#${step.frameIndex}`)
+      push('main_data_begin', `${step.mainDataBegin} B back`)
+      push('from reservoir', `${step.bytesFromReservoir} B`)
+      push('stored after', `${step.bytesStoredAfter} B`)
+      if (step.oldestReservoirFrame !== Number.MAX_SAFE_INTEGER) {
+        push('earliest source frame', `#${step.oldestReservoirFrame}`)
+      }
+      break
+    case 'mp3:scf':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('channel', `${step.channel}`)
+      push('group', `${step.group}`)
+      push('mode', step.reused ? 'reused via scfsi' : 'read from the stream')
+      push('values', step.values.join(', '))
+      break
+    case 'mp3:huffman':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('channel', `${step.channel}`)
+      push('region', `${step.region}`)
+      push('table', `${step.table}`)
+      push('x', step.x === 15 && step.xEscape !== undefined ? `15 + ${step.xEscape} (linbits)` : `${step.x}`)
+      push('y', step.y === 15 && step.yEscape !== undefined ? `15 + ${step.yEscape} (linbits)` : `${step.y}`)
+      push('code length', `${step.codeLen} bits`)
+      break
+    case 'mp3:count1':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('channel', `${step.channel}`)
+      push('table', step.table ? 'B' : 'A')
+      push('quad', `v=${step.v}, w=${step.w}, x=${step.x}, y=${step.y}`)
+      push('code length', `${step.codeLen} bits`)
+      break
+    case 'mp3:granule':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('channel', `${step.channel}`)
+      push('big-value pairs', step.bigValuePairs)
+      push('count1 quads', step.count1Quads)
+      push('rzero lines', step.rzero)
+      push('spectrum', `#${step.spectrumIndex} (Spectrum tab)`)
+      break
+    case 'mp3:stereo':
+      push('frame', `#${step.frameIndex}`)
+      push('granule', `${step.granule}`)
+      push('mode', step.mode)
+      if (step.topBand !== undefined) push('top band', `${step.topBand}`)
+      break
+    case 'mp3:synthesis':
+      push('frame', `#${step.frameIndex}`)
+      push('samples', `${step.samplesPerChannel} per channel`)
+      push('channels', step.channels)
+      push('output bytes', `${step.outputStart}–${step.outputStart + step.pcm.byteLength}`)
+      break
     case 'bz:signature':
       push('level', `${step.level} (blocks up to ${step.level * 100} KB)`)
       break

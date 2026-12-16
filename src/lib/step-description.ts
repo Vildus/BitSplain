@@ -112,6 +112,14 @@ export function stepDescription(step: DecodeStep): string {
           return `Sample ${step.index}: raw residual ${step.residual} + prediction ${step.predicted} = ${step.value}`
       }
       break
+    // ---- MP3 ----
+    case 'mp3:huffman': {
+      const esc = (v: number, e: number | undefined) =>
+        v === 15 && e !== undefined ? `15+${e}` : `${v}`
+      return `Huffman pair (table ${step.table}, region ${step.region}): x=${esc(step.x, step.xEscape)}, y=${esc(step.y, step.yEscape)} — ${step.codeLen}-bit code → requantized spectrum lines`
+    }
+    case 'mp3:count1':
+      return `Count1 quad (table ${step.table ? 'B' : 'A'}): v=${step.v}, w=${step.w}, x=${step.x}, y=${step.y} — ${step.codeLen} bits → four ±1 lines`
     // ---- LZ4 ----
     case 'lz4:literals':
       return step.length === 0

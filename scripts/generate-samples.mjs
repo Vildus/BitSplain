@@ -243,6 +243,44 @@ const opusSamples = {
 writeFileSync(opusSamplePath, opusSamples['opus-tone'])
 writeFileSync(opusSpeechPath, opusSamples['opus-speech'])
 
+// --- MP3 samples (ffmpeg's libmp3lame — the reference encoder; every
+// frame chains through the bit reservoir, and the LAME tag carries the
+// gapless info) ---
+const mp3TonePath = join(here, 'make-mp3-sample.py.mp3.tmp')
+execFileSync(
+  'ffmpeg',
+  [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=44100',
+    '-c:a', 'libmp3lame',
+    '-b:a', '128k',
+    '-f', 'mp3',
+    mp3TonePath,
+  ],
+  { stdio: 'pipe', maxBuffer: 1 << 24 },
+)
+
+// A joint-stereo VBR sample: LAME borrows the bit reservoir heavily and
+// the frames visibly vary in size — the Bit Reservoir tab's story.
+const mp3ChordsPath = join(here, 'make-mp3-sample.py.mp3-chords.tmp')
+execFileSync(
+  'ffmpeg',
+  [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'aevalsrc=0.25*sin(2*PI*261.6*t)+0.2*sin(2*PI*329.6*t)+0.15*sin(2*PI*392*t)|0.3*sin(2*PI*196*t)+0.25*sin(2*PI*293.7*t):d=3:s=44100',
+    '-c:a', 'libmp3lame',
+    '-q:a', '4',
+    '-f', 'mp3',
+    mp3ChordsPath,
+  ],
+  { stdio: 'pipe', maxBuffer: 1 << 24 },
+)
+
+const mp3Samples = {
+  'mp3-tone': readFileSync(mp3TonePath),
+  'mp3-chords': readFileSync(mp3ChordsPath),
+}
+
 // --- gzip samples ---
 const samples = {
   stored: makeGz(STORED_TEXT, { level: 0 }),
@@ -643,7 +681,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,

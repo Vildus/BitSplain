@@ -235,6 +235,27 @@ export interface XingInfo {
   byteOffset: number
 }
 
+/**
+ * The LAME tag's gapless info: encoder delay/padding, at fixed offsets
+ * +141..143 from the Xing/Info magic. Players skip `delay` samples of
+ * encoder warm-up at the head and `padding` samples of flush at the
+ * tail to recover the original PCM.
+ */
+export function parseLameGapless(
+  bytes: Uint8Array,
+  xing: XingInfo,
+): { delay: number; padding: number } | null {
+  const at = xing.byteOffset + 141
+  if (at + 3 > bytes.length) return null
+  const b0 = bytes[at]!
+  const b1 = bytes[at + 1]!
+  const b2 = bytes[at + 2]!
+  const delay = (b0 << 4) | (b1 >> 4)
+  const padding = ((b1 & 0x0f) << 8) | b2
+  if (delay === 0 && padding === 0) return null
+  return { delay, padding }
+}
+
 /** Layer III side info size for a header. */
 export function sideInfoSize(header: FrameHeader): number {
   const mono = header.channelMode === 'mono'
@@ -352,7 +373,22 @@ export function* scanFrames(
     }
     const entry: FrameIndexEntry = { index: frames.length, byteStart: at, byteEnd: at + frameBytes, header }
     const xing = parseXing(bytes, entry)
-    if (xing) entry.xing = xing
+    if (xing) {
+      entry.xing = xing
+      yield {
+        type: 'mp3:xing',
+        category: 'mp3Container',
+        bitStart: xing.byteOffset * 8,
+        bitEnd: (xing.byteOffset + 8) * 8,
+        isVbr: xing.isVbr,
+        frames: xing.frames,
+        bytes: xing.bytes,
+        quality: xing.quality,
+        description: xing.isVbr
+          ? `Xing VBR header: ${xing.frames ?? '?'} frames, ${xing.bytes?.toLocaleString() ?? '?'} B${xing.quality !== undefined ? `, quality ${xing.quality}` : ''}`
+          : `Info tag (CBR): ${xing.frames ?? '?'} frames, ${xing.bytes?.toLocaleString() ?? '?'} B — carries the LAME gapless fields`,
+      }
+    }
     frames.push(entry)
     at += frameBytes
   }

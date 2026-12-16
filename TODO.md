@@ -1,26 +1,35 @@
 # Known issues & deferred work
 
-## MP3: work in progress — the decode core is ~90% reference-exact
+## MP3: accepted scope limits
 
-**Status:** the full Layer III pipeline is ported (from minimp3, the
-public-domain reference) and instrumented: ID3v2/v1 parsing, the frame
-sync scan with honest reservoir-as-file-segments bit anchoring, side
-info, slen-coded scalefactors (MPEG1 + MPEG2 LSF paths), the packed-tree
-Huffman walker with linbits escapes, MS/intensity stereo, reorder,
-antialias, IMDCT (long/short/mixed windows) and the polyphase synthesis
-filterbank — every decision a step. `src/lib/mp3/`, corpus via
-`scripts/make-mp3-corpus.py` (libmp3lame + ffmpeg-oracle fixtures).
+**Status:** the full Layer III pipeline is complete and verified:
+ID3v2/v1 parsing, the frame sync scan with reservoir-as-file-segments
+bit anchoring, side info, slen-coded scalefactors (MPEG1 + MPEG2 LSF,
+scfsi reuse), the packed-tree Huffman walker with linbits escapes,
+count1 quads, MS/intensity stereo, reorder, antialias, IMDCT
+(long/short/mixed windows) and the polyphase synthesis filterbank —
+every decision a step, lazily per segment (chained through the bit
+reservoir + per-channel filter state with snapshotted anchors).
+Verified against compiled minimp3 AND the ffmpeg/libmp3lame oracle over
+an 8-fixture corpus: ±2 LSB everywhere (98–100% of samples
+bit-identical), including the LAME gapless model (delay/padding + the
+528-sample synthesis warm-up). The UI covers the Overview, Bit stream,
+Blocks & Codes (per-frame side info), Audio (waveform + play, the
+gapless region bracketed), Spectrum (per-granule MDCT lines) and Bit
+Reservoir (the borrow/spend ledger) tabs. Deliberate exclusions:
 
-Verified against minimp3 directly (compiled with dump hooks): the frame
-scan, every side-info field, and the big-values Huffman regions are
-EXACT; whole-granule spectra are ~90% line-identical. The remaining
-delta is isolated to the COUNT1 region's scalefactor band-walk — values
-past the first few bands carry small power-of-two factor errors (the
-`one = *scf++` reload cadence in the quads loop), which also puts the
-PCM out of tolerance. Fixing that one loop is the next step, then the
-model/UI wiring (Overview, Audio, Spectrum, Bit-Reservoir tabs), tests
-and the README. Layers I/II and free-format are rejected with clear
-errors (planned).
+- **Layers I/II** are rejected with a clear error (they are a different
+  scalefactor/bitalloc design, not a small delta on Layer III).
+- **Free-format** streams are detected (the frame length is derived from
+  the next matching header during the scan) but rejected at decode —
+  no reference corpus to verify against.
+- **Bit-exact PCM** is out of reach by construction: the pipeline is
+  computed in float64 where minimp3/libmp3lame use float32, and the
+  two references disagree with each other by the same ±1–2 LSB. The
+  synthesis MAC chains round to float32 (`Math.fround`) to match the C
+  arithmetic; the rest is documented as reference tolerance.
+- **ID3v2.3 text encodings** beyond ISO-8859-1/UTF-16 (e.g. UTF-16BE
+  without BOM) render best-effort.
 
 ## WebP: accepted scope limits
 

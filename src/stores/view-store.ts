@@ -20,6 +20,7 @@ import type { JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
+import type { Mp3FrameModel } from '@/lib/mp3/mp3-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -41,6 +42,8 @@ export type WorkbenchTab =
   | 'lzw'
   | 'dct'
   | 'contexts'
+  | 'spectrum'
+  | 'reservoir'
   | 'output'
 
 export const TABS: { id: WorkbenchTab; label: string }[] = [
@@ -61,6 +64,8 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'lzw', label: 'LZW' },
   { id: 'dct', label: 'DCT' },
   { id: 'contexts', label: 'Contexts' },
+  { id: 'spectrum', label: 'Spectrum' },
+  { id: 'reservoir', label: 'Bit Reservoir' },
   { id: 'output', label: 'Output' },
 ]
 
@@ -84,6 +89,7 @@ export const useViewStore = defineStore('view', () => {
       | BrMetablockModel
       | Lz4BlockModel
       | WebpGroupModel
+      | Mp3FrameModel
     )[]
   >(() => fileStore.scopeBlocks)
 
@@ -100,6 +106,7 @@ export const useViewStore = defineStore('view', () => {
     | BrMetablockModel
     | Lz4BlockModel
     | WebpGroupModel
+    | Mp3FrameModel
     | null
   >(() => {
     const blocks = scopeBlocks.value

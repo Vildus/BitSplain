@@ -154,6 +154,19 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'mp3') {
+    const frames = model.frames.length
+    let samples = 0
+    for (const f of model.frames) samples += f.header.frameSamples
+    return {
+      compressed: model.fileSize,
+      output: samples,
+      members: frames,
+      membersLabel: frames === 1 ? '1 frame' : `${frames.toLocaleString()} frames`,
+      blocks: fileStore.activeMp3Segment ? fileStore.activeMp3Segment.frames.length : 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

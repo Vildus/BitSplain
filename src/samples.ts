@@ -66,6 +66,22 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['opus', 'CELT', 'Ogg'],
   },
   {
+    id: 'mp3-tone',
+    fileName: 'sample-tone.mp3',
+    title: 'MP3 (Layer III)',
+    description:
+      'A 3-second 440 Hz + 1320 Hz tone, encoded by ffmpeg\u2019s libmp3lame (the reference) at 128 kbps. Frame headers, side info, scalefactors and every Huffman pair are scrubbable; the Spectrum tab shows each granule\u2019s 576 MDCT lines, the Bit Reservoir tab the borrow/spend ledger between frames, and the Audio tab the synthesized waveform.',
+    tags: ['mp3', 'Layer III', 'Huffman'],
+  },
+  {
+    id: 'mp3-chords',
+    fileName: 'sample-chords.mp3',
+    title: 'MP3: chords (joint stereo VBR)',
+    description:
+      'A stereo chord clip in joint-stereo VBR — the frames vary in size, the bit reservoir swings, and mid/side + intensity stereo unmatrix the channels. Watch the reservoir\u2019s main_data_begin walk backwards through earlier frames\u2019 leftovers.',
+    tags: ['mp3', 'joint stereo', 'VBR'],
+  },
+  {
     id: 'opus-speech',
     fileName: 'sample-speech.opus',
     title: 'Ogg Opus (SILK)',

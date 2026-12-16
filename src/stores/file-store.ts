@@ -21,6 +21,8 @@ import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
+import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
+import { openMp3Segment } from '@/lib/mp3/mp3-model'
 import {
   startOpusStreamDecode,
   decodeOpusSegment,
@@ -71,6 +73,12 @@ export const useFileStore = defineStore('file', () => {
   /** FLAC only: the currently decoded segment (null = none yet). */
   const activeFlacSegment = ref<FlacSegmentModel | null>(null)
 
+  /** MP3 only: frames per decoded segment (the segment selector). */
+  const mp3SegmentSize = ref(4)
+
+  /** MP3 only: the currently decoded segment (null = none yet). */
+  const activeMp3Segment = ref<Mp3SegmentModel | null>(null)
+
   /** GIF only: the currently decoded frame (null = none yet). */
   const activeGifFrame = ref<GifFrameModel | null>(null)
 
@@ -117,6 +125,9 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded file is a FLAC stream. */
   const isFlac = computed(() => model.value?.kind === 'flac')
+
+  /** True when the loaded file is an MP3 stream. */
+  const isMp3 = computed(() => model.value?.kind === 'mp3')
 
   /** True when the loaded file is an Ogg Opus stream. */
   const isOpus = computed(() => model.value?.kind === 'opus')
@@ -195,6 +206,9 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'flac') {
       return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
     }
+    if (m.kind === 'mp3') {
+      return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
+    }
     if (m.kind === 'gif') {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
@@ -225,6 +239,7 @@ export const useFileStore = defineStore('file', () => {
     }
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
+    if (m.kind === 'mp3') return activeMp3Segment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
     if (m.kind === '7z') return activeSevenzFolder.value?.output ?? new Uint8Array(0)
     if (m.kind === 'jpeg') return activeJpegScan.value?.serialized ?? new Uint8Array(0)
@@ -239,7 +254,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** Blocks of the current scope (empty for the zip container). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel | Mp3FrameModel)[]
   >(() => {
     const m = model.value
     if (!m) return []
@@ -250,6 +265,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'xz') return m.streams.flatMap((stream) => stream.blocks.flatMap((block) => block.chunks))
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
+    if (m.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
     if (m.kind === 'bzip2') return m.blocks
     if (m.kind === 'brotli') return m.blocks
     if (m.kind === 'lz4') return m.blocks
@@ -284,9 +300,10 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     const format = detectFormat(input)
-    // FLAC decodes lazily per segment and GIF per frame, so much larger
-    // files fit — the eager parts (metadata + index scan) are cheap.
-    const lazy = format?.id === 'flac' || format?.id === 'gif' || format?.id === '7z' || format?.id === 'jpeg'
+    // FLAC decodes lazily per segment, GIF per frame and MP3 per segment
+    // too, so much larger files fit — the eager parts (metadata + index
+    // scan) are cheap.
+    const lazy = format?.id === 'flac' || format?.id === 'gif' || format?.id === '7z' || format?.id === 'jpeg' || format?.id === 'mp3'
     const limit = lazy ? GIF_MAX_BYTES : MAX_COMPRESSED_BYTES
     if (input.length > limit) {
       status.value = 'error'
@@ -307,6 +324,11 @@ export const useFileStore = defineStore('file', () => {
     // FLAC: eagerly show the first segment (the rest decode on demand).
     if (decoded.kind === 'flac') {
       activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
+    }
+
+    // MP3: eagerly show the first segment (the rest decode on demand).
+    if (decoded.kind === 'mp3') {
+      activeMp3Segment.value = openMp3Segment(input, decoded, 0, mp3SegmentSize.value)
     }
 
     // GIF: eagerly decode frame 0 (the rest decode on demand).
@@ -562,6 +584,27 @@ export const useFileStore = defineStore('file', () => {
     activeFlacSegment.value = openFlacSegment(bytes.value!, m, frame, size)
   }
 
+  /**
+   * MP3 only: decode (or fetch from cache) the segment containing the
+   * given frame index and make it the timeline scope.
+   */
+  function openMp3SegmentAt(frameIndex: number): void {
+    const m = model.value
+    if (m?.kind !== 'mp3') return
+    activeMp3Segment.value = openMp3Segment(bytes.value!, m, frameIndex, mp3SegmentSize.value)
+  }
+
+  /** MP3 only: change the segment size — the decode state cache resets. */
+  function setMp3SegmentSize(size: number): void {
+    const m = model.value
+    if (m?.kind !== 'mp3') return
+    mp3SegmentSize.value = size
+    m.segments.clear()
+    m.endStates.clear()
+    const frame = activeMp3Segment.value?.frameStart ?? 0
+    activeMp3Segment.value = openMp3Segment(bytes.value!, m, frame, size)
+  }
+
   function reset(): void {
     status.value = 'idle'
     fileName.value = ''
@@ -571,6 +614,7 @@ export const useFileStore = defineStore('file', () => {
     warning.value = null
     activeEntry.value = null
     activeFlacSegment.value = null
+    activeMp3Segment.value = null
     activeGifFrame.value = null
     activeSevenzFolder.value = null
     activeJpegScan.value = null
@@ -599,6 +643,7 @@ export const useFileStore = defineStore('file', () => {
     isXz,
     isFlac,
     isOpus,
+    isMp3,
     isBzip2,
     isGif,
     is7z,
@@ -610,6 +655,10 @@ export const useFileStore = defineStore('file', () => {
     activeFlacSegment,
     openFlacSegmentAt,
     setFlacSegmentSize,
+    mp3SegmentSize,
+    activeMp3Segment,
+    openMp3SegmentAt,
+    setMp3SegmentSize,
     activeGifFrame,
     openGifFrameAt,
     activeSevenzFolder,

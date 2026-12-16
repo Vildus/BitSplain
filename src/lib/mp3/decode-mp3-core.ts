@@ -44,6 +44,8 @@ import type { FrameHeader } from './decode-mp3-container'
 export interface DataSegment {
   fileStart: number
   length: number
+  /** The frame whose payload these bytes came from (for the reservoir view). */
+  frameIndex?: number
 }
 
 /**
@@ -643,6 +645,7 @@ export function decodeHuffman(
       w: quad[1]!,
       x: quad[2]!,
       y: quad[3]!,
+      table: gr.count1Table,
       codeLen,
     })
     stats.count1Quads++

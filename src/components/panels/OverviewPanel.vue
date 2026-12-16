@@ -128,6 +128,42 @@ const webpModel = computed(() => {
   return m?.kind === 'webp' ? m : null
 })
 
+const mp3Model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mp3' ? m : null
+})
+
+// ---- mp3 summary stats ----
+const mp3Stats = computed(() => {
+  const m = mp3Model.value
+  if (!m || m.frames.length === 0) return null
+  let bits = 0
+  let samples = 0
+  let minKbps = Infinity
+  let maxKbps = 0
+  let vbr = false
+  let prevKbps = m.frames[0]!.header.bitrateKbps
+  for (const f of m.frames) {
+    bits += (f.byteEnd - f.byteStart) * 8
+    samples += f.header.frameSamples
+    const kbps = f.header.bitrateKbps
+    minKbps = Math.min(minKbps, kbps)
+    maxKbps = Math.max(maxKbps, kbps)
+    if (kbps !== prevKbps) vbr = true
+    prevKbps = kbps
+  }
+  const seconds = samples / (m.frames[0]!.header.sampleRateHz || 44100)
+  return {
+    seconds,
+    meanKbps: seconds > 0 ? bits / seconds / 1000 : 0,
+    minKbps,
+    maxKbps,
+    vbr,
+    stereoModes: new Set(m.frames.map((f) => f.header.channelMode)).size > 1,
+  }
+})
+
+
 function colorTypeName(colorType: number): string {
   switch (colorType) {
     case 0:
@@ -792,6 +828,67 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             </span>
           </button>
         </div>
+      </section>
+    </template>
+
+    <template v-else-if="mp3Model && mp3Stats">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎵 {{ mp3Model.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            {{ mp3Model.frames[0]?.header.version }} Layer III ·
+            {{ mp3Model.frames[0]?.header.channelMode }} ·
+            {{ mp3Model.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">stream</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ mp3Stats.seconds.toFixed(2) }} s
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ mp3Model.frames.length.toLocaleString() }} frames ·
+            {{ mp3Stats.meanKbps.toFixed(0) }} kbps mean
+            ({{ mp3Stats.vbr ? `${mp3Stats.minKbps}–${mp3Stats.maxKbps} VBR` : 'CBR' }}) ·
+            {{ mp3Model.frames[0]?.header.sampleRateHz.toLocaleString() }} Hz
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">gapless (LAME tag)</p>
+          <p v-if="mp3Model.gapless" class="mt-1 font-mono text-sm text-emerald-300">
+            delay {{ mp3Model.gapless.delay }} · padding {{ mp3Model.gapless.padding }}
+          </p>
+          <p v-else class="mt-1 font-mono text-sm text-slate-400">no tag</p>
+          <p class="text-xs text-slate-500">
+            <template v-if="mp3Model.gapless">
+              the audible range is samples {{ mp3Model.gapless.startSkip.toLocaleString() }}–{{
+                mp3Model.gapless.endKeep.toLocaleString()
+              }}
+            </template>
+            <template v-else>players cannot trim the encoder delay</template>
+          </p>
+        </div>
+      </section>
+
+      <section class="mt-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs leading-relaxed text-slate-400">
+        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          how MP3 decodes
+        </h4>
+        <p>
+          Each frame carries a 4-byte header, side info for its granules (1–2 per frame,
+          576 samples each), and a slice of a shared <em>bit reservoir</em> — a frame's main data
+          may begin up to 511 bytes back, in bytes earlier frames left over. Scalefactors and
+          Huffman codes in the main data are requantized into 576 MDCT lines per granule;
+          mid/side and intensity stereo unmatrix the channels; each granule then runs the inverse
+          MDCT (36-point long windows or three 12-point short windows per band), and the polyphase
+          synthesis filterbank turns 32 subbands into PCM.
+        </p>
+        <p class="mt-1">
+          The timeline walks every step of that pipeline: segment by segment in the sidebar,
+          per-granule spectra in the Spectrum tab, and the reservoir's borrow/spend ledger in the
+          Bit Reservoir tab.
+        </p>
       </section>
     </template>
 

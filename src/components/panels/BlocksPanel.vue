@@ -10,6 +10,7 @@ import GifFrameDetail from '@/components/GifFrameDetail.vue'
 import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import BrBlockDetail from '@/components/BrBlockDetail.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
+import Mp3FrameDetail from '@/components/Mp3FrameDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { BlockModel } from '@/lib/model'
@@ -63,8 +64,13 @@ const webpGroup = computed<WebpGroupModel | null>(() => {
   return block && block.kind === 'webpGroup' ? block : null
 })
 
+const mp3Frame = computed(() => {
+  const block = viewStore.selectedBlock as unknown as import('@/lib/mp3/mp3-model').Mp3FrameModel | null
+  return block && block.kind === 'mp3Frame' ? block : null
+})
+
 const deflateBlock = computed<BlockModel | null>(() => {
-  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || brBlock.value || webpGroup.value) {
+  if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || brBlock.value || webpGroup.value || mp3Frame.value) {
     return null
   }
   return viewStore.selectedBlock as unknown as BlockModel | null
@@ -81,6 +87,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <SevenzFolderDetail v-else-if="sevenzFolder" :folder="sevenzFolder" />
     <BrBlockDetail v-else-if="brBlock" :block="brBlock" />
     <WebpBlockDetail v-else-if="webpGroup" :block="webpGroup" />
+    <Mp3FrameDetail v-else-if="mp3Frame" :frame="mp3Frame" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

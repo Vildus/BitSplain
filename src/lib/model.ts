@@ -108,6 +108,7 @@ export type LoadedFileModel =
   | import('./lz4/lz4-model').Lz4FileModel
   | import('./opus/opus-model').OpusFileModel
   | import('./webp/webp-model').WebpFileModel
+  | import('./mp3/mp3-model').Mp3FileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */
@@ -331,6 +332,19 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
           for (let b = 0; b < bpsBytes; b++) out[at + b] = (value >> (8 * b)) & 0xff
         }
         len = Math.max(len, step.outputEnd)
+        break
+      }
+      case 'mp3:synthesis': {
+        // The step's Int16 PCM payload, as little-endian bytes (the
+        // platform is little-endian; write explicitly to be safe).
+        const src = step.pcm
+        grow(step.outputStart + src.byteLength)
+        for (let i = 0; i < src.length; i++) {
+          const v = src[i]!
+          out[step.outputStart + 2 * i] = v & 0xff
+          out[step.outputStart + 2 * i + 1] = (v >> 8) & 0xff
+        }
+        len = Math.max(len, step.outputStart + src.byteLength)
         break
       }
       case 'gif:frame-start':

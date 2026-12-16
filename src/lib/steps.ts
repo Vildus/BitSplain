@@ -2722,6 +2722,8 @@ export interface Mp3Count1Step extends StepBase {
   w: number
   x: number
   y: number
+  /** 0 = table A, 1 = table B. */
+  table: number
   codeLen: number
 }
 
@@ -2756,6 +2758,14 @@ export interface Mp3SynthesisStep extends StepBase {
   /** Interleaved PCM for the frame (the output stream payload). */
   pcm: Int16Array
   outputStart: number
+}
+
+/** A lazily decoded run of frames (the timeline scope). */
+export interface Mp3SegmentStep extends StepBase {
+  type: 'mp3:segment'
+  segmentIndex: number
+  frameStart: number
+  frameCount: number
 }
 
 export type DecodeStep =
@@ -2981,6 +2991,7 @@ export type DecodeStep =
   | Mp3GranuleStep
   | Mp3StereoStep
   | Mp3SynthesisStep
+  | Mp3SegmentStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -3049,6 +3060,9 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputEnd]
     case 'flac:constant':
       return [step.outputStart, step.outputEnd]
+    case 'mp3:synthesis':
+      // Int16 PCM written into the byte-oriented output stream.
+      return [step.outputStart, step.outputStart + step.pcm.byteLength]
     case 'bz:bwt-row':
     case 'bz:bwt-inverse':
       // Intermediate (RLE1-encoded) stream — final output comes from the
