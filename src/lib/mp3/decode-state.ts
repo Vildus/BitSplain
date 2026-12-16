@@ -6,6 +6,7 @@
  * the two always agree.
  */
 import type { Mp3SegmentModel } from './mp3-model'
+import { scfFromIscf } from './decode-mp3-core'
 
 export interface GranuleProgress {
   frameIndex: number
@@ -45,34 +46,9 @@ export function granuleProgressAt(segment: Mp3SegmentModel, current: number): Gr
   const step = segment.steps[index]
   if (!step) return null
 
-  let frameIndex: number
-  let granule: number
-  let channel: number
-  let complete = false
-  if (STEPS_WITH_GRANULE.has(step.type) && 'granule' in step && 'channel' in step) {
-    frameIndex = step.frameIndex
-    granule = step.granule
-    channel = step.channel
-    complete = step.type === 'mp3:granule'
-  } else if (step.type === 'mp3:stereo' || step.type === 'mp3:synthesis') {
-    // Both granules are done by the time stereo/synthesis runs; show the
-    // frame's last decoded granule, complete.
-    let found: Extract<import('../steps').DecodeStep, { type: 'mp3:granule' }> | undefined
-    for (let i = index; i >= 0; i--) {
-      const s = segment.steps[i]!
-      if (s.type === 'mp3:granule' && s.frameIndex === step.frameIndex) {
-        found = s
-        break
-      }
-    }
-    if (!found) return null
-    frameIndex = step.frameIndex
-    granule = found.granule
-    channel = found.channel
-    complete = true
-  } else {
-    return null
-  }
+  const id = identifyGranule(segment, index)
+  if (!id) return null
+  const { frameIndex, granule, channel, complete } = id
 
   // The band edges come from the granule's own step (the scalefactor
   // band table is side-info data — known before any Huffman bit).
@@ -113,6 +89,159 @@ export function granuleProgressAt(segment: Mp3SegmentModel, current: number): Gr
   if (complete) lines = 576
 
   return { frameIndex, granule, channel, values, lines, currentLine, currentWidth, band, bands, complete }
+}
+
+/**
+ * The scalefactor state of the granule the timeline is inside: the four
+ * groups' raw values (which have landed so far), and the per-band
+ * multipliers rebuilt exactly as the decoder computes them (scfFromIscf
+ * — verified against the granule step's own scalefactors by the corpus
+ * tests). The Blocks & Codes scf chart and the Spectrum floor overlay
+ * both render from this.
+ */
+export interface GranuleScf {
+  frameIndex: number
+  granule: number
+  channel: number
+  /** Scalefactor-band boundaries in line indices (from the granule step). */
+  bands: number[]
+  /** The groups in read order; `read` = landed at/before the position. */
+  groups: { group: number; bandStart: number; values: number[]; reused: boolean; bits: number; read: boolean }[]
+  /** The rebuilt per-band multipliers (40 entries; scf[b] = the
+   *  smallest nonzero line magnitude band b can represent). */
+  scf: Float32Array
+  /** dB per band relative to the granule's loudest band (0 dB = max). */
+  db: number[]
+  /** The gains that shaped the staircase (from the side-info step). */
+  gains: { globalGain: number; scalefacScale: boolean }
+  /** True once every group has landed (or the granule is complete). */
+  complete: boolean
+}
+
+export function granuleScfAt(
+  segment: Mp3SegmentModel,
+  current: number,
+  /** Explicit granule-channel (the Spectrum tab's selection); defaults
+   *  to whatever the timeline position is inside. */
+  target?: { frameIndex: number; granule: number; channel: number; complete?: boolean },
+): GranuleScf | null {
+  const index = Math.max(0, Math.min(current, segment.steps.length - 1))
+  const step = segment.steps[index]
+  if (!step && !target) return null
+  const id = target ?? identifyGranule(segment, index)
+  if (!id) return null
+  const { frameIndex, granule, channel } = id
+  let complete = id.complete ?? false
+
+  // Has the timeline already passed this granule entirely? (Its groups
+  // are then "read" even for a selection behind the timeline.)
+  let passed = complete
+  if (!passed) {
+    for (let i = 0; i <= index; i++) {
+      const s = segment.steps[i]!
+      if (s.type === 'mp3:granule' && s.frameIndex === frameIndex && s.granule === granule) {
+        passed = true
+        break
+      }
+    }
+  }
+
+  // The gains: the side-info step of this granule-channel, plus the
+  // frame header for MS stereo (a 2-bit global-gain adjustment — the
+  // header step precedes the side-info step, so it is collected
+  // independently and applied after the scan).
+  let gains: (import('./decode-mp3-core').ScfGains) | null = null
+  let msStereo = false
+  const groups: GranuleScf['groups'] = []
+  for (let i = 0; i < segment.steps.length; i++) {
+    const s = segment.steps[i]!
+    if (s.type === 'mp3:side-info' && s.frameIndex === frameIndex && s.granule === granule && s.channel === channel) {
+      gains = {
+        globalGain: s.globalGain,
+        scalefacScale: s.scalefacScale,
+        preflag: s.preflag,
+        subblockGain: s.subblockGain,
+        nLongSfb: s.nLongSfb,
+        nShortSfb: s.nShortSfb,
+        msStereo: false,
+      }
+    } else if (s.type === 'mp3:scf' && s.frameIndex === frameIndex && s.granule === granule && s.channel === channel) {
+      groups.push({
+        group: s.group,
+        bandStart: s.bandStart,
+        values: s.values,
+        reused: s.reused,
+        bits: s.bits,
+        read: i <= index || passed,
+      })
+    } else if (s.type === 'mp3:frame-header' && s.frameIndex === frameIndex) {
+      msStereo = s.msStereo
+    }
+  }
+  if (!gains) return null
+  gains.msStereo = msStereo
+
+  // Rebuild iscf from the groups exactly as the decoder filled it.
+  const iscf: number[] = new Array(40).fill(0)
+  for (const g of groups) {
+    for (let k = 0; k < g.values.length; k++) iscf[g.bandStart + k] = g.values[k]!
+  }
+  const scf = scfFromIscf(gains, iscf)
+  const nBands = gains.nLongSfb + gains.nShortSfb
+  let max = 0
+  for (let b = 0; b < nBands; b++) max = Math.max(max, scf[b]!)
+  const db: number[] = []
+  for (let b = 0; b < nBands; b++) {
+    db.push(max > 0 && scf[b]! > 0 ? 20 * Math.log10(scf[b]! / max) : -Infinity)
+  }
+
+  // Band edges: static side-info data — the granule step carries them
+  // even when it sits in the timeline's future.
+  const bands = findGranuleStep(segment, segment.steps.length - 1, frameIndex, granule)?.bands ?? [0, 576]
+
+  return {
+    frameIndex,
+    granule,
+    channel,
+    bands,
+    groups,
+    scf,
+    db,
+    gains,
+    complete: complete || passed || groups.every((g) => g.read),
+  }
+}
+
+/** Which granule-channel the timeline position is inside. */
+function identifyGranule(
+  segment: Mp3SegmentModel,
+  index: number,
+): { frameIndex: number; granule: number; channel: number; complete: boolean } | null {
+  const step = segment.steps[index]
+  if (!step) return null
+  if (STEPS_WITH_GRANULE.has(step.type) && 'granule' in step && 'channel' in step) {
+    return {
+      frameIndex: step.frameIndex,
+      granule: step.granule,
+      channel: step.channel,
+      complete: step.type === 'mp3:granule',
+    }
+  }
+  if (step.type === 'mp3:stereo' || step.type === 'mp3:synthesis') {
+    // Both granules are done by the time stereo/synthesis runs; show the
+    // frame's last decoded granule, complete.
+    let found: Extract<import('../steps').DecodeStep, { type: 'mp3:granule' }> | undefined
+    for (let i = index; i >= 0; i--) {
+      const s = segment.steps[i]!
+      if (s.type === 'mp3:granule' && s.frameIndex === step.frameIndex) {
+        found = s
+        break
+      }
+    }
+    if (!found) return null
+    return { frameIndex: step.frameIndex, granule: found.granule, channel: found.channel, complete: true }
+  }
+  return null
 }
 
 function findGranuleStep(

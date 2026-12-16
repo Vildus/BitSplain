@@ -117,9 +117,15 @@ doubles as a consistency check.
   (literal-length, match-length, offset) so the interleaved reads become
   visible; JPEG shows category code vs amplitude bits, LZ4 the token's
   nibbles and match offset vs extension bytes, FLAC the Rice quotient vs
-  remainder, Brotli the distance code vs extra bits. Solid fill =
-  table-coded bits, checker = raw "+ n" bits, cross-hatch = structural
-  bits — with a legend explaining the current step's colors.
+  remainder, Brotli the distance code vs extra bits. MP3 annotates its
+  whole bit grammar: the 13-field frame header (sync, version, layer,
+  bitrate index…), the side info field by field (part2_3_length,
+  global_gain, table_select, regions…), each scalefactor value labeled
+  with its band, and the reservoir step anchored on the actual
+  main_data_begin + scfsi bits in the side info. Zero-bit reads (scfsi
+  reuse, slen 0) show a badge instead of a phantom highlighted bit.
+  Solid fill = table-coded bits, checker = raw "+ n" bits, cross-hatch =
+  structural bits — with a legend explaining the current step's colors.
 - **Blocks & Codes tab (DEFLATE)** — the block-centric view: header bits
   (BFINAL / BTYPE), per-block stats, and for dynamic blocks the full
   three-stage table construction: the 19-symbol code-length alphabet
@@ -157,15 +163,21 @@ doubles as a consistency check.
   trim. The **Spectrum tab** shows the current granule's 576 MDCT lines
   filling in live, one Huffman pair or count1 quad at a time — the lines
   the timeline just decoded glow amber, scalefactor bands are shaded,
-  and a granule selector jumps straight to any granule's decode. The
-  **Blocks & Codes** tab is step-driven: side info → scalefactors → the
-  actual Huffman codebook (the packed tree with the current code's path
-  highlighted, plus the full code list) → granule summary → stereo →
-  synthesis, with the decode explained at every stage. The **Bit
-  Reservoir tab** is the ledger of MP3's borrow/spend trick: one row per
-  frame with main_data_begin, bytes taken from earlier frames, and a
-  strip showing exactly which byte ranges on the file each frame's main
-  data reached back into.
+  and a granule selector jumps straight to any granule's decode. A
+  toggleable **scalefactor floor** overlays the per-band quantization
+  staircase: each band's smallest representable nonzero magnitude
+  (scf[b]), building group by group as the scalefactors are read. The
+  **Blocks & Codes** tab is step-driven: side info → scalefactors (a dB
+  staircase chart, per band, colored by group, scfsi-reused groups
+  hatched) → the actual Huffman codebook (the packed tree with the
+  current code's path highlighted, plus the full code list) → granule
+  summary → stereo → synthesis, with the decode explained at every
+  stage. The **Bit Reservoir tab** is the ledger of MP3's borrow/spend
+  trick: a segment-wide reach map showing every frame's main-data
+  window on one byte axis (borrowed reaches teal, own bytes sky, click
+  to jump), plus one row per frame with main_data_begin, bytes taken
+  from earlier frames, and a strip showing exactly which byte ranges on
+  the file each frame's main data reached back into.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current

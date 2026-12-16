@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest'
 import { decodeMp3, mp3Duration, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { scanFrames } from '@/lib/mp3/decode-mp3-container'
 import { bigValueCodes, count1Codes } from '@/lib/mp3/codebook'
+import { granuleScfAt } from '@/lib/mp3/decode-state'
 
 const corpusDir = '/tmp/opencode/mp3-corpus-vitest'
 
@@ -304,6 +305,80 @@ describe('MP3 container rejections', () => {
     const model = decodeMp3(bytes, 'layer2.mp3')
     expect(model.frames.length).toBe(0)
     expect(model.error).toMatch(/Layer I\/II/)
+  })
+})
+
+describe('MP3 scalefactor steps and the display rebuild (granuleScfAt)', () => {
+  it('rebuilds every granule\'s scalefactors exactly as the decoder computed them', () => {
+    // The drift guard: the display path (scf steps + side-info gains →
+    // scfFromIscf) must reproduce the granule step's own scalefactors
+    // bit for bit, including MS stereo's √2 gain adjustment, scfsi
+    // reuse, subblock gains and pre-emphasis.
+    for (const f of fixtures) {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, `${f.name}.mp3`)))
+      const model = decodeMp3(bytes, `${f.name}.mp3`)
+      const segment = openMp3Segment(bytes, model, 0, Math.min(8, model.frames.length))!
+      let granules = 0
+      for (let i = 0; i < segment.steps.length; i++) {
+        const step = segment.steps[i]
+        if (step.type !== 'mp3:granule') continue
+        const rebuilt = granuleScfAt(segment, i, {
+          frameIndex: step.frameIndex,
+          granule: step.granule,
+          channel: step.channel,
+        })
+        expect(rebuilt, `${f.name} f${step.frameIndex} g${step.granule}`).not.toBeNull()
+        for (let b = 0; b < 40; b++) {
+          expect(rebuilt!.scf[b], `${f.name} f${step.frameIndex} g${step.granule} ch${step.channel} band ${b}`).toBe(
+            step.scalefactors[b],
+          )
+        }
+        // The groups tile the transmitted range contiguously from band 0
+        // (long blocks transmit 21 factors for 22 bands — the top band
+        // is implicitly 0 — short blocks 36 of 39 slots).
+        let cover = 0
+        for (const g of rebuilt!.groups) {
+          expect(g.bandStart).toBe(cover)
+          cover += g.values.length
+        }
+        expect(cover).toBeGreaterThan(0)
+        granules++
+      }
+      expect(granules).toBeGreaterThan(0)
+    }
+  })
+
+  it('gives empty bit ranges to scalefactor groups that read nothing', () => {
+    // scfsi-reused groups and slen-0 groups consume no bits: the step's
+    // bit range must be empty (bitEnd === bitStart), not a phantom
+    // single bit. Non-empty groups must read exactly values × slen bits.
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'chords-44k-joint-cbr96.mp3')))
+    const model = decodeMp3(bytes, 'scfbits.mp3')
+    const segment = openMp3Segment(bytes, model, 0, Math.min(16, model.frames.length))!
+    let empty = 0
+    let read = 0
+    let sawReuse = false
+    for (const step of segment.steps) {
+      if (step.type !== 'mp3:scf') continue
+      if (step.bitEnd === step.bitStart) {
+        empty++
+        expect(step.reused || step.bits === 0).toBe(true)
+        if (step.reused) sawReuse = true
+      } else {
+        read++
+        expect(step.reused).toBe(false)
+        expect(step.bits).toBeGreaterThan(0)
+        // The group's reads are back-to-back, so the file-bit span is
+        // exactly values × slen — unless the group straddles a
+        // reservoir segment boundary (the known count1 caveat: the
+        // span then includes the gap between the borrowed bytes and
+        // the frame's own, so it only ever grows).
+        expect(step.bitEnd - step.bitStart).toBeGreaterThanOrEqual(step.values.length * step.bits)
+      }
+    }
+    expect(read).toBeGreaterThan(50)
+    expect(empty).toBeGreaterThan(0)
+    expect(sawReuse).toBe(true) // granule 1 reuses some groups via scfsi
   })
 })
 

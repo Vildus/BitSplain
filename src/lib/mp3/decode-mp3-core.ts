@@ -288,6 +288,7 @@ export function readSideInfo(
         category: 'structure',
         bitStart: stepStart,
         bitEnd: reader.pos,
+        localFieldColors: true,
         frameIndex,
         granule: g,
         channel: ch,
@@ -306,6 +307,9 @@ export function readSideInfo(
         scalefacScale: info.scalefacScale,
         count1Table: info.count1Table,
         scfsi: info.scfsi,
+        mpeg1,
+        nLongSfb: info.nLongSfb,
+        nShortSfb: info.nShortSfb,
         description: `Granule ${g}, ch ${ch}: part2_3_length ${info.part23Length}, big_values ${info.bigValues}, global_gain ${info.globalGain}${info.windowSwitching ? `, block type ${info.blockType}${info.mixedBlock ? ' (mixed)' : ''}` : ''}`,
       })
       gr[g]!.push(info)
@@ -392,6 +396,8 @@ export function decodeScalefactors(
     const groupStart = reader.pos
     const values: number[] = []
     const reused = (scfsi & 8) !== 0 && mpeg1
+    const bandStart = scfIdx
+    let slen = 0
     if (reused) {
       for (let k = 0; k < cnt; k++) {
         const v = istPos[istIdx + k]!
@@ -399,16 +405,16 @@ export function decodeScalefactors(
         iscf[scfIdx + k] = v
       }
     } else {
-      const bits = scfSize[i]!
-      if (bits === 0) {
+      slen = scfSize[i]!
+      if (slen === 0) {
         for (let k = 0; k < cnt; k++) {
           values.push(0)
           istPos[istIdx + k] = 0
         }
       } else {
-        const maxScf = scfsi < 0 ? (1 << bits) - 1 : -1
+        const maxScf = scfsi < 0 ? (1 << slen) - 1 : -1
         for (let k = 0; k < cnt; k++) {
-          const s = reader.readBits(bits)
+          const s = reader.readBits(slen)
           istPos[istIdx + k] = s === maxScf ? -1 : s
           iscf[scfIdx + k] = s
           values.push(s)
@@ -417,17 +423,23 @@ export function decodeScalefactors(
     }
     istIdx += cnt
     scfIdx += cnt
+    const bitStart = reader.fileBit(groupStart)
     steps.push({
       type: 'mp3:scf',
       category: 'table',
-      bitStart: reader.fileBit(groupStart),
-      bitEnd: reader.fileBit(Math.max(groupStart, reader.pos - 1)) + 1,
+      bitStart,
+      localFieldColors: true,
+      // An empty read (scfsi reuse, or slen 0) must highlight NOTHING —
+      // bitStart + 1 would fake a single consumed bit.
+      bitEnd: reader.pos > groupStart ? reader.fileBit(reader.pos - 1) + 1 : bitStart,
       frameIndex,
       granule,
       channel: ch,
       group: i,
       values,
       reused,
+      bits: slen,
+      bandStart,
       description: reused
         ? `Scalefactors group ${i}: reused from granule 0 (scfsi)`
         : `Scalefactors group ${i}: ${cnt} × ${scfSize[i]}-bit reads`,
@@ -437,24 +449,61 @@ export function decodeScalefactors(
   iscf[scfIdx + 1] = 0
   iscf[scfIdx + 2] = 0
 
-  const scfShift = (gr.scalefacScale ? 1 : 0) + 1
-  if (gr.nShortSfb) {
+  return scfFromIscf(
+    {
+      globalGain: gr.globalGain,
+      scalefacScale: gr.scalefacScale,
+      preflag: gr.preflag,
+      subblockGain: gr.subblockGain,
+      nLongSfb: gr.nLongSfb,
+      nShortSfb: gr.nShortSfb,
+      msStereo: header.msStereo,
+    },
+    iscf,
+  )
+}
+
+/** The side-info fields the iscf → scf tail needs (a GrInfo subset —
+ *  the display rebuild fills the same struct from the side-info and
+ *  frame-header steps). */
+export interface ScfGains {
+  globalGain: number
+  scalefacScale: boolean
+  preflag: boolean
+  subblockGain: readonly number[]
+  nLongSfb: number
+  nShortSfb: number
+  msStereo: boolean
+}
+
+/**
+ * The iscf → scf tail of the scalefactor decode, shared by the decoder
+ * and the display rebuild (granuleScfAt): subblock-gain / pre-emphasis
+ * additions, the global gain, and the per-band multipliers
+ * (minimp3-exact: scf[b] = gain·2^(−iscf[b]·scfShift/4), so each
+ * scalefactor unit steps its band down by 1.5·scfShift dB — and scf[b]
+ * is the smallest nonzero line magnitude the band can represent).
+ * NOTE: mutates iscf (the additions fold into it), like the decoder.
+ */
+export function scfFromIscf(gains: ScfGains, iscf: Int32Array | number[]): Float32Array {
+  const scfShift = (gains.scalefacScale ? 1 : 0) + 1
+  if (gains.nShortSfb) {
     const sh = 3 - scfShift
-    for (let i = 0; i < gr.nShortSfb; i += 3) {
-      iscf[gr.nLongSfb + i + 0] += gr.subblockGain[0]! << sh
-      iscf[gr.nLongSfb + i + 1] += gr.subblockGain[1]! << sh
-      iscf[gr.nLongSfb + i + 2] += gr.subblockGain[2]! << sh
+    for (let i = 0; i < gains.nShortSfb; i += 3) {
+      iscf[gains.nLongSfb + i + 0] += gains.subblockGain[0]! << sh
+      iscf[gains.nLongSfb + i + 1] += gains.subblockGain[1]! << sh
+      iscf[gains.nLongSfb + i + 2] += gains.subblockGain[2]! << sh
     }
-  } else if (gr.preflag) {
+  } else if (gains.preflag) {
     for (let i = 0; i < 10; i++) {
       iscf[11 + i] += g_preamp[i]!
     }
   }
 
-  const gainExp = gr.globalGain + BITS_DEQUANTIZER_OUT * 4 - 210 - (header.msStereo ? 2 : 0)
+  const gainExp = gains.globalGain + BITS_DEQUANTIZER_OUT * 4 - 210 - (gains.msStereo ? 2 : 0)
   const gain = ldexpQ2(1 << (MAX_SCFI / 4), MAX_SCFI - gainExp)
   const scf = new Float32Array(40)
-  for (let i = 0; i < gr.nLongSfb + gr.nShortSfb; i++) {
+  for (let i = 0; i < gains.nLongSfb + gains.nShortSfb; i++) {
     scf[i] = ldexpQ2(gain, iscf[i]! << scfShift)
   }
   return scf

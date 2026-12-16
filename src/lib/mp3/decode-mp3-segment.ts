@@ -5,7 +5,7 @@
  * header, side info, scalefactors, Huffman reads, stereo, and synthesis;
  * the PCM + per-granule spectra land on the segment model.
  */
-import type { DecodeStep } from '../steps'
+import type { DecodeStep, StepBitField } from '../steps'
 import { FrameReader, MainDataReader, type DataSegment, type GrInfo } from './decode-mp3-core'
 import {
   decodeHuffman,
@@ -114,6 +114,7 @@ export function decodeMp3Segment(
       category: 'mp3Container',
       bitStart: entry.byteStart * 8,
       bitEnd: (entry.byteStart + 4) * 8,
+      localFieldColors: true,
       frameIndex: entry.index,
       version: header.version,
       layer: header.layer,
@@ -125,11 +126,18 @@ export function decodeMp3Segment(
       intensityStereo: header.intensityStereo,
       protectedByCrc: header.protectedByCrc,
       frameBytes: header.frameBytes,
+      bitrateIndex: header.bitrateIndex,
+      sampleRateIndex: header.sampleRateIndex,
+      privateBit: header.privateBit,
+      copyright: header.copyright,
+      original: header.original,
+      emphasis: header.emphasis,
       description: `Frame ${entry.index}: ${header.version} Layer III, ${header.bitrateKbps} kbps @ ${header.sampleRateHz} Hz, ${header.channelMode}${header.msStereo ? ' (MS)' : ''}${header.intensityStereo ? ' (intensity)' : ''}, ${header.frameBytes} B`,
     })
 
     // --- side info (from the frame's own bytes) ---
     let sideAt = entry.byteStart + 4 + (header.protectedByCrc ? 2 : 0)
+    const sideInfoStart = sideAt
     const sideReader = new FrameReader(bytes, sideAt, entry.byteEnd)
     let grInfo: GrInfo[][]
     let mainDataBegin: number
@@ -142,6 +150,39 @@ export function decodeMp3Segment(
       continue
     }
     sideAt = sideReader.bytePosition
+
+    /**
+     * The reservoir step's bit anchor: the side-info bits that ARE the
+     * reservoir decision — main_data_begin (how far back the main data
+     * starts), and for MPEG-1 the scfsi block right behind it. Not the
+     * frame header: those bytes say nothing about the reservoir.
+     */
+    const reservoirBits = (): { bitStart: number; bitEnd: number; bitFields: StepBitField[] } => {
+      const at = sideInfoStart * 8
+      const mdbBits = header.version === 'MPEG1' ? 9 : 8
+      const fields: StepBitField[] = [
+        {
+          group: 'reservoir',
+          role: 'structure',
+          bitStart: at,
+          bitEnd: at + mdbBits,
+          label: `main_data_begin = ${mainDataBegin} → main data starts ${mainDataBegin} byte${mainDataBegin === 1 ? '' : 's'} back in the reservoir`,
+        },
+      ]
+      let end = at + mdbBits
+      if (header.version === 'MPEG1') {
+        // 7 + grCount bits of private flags + scfsi (granule-1 scalefactor reuse).
+        end += 7 + nch * granuleCount
+        fields.push({
+          group: 'scfsi',
+          role: 'structure',
+          bitStart: at + mdbBits,
+          bitEnd: end,
+          label: 'private + scfsi bits — which scalefactor groups granule 1 reuses from granule 0',
+        })
+      }
+      return { bitStart: at, bitEnd: end, bitFields: fields }
+    }
 
     // --- the bit reservoir: assemble this frame's main data ---
     const frameDataStart = sideAt
@@ -178,8 +219,8 @@ export function decodeMp3Segment(
       steps.push({
         type: 'mp3:reservoir',
         category: 'mp3Container',
-        bitStart: entry.byteStart * 8,
-        bitEnd: (entry.byteStart + 4) * 8,
+        localFieldColors: true,
+        ...reservoirBits(),
         frameIndex: entry.index,
         mainDataBegin,
         bytesFromReservoir,
@@ -214,8 +255,8 @@ export function decodeMp3Segment(
     steps.push({
       type: 'mp3:reservoir',
       category: 'mp3Container',
-      bitStart: entry.byteStart * 8,
-      bitEnd: (entry.byteStart + 4) * 8,
+      localFieldColors: true,
+      ...reservoirBits(),
       frameIndex: entry.index,
       mainDataBegin,
       bytesFromReservoir,
@@ -266,6 +307,7 @@ export function decodeMp3Segment(
             count1Quads: stats.count1Quads,
             rzero: stats.rzero,
             bands: bandEdges(gr.sfbtab),
+            scalefactors: scf,
             description: `Granule ${g}, ch ${ch} decoded: ${stats.bigValuePairs} big-value pairs, ${stats.count1Quads} count1 quads, ${stats.rzero} zero lines`,
           })
         }

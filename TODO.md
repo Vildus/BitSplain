@@ -13,10 +13,15 @@ reservoir + per-channel filter state with snapshotted anchors).
 Verified against compiled minimp3 AND the ffmpeg/libmp3lame oracle over
 an 8-fixture corpus: ±2 LSB everywhere (98–100% of samples
 bit-identical), including the LAME gapless model (delay/padding + the
-528-sample synthesis warm-up). The UI covers the Overview, Bit stream,
-Blocks & Codes (per-frame side info), Audio (waveform + play, the
-gapless region bracketed), Spectrum (per-granule MDCT lines) and Bit
-Reservoir (the borrow/spend ledger) tabs. Deliberate exclusions:
+528-sample synthesis warm-up). The UI covers the Overview, Bit stream
+(per-field annotations for the frame header, side info, scalefactors
+and the reservoir's main_data_begin/scfsi bits; MSB-first read-order
+numbering; a no-bits-read badge for scfsi-reused/slen-0 scalefactor
+groups), Blocks & Codes (step-driven stages, the scalefactor dB
+staircase, the Huffman codebook), Audio (waveform + play, the gapless
+region bracketed), Spectrum (per-granule MDCT lines, live fill, the
+scalefactor-floor overlay) and Bit Reservoir (the segment-wide reach
+map + the borrow/spend ledger) tabs. Deliberate exclusions:
 
 - **Layers I/II** are rejected with a clear error (they are a different
   scalefactor/bitalloc design, not a small delta on Layer III).
@@ -28,6 +33,12 @@ Reservoir (the borrow/spend ledger) tabs. Deliberate exclusions:
   two references disagree with each other by the same ±1–2 LSB. The
   synthesis MAC chains round to float32 (`Math.fround`) to match the C
   arithmetic; the rest is documented as reference tolerance.
+- **Reservoir-straddling reads** (a scalefactor group or count1 quad
+  whose bits span the boundary between borrowed bytes and the frame's
+  own) get a file-bit range that includes the gap — the per-field bit
+  annotations then mark the span rather than exact contiguous bits
+  (inherent to the reservoir-as-segments file model; rare, and the
+  span only ever grows).
 - **ID3v2.3 text encodings** beyond ISO-8859-1/UTF-16 (e.g. UTF-16BE
   without BOM) render best-effort.
 

@@ -16,6 +16,7 @@ import { decodeBrotli } from '@/lib/brotli/brotli-model'
 import { decodeFlac, openFlacSegment } from '@/lib/flac/flac-model'
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
+import { decodeMp3, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { decodePng } from '@/lib/png/png-model'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { decodeWebp } from '@/lib/webp/webp-model'
@@ -364,6 +365,128 @@ describe('FLAC bit-field annotations (Rice quotient vs remainder)', () => {
       }
     }
     expect(sawRemainder).toBeGreaterThan(0)
+  })
+})
+
+describe('MP3 bit-field annotations (header, side info, scalefactors, reservoir)', () => {
+  const bytes = new Uint8Array(readFileSync(join(process.cwd(), 'public/samples/sample-chords.mp3')))
+  const model = decodeMp3(bytes, 't.mp3')
+  const segment = openMp3Segment(bytes, model, 0, 8)!
+
+  it('splits the 32-bit frame header into its 13 fields', () => {
+    const headers = segment.steps.filter((s) => s.type === 'mp3:frame-header')
+    expect(headers.length).toBeGreaterThan(0)
+    for (const step of headers) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.localFieldColors).toBe(true)
+      const fields = fieldsOf(step)
+      expect(fields.length).toBe(13)
+      // sync(11) version(2) layer(2) protection(1) bitrate(4) rate(2)
+      // padding(1) private(1) mode(2) modeExt(2) copyright(1)
+      // original(1) emphasis(2) = 32 bits.
+      expect(fields.map((f) => f.bitEnd - f.bitStart)).toEqual([
+        11, 2, 2, 1, 4, 2, 1, 1, 2, 2, 1, 1, 2,
+      ])
+      expect(fields[0]!.label).toContain('sync')
+      // The labels carry the decoded meanings.
+      expect(fields.map((f) => f.label).join(' ')).toContain(`${step.bitrateKbps} kbps`)
+      expect(fields.map((f) => f.label).join(' ')).toContain(step.channelMode)
+    }
+  })
+
+  it('splits the side info into its read-order fields (both branches)', () => {
+    const sides = segment.steps.filter((s) => s.type === 'mp3:side-info')
+    expect(sides.length).toBeGreaterThan(4)
+    let sawWindow = 0
+    for (const step of sides) {
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(step.localFieldColors).toBe(true)
+      const fields = fieldsOf(step)
+      expect(fields[0]!.label).toContain('part2_3_length')
+      expect(fields[1]!.label).toContain('big_values')
+      expect(fields[2]!.label).toContain('global_gain')
+      expect(fields[3]!.label).toContain('scalefac_compress')
+      if (step.windowSwitching) {
+        sawWindow++
+        expect(fields.map((f) => f.label).join(' ')).toContain('block_type')
+        expect(fields.map((f) => f.label).join(' ')).toContain('subblock_gain')
+      } else {
+        expect(fields.map((f) => f.label).join(' ')).toContain('region0_count')
+      }
+      expect(fields[fields.length - 1]!.label).toContain('count1table')
+    }
+    expect(sawWindow).toBeGreaterThan(0)
+  })
+
+  it('annotates each scalefactor value with its band (per group color)', () => {
+    const scfs = segment.steps.filter((s) => s.type === 'mp3:scf')
+    expect(scfs.length).toBeGreaterThan(8)
+    let sawEmpty = 0
+    for (const step of scfs) {
+      expect(step.localFieldColors).toBe(true)
+      const fields = fieldsOf(step)
+      if (step.bits === 0) {
+        sawEmpty++
+        expect(fields.length).toBe(0)
+        continue
+      }
+      assertFieldsWellFormed(step)
+      assertFieldsTileStep(step)
+      expect(fields.length).toBe(step.values.length)
+      // Every value's field is slen bits wide and labeled with its band.
+      for (let k = 0; k < fields.length; k++) {
+        expect(fields[k]!.bitEnd - fields[k]!.bitStart).toBe(step.bits)
+        expect(fields[k]!.group).toBe(`scf g${step.group}`)
+        expect(fields[k]!.label).toBe(`band ${step.bandStart + k} = ${step.values[k]} (${step.bits} bits)`)
+      }
+    }
+    expect(sawEmpty).toBeGreaterThan(0)
+  })
+
+  it('anchors the reservoir step on the main_data_begin side-info bits', () => {
+    const reservoirs = segment.steps.filter((s) => s.type === 'mp3:reservoir')
+    expect(reservoirs.length).toBeGreaterThan(0)
+    for (const step of reservoirs) {
+      const frame = segment.frames.find((f) => f.index === step.frameIndex)!
+      const sideInfoStart = frame.byteStart + 4 + (frame.header.protectedByCrc ? 2 : 0)
+      // NOT the frame header: the anchor is the side info's first bits.
+      expect(step.bitStart).toBe(sideInfoStart * 8)
+      expect(step.bitFields).toBeDefined()
+      const fields = step.bitFields!
+      // MPEG-1: main_data_begin (9) + the private/scfsi block behind it.
+      expect(fields[0]!.bitEnd - fields[0]!.bitStart).toBe(9)
+      expect(fields[0]!.label).toContain(`main_data_begin = ${step.mainDataBegin}`)
+      expect(fields.length).toBe(2)
+      expect(fields[1]!.label).toContain('scfsi')
+      assertFieldsWellFormed(step)
+    }
+  })
+
+  it('spells out the Huffman code in the file bits at the field positions', () => {
+    // Pins the bit-numbering convention: the highlighted cells must be
+    // the code's own bits, MSB first (a mirrored numbering would light
+    // up the wrong cells within each byte).
+    const huffs = segment.steps.filter(
+      (s): s is Extract<DecodeStep, { type: 'mp3:huffman' }> =>
+        s.type === 'mp3:huffman' && s.codeLen > 0,
+    )
+    expect(huffs.length).toBeGreaterThan(50)
+    let checked = 0
+    for (const step of huffs) {
+      const codeField = fieldsOf(step)[0]!
+      let actual = ''
+      for (let abs = codeField.bitStart; abs < codeField.bitEnd; abs++) {
+        const byte = bytes[Math.floor(abs / 8)]!
+        actual += (byte >> (7 - (abs % 8))) & 1
+      }
+      expect(actual, `f${step.frameIndex} g${step.granule} code`).toBe(
+        step.code.toString(2).padStart(step.codeLen, '0'),
+      )
+      checked++
+    }
+    expect(checked).toBeGreaterThan(50)
   })
 })
 

@@ -43,10 +43,13 @@ const msbFirst = computed(() => {
   return kind === 'lzma' || kind === 'xz'
 })
 
-/** FLAC, bzip2 & JPEG number bits by display cell (forward MSB-first bitstream). */
+/** FLAC, bzip2, JPEG & MP3 number bits by display cell (forward
+ *  MSB-first bitstream — MP3's reader.fileBit() numbers bits in read
+ *  order, first-read bit of a byte = index 0, so the panel must match
+ *  or every highlight mirrors within its byte). */
 const numbering = computed<'lsb' | 'msb'>(() => {
   const kind = fileStore.scopeKind
-  return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' ? 'msb' : 'lsb'
+  return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' || kind === 'mp3' ? 'msb' : 'lsb'
 })
 
 /** Opus raw-bit steps read from the frame's end — badge it. */
@@ -63,6 +66,17 @@ const noRenormalization = computed(() => {
     step.method !== 'raw-bits' &&
     (step.renormBytes ?? 0) === 0
   )
+})
+
+/** MP3 scalefactor groups that consumed no bits: scfsi reuse (the
+ *  values come from granule 0) or slen 0 (all values implicit zeros).
+ *  Used to show a badge — the bit highlight is correctly empty. */
+const scfNoBits = computed(() => {
+  const step = currentStep.value
+  if (step?.type !== 'mp3:scf' || step.bitEnd !== step.bitStart) return null
+  return step.reused
+    ? 'no bits read — reused from granule 0 (scfsi)'
+    : 'no bits read — slen 0, every value is an implicit zero'
 })
 
 const highlight = computed<[number, number]>(() => {
@@ -112,6 +126,14 @@ const localColors = computed(
           title="This read triggered no renormalization — the range coder consumed nothing from the byte stream."
         >
           no renormalization — nothing consumed
+        </span>
+        <span
+          v-else-if="scfNoBits"
+          data-testid="scf-no-bits-badge"
+          class="rounded bg-amber-950/70 px-2 py-0.5 text-[10px] font-semibold normal-case text-amber-300"
+          title="Scalefactors are grouped; granule 1 may reuse granule 0's values for a group (scfsi bits in the side info), and a group whose slen is 0 reads nothing — every value is an implicit zero. No bits are consumed."
+        >
+          {{ scfNoBits }}
         </span>
       </h3>
       <div class="flex items-start gap-3">

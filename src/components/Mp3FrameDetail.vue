@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 
 import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
-import { granuleProgressAt } from '@/lib/mp3/decode-state'
+import { granuleProgressAt, granuleScfAt, type GranuleScf } from '@/lib/mp3/decode-state'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import Mp3HuffmanView from '@/components/Mp3HuffmanView.vue'
@@ -55,6 +55,13 @@ const progress = computed(() => {
   const seg = segment.value
   if (!seg) return null
   return granuleProgressAt(seg, timeline.current - seg.stepStart)
+})
+
+/** The granule's scalefactor state (shared with the Spectrum floor). */
+const scf = computed<GranuleScf | null>(() => {
+  const seg = segment.value
+  if (!seg) return null
+  return granuleScfAt(seg, timeline.current - seg.stepStart)
 })
 
 /** The current step, for the stage views. */
@@ -142,6 +149,148 @@ function requestMiniPaint(): void {
 
 watch([progress, miniRef], requestMiniPaint)
 watch(stage, requestMiniPaint)
+
+// ---- the scalefactor staircase canvas (scf stage) ----
+const scfRef = ref<HTMLCanvasElement | null>(null)
+let scfFrame: number | null = null
+const scfHoverBand = ref<number | null>(null)
+
+/** The local palette order of the four groups (matches the spectrum). */
+const GROUP_COLORS = ['#38bdf8', '#fbbf24', '#a78bfa', '#34d399']
+
+function paintScf(): void {
+  scfFrame = null
+  const canvas = scfRef.value
+  const s = scf.value
+  if (!canvas || !s) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 260
+  const cssH = canvas.clientHeight || 96
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+  ctx.fillStyle = '#0b1220'
+  ctx.fillRect(0, 0, cssW, cssH)
+
+  const nBands = Math.min(s.db.length, s.bands.length - 1)
+  if (nBands <= 0) return
+
+  // dB range: 0 (loudest band) at top, down to the quietest (≥ −60 dB).
+  let dbMin = -15
+  for (let b = 0; b < nBands; b++) if (Number.isFinite(s.db[b])) dbMin = Math.min(dbMin, s.db[b]!)
+  dbMin = Math.max(dbMin, -60)
+  const yOf = (db: number): number => 4 + ((0 - Math.max(db, dbMin)) / (0 - dbMin)) * (cssH - 10)
+
+  // Grid: 6 dB lines.
+  ctx.font = '9px monospace'
+  ctx.fillStyle = 'rgba(100, 116, 139, 0.7)'
+  ctx.textAlign = 'left'
+  for (let db = 0; db > dbMin; db -= 6) {
+    const y = yOf(db)
+    ctx.strokeStyle = db === 0 ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 163, 184, 0.12)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.lineTo(cssW, y)
+    ctx.stroke()
+    if (db !== 0) ctx.fillText(`${db}`, 2, y - 2)
+  }
+
+  const currentGroup = currentStep.value?.type === 'mp3:scf' ? currentStep.value.group : -1
+
+  // The staircase: one step per band, x aligned with the spectrum's line
+  // axis (the same band edges the Spectrum tab shades).
+  for (let b = 0; b < nBands; b++) {
+    const g = s.groups.find((gr) => b >= gr.bandStart && b < gr.bandStart + gr.values.length)
+    const from = (s.bands[b]! / 576) * cssW
+    const to = (s.bands[b + 1]! / 576) * cssW
+    if (!g || !g.read) {
+      // Not read yet at this timeline position: a faint tick at the bottom.
+      ctx.fillStyle = 'rgba(51, 65, 85, 0.5)'
+      ctx.fillRect(from, cssH - 2, Math.max(to - from - 0.5, 0.75), 2)
+      continue
+    }
+    const db = s.db[b]!
+    const color = GROUP_COLORS[g.group % 4]!
+    const y = yOf(Number.isFinite(db) ? db : dbMin)
+    const h = cssH - 4 - y
+    if (g.reused) {
+      // scfsi reuse: dimmed + hatched — these bands were free.
+      ctx.fillStyle = `${color}33`
+      ctx.fillRect(from, y, to - from, h)
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(from, y, to - from, h)
+      ctx.clip()
+      ctx.strokeStyle = `${color}66`
+      ctx.lineWidth = 1
+      for (let x = from - h; x < to; x += 5) {
+        ctx.beginPath()
+        ctx.moveTo(x, cssH - 4)
+        ctx.lineTo(x + h, y)
+        ctx.stroke()
+      }
+      ctx.restore()
+    } else {
+      ctx.fillStyle = g.group === currentGroup ? '#fbbf24' : `${color}bb`
+      ctx.fillRect(from, y, to - from, h)
+    }
+  }
+
+  // The hovered band's guide.
+  const hover = scfHoverBand.value
+  if (hover !== null && hover < nBands) {
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo((s.bands[hover]! / 576) * cssW, 0)
+    ctx.lineTo((s.bands[hover]! / 576) * cssW, cssH)
+    ctx.stroke()
+  }
+}
+
+function requestScfPaint(): void {
+  if (scfFrame !== null) return
+  scfFrame = requestAnimationFrame(paintScf)
+}
+
+watch([scf, scfRef, scfHoverBand, stage], requestScfPaint)
+
+/** Hover readout: band number, raw value, dB, frequency span. */
+const scfHoverInfo = computed(() => {
+  const s = scf.value
+  const b = scfHoverBand.value
+  if (!s || b === null || b >= s.db.length) return null
+  const g = s.groups.find((gr) => b >= gr.bandStart && b < gr.bandStart + gr.values.length)
+  const rate = segment.value?.sampleRateHz || 44100
+  const hzFrom = (s.bands[b]! / 576) * (rate / 2)
+  const hzTo = ((s.bands[b + 1] ?? 576) / 576) * (rate / 2)
+  return {
+    band: b,
+    value: g ? g.values[b - g.bandStart] : null,
+    db: Number.isFinite(s.db[b]) ? s.db[b]!.toFixed(1) : '−∞',
+    hz: `${hzFrom.toFixed(0)}–${hzTo.toFixed(0)} Hz`,
+    group: g?.group,
+    read: g?.read ?? false,
+  }
+})
+
+function onScfPointerMove(event: PointerEvent): void {
+  const canvas = scfRef.value
+  const s = scf.value
+  if (!canvas || !s) return
+  const rect = canvas.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const line = (x / rect.width) * 576
+  let band = 0
+  while (band + 1 < s.bands.length && s.bands[band + 1]! <= line) band++
+  scfHoverBand.value = band
+}
 </script>
 
 <template>
@@ -258,17 +407,42 @@ watch(stage, requestMiniPaint)
         <div class="rounded-lg border border-amber-900 bg-amber-950/20 p-2">
           <p class="font-mono text-[10px] text-slate-300">
             granule {{ currentStep.granule }} · ch {{ currentStep.channel }} · group {{ currentStep.group }}
+            (bands {{ currentStep.bandStart }}–{{ currentStep.bandStart + currentStep.values.length - 1 }})
             <template v-if="currentStep.reused"> — reused from granule 0 via scfsi (no bits read)</template>
-            <template v-else> — {{ currentStep.values.length }} values</template>
+            <template v-else-if="currentStep.bits > 0"> — {{ currentStep.values.length }} × {{ currentStep.bits }}-bit reads</template>
+            <template v-else> — slen 0, all values implicit zeros</template>
           </p>
           <p v-if="!currentStep.reused" class="mt-1 font-mono text-[11px] text-amber-300">
             {{ currentStep.values.join(', ') }}
           </p>
         </div>
+
+        <!-- The staircase: each band's quantizer gain in dB, building
+             group by group as the timeline reads them. -->
+        <canvas
+          ref="scfRef"
+          data-testid="mp3-scf-staircase"
+          class="h-24 w-full cursor-crosshair rounded border border-slate-800 bg-slate-950"
+          @pointermove="onScfPointerMove"
+          @pointerleave="scfHoverBand = null"
+        />
+        <div class="flex items-center justify-between font-mono text-[10px] text-slate-500">
+          <span v-if="scfHoverInfo">
+            band {{ scfHoverInfo.band }} · value {{ scfHoverInfo.value }} ·
+            {{ scfHoverInfo.db }} dB · {{ scfHoverInfo.hz }}
+            <template v-if="scfHoverInfo.read === false"> · not read yet</template>
+          </span>
+          <span v-else>hover a band for its scalefactor — 0 dB = the granule's loudest band</span>
+          <span v-if="scf">global_gain {{ scf.gains.globalGain }} · step {{ scf.gains.scalefacScale ? '3.01' : '1.5' }} dB</span>
+        </div>
         <p class="text-[10px] text-slate-500">
-          Scalefactors set how loudly each scalefactor band plays: one factor per band, applied
-          to every line in it. They are the coarse shape of the spectrum; the Huffman codes
-          carry the fine detail within each band.
+          A <span class="font-semibold text-slate-300">scalefactor</span> is a per-band volume knob: MP3
+          groups the 576 lines into ~21 bands and stores one small integer for each, read here group by
+          group. Every line in a band is multiplied by its factor (each unit ≈
+          {{ scf?.gains.scalefacScale ? '3' : '1.5' }} dB) on top of the frame-wide
+          <span class="font-mono">global_gain</span> — the coarse shape of the spectrum, with the Huffman
+          codes carrying the fine detail inside each band. Hatched groups were free: their values were
+          reused from granule 0 (scfsi).
         </p>
       </template>
 

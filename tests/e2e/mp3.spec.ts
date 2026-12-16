@@ -216,5 +216,122 @@ test.describe('MP3 audio', () => {
     await page.getByTestId('tab-reservoir').click()
     await expect(page.getByTestId('reservoir-panel')).toContainText('frame #0')
     await expect(page.getByTestId('reservoir-strip').first()).toBeVisible()
+
+    // The segment-wide reach map draws every frame's main-data window.
+    await expect(page.getByTestId('reservoir-reach-map')).toBeVisible()
+    await page.waitForTimeout(300)
+    const mapPainted = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="reservoir-reach-map"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let teal = 0
+      let sky = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        // Borrowed teal ≈ (36, 164, 151) and own-data sky ≈ (45, 146, 194)
+        // blended over the dark background (0.75 alpha, brighter when
+        // the timeline is on that frame's row).
+        if (r < 100 && g > 120 && b > 120) {
+          if (g > b) teal++
+          else sky++
+        }
+      }
+      return { teal, sky }
+    })
+    expect(mapPainted.sky).toBeGreaterThan(20)
+    expect(mapPainted.teal).toBeGreaterThan(20)
+  })
+
+  test('the bit stream tab annotates every MP3 field, and scalefactors get visuals', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp3-chords').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    const goTo = (predicate: string) =>
+      page.evaluate((p) => {
+        const app = document.querySelector('#app') as HTMLElement & {
+          __vue_app__: { config: { globalProperties: { $pinia: any } } }
+        }
+        const pinia = app.__vue_app__.config.globalProperties.$pinia
+        const timeline = pinia._s.get('timeline')
+        const fn = new Function('s', `return ${p}`)
+        timeline.goTo(timeline.steps.findIndex((s: any) => fn(s)))
+      }, predicate)
+
+    // Frame header: the 13 fields' labels appear as cell tooltips and
+    // the legend lists the semantic groups.
+    await page.getByTestId('tab-bitstream').click()
+    await goTo("s?.type === 'mp3:frame-header'")
+    await expect(page.getByTestId('legend-sync-structure')).toBeVisible()
+    await expect(page.getByTestId('legend-format-structure')).toBeVisible()
+    await expect(page.getByTestId('legend-bitrate-structure')).toBeVisible()
+    await expect(page.getByTestId('legend-mode-structure')).toBeVisible()
+    await expect(page.getByTestId('legend-flags-structure')).toBeVisible()
+    const cellTitles = (needle: string) =>
+      page.locator('[data-testid="bit-stream"]').locator(`[title*="${needle}"]`)
+    await expect(cellTitles('sync — all ones')).toHaveCount(11)
+    await expect(cellTitles('bitrate index')).toHaveCount(4)
+    await expect(cellTitles('emphasis')).toHaveCount(2)
+
+    // Side info: the granule's fields, in read order.
+    await goTo("s?.type === 'mp3:side-info'")
+    await expect(cellTitles('part2_3_length')).toHaveCount(12)
+    await expect(cellTitles('global_gain')).toHaveCount(8)
+    await expect(cellTitles('window_switching')).toHaveCount(1)
+
+    // Reservoir: the anchor is the main_data_begin bits in the side
+    // info (not the frame header).
+    await goTo("s?.type === 'mp3:reservoir'")
+    await expect(cellTitles('main_data_begin')).toHaveCount(9)
+    await expect(cellTitles('scfsi').first()).toBeAttached()
+
+    // Scalefactors: each value's bits are labeled with its band.
+    await goTo("s?.type === 'mp3:scf' && s.bits > 0")
+    await expect(cellTitles('band 0 = ').first()).toBeAttached()
+    await expect(page.getByTestId('legend-scf g0-code')).toBeVisible()
+
+    // A zero-bit group (scfsi reuse or slen 0) shows the badge instead
+    // of a phantom highlighted bit.
+    await goTo("s?.type === 'mp3:scf' && s.bitEnd === s.bitStart")
+    await expect(page.getByTestId('scf-no-bits-badge')).toBeVisible()
+
+    // The scf staircase canvas paints in the Blocks stage.
+    await page.getByTestId('tab-blocks').click()
+    await goTo("s?.type === 'mp3:scf'")
+    await expect(page.getByTestId('mp3-scf-staircase')).toBeVisible()
+    await page.waitForTimeout(300)
+    const stairPainted = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="mp3-scf-staircase"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let painted = 0
+      for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) painted++
+      return painted
+    })
+    expect(stairPainted).toBeGreaterThan(200)
+
+    // The Spectrum tab's scalefactor-floor overlay paints (violet
+    // steps under the lines), and the toggle turns it off.
+    await page.getByTestId('tab-spectrum').click()
+    await goTo("s?.type === 'mp3:granule'")
+    await expect(page.getByTestId('spectrum-floor-toggle')).toBeVisible()
+    const violet = async () =>
+      page.evaluate(() => {
+        const canvas = document.querySelector('[data-testid="spectrum-canvas"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        let violetPixels = 0
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+          // The floor steps blend to ≈ (144, 121, 217) over the background.
+          if (r > 120 && r < 200 && g > 95 && g < 175 && b > 190) violetPixels++
+        }
+        return violetPixels
+      })
+    await page.waitForTimeout(200)
+    expect(await violet()).toBeGreaterThan(50)
+    await page.getByTestId('spectrum-floor-toggle').click()
+    await page.waitForTimeout(200)
+    expect(await violet()).toBe(0)
   })
 })

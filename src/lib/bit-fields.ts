@@ -277,6 +277,82 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
     }
 
     // ---- MP3 ----
+    case 'mp3:frame-header': {
+      // The 32-bit MPEG audio frame header, MSB first:
+      // sync(12) version(2) layer(2) protection(1) bitrateIdx(4)
+      // sampleRateIdx(2) padding(1) private(1) mode(2) modeExt(2)
+      // copyright(1) original(1) emphasis(2). Groups are semantic
+      // (6 = the local palette size); labels stay per-field.
+      const at = step.bitStart
+      const f = (group: string, from: number, len: number, label: string) => field(group, 'structure', at + from, at + from + len, label)
+      const modeExt = step.channelMode === 'joint stereo'
+        ? `${step.msStereo ? 'MS' : ''}${step.intensityStereo ? ' intensity' : ''}${!step.msStereo && !step.intensityStereo ? 'none' : ''}`.trim()
+        : 'n/a (not joint stereo)'
+      return [
+        f('sync', 0, 11, 'sync — all ones (0x7FF)'),
+        f('format', 11, 2, `version → ${step.version}`),
+        f('format', 13, 2, `layer → ${'I'.repeat(step.layer)}`),
+        f('format', 15, 1, `protection → ${step.protectedByCrc ? 'CRC follows' : 'none'}`),
+        f('bitrate', 16, 4, `bitrate index ${step.bitrateIndex} → ${step.bitrateKbps} kbps`),
+        f('sample-rate', 20, 2, `sample-rate index ${step.sampleRateIndex} → ${step.sampleRateHz} Hz`),
+        f('flags', 22, 1, `padding → ${step.padding ? 'frame +1 slot' : 'no'}`),
+        f('flags', 23, 1, `private bit → ${step.privateBit ? 1 : 0}`),
+        f('mode', 24, 2, `channel mode → ${step.channelMode}`),
+        f('mode', 26, 2, `mode extension → ${modeExt}`),
+        f('flags', 28, 1, `copyright → ${step.copyright ? 'yes' : 'no'}`),
+        f('flags', 29, 1, `original → ${step.original ? 'yes' : 'copy'}`),
+        f('flags', 30, 2, `emphasis → ${['none', '50/15 µs', 'reserved', 'CCITT J.17'][step.emphasis] ?? step.emphasis}`),
+      ]
+    }
+    case 'mp3:side-info': {
+      // One granule-channel's side info, in exact read order. The
+      // window-switching branch replaces table_select+region counts.
+      const at = step.bitStart
+      const f = (group: string, from: number, len: number, label: string) => field(group, 'structure', at + from, at + from + len, label)
+      const fields = [
+        f('lengths', 0, 12, `part2_3_length = ${step.part23Length} — bits of scalefactor + Huffman data`),
+        f('lengths', 12, 9, `big_values = ${step.bigValues} — Huffman pairs (×2 lines each)`),
+        f('gain', 21, 8, `global_gain = ${step.globalGain} — the frame-wide volume knob`),
+        f('scf-config', 29, step.mpeg1 ? 4 : 9, `scalefac_compress = ${step.scalefacCompress} — picks the scalefactors' bit widths`),
+      ]
+      let at2 = 29 + (step.mpeg1 ? 4 : 9)
+      // The window_switching flag is read in BOTH branches.
+      fields.push(
+        f('window', at2, 1, `window_switching = ${step.windowSwitching ? 1 : 0}${step.windowSwitching ? ' — block shape follows' : ' — long blocks throughout'}`),
+      )
+      at2 += 1
+      if (step.windowSwitching) {
+        fields.push(f('window', at2, 2, `block_type = ${step.blockType} (${['?', 'start', '3 short windows', 'end'][step.blockType] ?? '?'})`))
+        fields.push(f('window', at2 + 2, 1, `mixed_block → ${step.mixedBlock ? 'low bands stay long' : 'all short'}`))
+        fields.push(f('tables', at2 + 3, 10, `table_select = ${step.tableSelect[0]}, ${step.tableSelect[1]} (big-value regions 0–1)`))
+        for (let i = 0; i < 3; i++) {
+          fields.push(f('window', at2 + 13 + i * 3, 3, `subblock_gain[${i}] = ${step.subblockGain[i]}`))
+        }
+        at2 += 22
+      } else {
+        fields.push(f('tables', at2, 15, `table_select = ${step.tableSelect.join(', ')} (big-value regions 0–2)`))
+        fields.push(f('regions', at2 + 15, 4, `region0_count = ${step.region0Count}`))
+        fields.push(f('regions', at2 + 19, 3, `region1_count = ${step.region1Count}`))
+        at2 += 22
+      }
+      if (step.mpeg1) {
+        fields.push(f('scf-config', at2, 1, `preflag → ${step.preflag ? 'pre-emphasis table applies' : 'off'}`))
+        at2 += 1
+      }
+      fields.push(f('scf-config', at2, 1, `scalefac_scale → scalefactor steps of ${step.scalefacScale ? '3.01' : '1.5'} dB`))
+      fields.push(f('scf-config', at2 + 1, 1, `count1table_select → ${step.count1Table ? 'B (4-bit quads)' : 'A (variable)'}`))
+      return fields
+    }
+    case 'mp3:scf': {
+      // One scalefactor group: cnt back-to-back reads of slen bits,
+      // one value per scalefactor band.
+      if (step.bits === 0) return []
+      const at = step.bitStart
+      return step.values.map((v, k) =>
+        field(`scf g${step.group}`, 'code', at + k * step.bits, at + (k + 1) * step.bits,
+          `band ${step.bandStart + k} = ${v} (${step.bits} bits)`),
+      )
+    }
     case 'mp3:huffman': {
       // The packed-tree code, then the linbits escapes and sign bits
       // (their exact split is not on the step — one argument field).

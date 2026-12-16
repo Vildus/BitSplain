@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { granuleProgressAt, type GranuleProgress } from '@/lib/mp3/decode-state'
+import { granuleProgressAt, granuleScfAt, type GranuleProgress, type GranuleScf } from '@/lib/mp3/decode-state'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -11,6 +11,8 @@ const timeline = useTimelineStore()
 const segment = computed(() => fileStore.activeMp3Segment)
 const channels = computed(() => segment.value?.channels ?? 2)
 const plotChannel = ref(0)
+/** The scalefactor-floor overlay (the per-band quantization staircase). */
+const showFloor = ref(true)
 
 /**
  * The granule list: one entry per (frame, granule), keyed to that
@@ -95,6 +97,27 @@ const spectrum = computed<{ values: Float32Array; lines: number; currentLine: nu
   return { values: final.values, lines: 576, currentLine: -1, currentWidth: 0, bands: step.bands, live: false }
 })
 
+/**
+ * The scalefactor floor of the plotted granule: the same staircase the
+ * Blocks & Codes scf stage shows, overlaid under the lines. scf[b] is
+ * the smallest nonzero line magnitude band b can represent — the per-
+ * band quantization floor the encoder chose.
+ */
+const floor = computed<GranuleScf | null>(() => {
+  const seg = segment.value
+  const sel = selected.value
+  if (!seg || !sel) return null
+  const live = granuleScfAt(seg, timeline.current - seg.stepStart)
+  if (live && live.frameIndex === sel.frameIndex && live.granule === sel.granule && live.channel === plotChannel.value) {
+    return live
+  }
+  return granuleScfAt(seg, timeline.current - seg.stepStart, {
+    frameIndex: sel.frameIndex,
+    granule: sel.granule,
+    channel: plotChannel.value,
+  })
+})
+
 /** Log-scale magnitude for display (spectra span many orders). */
 function lineHeight(value: number, maxValue: number): number {
   const mag = Math.abs(value)
@@ -139,6 +162,44 @@ function paint(): void {
     }
     ctx.fillStyle = 'rgba(148, 163, 184, 0.18)'
     ctx.fillRect((spec.bands[b]! / 576) * cssW, 0, 0.5, cssH)
+  }
+
+  // The scalefactor floor: one violet step per band at the smallest
+  // nonzero magnitude that band can represent — the staircase of
+  // quantization the encoder carved, under the lines it produced.
+  const fl = showFloor.value ? floor.value : null
+  if (fl) {
+    const nBands = Math.min(fl.db.length, fl.bands.length - 1)
+    // Normalize by the lines when they exist (so the floor and the
+    // lines share a scale), else by the floor's own loudest band.
+    let norm = max
+    if (norm <= 0) {
+      for (let b = 0; b < nBands; b++) norm = Math.max(norm, fl.scf[b]!)
+    }
+    ctx.strokeStyle = 'rgba(167, 139, 250, 0.85)'
+    ctx.lineWidth = 2
+    for (let b = 0; b < nBands; b++) {
+      const g = fl.groups.find((gr) => b >= gr.bandStart && b < gr.bandStart + gr.values.length)
+      if (!g || !g.read) continue
+      const from = (fl.bands[b]! / 576) * cssW
+      const to = (fl.bands[b + 1]! / 576) * cssW
+      const y = cssH - 3 - lineHeight(fl.scf[b]!, norm) * (cssH - 8)
+      ctx.strokeStyle = g.reused ? 'rgba(167, 139, 250, 0.35)' : 'rgba(167, 139, 250, 0.85)'
+      ctx.beginPath()
+      ctx.moveTo(from, y)
+      ctx.lineTo(to, y)
+      ctx.stroke()
+      // A faint riser between consecutive steps.
+      if (b > 0) {
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.25)'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(from, y)
+        ctx.lineTo(from, cssH - 3 - lineHeight(fl.scf[b - 1]!, norm) * (cssH - 8))
+        ctx.stroke()
+        ctx.lineWidth = 2
+      }
+    }
   }
 
   if (max <= 0) {
@@ -193,7 +254,7 @@ function requestPaint(): void {
   paintFrame = requestAnimationFrame(paint)
 }
 
-watch([spectrum, plotChannel, hoveredLine, selected], requestPaint)
+watch([spectrum, floor, showFloor, plotChannel, hoveredLine, selected], requestPaint)
 onMounted(requestPaint)
 onBeforeUnmount(() => {
   if (paintFrame !== null) cancelAnimationFrame(paintFrame)
@@ -218,7 +279,15 @@ const hoveredInfo = computed(() => {
   const i = hoveredLine.value
   if (!spec || i === null) return null
   const decoded = i < spec.lines
-  return { line: i, hz: lineHz(i), value: spec.values[i]!, decoded }
+  // The band's scalefactor floor, when the overlay is on.
+  let floorValue: number | null = null
+  const fl = showFloor.value ? floor.value : null
+  if (fl) {
+    let b = 0
+    while (b + 1 < fl.bands.length && fl.bands[b + 1]! <= i) b++
+    if (b < fl.scf.length) floorValue = fl.scf[b]!
+  }
+  return { line: i, hz: lineHz(i), value: spec.values[i]!, decoded, floorValue }
 })
 
 function selectGranule(index: number): void {
@@ -246,8 +315,21 @@ function selectGranule(index: number): void {
         line {{ hoveredInfo.line }} · {{ hoveredInfo.hz.toFixed(0) }} Hz ·
         <template v-if="hoveredInfo.decoded">{{ hoveredInfo.value.toExponential(2) }}</template>
         <template v-else>not decoded yet</template>
+        <template v-if="hoveredInfo.floorValue !== null">
+          · floor {{ hoveredInfo.floorValue.toExponential(1) }}
+        </template>
       </span>
       <span v-else class="text-slate-500">hover the spectrum to inspect lines</span>
+      <button
+        type="button"
+        data-testid="spectrum-floor-toggle"
+        class="rounded px-2 py-0.5"
+        :class="showFloor ? 'bg-violet-600/70 text-white' : 'bg-slate-800 text-slate-400'"
+        title="The scalefactor staircase: each band's smallest representable nonzero line magnitude — every nonzero line in the band is a multiple of it, so it is the band's quantization floor. Steps appear as their scalefactor group is read; dim steps were reused from granule 0 via scfsi."
+        @click="showFloor = !showFloor"
+      >
+        scalefactor floor
+      </button>
     </div>
 
     <div v-if="channels > 1" class="flex items-center gap-2 text-[10px] text-slate-500">

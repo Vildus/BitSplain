@@ -626,7 +626,9 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('granule', `${step.granule}`)
       push('channel', `${step.channel}`)
       push('group', `${step.group}`)
+      push('bands', `${step.bandStart}–${step.bandStart + step.values.length - 1}`)
       push('mode', step.reused ? 'reused via scfsi' : 'read from the stream')
+      if (step.bits > 0) push('slen', `${step.bits} bits per value`)
       push('values', step.values.join(', '))
       break
     case 'mp3:huffman':

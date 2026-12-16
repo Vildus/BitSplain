@@ -2646,6 +2646,13 @@ export interface Mp3FrameHeaderStep extends StepBase {
   intensityStereo: boolean
   protectedByCrc: boolean
   frameBytes: number
+  /** Raw header bits (for the per-field bit-stream annotation). */
+  bitrateIndex: number
+  sampleRateIndex: number
+  privateBit: boolean
+  copyright: boolean
+  original: boolean
+  emphasis: number
 }
 
 /** One granule-channel's side info (part2_3_length, big_values, …). */
@@ -2669,6 +2676,11 @@ export interface Mp3SideInfoStep extends StepBase {
   scalefacScale: boolean
   count1Table: number
   scfsi: number
+  /** Version flag: picks the scalefac_compress width (4 vs 9 bits). */
+  mpeg1: boolean
+  /** Scalefactor-band layout (for the scalefactor staircase display). */
+  nLongSfb: number
+  nShortSfb: number
 }
 
 /** The frame's bit reservoir use: where its main data begins, how many
@@ -2694,6 +2706,10 @@ export interface Mp3ScfStep extends StepBase {
   group: number
   values: number[]
   reused: boolean
+  /** The slen width of each value's read (0 ⇒ nothing was read). */
+  bits: number
+  /** The first scalefactor band this group covers. */
+  bandStart: number
 }
 
 /** One Huffman pair decoded from the big_values regions. */
@@ -2762,6 +2778,8 @@ export interface Mp3GranuleStep extends StepBase {
   rzero: number
   /** Scalefactor-band boundaries in line indices (0 = start, ascending). */
   bands: number[]
+  /** The decoder's 40 per-band scalefactor multipliers (scf[b]). */
+  scalefactors: Float32Array
 }
 
 export interface Mp3StereoStep extends StepBase {

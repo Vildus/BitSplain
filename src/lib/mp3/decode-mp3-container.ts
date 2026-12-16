@@ -26,6 +26,13 @@ export interface FrameHeader {
   frameSamples: number
   /** True for free-format streams (bitrate index 0). */
   freeFormat: boolean
+  /** Raw header fields (for the per-field bit-stream annotation). */
+  bitrateIndex: number
+  sampleRateIndex: number
+  privateBit: boolean
+  copyright: boolean
+  original: boolean
+  emphasis: number
 }
 
 const HALFRATE: readonly number[][][] = [
@@ -131,6 +138,12 @@ export function parseHeader(bytes: Uint8Array, i: number, freeFormatBytes: numbe
     frameBytes: Math.floor(frameBytes) ? paddedBytes : freeFormatBytes,
     frameSamples,
     freeFormat: bitrateIdx === 0,
+    bitrateIndex: bitrateIdx,
+    sampleRateIndex: sampleRateIdx,
+    privateBit: (h2 & 0x1) !== 0,
+    copyright: (h3 & 0x8) !== 0,
+    original: (h3 & 0x4) !== 0,
+    emphasis: h3 & 0x3,
   }
 }
 
