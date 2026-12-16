@@ -175,9 +175,12 @@ doubles as a consistency check.
   stage. The **Bit Reservoir tab** is the ledger of MP3's borrow/spend
   trick: a segment-wide reach map showing every frame's main-data
   window on one byte axis (borrowed reaches teal, own bytes sky, click
-  to jump), plus one row per frame with main_data_begin, bytes taken
-  from earlier frames, and a strip showing exactly which byte ranges on
-  the file each frame's main data reached back into.
+  to jump) with a live read cursor — the byte the current step consumes,
+  as a full-height amber line on the map and in the strips of every
+  affected row, so the borrow is visible in real time — plus one row
+  per frame with main_data_begin, bytes taken from earlier frames, and
+  a strip showing exactly which byte ranges on the file each frame's
+  main data reached back into.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current

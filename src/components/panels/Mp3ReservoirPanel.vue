@@ -110,6 +110,57 @@ const mapSpan = computed(() => {
   return { min, max, span: Math.max(1, max - min) }
 })
 
+/** The step types that consume bitstream bits — only these move the
+ *  read cursor (granule/stereo/synthesis steps read nothing; their
+ *  bitStart is just the frame header, which would fake a read). */
+const READING_STEPS = new Set([
+  'mp3:frame-header',
+  'mp3:reservoir',
+  'mp3:side-info',
+  'mp3:scf',
+  'mp3:huffman',
+  'mp3:count1',
+])
+
+/** The file byte the current step is reading, when it is reading one
+ *  inside the map's span. */
+const readByte = computed<number | null>(() => {
+  const step = timeline.currentStep
+  if (!step || !READING_STEPS.has(step.type)) return null
+  const byte = Math.floor(step.bitStart / 8)
+  const { min, span } = mapSpan.value
+  return byte >= min && byte < min + span ? byte : null
+})
+
+/** The readout: whose bytes the cursor is currently inside. */
+const readout = computed<string | null>(() => {
+  const seg = segment.value
+  const byte = readByte.value
+  if (seg === null || byte === null) return null
+  for (const frame of seg.frames) {
+    if (byte >= frame.byteStart && byte < frame.byteEnd) {
+      const own = frame.index === currentFrame.value?.index
+      return own
+        ? `reading byte ${byte.toLocaleString()} — frame #${frame.index}'s own bytes`
+        : `reading byte ${byte.toLocaleString()} — inside frame #${frame.index}'s unspent bytes (borrowed)`
+    }
+  }
+  return `reading byte ${byte.toLocaleString()}`
+})
+
+/** Is the read cursor inside this row's window? (Its strip shows it.) */
+function rowShowsCursor(row: ReservoirRow): boolean {
+  const byte = readByte.value
+  if (byte === null) return false
+  const { min, span } = rowWindow(row)
+  return byte >= min && byte < min + span
+}
+
+/** The cursor's position in a row's strip (0–100 % of its window). */
+function stripCursorLeft(row: ReservoirRow): number {
+  return stripLeft(row, readByte.value ?? 0)
+}
+
 function paintMap(): void {
   mapFrame = null
   const canvas = mapRef.value
@@ -139,6 +190,13 @@ function paintMap(): void {
     const y = i * rowH + 3
     const isCurrent = current === row.step.frameIndex
     const isHover = mapHover.value === i
+    if (isCurrent) {
+      // Full-width band for the frame being decoded — the cursor below
+      // can sit over a DIFFERENT row (the borrowed bytes it reads),
+      // and that split is the whole point of the view.
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)'
+      ctx.fillRect(0, y - 2, cssW, rowH + 1)
+    }
     // The window's full extent as a faint track (borrow + own + the
     // header/side-info gap in between).
     ctx.fillStyle = isCurrent || isHover ? 'rgba(56, 189, 248, 0.13)' : 'rgba(148, 163, 184, 0.07)'
@@ -156,6 +214,17 @@ function paintMap(): void {
     ctx.fillRect(x(row.ownStart) - 0.5, y - 2, 1, rowH + 1)
   }
 
+  // The read cursor: the byte the current step consumes, full height.
+  const byte = readByte.value
+  if (byte !== null) {
+    const cx = x(byte)
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.9)'
+    ctx.fillRect(cx - 1, 0, 2, cssH)
+    // A small base tick so the exact byte is readable at a glance.
+    ctx.fillStyle = '#fbbf24'
+    ctx.fillRect(cx - 2, cssH - 3, 4, 3)
+  }
+
   // The hovered row's guide.
   if (mapHover.value !== null && mapHover.value < list.length) {
     const y = mapHover.value! * rowH + 3
@@ -170,7 +239,7 @@ function requestMapPaint(): void {
   mapFrame = requestAnimationFrame(paintMap)
 }
 
-watch([rows, currentFrame, mapHover, mapRef], requestMapPaint)
+watch([rows, currentFrame, readByte, mapHover, mapRef], requestMapPaint)
 onMounted(requestMapPaint)
 onBeforeUnmount(() => {
   if (mapFrame !== null) cancelAnimationFrame(mapFrame)
@@ -238,6 +307,9 @@ function jumpToRow(index: number): void {
           — <span class="text-teal-300">borrowed</span> · <span class="text-sky-300">own main data</span>
         </span>
         <span v-if="mapHoverInfo" class="truncate pl-2 text-amber-300">{{ mapHoverInfo.text }}</span>
+        <span v-else-if="readout" data-testid="reservoir-readout" class="truncate pl-2 text-amber-300">
+          {{ readout }}
+        </span>
         <span v-else>hover a row · click to jump to that frame's reservoir step</span>
       </div>
       <canvas
@@ -296,6 +368,16 @@ function jumpToRow(index: number): void {
                   :key="bi"
                   class="absolute top-0 h-full bg-teal-500/70"
                   :style="{ left: `${stripLeft(row, b.fileStart)}%`, width: `${Math.max(0.5, stripWidth(row, b.fileStart, b.length))}%` }"
+                />
+                <!-- The read cursor: appears in every row whose window
+                     contains the byte being read — the current frame's
+                     strip AND the earlier frames it borrows from. -->
+                <div
+                  v-if="rowShowsCursor(row)"
+                  data-testid="reservoir-read-cursor"
+                  class="absolute top-0 z-10 h-full w-0.5 bg-amber-400"
+                  :style="{ left: `${stripCursorLeft(row)}%` }"
+                  :title="`the timeline is reading byte ${readByte} right now`"
                 />
               </div>
             </td>

@@ -240,6 +240,58 @@ test.describe('MP3 audio', () => {
     })
     expect(mapPainted.sky).toBeGreaterThan(20)
     expect(mapPainted.teal).toBeGreaterThan(20)
+
+    // The read cursor: while the timeline reads a borrowing frame's
+    // Huffman data, the byte being read is marked on the map (a tall
+    // amber column) and in the strips of every affected row — including
+    // the earlier frames it borrows from.
+    const amberColumn = () =>
+      page.evaluate(() => {
+        const canvas = document.querySelector('[data-testid="reservoir-reach-map"]') as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        let amber = 0
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+          if (r > 200 && g > 140 && b < 100) amber++
+        }
+        // A full-height 2px column out of the ~42px-tall map.
+        return { amber, height, width }
+      })
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(
+        timeline.steps.findIndex((s: any) => s?.type === 'mp3:huffman' && s.frameIndex === 2),
+      )
+    })
+    await page.waitForTimeout(300)
+    const withCursor = await amberColumn()
+    // ~10 amber pixels come from the row markers alone; the cursor is a
+    // full-height 2px column on the 42px-tall segment map.
+    expect(withCursor.amber).toBeGreaterThan(30)
+    const cursorRows = await page.getByTestId('reservoir-read-cursor').count()
+    expect(cursorRows).toBeGreaterThanOrEqual(1)
+    await expect(page.getByTestId('reservoir-readout')).toContainText('reading byte')
+
+    // On a synthesis step nothing is read — the cursor hides (its
+    // bitStart is just the frame header, which would fake a read).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(
+        timeline.steps.findIndex((s: any) => s?.type === 'mp3:synthesis' && s.frameIndex === 2),
+      )
+    })
+    await page.waitForTimeout(300)
+    expect(await page.getByTestId('reservoir-read-cursor').count()).toBe(0)
+    await expect(page.getByTestId('reservoir-readout')).toHaveCount(0)
   })
 
   test('the bit stream tab annotates every MP3 field, and scalefactors get visuals', async ({ page }) => {
