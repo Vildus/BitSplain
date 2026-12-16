@@ -48,16 +48,17 @@ export interface Mp3SegmentModel {
 export interface Mp3DecodeState {
   /** The reservoir as file byte ranges (≤ 511 bytes). */
   reservoir: DataSegment[]
-  /** Per-channel IMDCT overlap (576/2... 9×32 floats) and QMF state. */
+  /** Per-channel IMDCT overlap (9×32 floats) and the shared QMF state
+   * (15×2×32 floats, one array covering both channels). */
   mdctOverlap: Float32Array[]
-  qmfState: Float32Array[]
+  qmfState: Float32Array
 }
 
 export function initialMp3State(channels: number): Mp3DecodeState {
   return {
     reservoir: [],
-    mdctOverlap: Array.from({ length: channels }, () => new Float32Array(576)),
-    qmfState: Array.from({ length: channels }, () => new Float32Array(15 * 64)),
+    mdctOverlap: Array.from({ length: channels }, () => new Float32Array(9 * 32)),
+    qmfState: new Float32Array(15 * 2 * 32),
   }
 }
 
@@ -218,7 +219,8 @@ export function decodeMp3Segment(
       for (let g = 0; g < granuleCount; g++) {
         for (let ch = 0; ch < nch; ch++) {
           const gr = grInfo[g]![ch]!
-          istPos[ch]!.fill(0)
+          // NB: istPos is NOT cleared between granules — minimp3 uses it
+          // as the scfsi backup store (granule 1 reuses granule 0's values).
           const granuleStartPos = reader.pos
           const scf = decodeScalefactors(header, reader, gr, ch, istPos[ch]!, steps, entry.index, g)
           const dst = frameScratch.subarray(ch * 576, ch * 576 + 576)
@@ -293,14 +295,14 @@ export function decodeMp3Segment(
             frameScratch,
             ch * 576,
             state.mdctOverlap[ch]!,
-            ch * 576,
+            0,
             gr.blockType,
             nLongBands,
           )
           changeSign(frameScratch, ch * 576)
         }
         // Synthesis → PCM.
-        synthGranule(state.qmfState[0]!, frameScratch, 18, nch, pcm, pcmOff, lins)
+        synthGranule(state.qmfState, frameScratch, 18, nch, pcm, pcmOff, lins)
         pcmOff += 576 * nch
       }
     } catch (error) {

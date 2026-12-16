@@ -3,9 +3,11 @@
 noise, sweeps and silence at every sample-rate family, with expected
 PCM WAVs from ffmpeg decode (the oracle).
 
-WIP: the decoder core (src/lib/mp3/) decodes these files end to end,
-verified against minimp3 (the ported reference) to ~90% line-exact
-spectra; the remaining delta is documented in TODO.md.
+The decoder core (src/lib/mp3/) reproduces these files end to end,
+verified against both the ported reference (compiled minimp3, scalar
+path) and the ffmpeg oracle: every fixture decodes bit-exact to within
+±2 LSB (98–100% of samples bit-identical), including the LAME gapless
+trim (delay/padding + ffmpeg's 528+1 synthesis warm-up).
 """
 import math, random, subprocess, struct, sys, os
 

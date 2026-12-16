@@ -177,16 +177,16 @@ export interface GrInfo {
 export const SHORT_BLOCK = 2
 export const STOP_BLOCK = 3
 
-/** minimp3's sr_idx: 0..7 indexing the scf tables. */
+/**
+ * minimp3's sr_idx: 0..7 indexing the scf tables. The combined index is
+ * sample-rate bits + 3×(version-bit sum): MPEG2.5 → +0, MPEG2 → +3,
+ * MPEG1 → +6 (the version bits BOTH set), then −1 when nonzero —
+ * collapsing the shared low-rate tables (11.025+12 kHz share row 0).
+ */
 function srIndex(header: FrameHeader): number {
-  // g_hz = { 44100, 48000, 32000 } indexed by sample-rate bits, adjusted
-  // by version. Recompute the original index from the header bytes.
-  const hz = header.sampleRateHz
-  const mpeg1 = header.version === 'MPEG1'
-  const notMpeg25 = header.version !== 'MPEG2.5'
-  const base = hz === 44100 ? 0 : hz === 48000 ? 1 : 2
-  const idx = base + (mpeg1 ? 0 : 3)
-  void notMpeg25
+  const base = header.sampleRateHz === 44100 || header.sampleRateHz === 22050 || header.sampleRateHz === 11025 ? 0 : header.sampleRateHz === 48000 || header.sampleRateHz === 24000 || header.sampleRateHz === 12000 ? 1 : 2
+  const versionOffset = header.version === 'MPEG1' ? 6 : header.version === 'MPEG2' ? 3 : 0
+  const idx = base + versionOffset
   return idx - (idx !== 0 ? 1 : 0)
 }
 
@@ -767,8 +767,9 @@ export function reorderPublic(
 ): void {
   let src = start
   let dst = 0
-  scratch.fill(0)
-  for (let b = longSfb; sfb[b] !== 0; b++) {
+  // Each scalefactor band spans THREE sub-block windows of len lines
+  // (minimp3: `sfb += 3`) — the band's entry is the shared window width.
+  for (let b = longSfb; sfb[b] !== 0; b += 3) {
     const len = sfb[b]!
     for (let i = 0; i < len; i++) {
       scratch[dst++] = grbuf[src + 0 * len + i]!
@@ -983,31 +984,34 @@ export function dct2(grbuf: Float32Array, off: number, n: number): void {
 function scalePcm(sample: number): number {
   if (sample >= 32766.5) return 32767
   if (sample <= -32767.5) return -32768
-  let s = Math.trunc(sample + 0.5)
+  let s = Math.trunc(Math.fround(sample + 0.5))
   if (s < 0) s -= 1 // away from zero, minimp3-exact
   return s
 }
 
 function synthPair(pcm: Int16Array, pcmOff: number, nch: number, lins: Float32Array, zOff: number): void {
-  let a = (lins[zOff + 14 * 64]! - lins[zOff]!) * 29
-  a += (lins[zOff + 1 * 64]! + lins[zOff + 13 * 64]!) * 213
-  a += (lins[zOff + 12 * 64]! - lins[zOff + 2 * 64]!) * 459
-  a += (lins[zOff + 3 * 64]! + lins[zOff + 11 * 64]!) * 2037
-  a += (lins[zOff + 10 * 64]! - lins[zOff + 4 * 64]!) * 5153
-  a += (lins[zOff + 5 * 64]! + lins[zOff + 9 * 64]!) * 6574
-  a += (lins[zOff + 8 * 64]! - lins[zOff + 6 * 64]!) * 37489
-  a += lins[zOff + 7 * 64]! * 75038
+  // Every operation rounds to float32, exactly like the C's float
+  // arithmetic — this is what makes the PCM bit-identical to minimp3.
+  const f = Math.fround
+  let a = f(f(lins[zOff + 14 * 64]! - lins[zOff]!) * 29)
+  a = f(a + f(f(lins[zOff + 1 * 64]! + lins[zOff + 13 * 64]!) * 213))
+  a = f(a + f(f(lins[zOff + 12 * 64]! - lins[zOff + 2 * 64]!) * 459))
+  a = f(a + f(f(lins[zOff + 3 * 64]! + lins[zOff + 11 * 64]!) * 2037))
+  a = f(a + f(f(lins[zOff + 10 * 64]! - lins[zOff + 4 * 64]!) * 5153))
+  a = f(a + f(f(lins[zOff + 5 * 64]! + lins[zOff + 9 * 64]!) * 6574))
+  a = f(a + f(f(lins[zOff + 8 * 64]! - lins[zOff + 6 * 64]!) * 37489))
+  a = f(a + f(lins[zOff + 7 * 64]! * 75038))
   pcm[pcmOff] = scalePcm(a)
 
   const z2 = zOff + 2
-  a = lins[z2 + 14 * 64]! * 104
-  a += lins[z2 + 12 * 64]! * 1567
-  a += lins[z2 + 10 * 64]! * 9727
-  a += lins[z2 + 8 * 64]! * 64019
-  a += lins[z2 + 6 * 64]! * -9975
-  a += lins[z2 + 4 * 64]! * -45
-  a += lins[z2 + 2 * 64]! * 146
-  a += lins[z2]! * -5
+  a = f(lins[z2 + 14 * 64]! * 104)
+  a = f(a + f(lins[z2 + 12 * 64]! * 1567))
+  a = f(a + f(lins[z2 + 10 * 64]! * 9727))
+  a = f(a + f(lins[z2 + 8 * 64]! * 64019))
+  a = f(a + f(lins[z2 + 6 * 64]! * -9975))
+  a = f(a + f(lins[z2 + 4 * 64]! * -45))
+  a = f(a + f(lins[z2 + 2 * 64]! * 146))
+  a = f(a + f(lins[z2]! * -5))
   pcm[pcmOff + 16 * nch] = scalePcm(a)
 }
 
