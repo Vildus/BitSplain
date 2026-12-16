@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { granuleProgressAt, type GranuleProgress } from '@/lib/mp3/decode-state'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -8,68 +9,97 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const segment = computed(() => fileStore.activeMp3Segment)
+const channels = computed(() => segment.value?.channels ?? 2)
+const plotChannel = ref(0)
 
 /**
- * The granule-channel pairs shown: every granule of the segment, both
- * channels. Selection follows the timeline — the granule the current
- * step belongs to.
+ * The granule list: one entry per (frame, granule), keyed to that
+ * granule's OWN step (the first channel's) — so clicking "f4 g0" jumps
+ * to f4 g0's decode, not to the frame start.
  */
-const granules = computed(() => {
+interface GranuleEntry {
+  frameIndex: number
+  granule: number
+  /** Timeline step index of each channel's granule step. */
+  stepIndices: number[]
+  /** Timeline step index where the granule's decode begins (first channel's first step). */
+  startStep: number
+}
+
+const granules = computed<GranuleEntry[]>(() => {
   const seg = segment.value
   if (!seg) return []
-  const list: { frameIndex: number; granule: number; channels: number[]; stepStart: number; stepEnd: number }[] = []
-  for (const frame of seg.frames) {
-    frame.spectra.forEach((perChannel, granule) => {
-      list.push({
-        frameIndex: frame.index,
-        granule,
-        channels: perChannel,
-        stepStart: frame.stepStart,
-        stepEnd: frame.stepEnd,
-      })
-    })
+  const list: GranuleEntry[] = []
+  const offset = seg.stepStart
+  for (let i = 0; i < seg.steps.length; i++) {
+    const step = seg.steps[i]
+    if (step.type !== 'mp3:granule') continue
+    let entry = list[list.length - 1]
+    if (!entry || entry.frameIndex !== step.frameIndex || entry.granule !== step.granule) {
+      entry = { frameIndex: step.frameIndex, granule: step.granule, stepIndices: [], startStep: offset + i }
+      list.push(entry)
+    }
+    entry.stepIndices[step.channel] = offset + i
   }
   return list
 })
 
-/** The granule the timeline is inside (or the last one before it). */
+/**
+ * The granule the timeline is decoding: from the current step's own
+ * frame/granule when it carries them (side info, scalefactors, Huffman,
+ * the granule step itself), else the last granule started so far.
+ */
 const currentIndex = computed(() => {
-  const seg = segment.value
-  if (!seg) return -1
-  const current = timeline.current
   const list = granules.value
+  if (list.length === 0) return -1
+  const step = timeline.currentStep
+  if (step && 'granule' in step && 'frameIndex' in step) {
+    const at = list.findIndex((g) => g.frameIndex === step.frameIndex && g.granule === step.granule)
+    if (at >= 0) return at
+  }
+  // Before or between granules: the last granule whose decode started.
+  const current = timeline.current
   let found = -1
   for (let i = 0; i < list.length; i++) {
-    if (current >= list[i]!.stepStart) found = i
+    if (current >= list[i]!.startStep) found = i
     else break
   }
   return found
 })
 
-const selected = computed(() => granules.value[currentIndex.value] ?? granules.value[0] ?? null)
+const selected = computed(() => granules.value[currentIndex.value] ?? null)
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const hoveredLine = ref<number | null>(null)
 
-const channels = computed(() => segment.value?.channels ?? 2)
-
-/** The selected granule's spectrum, channel to plot. */
-const plotChannel = ref(0)
-const spectrum = computed(() => {
-  const sel = selected.value
+/**
+ * The plotted spectrum: the live decode state when the timeline is
+ * inside the selected granule's decode (of the plotted channel), else
+ * the finished spectrum.
+ */
+const spectrum = computed<{ values: Float32Array; lines: number; currentLine: number; currentWidth: number; bands: number[]; live: boolean } | null>(() => {
   const seg = segment.value
-  if (!sel || !seg) return null
-  const index = sel.channels[plotChannel.value]
+  const sel = selected.value
+  if (!seg || !sel) return null
+  const progress: GranuleProgress | null = granuleProgressAt(seg, timeline.current - seg.stepStart)
+  if (progress && progress.frameIndex === sel.frameIndex && progress.granule === sel.granule && progress.channel === plotChannel.value) {
+    return { values: progress.values, lines: progress.lines, currentLine: progress.currentLine, currentWidth: progress.currentWidth, bands: progress.bands, live: !progress.complete }
+  }
+  // The finished spectrum of the selected granule (plotted channel).
+  const index = sel.stepIndices[plotChannel.value]
   if (index === undefined) return null
-  return seg.spectra[index] ?? null
+  const step = seg.steps[index - seg.stepStart]
+  if (!step || step.type !== 'mp3:granule') return null
+  const final = seg.spectra[step.spectrumIndex]
+  if (!final) return null
+  return { values: final.values, lines: 576, currentLine: -1, currentWidth: 0, bands: step.bands, live: false }
 })
 
 /** Log-scale magnitude for display (spectra span many orders). */
 function lineHeight(value: number, maxValue: number): number {
   const mag = Math.abs(value)
   if (mag <= 0 || maxValue <= 0) return 0
-  const log = Math.log10(1 + (mag / maxValue) * 9) // 0..1, shaped
-  return log
+  return Math.log10(1 + (mag / maxValue) * 9) // 0..1, shaped
 }
 
 let paintFrame: number | null = null
@@ -84,7 +114,7 @@ function paint(): void {
 
   const dpr = window.devicePixelRatio || 1
   const cssW = canvas.clientWidth || 600
-  const cssH = canvas.clientHeight || 220
+  const cssH = canvas.clientHeight || 200
   if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
     canvas.width = Math.round(cssW * dpr)
     canvas.height = Math.round(cssH * dpr)
@@ -96,40 +126,59 @@ function paint(): void {
 
   const values = spec.values
   let max = 0
-  for (let i = 0; i < values.length; i++) max = Math.max(max, Math.abs(values[i]!))
+  for (let i = 0; i < spec.lines; i++) max = Math.max(max, Math.abs(values[i]!))
 
   const hovered = hoveredLine.value
-  const barWidth = cssW / values.length
+  const barWidth = cssW / 576
+
+  // Scalefactor-band shading (alternating) with boundaries.
+  for (let b = 0; b + 1 < spec.bands.length; b++) {
+    if (b % 2 === 1) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.06)'
+      ctx.fillRect((spec.bands[b]! / 576) * cssW, 0, ((spec.bands[b + 1]! - spec.bands[b]!) / 576) * cssW, cssH)
+    }
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.18)'
+    ctx.fillRect((spec.bands[b]! / 576) * cssW, 0, 0.5, cssH)
+  }
+
   if (max <= 0) {
-    // An all-zero granule (the Xing/Info frame decodes as silence):
-    // show the empty baseline so the canvas is never blank.
+    // An all-zero (or not-yet-decoded) granule: never a blank canvas.
     ctx.fillStyle = 'rgba(51, 65, 85, 0.6)'
-    for (let i = 0; i < values.length; i++) {
+    for (let i = 0; i < 576; i++) {
       ctx.fillRect(i * barWidth, cssH - 1.5, Math.max(barWidth - 0.5, 0.75), 1.5)
     }
     ctx.fillStyle = '#64748b'
     ctx.font = '12px monospace'
     ctx.textAlign = 'center'
-    ctx.fillText('all 576 lines zero — this granule carries no spectral data', cssW / 2, cssH / 2)
-    return
-  }
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i]!
-    const x = i * barWidth
-    if (v === 0) {
-      // A faint baseline tick so zero lines are visible.
-      ctx.fillStyle = 'rgba(51, 65, 85, 0.6)'
-      ctx.fillRect(x, cssH - 1.5, Math.max(barWidth - 0.5, 0.75), 1.5)
-      continue
+    ctx.fillText(
+      spec.live ? 'no lines decoded yet at this timeline position' : 'all 576 lines zero — this granule carries no spectral data',
+      cssW / 2,
+      cssH / 2,
+    )
+  } else {
+    for (let i = 0; i < 576; i++) {
+      const x = i * barWidth
+      if (i >= spec.lines) {
+        // Not decoded yet at this timeline position: faint tick.
+        ctx.fillStyle = 'rgba(51, 65, 85, 0.35)'
+        ctx.fillRect(x, cssH - 1, Math.max(barWidth - 0.5, 0.75), 1)
+        continue
+      }
+      const v = values[i]!
+      if (v === 0) {
+        ctx.fillStyle = 'rgba(51, 65, 85, 0.6)'
+        ctx.fillRect(x, cssH - 1.5, Math.max(barWidth - 0.5, 0.75), 1.5)
+        continue
+      }
+      const h = lineHeight(v, max) * (cssH - 8)
+      const isCurrent = i >= spec.currentLine && i < spec.currentLine + spec.currentWidth
+      ctx.fillStyle = isCurrent ? '#fbbf24' : v > 0 ? '#38bdf8' : '#f472b6'
+      ctx.fillRect(x, cssH - 2 - h, Math.max(barWidth - 0.5, 0.75), h)
     }
-    const h = lineHeight(v, max) * (cssH - 8)
-    ctx.fillStyle = v > 0 ? '#38bdf8' : '#f472b6'
-    if (i === hovered) ctx.fillStyle = '#fbbf24'
-    ctx.fillRect(x, cssH - 2 - h, Math.max(barWidth - 0.5, 0.75), h)
   }
 
-  // The hovered line's readout guide.
-  if (hovered !== null && hovered < values.length) {
+  // The hovered line's guide.
+  if (hovered !== null && hovered < 576) {
     ctx.strokeStyle = 'rgba(251, 191, 36, 0.4)'
     ctx.lineWidth = 1
     ctx.beginPath()
@@ -144,8 +193,7 @@ function requestPaint(): void {
   paintFrame = requestAnimationFrame(paint)
 }
 
-watch([spectrum, plotChannel, hoveredLine], requestPaint)
-watch(selected, requestPaint)
+watch([spectrum, plotChannel, hoveredLine, selected], requestPaint)
 onMounted(requestPaint)
 onBeforeUnmount(() => {
   if (paintFrame !== null) cancelAnimationFrame(paintFrame)
@@ -153,17 +201,15 @@ onBeforeUnmount(() => {
 
 function onPointerMove(event: PointerEvent): void {
   const canvas = canvasRef.value
-  const spec = spectrum.value
-  if (!canvas || !spec) return
+  if (!canvas) return
   const rect = canvas.getBoundingClientRect()
   const x = event.clientX - rect.left
-  hoveredLine.value = Math.max(0, Math.min(spec.values.length - 1, Math.floor((x / rect.width) * spec.values.length)))
+  hoveredLine.value = Math.max(0, Math.min(575, Math.floor((x / rect.width) * 576)))
 }
 
 /** Frequency of a spectrum line (line i of 576 for this sample rate). */
 function lineHz(i: number): number {
-  const seg = segment.value
-  const rate = seg?.sampleRateHz || 44100
+  const rate = segment.value?.sampleRateHz || 44100
   return (i / 576) * (rate / 2)
 }
 
@@ -171,14 +217,17 @@ const hoveredInfo = computed(() => {
   const spec = spectrum.value
   const i = hoveredLine.value
   if (!spec || i === null) return null
-  return { line: i, hz: lineHz(i), value: spec.values[i]! }
+  const decoded = i < spec.lines
+  return { line: i, hz: lineHz(i), value: spec.values[i]!, decoded }
 })
 
 function selectGranule(index: number): void {
   const g = granules.value[index]
   if (!g) return
+  // Jump to THIS granule's own step (of the plotted channel when present).
+  const stepIndex = g.stepIndices[plotChannel.value] ?? g.stepIndices[0] ?? g.startStep
   timeline.pause()
-  timeline.goTo(g.stepStart)
+  timeline.goTo(stepIndex)
 }
 </script>
 
@@ -189,12 +238,14 @@ function selectGranule(index: number): void {
         <template v-if="selected">
           frame #{{ selected.frameIndex }} · granule {{ selected.granule }} ·
           {{ channels }} ch — 576 MDCT lines ({{ segment.sampleRateHz.toLocaleString() }} Hz Nyquist)
+          <template v-if="spectrum?.live"> · decoding: {{ spectrum.lines }}/576 lines</template>
         </template>
         <template v-else>decode a segment to see its spectra</template>
       </span>
       <span v-if="hoveredInfo" class="font-mono text-sky-300">
         line {{ hoveredInfo.line }} · {{ hoveredInfo.hz.toFixed(0) }} Hz ·
-        {{ hoveredInfo.value.toExponential(2) }}
+        <template v-if="hoveredInfo.decoded">{{ hoveredInfo.value.toExponential(2) }}</template>
+        <template v-else>not decoded yet</template>
       </span>
       <span v-else class="text-slate-500">hover the spectrum to inspect lines</span>
     </div>
@@ -212,20 +263,20 @@ function selectGranule(index: number): void {
       >
         {{ c - 1 }}
       </button>
+      <span class="ml-2">granule {{ selected ? `#${selected.granule} of frame #${selected.frameIndex}` : '—' }}</span>
     </div>
 
-    <div class="min-h-0 flex-1">
-      <canvas
-        ref="canvasRef"
-        data-testid="spectrum-canvas"
-        class="h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
-        @pointermove="onPointerMove"
-        @pointerleave="hoveredLine = null"
-      />
-    </div>
+    <!-- Fixed-height canvas so the granule selector below stays visible. -->
+    <canvas
+      ref="canvasRef"
+      data-testid="spectrum-canvas"
+      class="h-56 w-full shrink-0 cursor-crosshair rounded-lg border border-slate-800 bg-slate-950 lg:h-64"
+      @pointermove="onPointerMove"
+      @pointerleave="hoveredLine = null"
+    />
 
-    <!-- The granule list: click to jump the timeline to a granule. -->
-    <div class="max-h-32 overflow-y-auto">
+    <!-- The granule list: click to jump to that granule's decode. -->
+    <div data-testid="spectrum-granules" class="min-h-0 flex-1 overflow-y-auto">
       <div class="grid grid-cols-2 gap-1 text-[10px] lg:grid-cols-4">
         <button
           v-for="(g, i) in granules"
@@ -233,6 +284,8 @@ function selectGranule(index: number): void {
           type="button"
           class="rounded border px-2 py-1 text-left font-mono transition-colors"
           :class="i === currentIndex ? 'border-amber-400 bg-sky-950 text-sky-200' : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:brightness-125'"
+          :data-testid="`spectrum-granule-${g.frameIndex}-${g.granule}`"
+          :title="`frame #${g.frameIndex} granule ${g.granule} — click to jump to its decode`"
           @click="selectGranule(i)"
         >
           f{{ g.frameIndex }} g{{ g.granule }}

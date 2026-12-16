@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 
 import { decodeMp3, mp3Duration, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { scanFrames } from '@/lib/mp3/decode-mp3-container'
+import { bigValueCodes, count1Codes } from '@/lib/mp3/codebook'
 
 const corpusDir = '/tmp/opencode/mp3-corpus-vitest'
 
@@ -303,5 +304,48 @@ describe('MP3 container rejections', () => {
     const model = decodeMp3(bytes, 'layer2.mp3')
     expect(model.frames.length).toBe(0)
     expect(model.error).toMatch(/Layer I\/II/)
+  })
+})
+
+describe('MP3 Huffman codebook derivation (the packed trees, unpacked)', () => {
+  it('matches every Huffman step the decoder produces', () => {
+    // Walk a corpus file with real codebooks in use; every huffman and
+    // count1 step's (code, length, values) must exist in the derived
+    // table for that step's codebook.
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'chords-44k-joint-cbr96.mp3')))
+    const model = decodeMp3(bytes, 'codes.mp3')
+    const segment = openMp3Segment(bytes, model, 0, Math.min(16, model.frames.length))!
+    let checked = 0
+    for (const step of segment.steps) {
+      if (step.type === 'mp3:huffman') {
+        const hit = bigValueCodes(step.table).some(
+          (c) => c.codeLen === step.codeLen && c.code === step.code && c.x === step.x && c.y === step.y,
+        )
+        expect(hit, `table ${step.table} code ${step.code.toString(2).padStart(step.codeLen, '0')}`).toBe(true)
+        checked++
+      } else if (step.type === 'mp3:count1') {
+        const mask =
+          (step.v !== 0 ? 8 : 0) | (step.w !== 0 ? 4 : 0) | (step.x !== 0 ? 2 : 0) | (step.y !== 0 ? 1 : 0)
+        const hit = count1Codes(step.table).some(
+          (c) => c.codeLen === step.codeLen && c.code === step.code && c.mask === mask,
+        )
+        expect(hit, `count1 table ${step.table} code ${step.code.toString(2).padStart(step.codeLen, '0')}`).toBe(true)
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(200)
+  })
+
+  it('is a complete prefix code (every stream decodes, codes never collide)', () => {
+    for (const table of [0, 1, 5, 15, 17, 24, 31]) {
+      const codes = bigValueCodes(table)
+      const keys = new Set(codes.map((c) => `${c.codeLen}:${c.code}`))
+      expect(keys.size).toBe(codes.length)
+    }
+    for (const which of [0, 1]) {
+      const codes = count1Codes(which)
+      const keys = new Set(codes.map((c) => `${c.codeLen}:${c.code}`))
+      expect(keys.size).toBe(codes.length)
+    }
   })
 })

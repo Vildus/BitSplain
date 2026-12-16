@@ -261,8 +261,12 @@ export function openMp3Segment(
   const frameStart = segmentIndex * segmentSize
   const frameCount = segmentFrameCount(model, segmentIndex, segmentSize)
   const state = ensureStateAfter(bytes, model, segmentIndex - 1, segmentSize)
-  const stepOffset = model.steps.length + 1 // +1 for the intro step below
-  const result = decodeMp3Segment(bytes, model.frames, frameStart, frameCount, state, stepOffset)
+  // Timeline coordinates: the intro step sits at model.steps.length, the
+  // driver's steps follow at +1. The segment's stepStart anchors the
+  // intro, so segment.steps[i] lands at stepStart + i.
+  const introIndex = model.steps.length
+  const resultOffset = introIndex + 1
+  const result = decodeMp3Segment(bytes, model.frames, frameStart, frameCount, state, resultOffset)
 
   // Per-frame block models from the step log: steps are in frame order,
   // so one pass assigns each frame its step range, spectra and output
@@ -315,8 +319,8 @@ export function openMp3Segment(
   if (current) current.stepEnd = result.steps.length
   // Shift into timeline coordinates (container steps + the intro step).
   for (const frame of frames) {
-    frame.stepStart += stepOffset
-    frame.stepEnd += stepOffset
+    frame.stepStart += resultOffset
+    frame.stepEnd += resultOffset
   }
 
   const segmentSteps: DecodeStep[] = [
@@ -340,8 +344,8 @@ export function openMp3Segment(
     index: segmentIndex,
     frameStart,
     frameCount: result.model.frameCount,
-    stepStart: stepOffset,
-    stepEnd: stepOffset + result.steps.length,
+    stepStart: introIndex,
+    stepEnd: introIndex + result.steps.length + 1,
     steps: segmentSteps,
     pcm: replayOutput(bytes, segmentSteps),
     spectra: result.model.spectra,

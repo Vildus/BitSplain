@@ -155,11 +155,17 @@ doubles as a consistency check.
   like FLAC's) with the LAME gapless region bracketed: green dashes mark
   the encoder delay at the head and the padding at the tail that players
   trim. The **Spectrum tab** shows the current granule's 576 MDCT lines
-  (log-scale magnitude, positive/negative signs colored, hover for exact
-  line values and frequencies), and the **Bit Reservoir tab** is the
-  ledger of MP3's borrow/spend trick: one row per frame with
-  main_data_begin, bytes taken from earlier frames (and which frames
-  they were), and what remains stored for later.
+  filling in live, one Huffman pair or count1 quad at a time — the lines
+  the timeline just decoded glow amber, scalefactor bands are shaded,
+  and a granule selector jumps straight to any granule's decode. The
+  **Blocks & Codes** tab is step-driven: side info → scalefactors → the
+  actual Huffman codebook (the packed tree with the current code's path
+  highlighted, plus the full code list) → granule summary → stereo →
+  synthesis, with the decode explained at every stage. The **Bit
+  Reservoir tab** is the ledger of MP3's borrow/spend trick: one row per
+  frame with main_data_begin, bytes taken from earlier frames, and a
+  strip showing exactly which byte ranges on the file each frame's main
+  data reached back into.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current

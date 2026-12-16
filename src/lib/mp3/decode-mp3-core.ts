@@ -512,6 +512,9 @@ export function decodeHuffman(
   let sfbPtr = 0
   let scfPtr = 0
   let dstPtr = 0
+  // The scalefactor band whose factor is currently applied (for the
+  // step log's live-decode views).
+  let band = -1
   // part2_3_length covers the scalefactors AND the Huffman data; the
   // limit anchors to the granule's very first bit (minimp3 computes it
   // before L3_decode_scalefactors runs).
@@ -572,6 +575,10 @@ export function decodeHuffman(
       yEscape,
       code,
       codeLen,
+      line: dstPtr,
+      xv: dst[dstPtr]!,
+      yv: dst[dstPtr + 1]!,
+      band,
     })
     dstPtr += 2
     stats.bigValuePairs++
@@ -588,6 +595,7 @@ export function decodeHuffman(
       const pairsToDecode = Math.min(bigValCnt, np)
       scfValue = scf[scfPtr]! // one = *scf (then advance below)
       scfPtr++
+      band++
       for (let p = 0; p < pairsToDecode; p++) {
         if (reader.pos > granuleLimit || dstPtr >= 576) break
         decPair(tabNum, region)
@@ -603,6 +611,7 @@ export function decodeHuffman(
       if (np === 0) return false
       scfValue = scf[scfPtr]!
       scfPtr++
+      band++
     }
     return true
   }
@@ -650,6 +659,12 @@ export function decodeHuffman(
       table: gr.count1Table,
       code: codeLen > 0 && codeLen <= 32 ? reader.peekFrom(bitStart, codeLen) : 0,
       codeLen,
+      line: dstPtr,
+      q0: dst[dstPtr]!,
+      q1: dst[dstPtr + 1]!,
+      q2: dst[dstPtr + 2]!,
+      q3: dst[dstPtr + 3]!,
+      band,
     })
     stats.count1Quads++
     dstPtr += 4

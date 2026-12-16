@@ -7,6 +7,8 @@ const props = defineProps<{
   table: HuffmanTableInfo
   /** Highlight the path of this code (binary string, MSB first). */
   highlightCode?: string
+  /** Optional leaf-label formatter (defaults to the raw symbol). */
+  formatSymbol?: (symbol: number) => string
 }>()
 
 const SPACING = 14
@@ -159,7 +161,7 @@ const isHighlighted = (code: string): boolean => layout.value.highlightSet.has(c
             font-size="8"
             :fill="isHighlighted(node.code) ? '#7dd3fc' : '#64748b'"
           >
-            {{ node.symbol }}
+            {{ props.formatSymbol ? props.formatSymbol(node.symbol!) : node.symbol }}
           </text>
         </g>
       </template>

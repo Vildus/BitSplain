@@ -2681,6 +2681,8 @@ export interface Mp3ReservoirStep extends StepBase {
   bytesStoredAfter: number
   /** The earliest frame the consumed reservoir bytes came from. */
   oldestReservoirFrame: number
+  /** The exact borrowed byte ranges (with their source frames). */
+  borrowed: { fileStart: number; length: number; frameIndex?: number }[]
 }
 
 /** One scalefactor group read (slen-coded, or reused via scfsi). */
@@ -2712,6 +2714,13 @@ export interface Mp3HuffmanStep extends StepBase {
   codeLen: number
   /** The code's bit pattern, MSB first (the packed-tree path). */
   code: number
+  /** The first spectrum line this pair wrote. */
+  line: number
+  /** The requantized values written (scalefactor × pow4/3 magnitude). */
+  xv: number
+  yv: number
+  /** The scalefactor band whose factor was applied. */
+  band: number
 }
 
 /** One count1 quad (v, w, x, y — one bit each, tables A/B). */
@@ -2729,6 +2738,15 @@ export interface Mp3Count1Step extends StepBase {
   codeLen: number
   /** The quad's code bits, MSB first (table-A second-level lookups included). */
   code: number
+  /** The first spectrum line this quad wrote. */
+  line: number
+  /** The four requantized values written (zeros for absent components). */
+  q0: number
+  q1: number
+  q2: number
+  q3: number
+  /** The scalefactor band whose factor was applied. */
+  band: number
 }
 
 /** A granule-channel's spectrum, fully decoded. */
@@ -2742,6 +2760,8 @@ export interface Mp3GranuleStep extends StepBase {
   bigValuePairs: number
   count1Quads: number
   rzero: number
+  /** Scalefactor-band boundaries in line indices (0 = start, ascending). */
+  bands: number[]
 }
 
 export interface Mp3StereoStep extends StepBase {

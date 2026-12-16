@@ -52,6 +52,25 @@ test.describe('MP3 audio', () => {
     // The step inspector shows the Huffman pair's fields.
     await expect(page.getByTestId('step-inspector')).toContainText('Huffman pair')
 
+    // Blocks & Codes is step-driven: at a Huffman step the stage view
+    // shows the codebook (tree + code list) and the mini spectrum.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('blocks-panel')).toBeVisible()
+    await page.getByTestId('block-0-3').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = timeline.steps
+      timeline.goTo(steps.findIndex((s: any) => s?.type === 'mp3:huffman' && s.frameIndex === 3))
+    })
+    await expect(page.getByTestId('mp3-stage-view')).toContainText('Huffman decode')
+    await expect(page.getByTestId('mp3-huffman-view')).toBeVisible()
+    await expect(page.getByTestId('mp3-huffman-view')).toContainText(/big-value table \d+/)
+    await expect(page.getByTestId('mp3-mini-spectrum')).toBeVisible()
+
     // Jump into frame 2's granule (frame 0 is the silent Xing frame) and
     // open the Spectrum tab: the current granule's 576 lines, painted.
     await page.evaluate(() => {
@@ -69,6 +88,34 @@ test.describe('MP3 audio', () => {
     await expect(page.getByTestId('spectrum-canvas')).toBeVisible()
     await expect(page.getByTestId('spectrum-panel')).toContainText('frame #2')
     await page.waitForTimeout(300)
+
+    // The granule selector: clicking f2 g0 selects g0 — each entry jumps
+    // to its OWN granule step, not the frame start (which resolved to
+    // the last granule).
+    await page.getByTestId('spectrum-granule-2-0').click()
+    await expect(page.getByTestId('spectrum-panel')).toContainText('granule 0')
+    const g0State = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      return timeline.currentStep?.type
+    })
+    expect(g0State).toBe('mp3:granule')
+
+    // Stepping into a Huffman step mid-granule shows the live fill.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = timeline.steps
+      timeline.goTo(steps.findIndex((s: any) => s?.type === 'mp3:huffman' && s.frameIndex === 3 && s.granule === 0) + 5)
+    })
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('spectrum-panel')).toContainText(/decoding: \d+\/576 lines/)
     const spectrumPainted = await page.evaluate(() => {
       const canvas = document.querySelector('[data-testid="spectrum-canvas"]') as HTMLCanvasElement
       const ctx = canvas.getContext('2d')!
@@ -100,11 +147,40 @@ test.describe('MP3 audio', () => {
     })
     expect(paintedOnMount).toBeGreaterThan(100)
 
-    // The Blocks tab shows the frame detail with side info summary.
+    // The waveform crosses the midline BOTH ways (a sign-extension bug
+    // used to clip every negative sample to full positive height).
+    const halves = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data, height, width } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let above = 0
+      let below = 0
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const a = data[(y * width + x) * 4 + 3]!
+          if (a > 0) {
+            // The sky-blue waveform color (b > g excludes the teal
+            // gapless dashes and the dim hatch).
+            const r = data[(y * width + x) * 4]!
+            const g = data[(y * width + x) * 4 + 1]!
+            const b = data[(y * width + x) * 4 + 2]!
+            if (b > 150 && b > g && b > r) {
+              if (y < height / 2) above++
+              else below++
+            }
+          }
+        }
+      }
+      return { above, below }
+    })
+    expect(halves.above).toBeGreaterThan(50)
+    expect(halves.below).toBeGreaterThan(50)
+
+    // The Blocks tab shows the step-driven frame detail.
     await page.getByTestId('tab-blocks').click()
     await expect(page.getByTestId('blocks-panel')).toBeVisible()
     await expect(page.getByTestId('mp3-frame-detail')).toBeVisible()
-    await expect(page.getByTestId('mp3-frame-detail')).toContainText('main_data_begin')
+    await expect(page.getByTestId('mp3-frame-detail')).toContainText('granule')
 
     // Clicking a frame in the sidebar jumps the timeline to its steps.
     await page.getByTestId('block-0-2').click()
@@ -135,8 +211,10 @@ test.describe('MP3 audio', () => {
     await page.getByTestId('tab-spectrum').click()
     await expect(page.getByTestId('spectrum-panel')).toContainText('granule')
 
-    // The reservoir ledger lists the frames of segment 0.
+    // The reservoir ledger lists the frames of segment 0 and shows the
+    // borrowed-byte strips.
     await page.getByTestId('tab-reservoir').click()
     await expect(page.getByTestId('reservoir-panel')).toContainText('frame #0')
+    await expect(page.getByTestId('reservoir-strip').first()).toBeVisible()
   })
 })

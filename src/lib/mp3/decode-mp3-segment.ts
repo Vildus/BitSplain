@@ -185,6 +185,7 @@ export function decodeMp3Segment(
         bytesFromReservoir,
         bytesStoredAfter: 0,
         oldestReservoirFrame: oldestFrame,
+        borrowed: segments.map((s) => ({ fileStart: s.fileStart, length: s.length, frameIndex: s.frameIndex })),
         description: `Frame ${entry.index}: main_data_begin ${mainDataBegin} but only ${bytesFromReservoir} B in the reservoir — the frame cannot decode (decoded as silence)`,
       })
       pcm.fill(0, pcmOff, pcmOff + header.frameSamples * nch)
@@ -204,6 +205,9 @@ export function decodeMp3Segment(
       state.reservoir = []
       continue
     }
+    // Snapshot the borrowed (reservoir) ranges before the frame's own
+    // data joins the assembly — the reservoir step shows only the borrow.
+    const borrowed = segments.map((s) => ({ fileStart: s.fileStart, length: s.length, frameIndex: s.frameIndex }))
     segments.push({ fileStart: frameDataStart, length: frameDataBytes, frameIndex: entry.index })
     const reader = new MainDataReader(bytes, segments)
 
@@ -217,6 +221,7 @@ export function decodeMp3Segment(
       bytesFromReservoir,
       bytesStoredAfter: 0,
       oldestReservoirFrame: oldestFrame,
+      borrowed,
       description:
         mainDataBegin > 0
           ? `Bit reservoir: main data begins ${mainDataBegin} B back — ${bytesFromReservoir} B from earlier frames${oldestFrame < entry.index ? ` (earliest: frame ${oldestFrame})` : ''} + ${frameDataBytes} B of this frame`
@@ -260,6 +265,7 @@ export function decodeMp3Segment(
             bigValuePairs: stats.bigValuePairs,
             count1Quads: stats.count1Quads,
             rzero: stats.rzero,
+            bands: bandEdges(gr.sfbtab),
             description: `Granule ${g}, ch ${ch} decoded: ${stats.bigValuePairs} big-value pairs, ${stats.count1Quads} count1 quads, ${stats.rzero} zero lines`,
           })
         }
@@ -419,8 +425,20 @@ function readSideInfoSteps(
   return readSideInfoCore(reader, header, steps, frameIndex)
 }
 
-function decodeErrorStep(entry: FrameIndexEntry, error: unknown, index: number): DecodeStep {
-  const message = error instanceof Error ? error.message : String(error)
+/** Scalefactor-band boundaries in line indices, from the sfb width
+ *  table (0-terminated): [0, w0, w0+w1, …] up to 576. */
+function bandEdges(sfb: readonly number[]): number[] {
+  const edges: number[] = [0]
+  let at = 0
+  for (let i = 0; sfb[i] !== 0 && at < 576; i++) {
+    at += sfb[i]!
+    edges.push(at)
+  }
+  if (at < 576) edges.push(576)
+  return edges
+}
+
+function decodeErrorStep(entry: FrameIndexEntry, error: unknown, index: number): DecodeStep {  const message = error instanceof Error ? error.message : String(error)
   return {
     type: 'decode:error',
     category: 'error',

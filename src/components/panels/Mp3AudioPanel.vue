@@ -37,7 +37,9 @@ function readSample(at: number): number {
   if (!pcm) return 0
   const lo = pcm[2 * at]!
   const hi = pcm[2 * at + 1]!
-  return (hi << 8) | lo
+  // Sign-extend: `(hi << 8) | lo` alone turns -1 (0xFFFF) into 65535,
+  // which clipped every negative sample to full positive height.
+  return (((hi << 8) | lo) << 16) >> 16
 }
 
 /** Interleaved sample count (per channel). */
