@@ -46,8 +46,8 @@ decompression.
 Every decoder is an independent from-scratch implementation, **verified
 byte-exact against a reference** (node's zlib, Python's `zipfile`/PIL, the
 `zstd`/`xz`/`flac`/`bzip2`/`lz4` CLIs, libjpeg-turbo's decoder ported for
-JPEG, cwebp/PIL for WebP lossless). No third-party decompression library
-ships to production.
+JPEG, cwebp/PIL for WebP lossless, minimp3 + ffmpeg for MP3 to ±2 LSB).
+No third-party decompression library ships to production.
 
 ## Quick start
 
