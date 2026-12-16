@@ -276,6 +276,27 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
       return fields
     }
 
+    // ---- MP3 ----
+    case 'mp3:huffman': {
+      // The packed-tree code, then the linbits escapes and sign bits
+      // (their exact split is not on the step — one argument field).
+      const codeEnd = step.bitStart + step.codeLen
+      const fields = [
+        field('huffman', 'code', step.bitStart, codeEnd, `code ${binary(step.code, step.codeLen)} → x=${step.x}, y=${step.y}`),
+      ]
+      if (step.bitEnd > codeEnd) {
+        fields.push(field('linbits+sign', 'argument', codeEnd, step.bitEnd, `linbits escapes + sign bits (${step.bitEnd - codeEnd} bits)`))
+      }
+      return fields
+    }
+    case 'mp3:count1':
+      return [
+        field('count1', 'code', step.bitStart, step.bitStart + step.codeLen, `code ${binary(step.code, step.codeLen)} → quad (${step.v},${step.w},${step.x},${step.y})`),
+        ...(step.bitEnd > step.bitStart + step.codeLen
+          ? [field('sign', 'argument', step.bitStart + step.codeLen, step.bitEnd, 'one sign bit per nonzero component')]
+          : []),
+      ]
+
     default:
       return undefined
   }

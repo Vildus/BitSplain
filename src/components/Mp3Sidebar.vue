@@ -9,6 +9,7 @@ import {
   type WaveView,
 } from '@/lib/flac/waveform-math'
 import { mp3Duration } from '@/lib/mp3/mp3-model'
+import { MP3_SEGMENT_SIZES } from '@/lib/mp3/mp3-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -31,7 +32,7 @@ const segmentCount = computed(() =>
     : 0,
 )
 
-const SEGMENT_SIZES = [1, 4, 8, 32]
+const SEGMENT_SIZES: readonly number[] = MP3_SEGMENT_SIZES
 
 const scrubberRef = ref<HTMLCanvasElement | null>(null)
 

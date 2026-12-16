@@ -97,10 +97,22 @@ function paint(): void {
   const values = spec.values
   let max = 0
   for (let i = 0; i < values.length; i++) max = Math.max(max, Math.abs(values[i]!))
-  if (max <= 0) return
 
   const hovered = hoveredLine.value
   const barWidth = cssW / values.length
+  if (max <= 0) {
+    // An all-zero granule (the Xing/Info frame decodes as silence):
+    // show the empty baseline so the canvas is never blank.
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.6)'
+    for (let i = 0; i < values.length; i++) {
+      ctx.fillRect(i * barWidth, cssH - 1.5, Math.max(barWidth - 0.5, 0.75), 1.5)
+    }
+    ctx.fillStyle = '#64748b'
+    ctx.font = '12px monospace'
+    ctx.textAlign = 'center'
+    ctx.fillText('all 576 lines zero — this granule carries no spectral data', cssW / 2, cssH / 2)
+    return
+  }
   for (let i = 0; i < values.length; i++) {
     const v = values[i]!
     const x = i * barWidth

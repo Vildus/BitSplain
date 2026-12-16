@@ -39,7 +39,7 @@ const msbFirst = computed(() => {
     const step = currentStep.value
     return step ? REVERSE_STREAM_STEPS.has(step.type) : false
   }
-  if (kind === 'flac' || kind === 'bzip2' || kind === 'jpeg') return true
+  if (kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' || kind === 'mp3') return true
   return kind === 'lzma' || kind === 'xz'
 })
 
@@ -96,7 +96,7 @@ const localColors = computed(
         Bit-level view
         <span class="ml-1 text-[11px] font-normal text-slate-500">
           the exact bits the current step consumes, in
-          {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : "DEFLATE's read order" }}
+          {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : "DEFLATE's read order" }}
         </span>
         <span
           v-if="readsFromFrameEnd"

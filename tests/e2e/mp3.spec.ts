@@ -52,10 +52,22 @@ test.describe('MP3 audio', () => {
     // The step inspector shows the Huffman pair's fields.
     await expect(page.getByTestId('step-inspector')).toContainText('Huffman pair')
 
-    // The Spectrum tab: the current granule's 576 lines, painted.
+    // Jump into frame 2's granule (frame 0 is the silent Xing frame) and
+    // open the Spectrum tab: the current granule's 576 lines, painted.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = timeline.steps
+      const at = steps.findIndex((s: any) => s?.type === 'mp3:granule' && s.frameIndex === 2)
+      timeline.goTo(at)
+    })
     await page.getByTestId('tab-spectrum').click()
     await expect(page.getByTestId('spectrum-panel')).toBeVisible()
     await expect(page.getByTestId('spectrum-canvas')).toBeVisible()
+    await expect(page.getByTestId('spectrum-panel')).toContainText('frame #2')
     await page.waitForTimeout(300)
     const spectrumPainted = await page.evaluate(() => {
       const canvas = document.querySelector('[data-testid="spectrum-canvas"]') as HTMLCanvasElement
@@ -72,7 +84,8 @@ test.describe('MP3 audio', () => {
     await expect(page.getByTestId('reservoir-panel')).toBeVisible()
     await expect(page.getByTestId('reservoir-panel')).toContainText('main data')
 
-    // The Audio tab renders the waveform canvas immediately on switch.
+    // The Audio tab renders the waveform canvas immediately on switch —
+    // the timeline sits in frame 2, so frames 0–1 are drawn.
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('audio-panel')).toBeVisible()
     await expect(page.getByTestId('waveform-canvas')).toBeVisible()

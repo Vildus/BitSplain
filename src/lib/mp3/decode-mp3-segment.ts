@@ -95,7 +95,6 @@ export function decodeMp3Segment(
   const channels = frames[frameStart]?.header.channelMode === 'mono' ? 1 : 2
   const frameSamples = frames[frameStart]?.header.frameSamples ?? 1152
   const pcm = new Int16Array(frameCount * frameSamples * channels)
-  const scratch = new Float32Array(576 * 2)
   const lins = new Float32Array(33 * 64) // (18+15)*64, minimp3.s syn scratch
   const istPos = [new Int8Array(40), new Int8Array(40)]
 
@@ -385,7 +384,6 @@ export function decodeMp3Segment(
     if (reservoirStep) reservoirStep.bytesStoredAfter = newReservoir.reduce((n, s) => n + s.length, 0)
 
     void success
-    void scratch
   }
 
   return {

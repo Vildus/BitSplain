@@ -2710,6 +2710,8 @@ export interface Mp3HuffmanStep extends StepBase {
   yEscape?: number
   /** The Huffman code's bit length. */
   codeLen: number
+  /** The code's bit pattern, MSB first (the packed-tree path). */
+  code: number
 }
 
 /** One count1 quad (v, w, x, y — one bit each, tables A/B). */
@@ -2725,6 +2727,8 @@ export interface Mp3Count1Step extends StepBase {
   /** 0 = table A, 1 = table B. */
   table: number
   codeLen: number
+  /** The quad's code bits, MSB first (table-A second-level lookups included). */
+  code: number
 }
 
 /** A granule-channel's spectrum, fully decoded. */

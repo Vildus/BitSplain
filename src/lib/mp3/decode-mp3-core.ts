@@ -533,6 +533,7 @@ export function decodeHuffman(
     }
     reader.pos += leaf >> 8
     const codeLen = reader.pos - bitStart
+    const code = codeLen > 0 && codeLen <= 32 ? reader.peekFrom(bitStart, codeLen) : 0
     // The two magnitudes (nibbles); 15 escapes via linbits when the
     // table has them. Each nonzero magnitude is followed by a sign bit.
     const x = leaf & 15
@@ -569,6 +570,7 @@ export function decodeHuffman(
       y,
       xEscape,
       yEscape,
+      code,
       codeLen,
     })
     dstPtr += 2
@@ -646,6 +648,7 @@ export function decodeHuffman(
       x: quad[2]!,
       y: quad[3]!,
       table: gr.count1Table,
+      code: codeLen > 0 && codeLen <= 32 ? reader.peekFrom(bitStart, codeLen) : 0,
       codeLen,
     })
     stats.count1Quads++
