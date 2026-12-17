@@ -138,6 +138,17 @@ const currentSymbol = computed<{ tc: number; th: number; symbol: number } | null
     )
     return { tc: 1, th: comp?.acTable ?? 0, symbol: (step.run << 4) | step.size }
   }
+  if (step.type === 'jpeg:eob' || step.type === 'jpeg:eob-run') {
+    // Both decode an AC-table symbol: EOB = 0x00, EOBn = 0xF0-ish.
+    const comp = m.container.scans[step.scanIndex]?.components.find(
+      (c) => c.index === step.componentIndex,
+    )
+    return {
+      tc: 1,
+      th: comp?.acTable ?? 0,
+      symbol: step.type === 'jpeg:eob' ? 0x00 : (step.r + 1) << 4,
+    }
+  }
   return null
 })
 
@@ -215,7 +226,12 @@ const stepTableKey = computed<string | null>(() => {
   if (step.type === 'jpeg:huffman-symbol' || step.type === 'jpeg:huffman-table') {
     return `${step.tc}/${step.th}`
   }
-  if (step.type === 'jpeg:dc' || step.type === 'jpeg:ac') {
+  if (
+    step.type === 'jpeg:dc' ||
+    step.type === 'jpeg:ac' ||
+    step.type === 'jpeg:eob' ||
+    step.type === 'jpeg:eob-run'
+  ) {
     return currentSymbol.value ? `${currentSymbol.value.tc}/${currentSymbol.value.th}` : null
   }
   return null
@@ -255,7 +271,12 @@ const activeReason = computed(() => {
   if (step.type === 'jpeg:huffman-symbol' || step.type === 'jpeg:huffman-table') {
     return 'being defined by the current DHT step'
   }
-  if (step.type === 'jpeg:dc' || step.type === 'jpeg:ac') {
+  if (
+    step.type === 'jpeg:dc' ||
+    step.type === 'jpeg:ac' ||
+    step.type === 'jpeg:eob' ||
+    step.type === 'jpeg:eob-run'
+  ) {
     return `the current step reads from it (${componentName(step.componentIndex)} in this scan)`
   }
   return 'last used — no table context at this step'

@@ -217,6 +217,21 @@ describe('DctPanel', () => {
     expect(wrapper.text()).not.toContain('pinned')
   })
 
+  it('the EOB step lights up its AC-table symbol (0x00)', async () => {
+    const { pinia, timeline } = setup()
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    const eobIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:eob')
+    expect(eobIndex).toBeGreaterThanOrEqual(0)
+    timeline.goTo(eobIndex)
+    await nextTick()
+    // The view follows the AC table of the EOB's component…
+    expect(wrapper.text()).toContain('the current step reads from it')
+    // …and the highlighted row is the EOB symbol 0x00.
+    const highlighted = wrapper.findAll('tr').filter((row) => row.classes().some((cl) => cl.includes('bg-sky-900')))
+    expect(highlighted.length).toBeGreaterThanOrEqual(1)
+    expect(highlighted[0]!.text()).toContain('EOB')
+  })
+
   it('the IDCT grid is a fixed square and the MCU matches its size', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
