@@ -152,3 +152,65 @@ describe('LzmaModelPanel (the probability grids)', () => {
     expect(parsed.some(([r, , b]) => r > b)).toBe(true)
   })
 })
+
+describe('LzmaModelPanel after the EC refactor', () => {
+  it('the packet state advances while scrubbing (the duplicate-case regression)', async () => {
+    // The refactor once shadowed the literal/match cases in
+    // buildSnapshot's switch — the state machine, reps, position and
+    // litState stayed frozen at their initial values forever.
+    const { pinia, timeline } = setup('lzma-text')
+    const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
+    let sawNonZeroState = false
+    let sawMovedReps = false
+    for (const frac of [0.25, 0.5, 0.75, 0.95]) {
+      timeline.goTo(Math.floor(timeline.steps.length * frac))
+      await nextTick()
+      const text = wrapper.get('[data-testid="model-panel"]').text()
+      if (/state\s+[1-9]/.test(text)) sawNonZeroState = true
+      if (!text.includes('reps 1 / 2 / 3 / 4')) sawMovedReps = true
+    }
+    expect(sawNonZeroState).toBe(true)
+    expect(sawMovedReps).toBe(true)
+  })
+
+  it('outlines the current symbol’s touched cells', async () => {
+    const { pinia, fileStore, timeline } = setup('lzma-text')
+    const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
+    const literalIndex = fileStore.timelineSteps.findIndex((s) => s.type === 'lzma:literal')
+    timeline.goTo(literalIndex + 40)
+    await nextTick()
+    const outlined = wrapper.findAll('[data-testid="model-panel"] .outline')
+    expect(outlined.length).toBeGreaterThanOrEqual(1)
+    expect(wrapper.get('[data-testid="model-symbol-readout"]').text()).toContain('cells touched')
+  })
+
+  it('the literal-context and posState switchers: auto follows, manual browses', async () => {
+    const { pinia, timeline } = setup('lzma-text')
+    const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
+    timeline.goTo(Math.floor(timeline.steps.length * 0.5))
+    await nextTick()
+
+    // Auto: the header names the decode's context.
+    const header = () => wrapper.get('[data-testid="model-panel"]').text()
+    expect(header()).toMatch(/litState \d+ of \d+/)
+
+    // Manual: pick a context — auto turns off, the shown context
+    // follows the selection.
+    const select = wrapper.get('[data-testid="model-lit-switcher"] select')
+    await select.setValue('5')
+    await nextTick()
+    expect(header()).toContain('litState 5 of')
+    // Auto restores the follow.
+    await wrapper.get('[data-testid="model-lit-switcher"] button').trigger('click')
+    await nextTick()
+    expect(header()).toMatch(/litState \d+ of \d+/)
+
+    // The posState switcher behaves the same, and the low/mid trees
+    // for the chosen posState render.
+    const posSelect = wrapper.get('[data-testid="model-pos-switcher"] select')
+    await posSelect.setValue('2')
+    await nextTick()
+    expect(header()).toContain('length coder')
+    expect(wrapper.get('[data-testid="model-panel"]').text()).toContain('rep_len_mid')
+  })
+})

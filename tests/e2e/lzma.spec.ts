@@ -23,6 +23,29 @@ test.describe('LZMA streams (.lzma)', () => {
     const cells = await page.locator('[data-testid="model-panel"] div[style*="rgb"]').count()
     expect(cells).toBeGreaterThan(1000)
 
+    // The packet state advances (the duplicate-case regression once
+    // froze it at 0) and the current symbol outlines its touched
+    // cells.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(Math.floor(timeline.steps.length * 0.9))
+    })
+    await expect(page.getByTestId('model-panel')).toContainText('cells touched')
+    const outlined = await page.locator('[data-testid="model-panel"] .outline').count()
+    expect(outlined).toBeGreaterThanOrEqual(1)
+
+    // The literal-context switcher: manual browsing turns auto off,
+    // auto restores the follow.
+    const litSwitcher = page.locator('[data-testid="model-lit-switcher"]')
+    await litSwitcher.locator('select').selectOption('5')
+    await expect(page.getByTestId('model-panel')).toContainText('litState 5 of')
+    await litSwitcher.locator('button').click()
+    await expect(page.getByTestId('model-panel')).toContainText(/litState \d+ of/)
+
     // Walking the timeline lands on SYMBOL steps now (the binary
     // decisions live inside them, walked on the EC tab) — the
     // description names the bit count.

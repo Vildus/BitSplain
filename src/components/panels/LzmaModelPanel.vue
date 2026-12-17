@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -118,14 +118,6 @@ function buildSnapshot(steps: DecodeStep[], upto: number): ModelSnapshot {
   for (let i = 0; i <= upto && i < steps.length; i++) {
     const step = steps[i]!
     switch (step.type) {
-      case 'lzma:literal':
-      case 'lzma:match':
-      case 'lzma:eos': {
-        // The bit decisions live INSIDE the symbol step now (the EC
-        // tab walks them); the probability state advances with each.
-        for (const record of step.rcBits) applyRecord(record)
-        break
-      }
       case 'lzma:header-field':
         if (step.field === 'properties' && typeof step.value === 'number') {
           const props = decodeProps(step.value)
@@ -164,14 +156,21 @@ function buildSnapshot(steps: DecodeStep[], upto: number): ModelSnapshot {
         snap.position += step.length
         break
       case 'lzma:literal':
+        // The bit decisions live INSIDE the symbol step (the EC tab
+        // walks them); the probability state advances with each.
+        for (const record of step.rcBits) applyRecord(record)
         snap.state = literalTransition(snap.state)
         snap.position++
         snap.lastLitState = step.litState
         break
       case 'lzma:match':
+        for (const record of step.rcBits) applyRecord(record)
         snap.state = step.stateAfter
         snap.reps = [...step.repsAfter]
         snap.position += step.length
+        break
+      case 'lzma:eos':
+        for (const record of step.rcBits) applyRecord(record)
         break
     }
   }
@@ -187,6 +186,63 @@ function decodeProps(props: number): { lc: number; lp: number; pb: number } {
 }
 
 const snapshot = computed(() => buildSnapshot(timeline.steps, timeline.current))
+
+/** The current (or most recent) symbol step — whose cells we outline. */
+const currentSymbol = computed(() => {
+  const steps = timeline.steps
+  const idx = Math.min(timeline.current, steps.length - 1)
+  for (let i = idx; i >= 0; i--) {
+    const step = steps[i]!
+    if (step.type === 'lzma:literal' || step.type === 'lzma:match' || step.type === 'lzma:eos') {
+      return step
+    }
+  }
+  return null
+})
+
+/** The cells the current symbol's decisions touched: variable → a set
+ *  of indices (one symbol touches many cells — its fingerprint
+ *  across the model, outlined everywhere it appears). */
+const touched = computed(() => {
+  const map = new Map<string, Set<number>>()
+  const step = currentSymbol.value
+  if (!step) return map
+  for (const record of step.rcBits) {
+    const set = map.get(record.variable) ?? new Set<number>()
+    set.add(record.index)
+    map.set(record.variable, set)
+  }
+  return map
+})
+
+const touchedCount = computed(() => {
+  let n = 0
+  for (const set of touched.value.values()) n += set.size
+  return n
+})
+
+const isTouched = (variable: string, index: number): boolean =>
+  touched.value.get(variable)?.has(index) ?? false
+
+// --- the literal context switcher (the webp view-chips pattern:
+//     auto follows the decode, manual selection browses) ---
+const litAuto = ref(true)
+const litManual = ref(0)
+/** The literal context shown: auto = the decode's last one. */
+const litStateShown = computed(() => (litAuto.value ? snapshot.value.lastLitState : litManual.value))
+const litStateCount = computed(() => 1 << (snapshot.value.lc + snapshot.value.lp))
+
+// --- the length-coder posState switcher (low/mid trees are
+//     per-posState; previously not shown at all) ---
+const posAuto = ref(true)
+const posManual = ref(0)
+/** The current symbol's posState (position & pb mask). */
+const currentPosState = computed(() => {
+  const snap = snapshot.value
+  return snap.position & ((1 << snap.pb) - 1)
+})
+const posStateShown = computed(() => (posAuto.value ? currentPosState.value : posManual.value))
+const posStateCount = computed(() => 1 << snapshot.value.pb)
 
 /** Cell color for a probability: red (bit 1 likely) ↔ blue (bit 0 likely). */
 function probColor(p: number): string {
@@ -208,7 +264,7 @@ function probColor(p: number): string {
 }
 
 const literalGrid = computed(() => {
-  const base = snapshot.value.lastLitState * 0x300
+  const base = litStateShown.value * 0x300
   return Array.from({ length: 0x300 }, (_, i) => ({
     index: base + i,
     prob: snapshot.value.literal[base + i]!,
@@ -239,6 +295,18 @@ const highCells = computed(() =>
   Array.from({ length: 256 }, (_, i) => ({ index: i, prob: snapshot.value.len.high[i]! })),
 )
 
+/** The per-posState low/mid trees for the shown posState (both the
+ *  match and rep length coders). */
+const lenLowMidCells = computed(() => {
+  const ps = posStateShown.value
+  return {
+    lenLow: Array.from({ length: 8 }, (_, i) => ({ index: ps * 8 + i, prob: snapshot.value.len.low[ps * 8 + i]! })),
+    lenMid: Array.from({ length: 8 }, (_, i) => ({ index: ps * 8 + i, prob: snapshot.value.len.mid[ps * 8 + i]! })),
+    repLenLow: Array.from({ length: 8 }, (_, i) => ({ index: ps * 8 + i, prob: snapshot.value.repLen.low[ps * 8 + i]! })),
+    repLenMid: Array.from({ length: 8 }, (_, i) => ({ index: ps * 8 + i, prob: snapshot.value.repLen.mid[ps * 8 + i]! })),
+  }
+})
+
 const repRow = (name: 'isRep' | 'isRepG0' | 'isRepG1' | 'isRepG2') =>
   Array.from({ length: 12 }, (_, i) => ({
     index: i,
@@ -266,6 +334,14 @@ const props = computed(() => {
         <span class="font-bold text-amber-300">{{ snapshot.state }}</span> · reps
         {{ snapshot.reps.map((r) => r + 1).join(' / ') }}
       </span>
+      <span
+        v-if="currentSymbol"
+        class="ml-auto font-mono text-[11px] text-sky-400"
+        data-testid="model-symbol-readout"
+      >
+        current symbol: {{ currentSymbol.rcBits.length }} decisions,
+        {{ touchedCount }} cells touched (outlined below)
+      </span>
     </header>
 
     <!-- is_match: the packet-header decision, 12 states × 16 posStates -->
@@ -277,6 +353,7 @@ const props = computed(() => {
         <template v-for="(cell, i) in matchGrid" :key="cell.index">
           <div
             class="flex h-4 items-center justify-center rounded-[1px] text-[8px] font-bold text-black/60"
+            :class="{ 'outline outline-2 outline-sky-300': isTouched('isMatch', cell.index) }"
             :style="{ backgroundColor: probColor(cell.prob) }"
             :title="`is_match[${Math.floor(i / 16)}][${i % 16}] = ${cell.prob}`"
           />
@@ -304,8 +381,11 @@ const props = computed(() => {
           v-for="cell in row.cells"
           :key="cell.index"
           class="h-4 w-4 rounded-[1px]"
+          :class="{ 'outline outline-2 outline-sky-300': isTouched(
+            row.name === 'is_rep' ? 'isRep' : row.name === 'is_rep_g0' ? 'isRepG0' : row.name === 'is_rep_g1' ? 'isRepG1' : 'isRepG2',
+            cell.index,
+          ) }"
           :style="{ backgroundColor: probColor(cell.prob) }"
-
           :title="`${row.name}[${cell.index}] = ${cell.prob}`"
         />
       </div>
@@ -320,6 +400,7 @@ const props = computed(() => {
             v-for="(cell, i) in rep0LongGrid"
             :key="cell.index"
             class="h-4 rounded-[1px]"
+            :class="{ 'outline outline-2 outline-sky-300': isTouched('isRep0Long', cell.index) }"
             :style="{ backgroundColor: probColor(cell.prob) }"
             :title="`is_rep0_long[${Math.floor(i / 16)}][${i % 16}] = ${cell.prob}`"
           />
@@ -327,17 +408,40 @@ const props = computed(() => {
       </div>
     </section>
 
-    <!-- literal grid for the active context -->
+    <!-- literal grid: auto-follows the decode's context, or browse
+         them manually (the webp view-chips pattern). -->
     <section>
-      <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-        literal probabilities — 0x300 cells for the active context (litState
-        {{ snapshot.lastLitState }})
+      <h4 class="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <span>
+          literal probabilities — 0x300 cells per context (litState
+          {{ litStateShown }} of {{ litStateCount }})
+        </span>
+        <span class="flex items-center gap-1 font-normal normal-case" data-testid="model-lit-switcher">
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="litAuto ? 'bg-amber-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="Follow the decode — the last literal's context is shown"
+            @click="litAuto = true"
+          >
+            auto
+          </button>
+          <select
+            v-model.number="litManual"
+            class="rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-[10px] text-slate-300"
+            :title="litAuto ? 'manual browsing — picking a context turns auto off' : 'the shown literal context'"
+            @change="litAuto = false"
+          >
+            <option v-for="c of litStateCount" :key="c" :value="c - 1">litState {{ c - 1 }}</option>
+          </select>
+        </span>
       </h4>
       <div class="inline-grid gap-px" style="grid-template-columns: repeat(48, minmax(0.75rem, 1fr)); width: fit-content">
         <div
           v-for="cell in literalGrid"
           :key="cell.index"
           class="h-3 rounded-[1px]"
+          :class="{ 'outline outline-2 outline-sky-300': isTouched('literal', cell.index) }"
           :style="{ backgroundColor: probColor(cell.prob) }"
           :title="`literal[${cell.index}] = ${cell.prob}`"
         />
@@ -354,6 +458,7 @@ const props = computed(() => {
           v-for="cell in posSlotGrid"
           :key="cell.index"
           class="h-3.5 rounded-[1px]"
+          :class="{ 'outline outline-2 outline-sky-300': isTouched('posSlot', cell.index) }"
           :style="{ backgroundColor: probColor(cell.prob) }"
           :title="`pos_slot[${Math.floor(cell.index / 64)}][${cell.index % 64}] = ${cell.prob}`"
         />
@@ -364,6 +469,7 @@ const props = computed(() => {
             v-for="cell in specPosCells"
             :key="cell.index"
             class="h-3 w-3 rounded-[1px]"
+            :class="{ 'outline outline-2 outline-sky-300': isTouched('specPos', cell.index) }"
             :style="{ backgroundColor: probColor(cell.prob) }"
             :title="`spec_pos[${cell.index}] = ${cell.prob}`"
           />
@@ -373,6 +479,7 @@ const props = computed(() => {
             v-for="cell in alignCells"
             :key="cell.index"
             class="h-3.5 w-3.5 rounded-[1px]"
+            :class="{ 'outline outline-2 outline-sky-300': isTouched('align', cell.index) }"
             :style="{ backgroundColor: probColor(cell.prob) }"
             :title="`align[${cell.index}] = ${cell.prob}`"
           />
@@ -380,26 +487,72 @@ const props = computed(() => {
       </div>
     </section>
 
-    <!-- length coder -->
-    <section>
-      <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-        length coder — len_high tree (256 cells; low/mid trees are per-posState)
+    <!-- length coder: the shared high tree + the per-posState low/mid
+         trees (auto-follows the decode's posState, or browse). -->
+    <section class="space-y-2">
+      <h4 class="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <span>length coder — high tree (256), low/mid trees per posState</span>
+        <span class="flex items-center gap-1 font-normal normal-case" data-testid="model-pos-switcher">
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="posAuto ? 'bg-amber-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="Follow the decode — the current position's posState is shown"
+            @click="posAuto = true"
+          >
+            auto
+          </button>
+          <select
+            v-model.number="posManual"
+            class="rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-[10px] text-slate-300"
+            :title="posAuto ? 'manual browsing — picking a posState turns auto off' : 'the shown posState'"
+            @change="posAuto = false"
+          >
+            <option v-for="ps of posStateCount" :key="ps" :value="ps - 1">posState {{ ps - 1 }}</option>
+          </select>
+        </span>
       </h4>
       <div class="inline-grid gap-px" style="grid-template-columns: repeat(32, minmax(0.85rem, 1fr)); width: fit-content">
         <div
           v-for="cell in highCells"
           :key="cell.index"
           class="h-3.5 rounded-[1px]"
+          :class="{ 'outline outline-2 outline-sky-300': isTouched('lenHigh', cell.index) }"
           :style="{ backgroundColor: probColor(cell.prob) }"
           :title="`len_high[${cell.index}] = ${cell.prob}`"
         />
+      </div>
+      <div class="flex flex-wrap items-center gap-4 font-mono text-[10px]">
+        <div
+          v-for="(cells, label) of { 'len_low': lenLowMidCells.lenLow, 'len_mid': lenLowMidCells.lenMid, 'rep_len_low': lenLowMidCells.repLenLow, 'rep_len_mid': lenLowMidCells.repLenMid }"
+          :key="label"
+          class="flex items-center gap-1"
+        >
+          <span class="text-slate-500">{{ label }}</span>
+          <div class="flex gap-px">
+            <div
+              v-for="cell in cells"
+              :key="cell.index"
+              class="h-3.5 w-3.5 rounded-[1px]"
+              :class="{
+                'outline outline-2 outline-sky-300': isTouched(
+                  label === 'len_low' ? 'lenLow' : label === 'len_mid' ? 'lenMid' : label === 'rep_len_low' ? 'repLenLow' : 'repLenMid',
+                  cell.index,
+                ),
+              }"
+              :style="{ backgroundColor: probColor(cell.prob) }"
+              :title="`${label}[${cell.index}] = ${cell.prob}`"
+            />
+          </div>
+        </div>
       </div>
     </section>
 
     <p class="text-[10px] leading-relaxed text-slate-600">
       Red cells predict bit 1, blue cells predict bit 0, slate is undecided (1024 ≈ ½). Every
       range-coder decision shifts its cell by ±1/32 toward the observed bit — scrub the timeline
-      and watch the model learn. The outlined cell is the current step's decision.
+      and watch the model learn. The outlined cells are the CURRENT SYMBOL's decisions — its
+      fingerprint across the model (walk them bit by bit on the EC tab).
       <template v-if="props">
         This .lzma stream: lc {{ props.lc }}, lp {{ props.lp }}, pb {{ props.pb }},
         {{ props.uncompressedSize === null ? 'end-marker terminated' : 'size-terminated' }}.
