@@ -77,6 +77,8 @@ test.describe('Ogg Opus entropy decoder tab', () => {
     // anchor marked. A range step anchors from the FRONT.
     await expect(page.getByTestId('ec-layout')).toBeVisible()
     await expect(panel).toContainText('range coder — consuming from the FRONT')
+    // The live budget readout: the actual region sizes + the gap.
+    await expect(page.getByTestId('ec-layout-readout')).toContainText('untouched')
 
     // A raw-bits step (fine energy): the anchor hops to the END and the
     // strip explains it.

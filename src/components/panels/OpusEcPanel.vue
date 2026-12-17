@@ -49,9 +49,11 @@ const frame = computed(() => {
 })
 
 /** The frame-layout strip: where the anchor sits in the two read
- *  directions. The range coder consumes from the FRONT (irregularly —
- *  only on renormalization); raw bits are packed from the END,
- *  backwards. The anchor hops between the two — by design (RFC 6716). */
+ *  directions — with the regions at their ACTUAL sizes. The range
+ *  coder consumes from the FRONT (irregularly — only on
+ *  renormalization); raw bits are packed from the END, backwards.
+ *  Both regions grow toward each other; the gap between them is the
+ *  untouched byte budget (the encoder guarantees they never collide). */
 const layout = computed(() => {
   const s = step.value
   const f = frame.value
@@ -62,12 +64,40 @@ const layout = computed(() => {
   const positionPct = fromEnd
     ? 100 - Math.max(0, ((f.end - anchor) / (f.end - f.start)) * 100)
     : Math.min(100, ((anchor - f.start) / (f.end - f.start)) * 100)
+
+  // The two real boundaries: walk the packet's EC steps up to the
+  // cursor. The FRONT pointer is the latest range-coded anchor end;
+  // the raw region's left edge is the minimum raw-bits anchor start
+  // (each raw-bits step anchors exactly the bytes its bits live in).
+  const steps = scope.value?.steps ?? []
+  const idx = steps.indexOf(s)
+  let front = f.start
+  let back = f.end
+  for (let i = 0; i <= idx; i++) {
+    const st = steps[i]
+    if (!st) continue
+    if (st.type !== 'celt:ec' && st.type !== 'silk:ec') continue
+    if (st.packetIndex !== s.packetIndex) continue
+    if (st.method === 'raw-bits') {
+      back = Math.min(back, Math.floor(st.bitStart / 8))
+    } else {
+      front = Math.max(front, Math.ceil(st.bitEnd / 8))
+    }
+  }
+  const frameBytes = f.end - f.start
+  const clamp = (v: number): number => Math.max(0, Math.min(100, v))
   return {
-    anchorPct: Math.max(0, Math.min(100, positionPct)),
+    anchorPct: clamp(positionPct),
     fromEnd,
     anchor,
-    frameBytes: f.end - f.start,
+    frameBytes,
     byteInFrame: fromEnd ? f.end - anchor : anchor - f.start,
+    // The actual regions.
+    frontPct: clamp(((front - f.start) / frameBytes) * 100),
+    backPct: clamp(((f.end - back) / frameBytes) * 100),
+    frontBytes: front - f.start,
+    backBytes: f.end - back,
+    gapBytes: Math.max(0, back - front),
   }
 })
 
@@ -121,16 +151,31 @@ const interval = computed(() => {
       <section v-if="layout" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-layout">
         <h4 class="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           <span>the frame's two read directions</span>
-          <span class="font-mono text-[10px] font-normal normal-case text-slate-500">
+          <span class="font-mono text-[10px] font-normal normal-case text-slate-500" data-testid="ec-layout-readout">
             {{ layout.fromEnd ? `raw bits — packed from the END, byte ${layout.byteInFrame} from the right` : `range coder — consuming from the FRONT, byte ${layout.byteInFrame}` }}
-            of {{ layout.frameBytes }}
+            of {{ layout.frameBytes }} ·
+            range {{ layout.frontBytes }} B · raw {{ layout.backBytes }} B · {{ layout.gapBytes }} B untouched
           </span>
         </h4>
         <div class="relative h-9">
-          <!-- The range-coded region grows from the left… -->
-          <div class="absolute inset-y-2 left-0 w-[45%] rounded-l-lg bg-sky-950/60" />
-          <div class="absolute inset-y-2 right-0 w-[45%] rounded-r-lg bg-purple-950/60" />
-          <div class="absolute inset-y-2 left-[45%] right-[45%] border-x border-dashed border-slate-600" />
+          <!-- The ACTUAL regions: range data grows from the left as far
+               as the coder has renormalized; raw bits from the right
+               as far as they have accumulated. The gap between them is
+               the untouched byte budget — it shrinks as the decode
+               proceeds (the two never collide, by encoder guarantee). -->
+          <div
+            class="absolute inset-y-2 left-0 rounded-l-lg bg-sky-950/60"
+            :style="{ width: `${layout.frontPct}%` }"
+          />
+          <div
+            class="absolute inset-y-2 right-0 rounded-r-lg bg-purple-950/60"
+            :style="{ width: `${layout.backPct}%` }"
+          />
+          <!-- The gap (the remaining budget) — dashed until touched. -->
+          <div
+            class="absolute inset-y-2 border-x border-dashed border-slate-600"
+            :style="{ left: `${layout.frontPct}%`, right: `${layout.backPct}%` }"
+          />
           <span class="absolute left-2 top-1/2 -translate-y-1/2 text-[9px] font-semibold text-sky-400">range data →</span>
           <span class="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-semibold text-purple-300">← raw bits</span>
           <!-- The anchor: where this decision read from. -->
@@ -145,10 +190,11 @@ const interval = computed(() => {
           >▼</span>
         </div>
         <p class="mt-1.5 text-[10px] leading-relaxed text-slate-500">
-          One range decoder, two directions: it consumes bytes from the front only when its
-          internal range narrows enough to <em>renormalize</em> — bursts of 0, 0, 1, 2 bytes are normal.
-          Raw bits (fine energy, the low bits of large PVQ codewords) are packed from the frame's
-          <em>end</em>, backwards — so during PVQ decoding the anchor hops front ↔ back by design.
+          One range decoder, two directions: the <em>sky</em> region grows from the front as the
+          coder <em>renormalizes</em> (bursts of 0, 0, 1, 2 bytes are normal); the <em>purple</em>
+          region grows from the end as raw bits accumulate (fine energy, the low bits of large
+          PVQ codewords). The dashed gap is the untouched budget — it shrinks as the decode
+          proceeds, and the anchor hops front ↔ back between the two regions by design.
         </p>
       </section>
 
