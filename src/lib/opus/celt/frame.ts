@@ -274,7 +274,11 @@ export function* decodeCeltFrame(
     // The anti-collapse bit + the final energy refinement.
     let antiCollapseOn = false
     if (allocation.antiCollapseRsv > 0) {
-      antiCollapseOn = (yield* dec.decodeBits(1, 'anti-collapse')) === 1
+      antiCollapseOn =
+        (yield* dec.decodeBits(1, 'anti-collapse', {
+          valueLabel: 'transient frames only: force energy into collapsed (all-zero) bands to avoid the gap clapping shut',
+          destination: 'the post-energy floor of collapsed bands',
+        })) === 1
     }
     
     yield* unquantEnergyFinalise(
@@ -499,7 +503,10 @@ function* unquantEnergyFinalise(
     for (let i = start; i < end && bitsLeft >= c; i++) {
       if (fineQuant[i]! >= 8 || finePriority[i]! !== prio) continue
       for (let ch = 0; ch < c; ch++) {
-        const q2 = yield* dec.decodeBits(1, `final energy ch${ch} band ${i}`)
+        const q2 = yield* dec.decodeBits(1, `final energy ch${ch} band ${i}`, {
+          valueLabel: 'the fine-energy bit — one extra bit of precision on this band\'s energy (±1/2 dB)',
+          destination: `band ${i}\'s final energy`,
+        })
         const offset = (q2 - 0.5) * (1 << (14 - fineQuant[i]! - 1)) * (1 / 16384)
         energies[ch]![i] = energies[ch]![i]! + offset
         bitsLeft--

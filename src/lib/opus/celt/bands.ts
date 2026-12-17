@@ -204,9 +204,15 @@ function* computeTheta(
         const fl = v <= x0 ? p0 * v : v - 1 - x0 + (x0 + 1) * p0
         const fh = v <= x0 ? p0 * (v + 1) : v - x0 + (x0 + 1) * p0
         return { fl, fh, value: v }
+      }, {
+        valueLabel: 'the stereo angle θ in qn steps — how the band\'s energy splits between mid and side',
+        destination: 'imid/iside (the M/S energy split of this band)',
       })
     } else if (b0Pdf > 1 || stereo) {
-      itheta = yield* dec.decodeUint(qn + 1, `${ctx.bandLabel} theta`)
+      itheta = yield* dec.decodeUint(qn + 1, `${ctx.bandLabel} theta`, {
+        valueLabel: 'the angle index in qn steps — the M/S energy split of the band',
+        destination: 'imid/iside (the M/S energy split of this band)',
+      })
     } else {
       // Triangular pdf.
       const half = qn >> 1
@@ -225,12 +231,18 @@ function* computeTheta(
           fs = qn + 1 - v
         }
         return { fl, fh: fl + fs, value: v }
+      }, {
+        valueLabel: 'the time-split angle — how the band\'s energy splits between its halves (triangular pdf)',
+        destination: 'the band\'s sub-band energy split',
       })
     }
     itheta = Math.floor((itheta * 16384) / qn)
   } else if (stereo) {
     if (bRef.b > 2 << BITRES && ctx.remainingBits > 2 << BITRES) {
-      inv = yield* dec.decodeBitLogp(2, `${ctx.bandLabel} stereo inversion`)
+      inv = yield* dec.decodeBitLogp(2, `${ctx.bandLabel} stereo inversion`, {
+        bits: ['normal phase', 'inverted — side subtracts instead of adds'],
+        destination: 'the side channel\'s sign at the M/S merge',
+      })
     }
     itheta = 0
   }
@@ -269,7 +281,10 @@ function* quantBandN1(
   for (const chan of channels) {
     let sign = 0
     if (ctx.remainingBits >= 1 << BITRES) {
-      sign = yield* ctx.dec.decodeBits(1, `${ctx.bandLabel} sign`)
+      sign = yield* ctx.dec.decodeBits(1, `${ctx.bandLabel} sign`, {
+        valueLabel: 'the single coefficient\'s sign (1 = negative)',
+        destination: 'the band\'s one coefficient',
+      })
       ctx.remainingBits -= 1 << BITRES
     }
     chan[0] = sign ? -1 : 1
@@ -578,7 +593,10 @@ function* quantBandStereo(
     const y2 = c ? x : y
     let sign = 0
     if (sbits) {
-      sign = yield* ctx.dec.decodeBits(1, `${ctx.bandLabel} side sign`)
+      sign = yield* ctx.dec.decodeBits(1, `${ctx.bandLabel} side sign`, {
+        valueLabel: 'the side channel\'s sign for its two coefficients (1 = flipped)',
+        destination: 'the side channel\'s phase at the M/S merge',
+      })
     }
     sign = 1 - 2 * sign
     cm = yield* quantBand(ctx, x2, n, mbits, bBlocks, lowband, lm, lowbandOut, 1, lowbandScratch, origFill)

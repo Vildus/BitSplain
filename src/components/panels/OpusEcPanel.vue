@@ -144,6 +144,43 @@ function hex(v: number): string {
         </span>
       </header>
 
+      <!-- What this decision MEANS — the caller's semantics. -->
+      <section
+        v-if="step.meaning"
+        class="shrink-0 rounded-xl border border-emerald-900/50 bg-emerald-950/20 p-3"
+        data-testid="ec-meaning"
+      >
+        <h4 class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+          what it means
+        </h4>
+        <p class="text-xs leading-relaxed text-emerald-100">
+          {{ step.meaning.label }}
+          <span v-if="step.meaning.destination" class="text-emerald-400/70">
+            — feeds {{ step.meaning.destination }}
+          </span>
+        </p>
+        <!-- The alphabet table: what each symbol COULD have been. -->
+        <div
+          v-if="step.meaning.alphabet"
+          class="mt-2 max-h-44 overflow-y-auto rounded-lg border border-emerald-900/40"
+          data-testid="ec-alphabet"
+        >
+          <table class="w-full font-mono text-[11px]">
+            <tbody>
+              <tr
+                v-for="(label, sym) of step.meaning.alphabet"
+                :key="sym"
+                class="border-t border-emerald-900/30"
+                :class="sym === step.value ? 'bg-emerald-800/60 font-bold text-emerald-50' : 'text-slate-300'"
+              >
+                <td class="w-10 px-2 py-0.5 text-slate-500">{{ sym }}</td>
+                <td class="px-2 py-0.5">{{ label }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- The frame layout: two read directions, by design. -->
       <section v-if="layout" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-layout">
         <h4 class="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">

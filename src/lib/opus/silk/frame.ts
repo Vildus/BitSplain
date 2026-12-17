@@ -55,10 +55,16 @@ function* decodeFlagsOnDec(
   for (let n = 0; n < channels; n++) {
     const vadsCh: number[] = []
     for (let i = 0; i < nFrames; i++) {
-      vadsCh.push(yield* dec.decodeBitLogp(1, `VAD flag ch${n} frame ${i}`))
+      vadsCh.push(yield* dec.decodeBitLogp(1, `VAD flag ch${n} frame ${i}`, {
+        bits: ['no voice activity', 'voice activity detected'],
+        destination: 'the frame\'s DTX/discontinuity handling',
+      }))
     }
     vads.push(vadsCh)
-    lbrrFlag.push(yield* dec.decodeBitLogp(1, `LBRR flag ch${n}`))
+    lbrrFlag.push(yield* dec.decodeBitLogp(1, `LBRR flag ch${n}`, {
+      bits: ['no redundancy present', 'LBRR redundancy follows the payload'],
+      destination: 'whether the low-bitrate redundancy frame decodes',
+    }))
   }
   for (let n = 0; n < channels; n++) {
     const flagsCh = new Array<number>(nFrames).fill(0)
@@ -73,6 +79,10 @@ function* decodeFlagsOnDec(
               : new Uint8Array([215, 195, 166, 125, 110, 82, 0]),
             8,
             `LBRR flags ch${n}`,
+            {
+              valueLabel: 'the redundancy flags bit-packed as one symbol (+1 bias)',
+              destination: 'which sub-frames carry LBRR redundancy',
+            },
           )) + 1
         for (let i = 0; i < nFrames; i++) flagsCh[i] = (symbol >> i) & 1
       }

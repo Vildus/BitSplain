@@ -242,7 +242,10 @@ export function* decodePulses(
   context: string,
 ): Generator<DecodeStep, { yy: number; iy: number[]; ft: number; index: number }> {
   const ft = pvqU(n, k) + pvqU(n, k + 1)
-  const i = yield* dec.decodeUint(ft, context)
+  const i = yield* dec.decodeUint(ft, context, {
+    valueLabel: `the PVQ codeword index — cwrsi turns it into ${k} unit pulses over ${n} spectrum lines`,
+    destination: 'iy[] — the band\'s normalized pulse vector',
+  })
   const iy = new Array<number>(n).fill(0)
   const yy = cwrsi(n, k, i, iy)
   return { yy, iy, ft, index: i }

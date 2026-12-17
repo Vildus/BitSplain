@@ -39,7 +39,10 @@ function* shellRead(
 ): Generator<DecodeStep, number> {
   if (p <= 0) return 0
   const offs = SHELL_CODE_TABLE_OFFSETS[p]!
-  return yield* dec.decodeIcdf(new Uint8Array(table.slice(offs, offs + p + 1)), 8, 'shell split')
+  return yield* dec.decodeIcdf(new Uint8Array(table.slice(offs, offs + p + 1)), 8, 'shell split', {
+    valueLabel: 'this subtree\'s pulse count split between its two halves',
+    destination: 'the block\'s per-sample amplitudes',
+  })
 }
 
 /**
@@ -135,6 +138,10 @@ export function* decodeSilkPulses(
     new Uint8Array(RATE_LEVELS_ICDF.slice((signalType >> 1) * 9, (signalType >> 1) * 9 + 9)),
     8,
     `excitation rate level (ch ${sub})`,
+    {
+      valueLabel: 'the pulse-count distribution\'s rate level (how dense the excitation is)',
+      destination: 'which per-block pulse-count table applies',
+    },
   )
 
   // ---- the per-block pulse counts, with LSB escapes ----
@@ -153,13 +160,20 @@ export function* decodeSilkPulses(
       new Uint8Array(cdfBase),
       8,
       `pulse count block ${i} (ch ${sub})`,
+      {
+        valueLabel: `block ${i}\'s total pulses (${SILK_MAX_PULSES + 1} = escape: more, read the next level)`,
+        destination: `sumPulses[${i}] — the block\'s excitation density`,
+      },
     )
     while (sum === SILK_MAX_PULSES + 1) {
       nLshifts[i]!++
       // At 10 shifts the table no longer offers the escape value.
       const table =
         nLshifts[i] === 10 ? new Uint8Array(cdfLast.slice(0, -1)) : new Uint8Array(cdfLast)
-      sum = yield* dec.decodeIcdf(table, 8, `pulse count escape block ${i} (ch ${sub})`)
+      sum = yield* dec.decodeIcdf(table, 8, `pulse count escape block ${i} (ch ${sub})`, {
+        valueLabel: 'the escaped count\'s continuation (shifted one level up)',
+        destination: `sumPulses[${i}] with ${'nLshifts'} extra LSB passes`,
+      })
     }
     sumPulses[i] = sum
   }
@@ -189,6 +203,10 @@ export function* decodeSilkPulses(
             new Uint8Array(LSB_ICDF),
             8,
             `pulse LSB block ${i} sample ${k} (ch ${sub})`,
+            {
+              valueLabel: 'one low bit of the amplitude (large pulses carry extra LSBs)',
+              destination: `pulses[${i}·16+${k}]\'s magnitude`,
+            },
           )
         }
         pulses[base + k] = absQ
@@ -213,7 +231,10 @@ export function* decodeSilkPulses(
         const base = i * SHELL_CODEC_FRAME_LENGTH
         for (let j = 0; j < SHELL_CODEC_FRAME_LENGTH; j++) {
           if (pulses[base + j]! > 0) {
-            const s = yield* dec.decodeIcdf(icdf, 8, `pulse sign block ${i} sample ${j} (ch ${sub})`)
+            const s = yield* dec.decodeIcdf(icdf, 8, `pulse sign block ${i} sample ${j} (ch ${sub})`, {
+              alphabet: ['negative', 'positive'],
+              destination: `pulses[${i}·16+${j}]\'s sign`,
+            })
             pulses[base + j] = pulses[base + j]! * (s === 0 ? -1 : 1)
           }
         }

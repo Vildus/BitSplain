@@ -77,7 +77,11 @@ export function* decodeCeltOpening(
   if (tell >= totalBits) {
     silence = true
   } else if (tell === 1) {
-    silence = (yield* dec.decodeBitLogp(15, 'silence')) === 1
+    silence =
+      (yield* dec.decodeBitLogp(15, 'silence', {
+        bits: ['no — audio follows', 'yes — the frame decodes to silence'],
+        destination: 'skips the whole frame decode (drains the coder)',
+      })) === 1
     // NOTE: libopus does NOT refresh `tell` here — the post-filter
     // header's budget check still sees the pre-flag tell of 1.
   }
@@ -93,15 +97,30 @@ export function* decodeCeltOpening(
   //      hybrid's high band starts at 17 and skips it) ----
   let postfilter: CeltFrameOpening['postfilter']
   if (start === 0 && tell + 16 <= totalBits) {
-    const present = yield* dec.decodeBitLogp(1, 'post-filter present')
+    const present = yield* dec.decodeBitLogp(1, 'post-filter present', {
+      bits: ['none', 'present — pitch, gain and taps follow'],
+      destination: 'the decoder-side long-term post-filter',
+    })
     if (present === 1) {
-      const octave = yield* dec.decodeUint(6, 'post-filter pitch octave')
-      const pitchBits = yield* dec.decodeBits(4 + octave, 'post-filter pitch offset')
+      const octave = yield* dec.decodeUint(6, 'post-filter pitch octave', {
+        valueLabel: 'the period-doubling count — the pitch is 16·2^octave taps',
+        destination: 'scales the post-filter period',
+      })
+      const pitchBits = yield* dec.decodeBits(4 + octave, 'post-filter pitch offset', {
+        valueLabel: 'the fine period within the octave — pitch = 16·2^octave + this − 1 taps',
+        destination: 'the post-filter period',
+      })
       const pitch = (16 << octave) + pitchBits - 1
-      const qg = yield* dec.decodeBits(3, 'post-filter gain')
+      const qg = yield* dec.decodeBits(3, 'post-filter gain', {
+        valueLabel: 'the gain/8 — how strongly the filter applies (qg/8, clamped to [−1, 1])',
+        destination: 'the post-filter strength',
+      })
       let tapset = 0
       if (dec.tell + 2 <= totalBits) {
-        tapset = yield* dec.decodeIcdf(new Uint8Array(tapsetIcdf), 2, 'post-filter tap set')
+        tapset = yield* dec.decodeIcdf(new Uint8Array(tapsetIcdf), 2, 'post-filter tap set', {
+          alphabet: ['periodic taps — for harmonic content', 'flat taps — for noise', 'linear-phase taps'],
+          destination: 'the post-filter comb shape',
+        })
       }
       postfilter = { pitch, gain: qg, tapset }
       tell = dec.tell
@@ -111,14 +130,22 @@ export function* decodeCeltOpening(
   // ---- transient flag (multi-MDCT frames) ----
   let isTransient = false
   if (lm > 0 && tell + 3 <= totalBits) {
-    isTransient = (yield* dec.decodeBitLogp(3, 'transient')) === 1
+    isTransient =
+      (yield* dec.decodeBitLogp(3, 'transient', {
+        bits: ['stationary — long windows', 'transient — the frame splits into short MDCTs'],
+        destination: 'the window shape of every band',
+      })) === 1
     tell = dec.tell
   }
 
   // ---- intra (energy prediction reset) ----
   let intra = false
   if (tell + 3 <= totalBits) {
-    intra = (yield* dec.decodeBitLogp(3, 'intra frame (energy prediction reset)')) === 1
+    intra =
+      (yield* dec.decodeBitLogp(3, 'intra frame (energy prediction reset)', {
+        bits: ['inter — predict from the previous frame', 'intra — reset, no prediction'],
+        destination: 'the coarse-energy predictor',
+      })) === 1
   }
 
   // ---- coarse energies (Laplace-coded deltas against the prediction) ----
@@ -138,13 +165,24 @@ export function* decodeCeltOpening(
       let qi: number
       if (budget - tell >= 15) {
         const pi = 2 * Math.min(i, 20)
-        qi = yield* ecLaplaceDecode(dec, probModel[pi]! << 7, probModel[pi + 1]! << 6, `coarse energy ch${c} band ${i}`)
+        qi = yield* ecLaplaceDecode(dec, probModel[pi]! << 7, probModel[pi + 1]! << 6, `coarse energy ch${c} band ${i}`, {
+          valueLabel: 'the band\'s energy delta from the prediction (in 6 dB steps)',
+          destination: `energies[${c}][${i}] — the coarse band energy`,
+        })
       } else if (budget - tell >= 2) {
         // The tiny-budget fallback (rare in practice).
-        const s = yield* dec.decodeIcdf(new Uint8Array([2, 1, 0]), 2, 'small energy delta')
+        const s = yield* dec.decodeIcdf(new Uint8Array([2, 1, 0]), 2, 'small energy delta', {
+          alphabet: ['no change', '−1 (one step quieter)', '+1 (one step louder)'],
+          destination: 'the coarse energy delta (tiny-budget fallback)',
+        })
         qi = ((s >> 1) ^ -(s & 1)) as number
       } else if (budget - tell >= 1) {
-        qi = -((yield* dec.decodeBitLogp(1, 'energy delta sign')) as number)
+        qi = -(
+          (yield* dec.decodeBitLogp(1, 'energy delta sign', {
+            bits: ['quieter', 'louder (negated)'],
+            destination: 'the coarse energy delta (1-bit budget fallback)',
+          })) as number
+        )
       } else {
         qi = -1
       }
@@ -186,7 +224,10 @@ export function* decodeCeltOpening(
     let curr = 0
     for (let i = start; i < end; i++) {
       if (tfTell + logp <= budget) {
-        const bit = yield* dec.decodeBitLogp(logp, `tf change band ${i}`)
+        const bit = yield* dec.decodeBitLogp(logp, `tf change band ${i}`, {
+          bits: ['keep the current resolution', 'flip — the band trades time for frequency resolution'],
+          destination: `tf_res[${i}] (the MDCT window length of band ${i})`,
+        })
         curr ^= bit
         tfTell = dec.tell
         tfChanged |= curr
@@ -202,7 +243,10 @@ export function* decodeCeltOpening(
         table[4 * (isTransient ? 1 : 0) + 0 + tfChanged] !==
         table[4 * (isTransient ? 1 : 0) + 2 + tfChanged]
       ) {
-        tfSelect = yield* dec.decodeBitLogp(1, 'tf select')
+        tfSelect = yield* dec.decodeBitLogp(1, 'tf select', {
+          bits: ['row 0 of the tf table', 'row 2 of the tf table'],
+          destination: 'which of the two tf_change patterns applies',
+        })
       }
     }
     for (let i = start; i < end; i++) {
@@ -214,7 +258,15 @@ export function* decodeCeltOpening(
   tell = dec.tell
   let spread = 2 // SPREAD_NORMAL
   if (tell + 4 <= totalBits) {
-    spread = yield* dec.decodeIcdf(new Uint8Array(spreadIcdf), 5, 'spreading decision')
+    spread = yield* dec.decodeIcdf(new Uint8Array(spreadIcdf), 5, 'spreading decision', {
+      alphabet: [
+        'normal spreading — energy smears over ±1 band',
+        'light spreading',
+        'aggressive spreading — energy smears widely',
+        'no spreading — energy stays in its band',
+      ],
+      destination: 'the spectral tilt applied to the band shapes',
+    })
   }
 
   // ---- the bit allocation + fine energy ----
@@ -245,7 +297,10 @@ export function* decodeCeltOpening(
     if (extra <= 0) continue
     if (dec.tell + channels * extra > totalBits) continue
     for (let c = 0; c < channels; c++) {
-      const q2 = yield* dec.decodeBits(extra, `fine energy ch${c} band ${i}`)
+      const q2 = yield* dec.decodeBits(extra, `fine energy ch${c} band ${i}`, {
+        valueLabel: `the band's FINE energy — ${extra} extra bits below the 6 dB coarse step (each ±${(0.5 / (1 << extra)).toFixed(3)} of the coarse step)`,
+        destination: `fineEnergies[${c}][${i}]`,
+      })
       const offset = (q2 + 0.5) * (1 << (14 - extra)) * (1 / 16384) - 0.5
       fineEnergies[c]![i] = fineEnergies[c]![i]! + offset
       const pos = dec.bitPos()

@@ -4,10 +4,16 @@
  * must track, and ec_tell must agree at every point (the encoder's tell
  * is exactly the decoder's after the same symbols, per the RFC).
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { EcDecoder } from '@/lib/opus/ec'
 import { EcEncoder } from '@/lib/opus/ec-encoder'
+import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
+import { decodeOpusPacketSteps, decodeOpusSegment, startOpusStreamDecode } from '@/lib/opus/decode-pcm'
+import type { CeltEcStep, SilkEcStep } from '@/lib/steps'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 /** Deterministic PRNG (mulberry32). */
 function rng(seed: number): () => number {
@@ -236,5 +242,82 @@ describe('the Opus range coder (encoder/decoder round-trips)', () => {
     const dec = new EcDecoder(frame, 0, frame.length, 0)
     expect(dec.initRng).toBeGreaterThan(1 << 23)
     expect(dec.initBytes).toBe(4) // b0 + 3 renormalization bytes
+  })
+})
+
+describe('EC step meanings (the caller semantics)', () => {
+  const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
+  const decode = (name: string): (CeltEcStep | SilkEcStep)[] => {
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+    const model = decodeOpus(bytes, name)
+    const stream = startOpusStreamDecode(model.container)
+    decodeOpusSegment(stream, bytes, model.container, 0, 20)
+    const decoded = decodeOpusPacketSteps(bytes, model.container, stream, 0)
+    const packet = openOpusPacket(bytes, model, 0, decoded)!
+    return packet.steps.filter((s) => s.type === 'celt:ec' || s.type === 'silk:ec') as (CeltEcStep | SilkEcStep)[]
+  }
+
+  it('carries the semantics of the representative CELT decisions', () => {
+    const steps = decode('tone-mono.opus')
+    // The allocation trim: the 11-symbol alphabet table.
+    const trim = steps.find((s) => s.context === 'allocation trim')
+    expect(trim?.meaning?.alphabet?.length).toBe(11)
+    expect(trim?.meaning?.alphabet?.[0]).toContain('low bands')
+    expect(trim?.meaning?.destination).toContain('allocation')
+    // A tf change bit: both outcome labels.
+    const tf = steps.find((s) => s.context.startsWith('tf change band'))
+    expect(tf?.meaning?.label).toMatch(/keep|flip/)
+    // The coarse energy (laplace): the 6 dB delta explanation.
+    const energy = steps.find((s) => s.context.startsWith('coarse energy'))
+    expect(energy?.meaning?.label).toContain('6 dB')
+    // The fine energy: the extra-bits explanation.
+    const fine = steps.find((s) => s.context.startsWith('fine energy'))
+    expect(fine?.meaning?.label).toContain('FINE energy')
+    // The descriptions lead with semantics, no raw rng dump.
+    expect(trim?.description).not.toContain('rng →')
+    expect(trim?.description).toContain('trim')
+  })
+
+  it('carries the semantics of the SILK decisions', () => {
+    const steps = decode('silk-nb-mono-20.opus')
+    // The signal type: the 6-entry alphabet (the frame's first read).
+    const type = steps.find((s) => s.context.startsWith('signal type'))
+    expect(type?.meaning?.alphabet?.length).toBe(6)
+    expect(type?.meaning?.alphabet?.[2]).toContain('unvoiced')
+    // The LSF stage-2 residual: the residual explanation.
+    const lsf = steps.find((s) => s.context.startsWith('LSF stage-2 residual'))
+    expect(lsf?.meaning?.label).toContain('residual')
+    expect(lsf?.meaning?.destination).toContain('nlsfIndices')
+    // The pitch lag (voiced frames only — the corpus's first frame is
+    // unvoiced, so scan several packets).
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'silk-nb-mono-20.opus')))
+    const model = decodeOpus(bytes, 'silk-nb-mono-20.opus')
+    const voiced: (CeltEcStep | SilkEcStep)[] = []
+    for (let p = 0; p < 6 && voiced.length === 0; p++) {
+      const stream = startOpusStreamDecode(model.container)
+      decodeOpusSegment(stream, bytes, model.container, Math.floor(p / 20), 20)
+      const decoded = decodeOpusPacketSteps(bytes, model.container, stream, p)
+      const packet = openOpusPacket(bytes, model, p, decoded)!
+      voiced.push(
+        ...packet.steps.filter(
+          (s) => s.type === 'silk:ec' && s.context.startsWith('pitch lag index'),
+        ) as (CeltEcStep | SilkEcStep)[],
+      )
+    }
+    expect(voiced.length).toBeGreaterThan(0)
+    expect(voiced[0]!.meaning?.label).toContain('pitch period')
+    // The excitation seed: the RNG shuffle explanation.
+    const seed = steps.find((s) => s.context.startsWith('excitation seed'))
+    expect(seed?.meaning?.label).toContain('RNG')
+  })
+
+  it('the PVQ codeword explains the low-bits split', () => {
+    const steps = decode('tone-mono.opus')
+    // The codeword's own step is the uint (its label names cwrsi);
+    // a large codeword splits into a uint + LOW raw bits.
+    const pvq = steps.find((s) => s.context.includes('PVQ') && s.method === 'uint')
+    expect(pvq?.meaning?.label).toContain('cwrsi')
+    const split = steps.find((s) => s.method === 'raw-bits' && s.context.includes('PVQ'))
+    expect(split?.meaning?.label).toContain('LOW')
   })
 })

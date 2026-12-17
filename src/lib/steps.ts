@@ -1893,6 +1893,35 @@ export interface OpusPaddingStep extends StepBase {
 }
 
 /** One entropy-coder decision: a range-coded symbol or raw bits. */
+/**
+ * What a decoded EC value MEANS — supplied by the caller, which knows
+ * the semantics the range coder cannot: the value's label, where it
+ * flows, and for symbol alphabets the per-symbol table. Pure data
+ * (the alphabets are module constants at the call sites, shared by
+ * every step that references them).
+ */
+export interface EcMeaning {
+  /** The decoded value in codec terms, e.g. "keeps its TF resolution". */
+  label: string
+  /** Where the value flows, e.g. "sets tf_change[13]". */
+  destination?: string
+  /** For symbol alphabets: the per-symbol meanings (shared constant). */
+  alphabet?: string[]
+}
+
+/** What the caller tells the coder BEFORE decoding, so the step can
+ *  carry the chosen value's meaning: the two outcome labels for a
+ *  bit, the symbol table for an icdf, or a static value label. */
+export interface EcMeaningSpec {
+  destination?: string
+  /** bit decisions: the labels for outcomes 0 and 1. */
+  bits?: [string, string]
+  /** symbol alphabets: per-symbol meanings, index-addressed. */
+  alphabet?: string[]
+  /** A static label for the decoded value (uint / raw bits / ranges). */
+  valueLabel?: string
+}
+
 export interface CeltEcStep extends StepBase {
   type: 'celt:ec'
   packetIndex: number
@@ -1913,6 +1942,8 @@ export interface CeltEcStep extends StepBase {
   slot?: number
   /** For bit decisions: −log2 of the probability of 1. */
   logp?: number
+  /** What the decoded value means (the caller's semantics). */
+  meaning?: EcMeaning
 }
 
 /** The range coder's initialization (b0 + the init renormalization). */

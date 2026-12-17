@@ -24,14 +24,23 @@ const HALF_SUB_STEPS_Q16 = Math.round((0.5 / STEREO_QUANT_SUB_STEPS) * 65536)
 export function* decodeStereoPred(
   dec: EcDecoder,
 ): Generator<DecodeStep, [number, number]> {
-  const n = yield* dec.decodeIcdf(new Uint8Array(STEREO_PRED_JOINT_ICDF), 8, 'stereo predictors: joint index')
+  const n = yield* dec.decodeIcdf(new Uint8Array(STEREO_PRED_JOINT_ICDF), 8, 'stereo predictors: joint index', {
+    valueLabel: 'the joint stereo index n — the prediction order shared by both channels',
+    destination: 'the stereo prediction weights',
+  })
   const ix: number[][] = [
     [0, 0, Math.floor(n / 5)],
     [0, 0, n - 5 * Math.floor(n / 5)],
   ]
   for (let c = 0; c < 2; c++) {
-    ix[c]![0] = yield* dec.decodeIcdf(new Uint8Array(UNIFORM3_ICDF), 8, `stereo predictor ${c}: coarse`)
-    ix[c]![1] = yield* dec.decodeIcdf(new Uint8Array(UNIFORM5_ICDF), 8, `stereo predictor ${c}: sub-step`)
+    ix[c]![0] = yield* dec.decodeIcdf(new Uint8Array(UNIFORM3_ICDF), 8, `stereo predictor ${c}: coarse`, {
+      valueLabel: 'the coarse weight index (n of 4 steps)',
+      destination: `the ${c ? 'side' : 'mid'} channel\'s stereo prediction weight`,
+    })
+    ix[c]![1] = yield* dec.decodeIcdf(new Uint8Array(UNIFORM5_ICDF), 8, `stereo predictor ${c}: sub-step`, {
+      valueLabel: 'the fine weight index (the interpolation step between coarse levels)',
+      destination: `the ${c ? 'side' : 'mid'} channel\'s stereo prediction weight`,
+    })
   }
   const predQ13: [number, number] = [0, 0]
   for (let c = 0; c < 2; c++) {
@@ -46,7 +55,10 @@ export function* decodeStereoPred(
 
 /** silk_stereo_decode_mid_only: the mid-only flag. */
 export function* decodeStereoMidOnly(dec: EcDecoder): Generator<DecodeStep, number> {
-  return yield* dec.decodeIcdf(new Uint8Array(STEREO_ONLY_CODE_MID_ICDF), 8, 'stereo: mid-only flag')
+  return yield* dec.decodeIcdf(new Uint8Array(STEREO_ONLY_CODE_MID_ICDF), 8, 'stereo: mid-only flag', {
+    valueLabel: 'mono coding — both output channels rebuild from the mid predictor alone',
+    destination: 'the side channel\'s presence',
+  })
 }
 
 /** STEREO_INTERP_LEN_MS (define.h). */

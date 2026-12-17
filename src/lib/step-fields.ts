@@ -25,6 +25,23 @@ export function stepFields(step: DecodeStep): StepField[] {
   push('byte range', `${Math.floor(step.bitStart / 8)}–${Math.ceil(step.bitEnd / 8)}`)
 
   switch (step.type) {
+    case 'celt:ec':
+    case 'silk:ec': {
+      push('method', step.method)
+      push('value', `${step.value}`)
+      if (step.meaning) {
+        push('meaning', step.meaning.label)
+        if (step.meaning.destination) push('feeds', step.meaning.destination)
+        if (step.meaning.alphabet)
+          push('alphabet', `${step.meaning.alphabet.length} symbols — table on the EC tab`)
+      }
+      if (step.logp !== undefined) push('P(1)', `1/${1 << step.logp}`)
+      if (step.fl !== undefined && step.fh !== undefined && step.ft !== undefined) {
+        push('interval', `[${step.fl}, ${step.fh}) of ${step.ft}`)
+      }
+      push('rng after', `${step.rng.toLocaleString()}`)
+      break
+    }
     case 'gzip:member-start':
       push('member', `#${step.memberIndex}`)
       push('file offset', `${step.byteOffset} B`)

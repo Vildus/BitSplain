@@ -143,7 +143,10 @@ export function* decodeCeltAllocation(
     let dynallocLoopLogp = dynallocLogp
     let boost = 0
     while (tell + (dynallocLoopLogp << BITRES) < totalBits && boost < cap[i]!) {
-      const flag = yield* dec.decodeBitLogp(dynallocLoopLogp, `dynalloc boost band ${i}`)
+      const flag = yield* dec.decodeBitLogp(dynallocLoopLogp, `dynalloc boost band ${i}`, {
+        bits: ['no more — the band takes what it has', 'one more boost step (+quanta bits for this band)'],
+        destination: `offsets[${i}] — the band's PVQ allocation`,
+      })
       tell = dec.tellFrac
       if (flag === 0) break
       boost += quanta
@@ -181,7 +184,22 @@ export function* decodeCeltAllocation(
   // `tell + 6 <= frameBits` is 8× stricter and skips the read on
   // small frames (2.5/5 ms), desyncing the decoder.
   if (dec.tellFrac + (6 << BITRES) <= totalBits) {
-    allocTrim = yield* dec.decodeIcdf(new Uint8Array(trimIcdf), 7, 'allocation trim')
+    allocTrim = yield* dec.decodeIcdf(new Uint8Array(trimIcdf), 7, 'allocation trim', {
+      alphabet: [
+        'trim 0 — much more than half the bits to the low bands',
+        'trim 1 — strongly low-weighted',
+        'trim 2 — mildly low-weighted',
+        'trim 3 — slightly low-weighted',
+        'trim 4 — slightly high-weighted',
+        'trim 5 — mildly high-weighted',
+        'trim 6 — strongly high-weighted',
+        'trim 7 — much more than half the bits to the high bands',
+        'trim 8 — extreme high weighting',
+        'trim 9 — more extreme high weighting',
+        'trim 10 — maximum high-band weighting',
+      ],
+      destination: 'the low↔high tilt of every band\'s bit allocation',
+    })
   }
 
   let bits = (frameBits << BITRES) - dec.tellFrac - 1
@@ -405,7 +423,10 @@ function* interpBits2Pulses(
     const bandWidth = eband5ms[codedBands]! - eband5ms[j]!
     const bandBits = bits[j]! + percoeff * bandWidth + rem
     if (bandBits >= Math.max(thresh[j]!, allocFloor + (1 << BITRES))) {
-      const skip = yield* dec.decodeBitLogp(1, `skip band ${j}`)
+      const skip = yield* dec.decodeBitLogp(1, `skip band ${j}`, {
+        bits: ['code this band', 'skip — give its bits to lower bands'],
+        destination: `bits[${j}] — the band\'s PVQ allocation`,
+      })
       if (skip === 1) break
       psum += 1 << BITRES
       // (bandBits -= 1<<BITRES — only used by the encoder's checks.)
@@ -424,7 +445,12 @@ function* interpBits2Pulses(
   // Intensity and dual-stereo parameters.
   let intensity = 0
   if (intensityRsv > 0) {
-    intensity = start + (yield* dec.decodeUint(codedBands + 1 - start, 'intensity stereo'))
+    intensity = start + (
+      yield* dec.decodeUint(codedBands + 1 - start, 'intensity stereo', {
+        valueLabel: 'bands at or above this decode as intensity stereo (energy-only, phase collapsed)',
+        destination: 'intensity_stereo — the stereo collapse point',
+      })
+    )
   }
   let dualStereo = 0
   if (intensity <= start) {
@@ -432,7 +458,10 @@ function* interpBits2Pulses(
     dualStereoRsv = 0
   }
   if (dualStereoRsv > 0) {
-    dualStereo = yield* dec.decodeBitLogp(1, 'dual stereo')
+    dualStereo = yield* dec.decodeBitLogp(1, 'dual stereo', {
+      bits: ['joint — the channels share the bit pool', 'dual — each channel gets its own allocation'],
+      destination: 'the per-channel bit split',
+    })
   }
 
   // Distribute the remaining bits.

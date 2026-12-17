@@ -8,7 +8,7 @@
  * (fl, fh, ft) contexts; raw bits (fine energy etc.) are packed from the
  * END of the frame, LSB-first, and may overlap the range coder's tail.
  */
-import type { DecodeStep } from '../steps'
+import type { DecodeStep, EcMeaning, EcMeaningSpec } from '../steps'
 
 const EC_CODE_BOT = 1 << 23 // renormalize while rng <= this
 const EC_SYM_MAX = 0xff
@@ -197,7 +197,7 @@ export class EcDecoder {
   }
 
   /** One context-coded binary decision (ec_dec_bit_logp). */
-  *decodeBitLogp(logp: number, context: string): Generator<DecodeStep, 0 | 1> {
+  *decodeBitLogp(logp: number, context: string, spec?: EcMeaningSpec): Generator<DecodeStep, 0 | 1> {
     const ft = 1 << logp
     const bit = this.decodeSlot(ft) >= ft - 1 ? 1 : 0
     if (bit === 0) {
@@ -207,6 +207,9 @@ export class EcDecoder {
     }
     const anchor = this.anchor()
     const slot = this.decodeSlot(ft)
+    const meaning: EcMeaning | undefined = spec
+      ? { label: spec.bits?.[bit] ?? (bit ? 'yes' : 'no'), destination: spec.destination }
+      : undefined
     yield {
       type: this.stepType,
       category: this.flavor,
@@ -221,14 +224,20 @@ export class EcDecoder {
       ft,
       slot,
       logp,
-      description: `EC bit (${context}): ${bit} — the window landed ${bit === 0 ? 'below' : 'at'} the 1/2^${logp} cutoff, rng → ${this.rng}`,
+      meaning,
+      description: `${context}: ${meaning ? meaning.label : bit} — the window landed ${bit === 0 ? 'below' : 'at'} the P(1) = 1/${ft} cutoff`,
     }
     this.lastValue = bit
     return bit
   }
 
   /** One symbol from an icdf table (ec_dec_icdf) — ft = 1<<ftb. */
-  *decodeIcdf(icdf: Uint8Array, ftb: number, context: string): Generator<DecodeStep, number> {
+  *decodeIcdf(
+    icdf: Uint8Array,
+    ftb: number,
+    context: string,
+    spec?: EcMeaningSpec,
+  ): Generator<DecodeStep, number> {
     const ft = 1 << ftb
     const fs = this.decodeSlot(ft)
     let symbol = 0
@@ -237,6 +246,13 @@ export class EcDecoder {
     const fh = ft - icdf[symbol]!
     this.update(fl, fh, ft)
     const anchor = this.anchor()
+    const meaning: EcMeaning | undefined = spec
+      ? {
+          label: spec.alphabet?.[symbol] ?? spec.valueLabel ?? `symbol ${symbol}`,
+          destination: spec.destination,
+          alphabet: spec.alphabet,
+        }
+      : undefined
     yield {
       type: this.stepType,
       category: this.flavor,
@@ -250,7 +266,8 @@ export class EcDecoder {
       fh,
       ft,
       slot: fs,
-      description: `EC symbol (${context}): symbol ${symbol} of ${icdf.length} — the window landed in its interval [${fl}, ${fh}) of ${ft}, rng → ${this.rng}`,
+      meaning,
+      description: `${context}: ${meaning ? meaning.label : `symbol ${symbol} of ${icdf.length}`} — the window landed in its interval [${fl}, ${fh}) of ${ft}`,
     }
     this.lastValue = symbol
     return symbol
@@ -265,11 +282,15 @@ export class EcDecoder {
     ft: number,
     context: string,
     derive: (slot: number) => { fl: number; fh: number; value: T },
+    spec?: EcMeaningSpec,
   ): Generator<DecodeStep, T> {
     const slot = this.decodeSlot(ft)
     const { fl, fh, value } = derive(slot)
     this.update(fl, fh, ft)
     const anchor = this.anchor()
+    const meaning: EcMeaning | undefined = spec
+      ? { label: spec.valueLabel ?? String(value), destination: spec.destination }
+      : undefined
     yield {
       type: this.stepType,
       category: this.flavor,
@@ -283,14 +304,15 @@ export class EcDecoder {
       fh,
       ft,
       slot,
-      description: `EC range symbol (${context}): ${value} — the window landed at slot ${slot}, narrowing to [${fl}, ${fh}) of ${ft}, rng → ${this.rng}`,
+      meaning,
+      description: `${context}: ${value}${meaning ? ` — ${meaning.label}` : ''} (the window landed at slot ${slot}, narrowing to [${fl}, ${fh}) of ${ft})`,
     }
     this.lastValue = value as number
     return value
   }
 
   /** One of ft equiprobable values (ec_dec_uint). */
-  *decodeUint(ft: number, context: string): Generator<DecodeStep, number> {
+  *decodeUint(ft: number, context: string, spec?: EcMeaningSpec): Generator<DecodeStep, number> {
     let value: number
     if (ft <= 1) {
       value = 0
@@ -304,11 +326,20 @@ export class EcDecoder {
         const top = this.decodeSlot((ft - 1 >>> shift) + 1)
         this.update(top, top + 1, (ft - 1 >>> shift) + 1)
         // Multiplication, not <<: top·2^shift exceeds 2^31 for the
-        // largest PVQ codeword counts.
-        value = top * (1 << shift) + (yield* this.decodeBits(shift, context))
+        // largest PVQ codeword counts. The LOW bits come from the
+        // frame-end raw-bits region (libopus's ec_dec_uint split).
+        value =
+          top * (1 << shift) +
+          (yield* this.decodeBits(shift, context, {
+            valueLabel: `the LOW ${shift} bits of the value (ec_dec_uint\'s split — the top was range-coded)`,
+            destination: spec?.destination,
+          }))
       }
     }
     const anchor = this.anchor()
+    const meaning: EcMeaning | undefined = spec
+      ? { label: spec.valueLabel ?? String(value), destination: spec.destination }
+      : undefined
     yield {
       type: this.stepType,
       category: this.flavor,
@@ -318,6 +349,7 @@ export class EcDecoder {
       value,
       context,
       rng: this.rng,
+      meaning,
       ...(ft > 1
         ? (() => {
             const ftb2 = ecIlog(ft - 1)
@@ -327,7 +359,7 @@ export class EcDecoder {
             return { fl: value >>> shift2, fh: (value >>> shift2) + 1, ft: topFt, slot: value >>> shift2 }
           })()
         : {}),
-      description: `EC uint (${context}): ${value} of ${ft} equiprobable, rng → ${this.rng}`,
+      description: `${context}: ${value}${meaning ? ` — ${meaning.label}` : ` of ${ft} equiprobable`}`,
     }
     this.lastValue = value
     return value
@@ -337,7 +369,7 @@ export class EcDecoder {
    * Raw bits, packed from the END of the frame backwards, LSB-first
    * within each byte (ec_dec_bits). May overlap the range coder's tail.
    */
-  *decodeBits(bits: number, context: string): Generator<DecodeStep, number> {
+  *decodeBits(bits: number, context: string, spec?: EcMeaningSpec): Generator<DecodeStep, number> {
     let value = 0
     for (let i = 0; i < bits; i++) {
       const bitIndex = this.endBits + i
@@ -349,6 +381,9 @@ export class EcDecoder {
     // Anchor: the bytes these bits live in.
     const from = this.endByte - Math.ceil(this.endBits / 8)
     const to = this.endByte - Math.floor((this.endBits - bits) / 8)
+    const meaning: EcMeaning | undefined = spec
+      ? { label: spec.valueLabel ?? String(value), destination: spec.destination }
+      : undefined
     yield {
       type: this.stepType,
       category: this.flavor,
@@ -359,7 +394,8 @@ export class EcDecoder {
       value,
       context,
       rng: this.rng,
-      description: `EC raw bits (${context}): ${bits} bits → ${value}, packed from the frame's end`,
+      meaning,
+      description: `${context}: ${bits} raw bits → ${value}${meaning ? ` — ${meaning.label}` : ', packed from the frame\'s end'}`,
     }
     this.lastValue = value
     return value

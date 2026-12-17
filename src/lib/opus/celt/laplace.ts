@@ -4,7 +4,7 @@
  * interval and the decoded delta, returns the value.
  */
 import type { EcDecoder } from '../ec'
-import type { DecodeStep } from '../../steps'
+import type { DecodeStep, EcMeaning, EcMeaningSpec } from '../../steps'
 
 const LAPLACE_MINP = 1
 const LAPLACE_NMIN = 16
@@ -20,6 +20,7 @@ export function* ecLaplaceDecode(
   fs: number,
   decay: number,
   context = 'coarse energy delta',
+  spec?: EcMeaningSpec,
 ): Generator<DecodeStep, number> {
   let val = 0
   let fl = 0
@@ -59,6 +60,9 @@ export function* ecLaplaceDecode(
   const fh = Math.min(fl + fs, 32768)
   dec.updateBin15(fl, fh)
   const anchor = dec.anchorForStep()
+  const meaning: EcMeaning | undefined = spec
+    ? { label: spec.valueLabel ?? String(val), destination: spec.destination }
+    : undefined
   yield {
     type: 'celt:ec',
     category: 'celt',
@@ -72,7 +76,8 @@ export function* ecLaplaceDecode(
     fh,
     ft: 32768,
     slot: fm,
-    description: `Laplace decode (${context}): delta ${val >= 0 ? '+' : ''}${val} — the window landed in [${fl}, ${fh}) of 32768, rng → ${dec.rng}`,
+    meaning,
+    description: `${context}: ${val >= 0 ? '+' : ''}${val} (6 dB steps, Laplace-distributed)${meaning ? ` — ${meaning.label}` : ''} — the window landed in [${fl}, ${fh}) of 32768`,
   }
   return val
 }

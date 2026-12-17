@@ -33,6 +33,13 @@ test.describe('Ogg Opus entropy decoder tab', () => {
     await expect(page.getByTestId('ec-buffer')).toBeVisible()
     await expect(panel).toContainText('% of the range')
 
+    // The meaning panel: the caller's semantics (and the alphabet
+    // table when the decision is a symbol).
+    await expect(page.getByTestId('ec-meaning')).toBeVisible()
+    await expect(page.getByTestId('ec-meaning')).toContainText('feeds')
+    // Step inspector rows carry the meaning too.
+    await expect(page.getByTestId('step-inspector')).toContainText('meaning')
+
     // A Laplace step (the coarse energies): the interval bar shows the
     // window's slot inside the delta's probability.
     await page.evaluate(() => {
