@@ -28,9 +28,12 @@ test.describe('zstandard archives', () => {
     await page.getByTestId('next-step').click()
     expect(await counter.textContent()).not.toBe(initial)
 
-    // The LZ77 window shows sequence matches once stepped onto one.
+    // The LZ77 window shows sequence matches once stepped onto one —
+    // with the frame's REAL window size (windowLog), not a hardcoded
+    // 32 KiB.
     await page.getByTestId('tab-lz77').click()
     await expect(page.getByTestId('lz77-window')).toBeVisible()
+    await expect(page.getByTestId('lz77-window')).toContainText('zstd window')
   })
 
   test('the long-run zstd sample shows giant matches', async ({ page }) => {

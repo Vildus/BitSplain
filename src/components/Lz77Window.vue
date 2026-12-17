@@ -10,9 +10,13 @@ const props = defineProps<{
   match: { distance: number; length: number; outputStart: number } | null
   /** Current output position (end of the window) for non-match steps. */
   position: number
+  /** The format's real window size (DEFLATE's 32 KiB, zstd's
+   *  windowLog, LZMA's dictionary…). */
+  windowSize?: number
+  /** The header label, e.g. "32 KiB LZ77 window". */
+  windowLabel?: string
 }>()
 
-const WINDOW_SIZE = 32768
 const BUCKETS = 512
 
 const matchSrc = computed<[number, number] | null>(() => {
@@ -24,7 +28,7 @@ const windowRange = computed<[number, number]>(() => {
   const end = props.match
     ? Math.min(props.output.length, props.match.outputStart + props.match.length)
     : props.position
-  const start = Math.max(0, (props.match ? props.match.outputStart : props.position) - WINDOW_SIZE)
+  const start = Math.max(0, (props.match ? props.match.outputStart : props.position) - (props.windowSize ?? 32768))
   return [start, end]
 })
 
@@ -109,7 +113,7 @@ const overlap = computed(() => {
   <div data-testid="lz77-window" class="space-y-4">
     <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
       <header class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h3 class="text-sm font-bold text-slate-200">32 KiB LZ77 window</h3>
+        <h3 class="text-sm font-bold text-slate-200">{{ windowLabel ?? '32 KiB LZ77 window' }}</h3>
         <p class="text-[11px] text-slate-500">
           window = output bytes
           {{ windowRange[0].toLocaleString() }}–{{ windowRange[1].toLocaleString() }}

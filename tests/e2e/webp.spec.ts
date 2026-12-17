@@ -19,6 +19,10 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('overlay-panel')).toBeVisible()
     await expect(page.getByTestId('predictor-strip')).toHaveCount(0)
 
+    // The LZ77 window tab does not exist here: the panel has no VP8L
+    // step handling (its copies are visualized in the Image tab).
+    await expect(page.getByTestId('tab-lz77')).toHaveCount(0)
+
     // At the start nothing is painted; jump to the last scanline step.
     const initial = await sample(page, 48, 36)
     await page.evaluate(() => {

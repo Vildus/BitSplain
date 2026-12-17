@@ -34,6 +34,9 @@ test.describe('LZMA streams (.lzma)', () => {
     // The LZ77 window shows the decoded output with literal/match coloring.
     await page.getByTestId('tab-lz77').click()
     await expect(page.getByTestId('lz77-panel')).toBeVisible()
+    // The window is the header's real dictionary size, not a
+    // hardcoded 32 KiB.
+    await expect(page.getByTestId('lz77-window')).toContainText('LZMA dictionary window')
 
     // The Output tab renders the decoded bytes.
     await page.getByTestId('tab-output').click()

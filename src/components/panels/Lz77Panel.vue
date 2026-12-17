@@ -2,11 +2,67 @@
 import { computed } from 'vue'
 
 import Lz77Window from '@/components/Lz77Window.vue'
+import type { DecodeStep } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
+
+/** Bytes as a human window size ("32 KiB", "4 MiB", "512 KiB"). */
+function formatWindow(bytes: number): string {
+  if (bytes >= 1 << 20) {
+    const mib = bytes / (1 << 20)
+    return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`
+  }
+  if (bytes >= 1 << 10) return `${Math.round(bytes / 1024)} KiB`
+  return `${bytes} B`
+}
+
+/**
+ * The scope's REAL window: the panel used to hardcode 32 KiB, which
+ * is true only for DEFLATE — zstd/LZMA/brotli windows are
+ * parameterized (and routinely far larger, which silently clipped
+ * the source markers off the drawn window), and LZ4 has none (its
+ * matches reach within the 64 KiB block).
+ */
+const windowInfo = computed<{ size: number; label: string }>(() => {
+  const kind = fileStore.scopeKind
+  const m = fileStore.model
+  const steps = timeline.steps
+  if (kind === 'zstd' && m?.kind === 'zstd') {
+    const size = Math.max(32768, ...m.frames.map((f) => f.windowSize ?? 0))
+    return { size, label: `${formatWindow(size)} zstd window` }
+  }
+  if (kind === 'lzma' && m?.kind === 'lzma') {
+    const size = Math.max(4096, m.header.dictSize) // LZMA_DIC_MIN
+    return { size, label: `${formatWindow(size)} LZMA dictionary window` }
+  }
+  if (kind === 'xz') {
+    // The filter-flags field step carries the LZMA2 dict size.
+    const flag = steps.find(
+      (s): s is Extract<DecodeStep, { type: 'xz:field' }> =>
+        s.type === 'xz:field' && s.field === 'filter-flags' && typeof s.value === 'number',
+    )
+    const size = typeof flag?.value === 'number' ? flag.value : 1 << 24
+    return { size, label: `${formatWindow(size)} xz dictionary window` }
+  }
+  if (kind === '7z') {
+    // The folder scope's steps carry the coder's dictionary.
+    const props = steps.find((s): s is Extract<DecodeStep, { type: '7z:coder-props' }> => s.type === '7z:coder-props')
+    const size = props?.dictSize ?? 1 << 24
+    return { size, label: `${formatWindow(size)} LZMA dictionary window` }
+  }
+  if (kind === 'brotli' && m?.kind === 'brotli') {
+    const size = 1 << m.result.windowBits
+    return { size, label: `${formatWindow(size)} brotli window` }
+  }
+  if (kind === 'lz4') {
+    return { size: 65536, label: '64 KiB LZ4 block window' }
+  }
+  // DEFLATE (gzip, zip entries, PNG's zlib stream): the 32 KiB window.
+  return { size: 32768, label: '32 KiB LZ77 window' }
+})
 
 const output = computed(() => fileStore.scopeOutput)
 
@@ -66,6 +122,8 @@ const position = computed(() => {
       :byte-is-match="fileStore.outputMeta?.byteIsMatch ?? null"
       :match="match"
       :position="position"
+      :window-size="windowInfo.size"
+      :window-label="windowInfo.label"
     />
   </div>
 </template>

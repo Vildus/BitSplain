@@ -28,6 +28,9 @@ test.describe('brotli', () => {
     // formats are hidden; LZ77 and blocks stay.
     await expect(page.getByTestId('tab-contexts')).toBeVisible()
     await expect(page.getByTestId('tab-lz77')).toBeVisible()
+    await page.getByTestId('tab-lz77').click()
+    // The window is the header's real WBITS size, not a hardcoded 32 KiB.
+    await expect(page.getByTestId('lz77-window')).toContainText('brotli window')
     await expect(page.getByTestId('tab-blocks')).toBeVisible()
     await expect(page.getByTestId('tab-bwt')).toHaveCount(0)
     await expect(page.getByTestId('tab-mtf')).toHaveCount(0)

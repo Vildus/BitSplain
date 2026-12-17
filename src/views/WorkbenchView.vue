@@ -117,7 +117,8 @@ const visibleTabs = computed(() =>
           scopeKind.value !== 'bzip2' &&
           scopeKind.value !== 'gif' &&
           scopeKind.value !== 'jpeg' &&
-          scopeKind.value !== 'mp3')) &&
+          scopeKind.value !== 'mp3' &&
+          scopeKind.value !== 'webp')) &&
       (tab.id !== 'bwt' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&

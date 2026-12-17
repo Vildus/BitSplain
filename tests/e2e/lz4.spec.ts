@@ -17,9 +17,12 @@ test.describe('LZ4', () => {
     await expect(sidebar).toContainText('xxh32 ✓')
 
     // Tabs: LZ4 gets the LZ77 window; blocks is hidden (the sidebar is
-    // the structure view).
+    // the structure view). The window is the honest 64 KiB BLOCK —
+    // LZ4 has no sliding window.
     await expect(page.getByTestId('tab-lz77')).toBeVisible()
     await expect(page.getByTestId('tab-blocks')).toHaveCount(0)
+    await page.getByTestId('tab-lz77').click()
+    await expect(page.getByTestId('lz77-window')).toContainText('64 KiB LZ4 block window')
 
     // The step log covers the format vocabulary.
     const stepTypes = await page.evaluate(() => {

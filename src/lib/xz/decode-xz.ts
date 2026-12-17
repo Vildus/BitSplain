@@ -249,7 +249,7 @@ export function* decodeXzSteps(bytes: Uint8Array): Generator<DecodeStep, XzDecod
         if (filterId === LZMA2_FILTER_ID) {
           if (propsSize !== 1) throw new Error(`LZMA2 filter needs exactly 1 property byte, got ${propsSize}`)
           dictSize = lzma2DictSize(props[0]!)
-          yield* field('filter-flags', idFrom, cursor.pos, 'LZMA2', `filter 0x21 (LZMA2), dictionary ${dictSize.toLocaleString()} bytes`)
+          yield* field('filter-flags', idFrom, cursor.pos, dictSize, `filter 0x21 (LZMA2), dictionary ${dictSize.toLocaleString()} bytes`)
           continue
         }
         const name = FILTER_NAMES[filterId]
