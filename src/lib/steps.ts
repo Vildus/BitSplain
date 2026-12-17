@@ -2510,6 +2510,24 @@ export interface Vp8FieldStep extends StepBase {
   bools: Vp8BoolRecord[]
 }
 
+/** One macroblock's mode decisions (segment, skip, luma/chroma modes). */
+export interface Vp8MbStep extends StepBase {
+  type: 'vp8:mb'
+  mbRow: number
+  mbCol: number
+  segmentId: number
+  /** No residual tokens follow this macroblock in the DCT partitions. */
+  skip: boolean
+  /** The luma mode: 0 DC, 1 V, 2 H, 3 TM, 4 B_PRED (4×4). */
+  ymode: number
+  /** The chroma mode: 0 DC, 1 V, 2 H, 3 TM. */
+  uvmode: number
+  /** The 16 sub-block luma modes, present when ymode is B_PRED (4). */
+  bmodes?: number[]
+  /** The bool decisions this macroblock consumed, in order. */
+  bools: Vp8BoolRecord[]
+}
+
 export type WebpHeaderField = 'vp8l-signature' | 'width' | 'height' | 'alpha' | 'version'
 
 export interface WebpHeaderFieldStep extends StepBase {
@@ -3108,6 +3126,7 @@ export type DecodeStep =
   | WebpChunkStep
   | Vp8UncompressedStep
   | Vp8FieldStep
+  | Vp8MbStep
   | WebpHeaderFieldStep
   | WebpTransformStep
   | WebpColorCacheStep

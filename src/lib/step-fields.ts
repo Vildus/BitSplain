@@ -4,6 +4,7 @@
  */
 import { runDigits } from '@/lib/bzip2/mtf'
 import { planeOffsetOf } from '@/lib/webp/constants'
+import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
 import type { DecodeStep } from '@/lib/steps'
 
 export interface StepField {
@@ -1327,6 +1328,21 @@ export function stepFields(step: DecodeStep): StepField[] {
     case 'webp:scanline':
       push('row', step.rowIndex)
       push('residual range', `bytes ${step.residualStart}–${step.residualEnd}`)
+      break
+    case 'vp8:uncompressed':
+      if (step.width !== undefined) push('dimensions', `${step.width}×${step.height}`)
+      break
+    case 'vp8:field':
+      push('bool decisions', `${step.bools.length}`)
+      break
+    case 'vp8:mb':
+      push('macroblock', `(${step.mbRow},${step.mbCol})`)
+      push('segment', String(step.segmentId))
+      push('coefficients', step.skip ? 'none (skipped)' : 'present')
+      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : YMODE_NAMES[step.ymode]!)
+      if (step.bmodes) push('4×4 modes', step.bmodes.map((m) => BMODE_NAMES[m]!).join(' '))
+      push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
+      push('bool decisions', `${step.bools.length}`)
       break
   }
   return rows

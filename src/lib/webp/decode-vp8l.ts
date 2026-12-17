@@ -14,7 +14,7 @@
  * stream); the inverse transforms then rebuild the final image.
  */
 import { BitReader } from '../bit-reader'
-import { decodeVp8FrameHeader } from './vp8/frame-header'
+import { decodeVp8Keyframe } from './vp8/mb-modes'
 import { HuffmanTable } from '../huffman'
 import type { DecodeStep, StepBitField, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
 import {
@@ -766,13 +766,14 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         size,
         byteStart: payloadStart,
         padded,
-        description: `Chunk VP8: ${size.toLocaleString()} B of lossy (VP8 keyframe) bitstream — the frame header decodes; the macroblock decode is next`,
+        description: `Chunk VP8: ${size.toLocaleString()} B of lossy (VP8 keyframe) bitstream — header + macroblock modes decoded below`,
       }
       sawVp8 = true
-      // Decode the frame header (segmentation, filter, quant, token
-      // prob updates) — the macroblock data is S2+.
-      const header = yield* decodeVp8FrameHeader(bytes, payloadStart, payloadEnd)
-      void header
+      // The frame header (segmentation, filter, quant, token prob
+      // updates) + every macroblock's modes (segment, skip, luma
+      // 16×16/4×4, chroma). The token/residual decode is S3.
+      const keyframe = yield* decodeVp8Keyframe(bytes, payloadStart, payloadEnd)
+      void keyframe
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
@@ -797,7 +798,7 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
   if (!vp8l) {
     if (sawVp8) {
       throw new Error(
-        'VP8 (lossy) frames decode their header, but the macroblock decode is not implemented yet — the lossless pipeline needs a VP8L chunk',
+        'VP8 (lossy) keyframes decode their header and macroblock modes, but coefficient decoding + pixel reconstruction are not implemented yet (S3/S4)',
       )
     }
     throw new Error('no VP8L chunk found (lossy VP8 / animated / metadata-only WebP?)')

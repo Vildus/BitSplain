@@ -38,11 +38,12 @@ function decode(name: string) {
   const bytes = readFile(name)
   const { start, end } = vp8Payload(bytes)
   const steps = [...decodeVp8FrameHeader(bytes, start, end)]
-  // The generator returns the header as its return value.
+  // The generator returns { header, decoder } — the decoder sits
+  // right after mb_no_coeff_skip, ready for the mode decode.
   const gen = decodeVp8FrameHeader(bytes, start, end)
-  let header = gen.next()
-  while (!header.done) header = gen.next()
-  return { steps, header: header.value, bytes, start, end }
+  let result = gen.next()
+  while (!result.done) result = gen.next()
+  return { steps, header: result.value.header, bytes, start, end }
 }
 
 describe('VP8 frame header (S1)', () => {
@@ -62,15 +63,17 @@ describe('VP8 frame header (S1)', () => {
   it('the partition sizes sum to the chunk payload (the structural oracle)', () => {
     for (const name of ['photo-q10.webp', 'photo-q50.webp', 'photo-q90.webp', 'flat-q50.webp', 'noise-q50.webp']) {
       const { header, end } = decode(name)
-      // The first partition starts after the size bytes; every
-      // partition's data fits between there and the chunk end.
-      const sizesSum = header.partitionSizes.reduce((n, s) => n + s, 0)
+      // Partition 0 ends where the size table begins; the DCT
+      // partitions (all but partition 0) fill the rest EXACTLY.
+      const sizesSum = header.partitionSizes.slice(1).reduce((n, s) => n + s, 0)
       expect(
-        header.firstPartitionStart + sizesSum,
+        header.partition0End + (header.partitionCount - 1) * 3 + sizesSum,
         `${name}: partitions must fill the chunk exactly`,
       ).toBe(end)
-      // The last partition is at least the size the header claimed.
-      expect(header.partitionSizes[header.partitionSizes.length - 1]!).toBeGreaterThanOrEqual(0)
+      // Partition 0's size is the frame tag's own size field: it
+      // spans from the compressed header (payload + 10) to its end.
+      const { start } = decode(name)
+      expect(header.partitionSizes[0]).toBe(header.partition0End - (start + 10))
     }
   })
 

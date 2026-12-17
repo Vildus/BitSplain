@@ -47,10 +47,78 @@ def make_images():
     return images
 
 
+def vp8_keyframe_as_webp(png_path, out_path, token_parts):
+    """A multi-DCT-partition VP8 keyframe as WebP.
+
+    cwebp has no partition knob, but vpxenc does (--token-parts).
+    A VP8 keyframe frame is EXACTLY what a WebP VP8 chunk holds, so
+    we take vpxenc's first frame out of its IVF container and wrap
+    it in a RIFF/WEBP container ourselves. (vpxenc wants raw I420 —
+    the YUV conversion is ours, but that only changes the picture,
+    not the bitstream structure; dwebp decodes the WRAPPED file.)
+    """
+    import struct
+
+    from PIL import Image
+
+    img = Image.open(png_path).convert("RGB")
+    w, h = img.size
+    yuv = bytearray()
+    y = bytearray()
+    u = bytearray()
+    v = bytearray()
+
+    def clamp(x):
+        return max(0, min(255, x))
+
+    for py in range(0, h, 2):
+        for px in range(0, w, 2):
+            rs = gs = bs = 0
+            for dy in range(2):
+                for dx in range(2):
+                    r, g, b = img.getpixel((px + dx, py + dy))
+                    y.append(clamp((r * 54 + g * 183 + b * 19) >> 8))
+                    rs += r
+                    gs += g
+                    bs += b
+            r, g, b = rs // 4, gs // 4, bs // 4
+            lum = (r * 54 + g * 183 + b * 19) >> 8
+            u.append(clamp(((b - lum) * 224 // 255) + 128))
+            v.append(clamp(((r - lum) * 224 // 255) + 128))
+    yuv += bytes(y) + bytes(u) + bytes(v)
+
+    raw = f"{out_path}.i420"
+    open(raw, "wb").write(yuv)
+    ivf = f"{out_path}.ivf"
+    subprocess.run(
+        [
+            "vpxenc", "--codec=vp8", "--ivf", f"--token-parts={token_parts}",
+            "--passes=1", "--good", "--cpu-used=1", "--end-usage=q",
+            "--cq-level=40", "--limit=1", "-w", str(w), "-h", str(h),
+            "-o", ivf, raw,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    data = open(ivf, "rb").read()
+    # IVF: 32-byte header, then a 12-byte frame header (LE frame size
+    # + timestamp) preceding each frame.
+    frame_size = struct.unpack("<I", data[32:36])[0]
+    frame = data[44:44 + frame_size]
+    # RIFF/WEBP with one VP8 chunk (padded to even size).
+    payload = frame if len(frame) % 2 == 0 else frame + b"\x00"
+    riff = b"RIFF" + struct.pack("<I", 4 + 8 + len(payload)) + b"WEBP" + b"VP8 " + struct.pack(
+        "<I", frame_size
+    ) + payload
+    open(out_path, "wb").write(riff)
+    os.remove(ivf)
+    os.remove(raw)
+
+
 def main():
     images = make_images()
     count = 0
-    for name in images:
+    for name, img in images.items():
         for q in (10, 50, 90):
             webp = f"{OUT}/{name}-q{q}.webp"
             subprocess.run(
@@ -62,6 +130,26 @@ def main():
                 ["dwebp", "-quiet", webp, "-pam"],
                 check=True,
                 cwd=OUT,
+            )
+            count += 1
+        # Mode-decode exercise: segmentation via cwebp's own -segments
+        # (the map + per-segment quant). Multi-DCT-partition streams
+        # come from vpxenc below (cwebp has no partition knob).
+        for extra, suffix in ((("-segments", "4"), "-seg4"), (("-segments", "1"), "-seg1")):
+            webp = f"{OUT}/{name}{suffix}.webp"
+            subprocess.run(
+                ["cwebp", "-quiet", "-q", "50", *extra, f"{OUT}/{name}.png", "-o", webp],
+                check=True,
+            )
+            subprocess.run(
+                ["dwebp", "-quiet", webp, "-pam"],
+                check=True,
+                cwd=OUT,
+            )
+            count += 1
+        if name == "photo":
+            vp8_keyframe_as_webp(
+                f"{OUT}/{name}.png", f"{OUT}/{name}-parts4.webp", token_parts=2
             )
             count += 1
     print(f"wrote {count} lossy webp corpus fixtures to {OUT}")

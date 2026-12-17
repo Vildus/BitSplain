@@ -59,9 +59,17 @@ export interface Vp8FrameHeader {
   refreshEntropy: boolean
   coeffSkipEnabled: boolean
   coeffSkipFalse: number
-  /** Byte offset where the first partition's bool data ends
-   *  (the first data partition starts here). */
-  firstPartitionStart: number
+  /** Byte offset where partition 0 (header + mode data) ends —
+   *  the DCT-partition size table starts here. */
+  partition0End: number
+}
+
+/** The header parse result: the parsed fields plus the decoder,
+ *  positioned right after mb_no_coeff_skip — the per-MB mode
+ *  decoding (S2) continues from this very state. */
+export interface Vp8HeaderResult {
+  header: Vp8FrameHeader
+  decoder: Vp8BoolDecoder
 }
 
 const field = (
@@ -89,7 +97,7 @@ export function* decodeVp8FrameHeader(
   bytes: Uint8Array,
   payloadStart: number,
   payloadEnd: number,
-): Generator<DecodeStep, Vp8FrameHeader> {
+): Generator<DecodeStep, Vp8HeaderResult> {
   // ---- the uncompressed data chunk (keyframe) ----
   if (payloadEnd - payloadStart < 10) {
     throw new Error('VP8 chunk too small for a keyframe header')
@@ -151,9 +159,12 @@ export function* decodeVp8FrameHeader(
 
   // ---- the bool-coded compressed header ----
   // The first partition's bool data starts at byte 10 and runs for
-  // firstPartSize bytes; the other partitions' sizes follow it.
+  // firstPartSize bytes; the other partitions' sizes follow it. The
+  // decoder is bounded by partition 0's end so a desync reads 0s
+  // instead of wandering into the DCT partitions.
   const headerStart = payloadStart + 10
-  const dec = new Vp8BoolDecoder(bytes, headerStart, payloadEnd)
+  const partition0End = headerStart + firstPartSize
+  const dec = new Vp8BoolDecoder(bytes, headerStart, partition0End)
   const pos = (): [number, number] => [dec.bytePos() * 8, dec.bytePos() * 8 + 1]
 
   const colorSpace = dec.literal('color space')
@@ -302,10 +313,10 @@ export function* decodeVp8FrameHeader(
   )
 
   // ---- the partition sizes ----
-  // The first partition's extent is the frame tag's firstPartSize;
-  // the other partitions' 3-byte little-endian sizes follow it.
-  const firstPartitionStart = headerStart + firstPartSize
-  const sizesAt = firstPartitionStart
+  // Partition 0's extent is the frame tag's firstPartSize; the DCT
+  // partitions' 3-byte little-endian sizes follow it (one fewer than
+  // the count — the last runs to the chunk's end, un-sized).
+  const sizesAt = partition0End
   const partitionSizes: number[] = [firstPartSize]
   for (let p = 0; p < partitionCount - 1; p++) {
     const at = sizesAt + p * 3
@@ -314,17 +325,17 @@ export function* decodeVp8FrameHeader(
     }
     partitionSizes.push(bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16))
   }
-  // The last partition runs to the chunk's end (not size-coded).
+  // The last DCT partition runs to the chunk's end (not size-coded).
   const lastStart =
     sizesAt + (partitionCount - 1) * 3 + partitionSizes.slice(1).reduce((n, s) => n + s, 0)
-  partitionSizes[partitionSizes.length - 1] = payloadEnd - lastStart
+  partitionSizes.push(payloadEnd - lastStart)
   if (lastStart > payloadEnd || partitionSizes[partitionSizes.length - 1]! < 0) {
     throw new Error(
       `VP8 partition sizes overrun: header claims partitions past the chunk end (${lastStart} > ${payloadEnd})`,
     )
   }
 
-  return {
+  const header: Vp8FrameHeader = {
     width,
     height,
     horizontalScale,
@@ -342,6 +353,7 @@ export function* decodeVp8FrameHeader(
     refreshEntropy,
     coeffSkipEnabled,
     coeffSkipFalse,
-    firstPartitionStart,
+    partition0End,
   }
+  return { header, decoder: dec }
 }
