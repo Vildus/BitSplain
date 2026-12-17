@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import * as fzstd from 'fzstd'
@@ -10,6 +10,8 @@ import { ReverseBitReader } from '@/lib/zstd/reverse-bit-reader'
 import { ZstdHuffmanTable } from '@/lib/zstd/huffman-zstd'
 import { resolveOffset } from '@/lib/zstd/decode-zstd'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
+
+import { corpusPath, ensureCorpus, runScript } from '../helpers/corpus'
 
 const enc = new TextEncoder()
 
@@ -266,7 +268,8 @@ describe('repeat offsets (RFC 8878 §3.1.1.5, Table 18)', () => {
 
 describe('zstd randomized fuzz vs fzstd', () => {
   it('round-trips CLI-compressed random inputs at several levels', () => {
-    const tmp = '/tmp/opencode'
+    const tmp = corpusPath('zstd-fuzz')
+    mkdirSync(tmp, { recursive: true })
     let seed = 31337
     for (let round = 0; round < 12; round++) {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff
@@ -310,7 +313,7 @@ describe('zstd randomized fuzz vs fzstd', () => {
 describe('zstd model shape', () => {
   it('aggregates frames and blocks with table modes', () => {
     const bytes = new Uint8Array(
-      readFileSync('/tmp/opencode/zstd-corpus/text.l3.zst'),
+      readFileSync(join(ensureCorpus('zstd-corpus', () => runScript('make-zstd-corpus.sh')), 'text.l3.zst')),
     )
     const model = decodeZstd(bytes, 't.zst')
     expect(model.frames).toHaveLength(1)

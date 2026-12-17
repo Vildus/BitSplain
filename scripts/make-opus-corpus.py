@@ -7,13 +7,17 @@ implementation — from deterministic lavfi sources. CELT-only packets
 are forced with -application restricted_lowdelay (later stages decode
 the CELT machinery; this guarantees no SILK/hybrid packets).
 
-Output: /tmp/opencode/opus-corpus/*.opus
+Output: .corpus/opus-corpus/*.opus (plus the .expected.pcm refs and
+the SILK/hybrid mode-forced fixtures, which need the instrumented
+libopus oracle — built automatically by ensure-opus-oracle.py on the
+first run).
 """
 
 import os
 import subprocess
 
-CORPUS = '/tmp/opencode/opus-corpus'
+CORPUS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', '.corpus', 'opus-corpus')
 
 
 def ffmpeg(args):
@@ -142,7 +146,19 @@ def main():
 # SILK corpus
 # --------------------------------------------------------------------------
 
-OPUS_DEMO = '/tmp/opencode/opus-src/build/opus_demo'
+def opus_demo():
+    """The instrumented oracle's demo binary — built on demand."""
+    demo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
+                        '.corpus', 'opus-src', 'build', 'opus_demo')
+    if not os.path.exists(demo):
+        subprocess.run(
+            ['python3', os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     'ensure-opus-oracle.py')],
+            check=True)
+    return demo
+
+
+OPUS_DEMO = opus_demo()
 
 
 def make_speech(path, rate, seconds, stereo):
@@ -328,10 +344,10 @@ def make_silk_corpus():
         ogg = wrap_ogg(packets, ch, preskip, 48000)
         with open(os.path.join(CORPUS, f'{name}.opus'), 'wb') as f:
             f.write(ogg)
-        dump = '/tmp/opencode/silk-dump.txt'
+        dump = os.path.join(CORPUS, 'silk-dump.txt')
         if os.path.exists(dump):
             os.remove(dump)
-        env = dict(os.environ, SILK_DBG='1')
+        env = dict(os.environ, SILK_DBG='1', SILK_DUMP_FILE=dump)
         subprocess.run(
             [OPUS_DEMO, '-d', '48000', str(ch), bit, os.path.join(raw_dir, f'{name}-dec.raw')],
             capture_output=True, text=True, env=env, check=True)
@@ -379,10 +395,10 @@ def make_silk_corpus():
         with open(os.path.join(CORPUS, f'{name}.opus'), 'wb') as f:
             f.write(ogg)
         # The flags oracle dump: decode the same stream with SILK_DBG.
-        dump = '/tmp/opencode/silk-dump.txt'
+        dump = os.path.join(CORPUS, 'silk-dump.txt')
         if os.path.exists(dump):
             os.remove(dump)
-        env = dict(os.environ, SILK_DBG='1')
+        env = dict(os.environ, SILK_DBG='1', SILK_DUMP_FILE=dump)
         subprocess.run(
             [OPUS_DEMO, '-d', str(rate), str(ch), bit, os.path.join(raw_dir, f'{name}-dec.raw')],
             capture_output=True, text=True, env=env, check=True)

@@ -10,7 +10,7 @@ no mainstream writer, so those archives are built byte-by-byte with a
 minimal hand-rolled zip writer (the same spirit as the repo's ZipWriter
 test helper); their entry payloads are real liblzma / Python-zstd streams.
 
-Output: /tmp/opencode/zip-methods/*.zip (+ the original content files).
+Output: .corpus/zip-methods/*.zip (+ the original content files).
 """
 
 import io
@@ -21,7 +21,7 @@ import zlib
 import zipfile
 import lzma
 
-CORPUS = '/tmp/opencode/zip-methods'
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.corpus', 'zip-methods')
 
 TEXT = (b'The quick brown fox jumps over the lazy dog. '
         b'Pack my box with five dozen liquor jugs. ' * 48)

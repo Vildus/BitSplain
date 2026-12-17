@@ -1,4 +1,11 @@
 """Generate the FLAC sample clips: WAVs by hand, encoded by the flac CLI."""
+import os
+import sys
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "flac-samples")
+os.makedirs(OUT, exist_ok=True)
+
 import math
 import struct
 import subprocess
@@ -31,7 +38,7 @@ RATE = 44100
 
 # Music-like: a chord progression with a slow envelope (LPC heaven).
 write_wav(
-    "/tmp/opencode/flac-chords.wav",
+    os.path.join(OUT, "flac-chords.wav"),
     RATE,
     2,
     16,
@@ -42,7 +49,7 @@ write_wav(
 
 # A frequency sweep — prediction of smooth curves.
 write_wav(
-    "/tmp/opencode/flac-sweep.wav",
+    os.path.join(OUT, "flac-sweep.wav"),
     RATE,
     1,
     16,
@@ -51,11 +58,11 @@ write_wav(
 )
 
 # Digital silence (constant subframes).
-write_wav("/tmp/opencode/flac-silence.wav", RATE, 2, 16, lambda i, c: 0, seconds=0.3)
+write_wav(os.path.join(OUT, "flac-silence.wav"), RATE, 2, 16, lambda i, c: 0, seconds=0.3)
 
 # Noise (verbatim subframes).
 write_wav(
-    "/tmp/opencode/flac-noise.wav",
+    os.path.join(OUT, "flac-noise.wav"),
     RATE,
     1,
     16,
@@ -65,7 +72,7 @@ write_wav(
 
 for name in ["chords", "sweep", "silence", "noise"]:
     subprocess.run(
-        ["flac", "-8", "--force", "--silent", "-o", f"/tmp/opencode/flac-{name}.flac", f"/tmp/opencode/flac-{name}.wav"],
+        ["flac", "-8", "--force", "--silent", "-o", f"{OUT}/flac-{name}.flac", f"{OUT}/flac-{name}.wav"],
         check=True,
     )
 print("flac samples done")

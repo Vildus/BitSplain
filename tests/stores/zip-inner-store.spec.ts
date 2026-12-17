@@ -7,7 +7,7 @@
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
@@ -18,16 +18,9 @@ import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
-const corpusDir = '/tmp/opencode/zip-methods'
-
-function corpusAvailable(): boolean {
-  try {
-    return readdirSync(corpusDir).some((name) => name.endsWith('.zip'))
-  } catch {
-    return false
-  }
-}
+const corpusDir = ensureCorpus('zip-methods', () => runScript('make-zip-methods-corpus.py'))
 
 function setup(zipName: string) {
   const pinia = createPinia()
@@ -59,7 +52,7 @@ function goToType(timeline: ReturnType<typeof useTimelineStore>, type: string): 
   throw new Error(`no ${type} step`)
 }
 
-describe.skipIf(!corpusAvailable())('zip inner-codec entry scopes', () => {
+describe('zip inner-codec entry scopes', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })

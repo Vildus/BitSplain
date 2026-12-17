@@ -7,7 +7,9 @@ import { decodeZstdSteps } from '@/lib/zstd/decode-zstd'
 import { ZstdHuffmanTable } from '@/lib/zstd/huffman-zstd'
 import type { ZstdSequenceStep, ZstdLiteralStep, ZstdFseCountStep } from '@/lib/steps'
 
-const corpus = '/tmp/opencode/zstd-corpus'
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
+const corpus = ensureCorpus('zstd-corpus', () => runScript('make-zstd-corpus.sh'))
 
 function load(name: string): Uint8Array {
   return new Uint8Array(readFileSync(`${corpus}/${name}`))

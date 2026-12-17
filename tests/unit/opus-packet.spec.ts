@@ -8,23 +8,19 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
 import { parseOpusPacket } from '@/lib/opus/decode-packet'
 import type { OpusPacketInfo } from '@/lib/opus/decode-opus'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 function read(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(corpusDir, name)))
-}
-
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'tone-mono.opus')).length > 0
-  } catch {
-    return false
-  }
 }
 
 /** Build a synthetic packet at a scratch "file" offset. */
@@ -44,7 +40,7 @@ function craft(toc: number, payload: number[], packetIndex = 0): { bytes: Uint8A
 }
 
 describe('opus packet layer (corpus)', () => {
-  it.skipIf(!corpusAvailable())('parses ffmpeg/libopus TOC bytes: CELT FB 20 ms, code 0', () => {
+  it('parses ffmpeg/libopus TOC bytes: CELT FB 20 ms, code 0', () => {
     const bytes = read('tone-mono.opus')
     const model = decodeOpus(bytes, 't.opus')
     for (const packet of model.container.audioPackets) {
@@ -67,7 +63,7 @@ describe('opus packet layer (corpus)', () => {
     }
   })
 
-  it.skipIf(!corpusAvailable())('stereo files set the stereo flag', () => {
+  it('stereo files set the stereo flag', () => {
     const bytes = read('hifi-stereo.opus')
     const model = decodeOpus(bytes, 't.opus')
     const packet0 = openOpusPacket(bytes, model, 0)!
@@ -75,7 +71,7 @@ describe('opus packet layer (corpus)', () => {
     expect(packet0.steps.some((s) => s.type === 'opus:toc')).toBe(true)
   })
 
-  it.skipIf(!corpusAvailable())('lazy packet decode is cached and scoped', () => {
+  it('lazy packet decode is cached and scoped', () => {
     const bytes = read('tone-mono.opus')
     const model = decodeOpus(bytes, 't.opus')
     const first = openOpusPacket(bytes, model, 0)!

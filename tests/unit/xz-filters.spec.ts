@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomFillSync } from 'node:crypto'
 import { readFileSync, mkdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeXz } from '@/lib/xz/xz-model'
 import { stepFields } from '@/lib/step-fields'
@@ -14,7 +15,7 @@ import { stepFields } from '@/lib/step-fields'
  * simple/{x86,arm,armthumb,arm64,powerpc,sparc,riscv}.c.
  */
 
-const corpusDir = '/tmp/opencode/xz-filter-corpus'
+const corpusDir = corpusPath('xz-filter-corpus')
 mkdirSync(corpusDir, { recursive: true })
 
 function xz(input: Buffer, args: string[]): Buffer {

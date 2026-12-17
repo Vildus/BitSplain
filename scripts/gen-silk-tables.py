@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """
 Generate src/lib/opus/silk/tables.ts from the instrumented libopus clone
-at /tmp/opencode/opus-src (silk/tables_*.c, table_LSF_cos.c).
+at .corpus/opus-src (silk/tables_*.c, table_LSF_cos.c).
 
 The tables are data — verbatim ports. The script exists for provenance:
 rerunning it against the same clone reproduces the committed file.
 """
 
+import os
 import re
 import sys
 
-SRC = '/tmp/opencode/opus-src'
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.corpus', 'opus-src')
 OUT = 'src/lib/opus/silk/tables.ts'
 
 

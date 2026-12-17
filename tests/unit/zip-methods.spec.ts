@@ -12,22 +12,17 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
 import { replayOutput } from '@/lib/model'
 import { decodeZipContainer, decodeZipEntry } from '@/lib/zip/zip-model'
 import { methodName } from '@/lib/zip/decode-zip'
 
-const corpusDir = '/tmp/opencode/zip-methods'
+// Self-generating: built under .corpus/ on the first run.
+const corpusDir = ensureCorpus('zip-methods', () => runScript('make-zip-methods-corpus.py'))
 
 function readCorpus(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(corpusDir, name)))
-}
-
-function corpusAvailable(): boolean {
-  try {
-    return readdirSync(corpusDir).some((name) => name.endsWith('.zip'))
-  } catch {
-    return false
-  }
 }
 
 const originals: Record<string, Uint8Array> = {
@@ -46,7 +41,7 @@ function decodeEntry(zipName: string, entryName: string) {
   return { zip, model, entry: entry! }
 }
 
-describe.skipIf(!corpusAvailable())('zip inner compression methods (oracle corpus)', () => {
+describe('zip inner compression methods (oracle corpus)', () => {
   it('names the new methods', () => {
     expect(methodName(12)).toBe('bzip2')
     expect(methodName(14)).toBe('LZMA')

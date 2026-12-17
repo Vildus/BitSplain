@@ -2,9 +2,13 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 
-const corpusDir = '/tmp/opencode/zstd-corpus'
+// Self-generating: built under .corpus/ on the first run; a missing
+// zstd CLI fails loudly.
+const corpusDir = ensureCorpus('zstd-corpus', () => runScript('make-zstd-corpus.sh'))
 
 function corpusFiles(): string[] {
   try {

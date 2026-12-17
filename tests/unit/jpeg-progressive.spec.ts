@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 import { maskDecodedCount, replayJpegCursor, replayJpegCursorNaive } from '@/lib/jpeg/replay'
@@ -14,7 +15,7 @@ import { maskDecodedCount, replayJpegCursor, replayJpegCursorNaive } from '@/lib
  * correction bits — must reproduce it byte-exactly.
  */
 
-const corpusDir = '/tmp/opencode/jpeg-progressive'
+const corpusDir = corpusPath('jpeg-progressive')
 mkdirSync(corpusDir, { recursive: true })
 
 interface Fixture {

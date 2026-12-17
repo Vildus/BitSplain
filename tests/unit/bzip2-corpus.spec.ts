@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
 import { stepFields } from '@/lib/step-fields'
@@ -12,7 +13,7 @@ import { stepFields } from '@/lib/step-fields'
  * input byte-exactly, purely from its step log.
  */
 
-const corpusDir = '/tmp/opencode/bzip2-corpus'
+const corpusDir = corpusPath('bzip2-corpus')
 
 /** Deterministic LCG byte generator (stable across runs). */
 function lcgBytes(length: number, seed: number): Buffer {

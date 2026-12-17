@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeFlac, openFlacSegment } from '@/lib/flac/flac-model'
 import { unfoldResidual } from '@/lib/flac/decode-segment'
@@ -13,7 +14,7 @@ import { crc8, crc16, md5, toHex } from '@/lib/flac/crc'
  * byte-exactly for every segment.
  */
 
-const corpusDir = '/tmp/opencode/flac-corpus'
+const corpusDir = corpusPath('flac-corpus')
 
 /** Minimal WAV writer (the flac CLI then encodes these). */
 function writeWav(

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 import { stepFields } from '@/lib/step-fields'
@@ -13,7 +14,7 @@ import { stepFields } from '@/lib/step-fields'
  * fancy upsampling and color conversion, ported bit-for-bit).
  */
 
-const corpusDir = '/tmp/opencode/jpeg-corpus'
+const corpusDir = corpusPath('jpeg-corpus')
 
 interface Fixture {
   name: string

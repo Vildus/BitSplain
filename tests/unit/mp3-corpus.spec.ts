@@ -14,13 +14,14 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeMp3, mp3Duration, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { scanFrames } from '@/lib/mp3/decode-mp3-container'
 import { bigValueCodes, count1Codes } from '@/lib/mp3/codebook'
 import { granuleScfAt } from '@/lib/mp3/decode-state'
 
-const corpusDir = '/tmp/opencode/mp3-corpus-vitest'
+const corpusDir = corpusPath('mp3-corpus-vitest')
 
 /** Minimal WAV writer (ffmpeg/libmp3lame then encodes these). */
 function writeWav(

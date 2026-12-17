@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus } from '@/lib/opus/opus-model'
 import { parseOpusPacket, type OpusPacketToc } from '@/lib/opus/decode-packet'
@@ -14,7 +15,10 @@ import { decodeSilkPayload } from '@/lib/opus/silk/frame'
 import { SilkStreamState } from '@/lib/opus/silk/state'
 import type { DecodeStep } from '@/lib/steps'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 const FILES = [
   'silk-nb-mono-10',
@@ -28,14 +32,6 @@ const FILES = [
   'silk-wb-stereo-20',
   'silk-wb-stereo-60',
 ]
-
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'silk-wb-mono-20.opus')).length > 0
-  } catch {
-    return false
-  }
-}
 
 function drain<T>(gen: Generator<DecodeStep, T>): T {
   let next = gen.next()
@@ -56,7 +52,7 @@ function tocOf(bytes: Uint8Array, packet: { start: number; end: number }): {
   return pn.value
 }
 
-describe.skipIf(!corpusAvailable())('SILK synthesis core (corpus)', () => {
+describe('SILK synthesis core (corpus)', () => {
   it.each(FILES)('$name: every frame matches the oracle exactly', (name) => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, `${name}.opus`)))
     const model = decodeOpus(bytes, `${name}.opus`)

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomFillSync } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { xxhash32 } from '@/lib/xxhash32'
@@ -15,7 +16,7 @@ import { stepFields } from '@/lib/step-fields'
  * every xxHash32 checksum the frame carries verified along the way.
  */
 
-const corpusDir = '/tmp/opencode/lz4-corpus'
+const corpusDir = corpusPath('lz4-corpus')
 mkdirSync(corpusDir, { recursive: true })
 
 function lz4(input: Buffer, args: string[]): Buffer {

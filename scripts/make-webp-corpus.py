@@ -3,7 +3,7 @@
 cwebp CLI (libwebp), with the expected RGBA pixels extracted by PIL
 (libwebp's own decoder) as the oracle.
 
-Each fixture lands in /tmp/opencode/webp-corpus/ as two files:
+Each fixture lands in .corpus/webp-corpus/ as two files:
   <name>.webp   — the encoded bitstream
   <name>.rgba   — the expected RGBA pixel bytes (PIL, -exact streams)
 
@@ -19,7 +19,7 @@ import sys
 
 from PIL import Image
 
-OUT = "/tmp/opencode/webp-corpus"
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "webp-corpus")
 
 
 def make_images():

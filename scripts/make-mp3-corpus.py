@@ -11,7 +11,7 @@ trim (delay/padding + ffmpeg's 528+1 synthesis warm-up).
 """
 import math, random, subprocess, struct, sys, os
 
-OUT = "/tmp/opencode/mp3-corpus"
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "mp3-corpus")
 os.makedirs(OUT, exist_ok=True)
 
 def wav(path, sr, ch, samples):

@@ -13,6 +13,8 @@ import { fieldsOfStep } from '@/lib/bit-fields'
 import { decodeAll } from '@/lib/model'
 import type { DecodeStep } from '@/lib/steps'
 import { decodeBrotli } from '@/lib/brotli/brotli-model'
+
+import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeFlac, openFlacSegment } from '@/lib/flac/flac-model'
 import { decodeJpeg, openJpegScan } from '@/lib/jpeg/jpeg-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
@@ -152,17 +154,13 @@ describe('DEFLATE bit-field annotations', () => {
   })
 })
 
-describe('zstd bit-field annotations (the three state streams)', () => {  const corpusFile = '/tmp/opencode/zstd-corpus/text.l3.zst'
-  const available = (() => {
-    try {
-      readFileSync(corpusFile)
-      return true
-    } catch {
-      return false
-    }
-  })()
+describe('zstd bit-field annotations (the three state streams)', () => {
+  const corpusFile = join(
+    ensureCorpus('zstd-corpus', () => runScript('make-zstd-corpus.sh')),
+    'text.l3.zst',
+  )
 
-  it.skipIf(!available)('annotates sequences with per-stream fields that tile the step', () => {
+  it('annotates sequences with per-stream fields that tile the step', () => {
     const bytes = new Uint8Array(readFileSync(corpusFile))
     const steps = decodeZstd(bytes, 't.zst').steps
     const sequences = steps.filter((s) => s.type === 'zstd:sequence')
@@ -229,6 +227,11 @@ describe('PNG bit-field annotations (the IDAT remap)', () => {  it('remaps defla
 })
 
 describe('zstd block headers and FSE state init', () => {
+  const corpusFile = join(
+    ensureCorpus('zstd-corpus', () => runScript('make-zstd-corpus.sh')),
+    'text.l3.zst',
+  )
+
   it('splits the 24-bit block header into Last_Block / Block_Type / Block_Size', () => {
     const bytes = new Uint8Array(
       readFileSync(join(process.cwd(), 'public/samples/sample-dynamic.txt.zst')),
@@ -248,7 +251,7 @@ describe('zstd block headers and FSE state init', () => {
   })
 
   it('labels the three state initializations in the fse-init step', () => {
-    const bytes = new Uint8Array(readFileSync('/tmp/opencode/zstd-corpus/text.l3.zst'))
+    const bytes = new Uint8Array(readFileSync(corpusFile))
     const inits = decodeZstd(bytes, 't.zst').steps.filter((s) => s.type === 'zstd:fse-init')
     expect(inits.length).toBeGreaterThan(0)
     for (const step of inits) {

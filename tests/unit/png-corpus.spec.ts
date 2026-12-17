@@ -6,7 +6,11 @@ import { describe, expect, it } from 'vitest'
 import { decodePngSteps } from '@/lib/png/decode-png'
 import { replayOutput } from '@/lib/model'
 
-const corpusDir = '/tmp/opencode/png-corpus'
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
+// Self-generating: built under .corpus/ on the first run; a missing
+// PIL fails loudly.
+const corpusDir = ensureCorpus('png-corpus', () => runScript('make-png-corpus.py'))
 
 function corpusFiles(): string[] {
   try {

@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
 import {
@@ -15,15 +16,10 @@ import {
   decodeOpusPacketSteps,
 } from '@/lib/opus/decode-pcm'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
-
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'tone-mono.opus')).length > 0
-  } catch {
-    return false
-  }
-}
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 /** Open a packet the way the UI does: threaded through its segment. */
 function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, position: number) {
@@ -33,7 +29,7 @@ function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, p
   return openOpusPacket(bytes, model, position, decoded)
 }
 
-describe.skipIf(!corpusAvailable())('CELT frame opening (corpus)', () => {
+describe('CELT frame opening (corpus)', () => {
   it('decodes the opening of real CELT packets with celt:ec steps', () => {
     for (const name of ['tone-mono.opus', 'hifi-stereo.opus', 'clicks-mono.opus', 'long-mono.opus']) {
       const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
@@ -82,7 +78,7 @@ describe.skipIf(!corpusAvailable())('CELT frame opening (corpus)', () => {
   })
 })
 
-describe.skipIf(!corpusAvailable())('CELT allocation + fine energy (corpus)', () => {
+describe('CELT allocation + fine energy (corpus)', () => {
   it('every packet decodes a full allocation with bounded fine bits', () => {
     for (const name of ['tone-mono.opus', 'hifi-stereo.opus', 'clicks-mono.opus', 'long-mono.opus', 'noise-mono.opus']) {
       const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))

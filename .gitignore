@@ -7,3 +7,4 @@ coverage
 *.zip.tmp
 *.opus.tmp
 bad-examples/
+.corpus/

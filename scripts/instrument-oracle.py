@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Instrument the libopus oracle clone at /tmp/opencode/opus-src with the
+Instrument the libopus oracle clone (default: .corpus/opus-src) with the
 SILK/hybrid dumps the corpus + tests verify against (all under
 SILK_DBG / SYN_DBG / LOOKAHEAD_DBG env vars), and add the
 'restricted-hybrid' application (mode-forced hybrid encoding — the
@@ -14,7 +14,8 @@ Idempotent: safe to run repeatedly. Rebuild afterwards with:
 import os
 import sys
 
-SRC = sys.argv[1] if len(sys.argv) > 1 else '/tmp/opencode/opus-src'
+SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', '.corpus', 'opus-src')
 
 
 def patch(path, old, new, label):
@@ -45,7 +46,7 @@ def ensure_include(path, anchor, includes, label):
 
 
 def main():
-    os.makedirs('/tmp/opencode', exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(SRC)), exist_ok=True)
 
     # ---- the restricted-hybrid application (mode-forced hybrid) ----
     patch(
@@ -119,7 +120,7 @@ def main():
         '            /* Regular decoding: skip all LBRR data */\n'
         '            for( i = 0; i < channel_state[ 0 ].nFramesPerPacket; i++ ) {',
         '        if( getenv( "SILK_DBG" ) ) {\n'
-        '            FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '            FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '            fprintf( f, "flags nframes=%d nch=%d", channel_state[ 0 ].nFramesPerPacket, '
         'decControl->nChannelsInternal );\n'
         '            for( n = 0; n < decControl->nChannelsInternal; n++ ) {\n'
@@ -158,7 +159,7 @@ def main():
         '    }\n'
         '\n'
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        fprintf( f, "params frame=%d type=%d offset=%d interp=%d seed=%d", '
         'psDec->nFramesDecoded,\n'
         '            psDec->indices.signalType, psDec->indices.quantOffsetType,\n'
@@ -201,7 +202,7 @@ def main():
         '    /* NLSF stabilization */\n'
         '    silk_NLSF_stabilize( pNLSF_Q15, psNLSF_CB->deltaMin_Q15, psNLSF_CB->order );',
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        fprintf( f, "nlsf-raw" );\n'
         '        for( i = 0; i < psNLSF_CB->order; i++ ) fprintf( f, " %d", pNLSF_Q15[ i ] );\n'
         '        fprintf( f, "\\n" );\n'
@@ -220,7 +221,7 @@ def main():
         '    silk_NLSF_residual_dequant( res_Q10, &NLSFIndices[ 1 ], pred_Q8, '
         'psNLSF_CB->quantStepSize_Q16, psNLSF_CB->order );\n'
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        fprintf( f, "nlsf-dbg predQ8" );\n'
         '        for( i = 0; i < psNLSF_CB->order; i++ ) fprintf( f, " %d", pred_Q8[ i ] );\n'
         '        fprintf( f, " resQ10" );\n'
@@ -239,7 +240,7 @@ def main():
         '        silk_decode_core( psDec, psDecCtrl, pOut, pulses, arch );',
         '        silk_decode_core( psDec, psDecCtrl, pOut, pulses, arch );\n'
         '        if( getenv( "SILK_DBG" ) ) {\n'
-        '            FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '            FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '            int q;\n'
         '            fprintf( f, "core frame=%d pulses", psDec->nFramesDecoded );\n'
         '            for( q = 0; q < psDec->frame_length; q++ ) fprintf( f, " %d", pulses[ q ] );\n'
@@ -259,7 +260,7 @@ def main():
         '    /* Shell decoding                                  */\n'
         '    /***************************************************/',
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        int q;\n'
         '        fprintf( f, "pul rate %d iter %d sums", RateLevelIndex, iter );\n'
         '        for( q = 0; q < iter; q++ ) fprintf( f, " %d", sum_pulses[ q ] );\n'
@@ -282,7 +283,7 @@ def main():
         '    /* Decode signal type and quantizer offset */\n'
         '    /*******************************************/',
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        fprintf( f, "ix ch? frame=%d cond=%d type_ix_start\\n", FrameIndex, condCoding );\n'
         '        fclose( f );\n'
         '    }\n'
@@ -306,7 +307,7 @@ def main():
         '    silk_memcpy( S->delayBuf, &in[ inLen - S->inputDelay ], S->inputDelay * '
         'sizeof( opus_int16 ) );\n'
         '    if( getenv( "SILK_DBG" ) ) {\n'
-        '        FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '        FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '        static int call = 0;\n'
         '        int q;\n'
         '        fprintf( f, "resample call=%d inlen %d delay %d ratio %d in0", call, inLen, '
@@ -330,7 +331,7 @@ def main():
         '      int celt_frame_size = IMIN(F20, frame_size);',
         '      int celt_frame_size = IMIN(F20, frame_size);\n'
         '      if( getenv( "SYN_DBG" ) ) {\n'
-        '         FILE *f = fopen( "/tmp/opencode/silk-dump.txt", "a" );\n'
+        '         FILE *f = fopen( getenv( "SILK_DUMP_FILE" ) ? getenv( "SILK_DUMP_FILE" ) : "/dev/null", "a" );\n'
         '         fprintf( f, "opuscelt frame_size %d celt_frame_size %d mode %d\\n", frame_size, '
         'celt_frame_size, mode );\n'
         '         fclose( f );\n'

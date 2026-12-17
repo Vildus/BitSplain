@@ -1,29 +1,41 @@
 /**
- * Generates the built-in sample files as a generated TypeScript module
- * (`src/samples.generated.ts`) with base64 payloads.
+ * Generates the built-in sample files into `public/samples/` — real
+ * files with real extensions, served as static assets and fetched
+ * over HTTP when a sample is selected.
  *
  * gzip samples are produced with node's zlib; the mixed zip sample with
  * Python's zipfile (an independent implementation); the streamed zip
  * (data-descriptor entry) is hand-crafted per the PKWARE APPNOTE.
- * Embedding them in the bundle avoids servers transparently decompressing
- * `.gz` responses and keeps the app fully offline.
  *
- * Determinism policy: regenerating must NEVER churn the working tree on
- * the same machine — two consecutive `npm run samples` runs are
- * byte-identical (timestamps are pinned, the Ogg serial is normalized,
- * the x86-code input is a committed fixture, not the live /usr/bin/xz).
- * The bytes do track the producing toolchain by design — the reference
- * implementations ARE the generators — so a node/zstd/xz/7z/... upgrade
- * can churn a sample once, until it is re-committed. That is version
- * drift of the oracle, not nondeterminism.
+ * Freeze policy: the committed bytes are CANONICAL. This script only
+ * ever creates MISSING files (a new sample id, a fresh clone) — it
+ * never overwrites an existing byte. The generators are the reference
+ * implementations themselves, so their output tracks the local
+ * node/zlib/7z/xz/ffmpeg versions; freezing keeps every machine
+ * running the exact same fixtures regardless of toolchain. Re-pin
+ * everything deliberately with `npm run samples -- --force`.
+ *
+ * (Per-machine determinism still holds when re-pinning: timestamps
+ * are pinned, the Ogg serial is normalized, the x86-code input is a
+ * committed fixture — two consecutive --force runs on one machine
+ * produce identical bytes.)
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { crc32, deflateRawSync, gzipSync, constants as zlibConstants, brotliCompressSync } from 'node:zlib'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
+/** Scratch space for the generators (gitignored, machine-local). */
+const work = join(here, '..', '.corpus', 'samples-work')
+
+/** Re-pin committed files instead of only creating missing ones. */
+const force = process.argv.includes('--force')
+/** Produce a committed intermediate only when missing (or --force). */
+const ensureTmp = (path, produce) => {
+  if (force || !existsSync(path)) produce()
+}
 
 // Real x86-64 machine code for the BCJ samples: a committed snapshot of
 // the first 40 000 bytes of an /usr/bin/xz build (a position-independent
@@ -165,19 +177,21 @@ function makeStreamedZip() {
 // --- opus sample (ffmpeg's libopus — the reference implementation; a
 // CELT-only stream via restricted-lowdelay) ---
 const opusSamplePath = join(here, 'make-opus-sample.py.opus.tmp')
-execFileSync(
-  'ffmpeg',
-  [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=48000',
-    '-c:a', 'libopus',
-    '-application', 'lowdelay',
-    '-b:a', '96k',
-    '-f', 'opus',
-    opusSamplePath,
-  ],
-  { stdio: 'pipe', maxBuffer: 1 << 24 },
-)
+ensureTmp(opusSamplePath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=48000',
+      '-c:a', 'libopus',
+      '-application', 'lowdelay',
+      '-b:a', '96k',
+      '-f', 'opus',
+      opusSamplePath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
 
 // ffmpeg picks a random Ogg serial number per run — normalize it to a
 // fixed value (recomputing each page's CRC-32/MPEG-2, the Ogg checksum,
@@ -217,64 +231,70 @@ function normalizeOggSerial(buf) {
 // --- opus speech sample (ffmpeg's libopus in voip mode at a speech
 // bitrate — the encoder picks SILK for every packet here) ---
 const opusSpeechPath = join(here, 'make-opus-sample.py.opus-speech.tmp')
-execFileSync(
-  'ffmpeg',
-  [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*150*t)*(0.7+0.3*sin(2*PI*3.1*t)):d=3:s=16000',
-    '-c:a', 'libopus',
-    '-application', 'voip',
-    '-b:a', '16k',
-    '-f', 'opus',
-    opusSpeechPath,
-  ],
-  { stdio: 'pipe', maxBuffer: 1 << 24 },
-)
+ensureTmp(opusSpeechPath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*150*t)*(0.7+0.3*sin(2*PI*3.1*t)):d=3:s=16000',
+      '-c:a', 'libopus',
+      '-application', 'voip',
+      '-b:a', '16k',
+      '-f', 'opus',
+      opusSpeechPath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
 
 const opusSamples = {
   'opus-tone': normalizeOggSerial(readFileSync(opusSamplePath)),
   'opus-speech': normalizeOggSerial(readFileSync(opusSpeechPath)),
 }
 
-// The intermediates are committed too — rewrite them with the
-// normalized serial (recomputing the page CRCs) so a rebuild leaves
-// the working tree byte-identical instead of churning the .tmp files
-// with fresh random serials.
-writeFileSync(opusSamplePath, opusSamples['opus-tone'])
-writeFileSync(opusSpeechPath, opusSamples['opus-speech'])
+// The intermediates are committed too — a freshly generated one is
+// rewritten with the normalized serial (recomputing the page CRCs)
+// before it lands, so a --force re-pin never churns them with fresh
+// random serials on the next run.
+if (force || !existsSync(opusSamplePath)) writeFileSync(opusSamplePath, opusSamples['opus-tone'])
+if (force || !existsSync(opusSpeechPath)) writeFileSync(opusSpeechPath, opusSamples['opus-speech'])
 
 // --- MP3 samples (ffmpeg's libmp3lame — the reference encoder; every
 // frame chains through the bit reservoir, and the LAME tag carries the
 // gapless info) ---
 const mp3TonePath = join(here, 'make-mp3-sample.py.mp3.tmp')
-execFileSync(
-  'ffmpeg',
-  [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=44100',
-    '-c:a', 'libmp3lame',
-    '-b:a', '128k',
-    '-f', 'mp3',
-    mp3TonePath,
-  ],
-  { stdio: 'pipe', maxBuffer: 1 << 24 },
-)
+ensureTmp(mp3TonePath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=44100',
+      '-c:a', 'libmp3lame',
+      '-b:a', '128k',
+      '-f', 'mp3',
+      mp3TonePath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
 
 // A joint-stereo VBR sample: LAME borrows the bit reservoir heavily and
 // the frames visibly vary in size — the Bit Reservoir tab's story.
 const mp3ChordsPath = join(here, 'make-mp3-sample.py.mp3-chords.tmp')
-execFileSync(
-  'ffmpeg',
-  [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-f', 'lavfi', '-i', 'aevalsrc=0.25*sin(2*PI*261.6*t)+0.2*sin(2*PI*329.6*t)+0.15*sin(2*PI*392*t)|0.3*sin(2*PI*196*t)+0.25*sin(2*PI*293.7*t):d=3:s=44100',
-    '-c:a', 'libmp3lame',
-    '-q:a', '4',
-    '-f', 'mp3',
-    mp3ChordsPath,
-  ],
-  { stdio: 'pipe', maxBuffer: 1 << 24 },
-)
+ensureTmp(mp3ChordsPath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.25*sin(2*PI*261.6*t)+0.2*sin(2*PI*329.6*t)+0.15*sin(2*PI*392*t)|0.3*sin(2*PI*196*t)+0.25*sin(2*PI*293.7*t):d=3:s=44100',
+      '-c:a', 'libmp3lame',
+      '-q:a', '4',
+      '-f', 'mp3',
+      mp3ChordsPath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
 
 const mp3Samples = {
   'mp3-tone': readFileSync(mp3TonePath),
@@ -317,7 +337,7 @@ const zstdSamples = {
 
 // --- PNG samples (hand-crafted with full filter control) ---
 function makePngSamples() {
-  const tmp = '/tmp/opencode'
+  const tmp = join(work, 'png')
   execFileSync('python3', [join(here, 'make-png-samples.py'), join(tmp, 'png-samples.bin')], { stdio: 'pipe' })
   return {
     'png-photo': readFileSync(join(tmp, 'png-samples.bin')),
@@ -361,8 +381,8 @@ const lzmaSamples = {
 
 // --- FLAC samples (WAVs written by Python, encoded by the flac CLI) ---
 function makeFlacSamples() {
-  const tmp = '/tmp/opencode'
-  execFileSync('python3', [join(here, 'make-flac-samples.py')], { stdio: 'pipe' })
+  const tmp = join(work, 'flac')
+  execFileSync('python3', [join(here, 'make-flac-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'flac-chords': readFileSync(join(tmp, 'flac-chords.flac')),
     'flac-sweep': readFileSync(join(tmp, 'flac-sweep.flac')),
@@ -375,8 +395,8 @@ const flacSamples = makeFlacSamples()
 
 // --- GIF samples (written by PIL, the reference implementation) ---
 function makeGifSamples() {
-  const tmp = '/tmp/opencode'
-  execFileSync('python3', [join(here, 'make-gif-samples.py')], { stdio: 'pipe' })
+  const tmp = join(work, 'gif')
+  execFileSync('python3', [join(here, 'make-gif-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'gif-static': readFileSync(join(tmp, 'gif-static.gif')),
     'gif-interlaced': readFileSync(join(tmp, 'gif-interlaced.gif')),
@@ -388,8 +408,8 @@ const gifSamples = makeGifSamples()
 
 // --- WebP samples (produced by the reference cwebp CLI, deterministic) ---
 function makeWebpSamples() {
-  const tmp = '/tmp/opencode'
-  execFileSync('python3', [join(here, 'make-webp-samples.py')], { stdio: 'pipe' })
+  const tmp = join(work, 'webp')
+  execFileSync('python3', [join(here, 'make-webp-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'webp-photo': readFileSync(join(tmp, 'webp-photo.webp')),
     'webp-palette': readFileSync(join(tmp, 'webp-palette.webp')),
@@ -402,7 +422,7 @@ const webpSamples = makeWebpSamples()
 
 // --- 7z samples (created by the reference 7-Zip CLI) ---
 function make7zSamples() {
-  const tmp = '/tmp/opencode/7z-samples'
+  const tmp = join(work, '7z')
   mkdirSync(join(tmp, 'src'), { recursive: true })
   // The 7z CLI stores file modification times in the archive — pin them
   // to a fixed date so the generated samples are byte-stable. The
@@ -445,7 +465,7 @@ const sevenzSamples = make7zSamples()
 
 // --- JPEG samples (written by PIL / libjpeg-turbo) ---
 function makeJpegSamples() {
-  const tmp = '/tmp/opencode/jpeg-samples'
+  const tmp = join(work, 'jpeg')
   mkdirSync(tmp, { recursive: true })
   const script = `
 from PIL import Image
@@ -551,7 +571,7 @@ const xzDeltaInput = Buffer.from(
 )
 // A 7z BCJ chain: real x86 code through Delta+BCJ+LZMA2.
 const sevenzFilterSamples = (() => {
-  const tmp = '/tmp/opencode/7z-filter-samples'
+  const tmp = join(work, '7z-filter')
   mkdirSync(join(tmp, 'src'), { recursive: true })
   // Pin the mtimes — file AND directory — or the archive changes with
   // every generation (7z stores both).
@@ -710,10 +730,20 @@ for (const id of registry.keys()) {
   if (!generated.includes(id)) throw new Error(`src/samples.ts declares '${id}' but the script does not generate it`)
 }
 
+// The freeze: committed bytes are canonical — only create MISSING
+// files (a new sample id, a fresh clone). --force re-pins everything.
+let written = 0
+let kept = 0
 for (const [id, bytes] of Object.entries(allSamples)) {
-  writeFileSync(join(outDir, registry.get(id)), bytes)
+  const path = join(outDir, registry.get(id))
+  if (!force && existsSync(path)) {
+    kept++
+    continue
+  }
+  writeFileSync(path, bytes)
+  written++
 }
-console.log(`Wrote ${generated.length} sample files to ${relative(process.cwd(), outDir)}/`)
-for (const [id, bytes] of Object.entries(allSamples)) {
-  console.log(`  ${id}: ${bytes.length} bytes`)
-}
+console.log(
+  `Samples: ${written} written, ${kept} kept as committed` +
+    (force ? ' (--force re-pin)' : ' — committed bytes are canonical, --force re-pins'),
+)

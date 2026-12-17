@@ -6,7 +6,11 @@ import { decodeWebp } from '@/lib/webp/webp-model'
 import { replayOutput } from '@/lib/model'
 import type { DecodeStep } from '@/lib/steps'
 
-const corpusDir = '/tmp/opencode/webp-corpus'
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
+// Self-generating: built under .corpus/ on the first run; a missing
+// cwebp/PIL fails loudly.
+const corpusDir = ensureCorpus('webp-corpus', () => runScript('make-webp-corpus.py'))
 
 function corpusFiles(): string[] {
   try {

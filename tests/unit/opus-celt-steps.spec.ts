@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
 import {
@@ -16,15 +17,10 @@ import {
   decodeOpusPacketSteps,
 } from '@/lib/opus/decode-pcm'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
-
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'tone-mono.opus')).length > 0
-  } catch {
-    return false
-  }
-}
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 /** Open a packet the way the UI does: threaded through its segment. */
 function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, position: number) {
@@ -34,7 +30,7 @@ function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, p
   return openOpusPacket(bytes, model, position, decoded)
 }
 
-describe.skipIf(!corpusAvailable())('CELT decode steps (corpus)', () => {
+describe('CELT decode steps (corpus)', () => {
   it('a packet carries bands, PVQ codewords and synthesis stages', () => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, 'tone-mono.opus')))
     const model = decodeOpus(bytes, 't.opus')

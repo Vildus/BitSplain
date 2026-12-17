@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeGif, openGifFrame } from '@/lib/gif/gif-model'
 import { writeGif } from '@/lib/gif/gif-writer'
@@ -14,7 +15,7 @@ import { interlaceDest, interlaceSource } from '@/lib/gif/interlace'
  * pixel-exact RGBA comparison of the composited canvas.
  */
 
-const corpusDir = '/tmp/opencode/gif-corpus'
+const corpusDir = corpusPath('gif-corpus')
 
 function palette(n: number): Uint8Array {
   const p = new Uint8Array(n * 3)

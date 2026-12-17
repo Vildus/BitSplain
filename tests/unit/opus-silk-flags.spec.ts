@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus } from '@/lib/opus/opus-model'
 import { parseOpusPacket, type OpusPacketToc } from '@/lib/opus/decode-packet'
@@ -17,7 +18,10 @@ import {
 } from '@/lib/opus/decode-pcm'
 import type { DecodeStep, SilkFlagsStep } from '@/lib/steps'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 const FILES = [
   'silk-nb-mono-10',
@@ -31,14 +35,6 @@ const FILES = [
   'silk-wb-stereo-20',
   'silk-wb-stereo-60',
 ]
-
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'silk-nb-mono-20.opus')).length > 0
-  } catch {
-    return false
-  }
-}
 
 /** One oracle dump line: "flags nframes=N nch=C ch0 vad 1 0 lbrr 0 1 ..." */
 interface OracleFlags {
@@ -84,7 +80,7 @@ function tocOf(bytes: Uint8Array, packet: { start: number; end: number }): {
   return value
 }
 
-describe.skipIf(!corpusAvailable())('SILK opening flags (corpus)', () => {
+describe('SILK opening flags (corpus)', () => {
   it.each(FILES)('%s: every packet matches the oracle dump', (name) => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, `${name}.opus`)))
     const model = decodeOpus(bytes, `${name}.opus`)

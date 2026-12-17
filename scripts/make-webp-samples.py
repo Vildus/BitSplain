@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Generates the WebP built-in samples with the reference cwebp CLI
 (libwebp). cwebp is deterministic (no timestamps), so regeneration is
-byte-stable. Files land in /tmp/opencode/.
+byte-stable. Files land in .corpus/webp-samples/.
 """
+import os
+import sys
+
 from PIL import Image
 
-OUT = "/tmp/opencode"
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "webp-samples")
+os.makedirs(OUT, exist_ok=True)
 
 
 def main():

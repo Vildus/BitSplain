@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { decodeSevenz, openSevenzFolder } from '@/lib/7z/7z-model'
 import { replayOutput } from '@/lib/model'
@@ -12,7 +13,7 @@ import { replayOutput } from '@/lib/model'
  * implementation), plus rejection cases.
  */
 
-const corpusDir = '/tmp/opencode/7z-corpus'
+const corpusDir = corpusPath('7z-corpus')
 
 interface Fixture {
   name: string

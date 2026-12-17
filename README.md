@@ -389,6 +389,21 @@ npm run test:e2e      # Playwright browser tests (real build via vite preview)
 npm run typecheck     # vue-tsc
 ```
 
+**The oracle corpora generate themselves.** On the first run every corpus
+builds under the gitignored `.corpus/` directory (later runs hit the cache)
+— nothing is expected to pre-exist anywhere. That needs the reference tools
+on PATH (`zstd`, `7z`, `xz`, `bzip2`, `lz4`, `flac`, `ffmpeg`, `cwebp`,
+`python3` with PIL, `cmake` + `gcc` for the Opus oracle, which is cloned
+and built automatically); a missing tool fails the run loudly instead of
+skipping the gates.
+
+**The built-in samples are frozen.** `npm run samples` only ever creates
+*missing* files — the committed bytes in `public/samples/` are canonical, so
+every machine runs identical fixtures regardless of its local toolchain
+versions (the generators are the reference implementations themselves, so
+their output drifts by version). Re-pin deliberately with
+`npm run samples -- --force`.
+
 The suite covers:
 
 - **Decoder core** — bit reader (LSB order, byte boundaries, exhaustion),

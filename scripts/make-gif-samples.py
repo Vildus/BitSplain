@@ -2,7 +2,14 @@
 implementation): a static gradient, an interlaced frame, and an
 animation with transparency and disposal methods."""
 
+import os
+import sys
+
 from PIL import Image
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "gif-samples")
+os.makedirs(OUT, exist_ok=True)
 
 
 def palette(n):
@@ -25,7 +32,7 @@ def gradient(width, height, colors, seed=1):
 img = Image.new('P', (48, 32))
 img.putdata(gradient(48, 32, 32))
 img.putpalette(palette(32) + [0] * (768 - 96))
-img.save('/tmp/opencode/gif-static.gif')
+img.save(os.path.join(OUT, 'gif-static.gif'))
 
 # 2. Interlaced: 64x48 with long horizontal runs (the passes are obvious).
 img = Image.new('P', (64, 48))
@@ -35,7 +42,7 @@ for y in range(48):
         px.append((x // 4) % 8)
 img.putdata(px)
 img.putpalette(palette(8) + [0] * (768 - 24))
-img.save('/tmp/opencode/gif-interlaced.gif', interlace=1)
+img.save(os.path.join(OUT, 'gif-interlaced.gif'), interlace=1)
 
 # 3. Animated: a ball bouncing over a static background, with
 #    transparency + restore-to-background disposal.
@@ -56,7 +63,7 @@ for f in range(6):
     frames.append(im)
 
 frames[0].save(
-    '/tmp/opencode/gif-animated.gif',
+    os.path.join(OUT, 'gif-animated.gif'),
     save_all=True,
     append_images=frames[1:],
     duration=120,

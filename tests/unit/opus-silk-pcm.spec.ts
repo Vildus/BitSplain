@@ -11,11 +11,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { decodeOpus } from '@/lib/opus/opus-model'
 import { decodeOpusPcm } from '@/lib/opus/decode-pcm'
 
-const corpusDir = '/tmp/opencode/opus-corpus'
+// Self-generating: the corpus (and its instrumented-libopus oracle)
+// builds itself under .corpus/ on the first run — nothing is
+// expected to pre-exist, and a missing tool fails loudly.
+const corpusDir = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
 
 const files = [
   'silk-nb-mono-10.opus',
@@ -30,15 +34,7 @@ const files = [
   'silk-wb-stereo-60.opus',
 ] as const
 
-function corpusAvailable(): boolean {
-  try {
-    return readFileSync(join(corpusDir, 'silk-wb-mono-20.opus')).length > 0
-  } catch {
-    return false
-  }
-}
-
-describe.skipIf(!corpusAvailable())('SILK PCM decode vs libopus references', () => {
+describe('SILK PCM decode vs libopus references', () => {
   for (const name of files) {
     it(`decodes ${name} within ±1 LSB (exactly)`, { timeout: 20000 }, () => {
       const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))

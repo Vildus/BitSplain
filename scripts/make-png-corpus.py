@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the PNG corpus at /tmp/opencode/png-corpus with PIL.
+"""Regenerate the PNG corpus at .corpus/png-corpus with PIL.
 
 The corpus (30+ files) covers every color type, bit depth, interlacing,
 tRNS/palette transparency, filter-friendly content shapes, multi-IDAT
@@ -16,7 +16,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 import PIL.ImageFile
 
-d = '/tmp/opencode/png-corpus'
+d = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.corpus', 'png-corpus')
 os.makedirs(d, exist_ok=True)
 random.seed(7)
 

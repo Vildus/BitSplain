@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Regenerate the zstd corpus at /tmp/opencode/zstd-corpus with the
+# Regenerate the zstd corpus at .corpus/zstd-corpus with the
 # reference zstd CLI (the tests' oracle). Run after a reboot (/tmp is
 # wiped):   bash scripts/make-zstd-corpus.sh
 set -euo pipefail
 
-d=/tmp/opencode/zstd-corpus
+d="$(cd "$(dirname "$0")/.." && pwd)/.corpus/zstd-corpus"
 mkdir -p "$d"
 cd "$d"
 

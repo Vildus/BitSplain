@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { corpusPath } from '../helpers/corpus'
 
 import { buildOutputMeta } from '@/lib/model'
 import { decodeLzma } from '@/lib/lzma/lzma-model'
@@ -13,7 +14,7 @@ import { decodeXz } from '@/lib/xz/xz-model'
  * independent implementation.
  */
 
-const corpusDir = '/tmp/opencode/lzma-corpus'
+const corpusDir = corpusPath('lzma-corpus')
 
 const PROSE = `LZMA replaces Huffman coding with an adaptive binary arithmetic coder:
 every decision is one probability cell, updated by a tiny step toward the

@@ -1,21 +1,21 @@
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { corpusPath, ensureCorpus, runScript } from '../helpers/corpus'
+
 import { expect, test } from '@playwright/test'
 
 test.describe('Ogg Opus stereo waveform alignment', () => {
   test('the amber current-packet band tracks the decode, not 2× ahead (stereo)', async ({ page }) => {
     // A stereo corpus fixture: for stereo, a ×channels bug in the sample
     // offsets puts every marker at double position — invisible on mono.
-    const fixtures = '/tmp/opencode/e2e-fixtures'
+    // Self-generating: the corpus (and its oracle) builds under
+    // .corpus/ on the first run — nothing is expected to pre-exist.
+    const corpus = ensureCorpus('opus-corpus', () => runScript('make-opus-corpus.py'))
+    const fixtures = corpusPath('e2e-fixtures')
     mkdirSync(fixtures, { recursive: true })
     const stereoPath = join(fixtures, 'stereo.opus')
-    try {
-      copyFileSync('/tmp/opencode/opus-corpus/tones-stereo.opus', stereoPath)
-    } catch {
-      copyFileSync('public/samples/sample-tone.opus', stereoPath)
-      test.skip(true, 'the stereo corpus fixture is not available')
-    }
+    copyFileSync(join(corpus, 'tones-stereo.opus'), stereoPath)
 
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', stereoPath)
