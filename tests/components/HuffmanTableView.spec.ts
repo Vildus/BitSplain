@@ -89,6 +89,31 @@ describe('HuffmanTableView', () => {
     expect(wrapper.find('[data-testid="huffman-row-4"]').text()).toContain('distance 5 +1 extra bits')
   })
 
+  it('renders JPEG AC meanings incl. the EOBn end-of-band runs', () => {
+    const acTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 0x00, codeBinary: '1010', codeLength: 4 },
+        { symbol: 0xf0, codeBinary: '1011', codeLength: 4 },
+        { symbol: 0x31, codeBinary: '00', codeLength: 2 },
+        { symbol: 0x20, codeBinary: '010', codeLength: 3 },
+        { symbol: 0x50, codeBinary: '0110', codeLength: 4 },
+      ],
+      symbolCount: 5,
+      complete: true,
+      empty: false,
+      alphabet: 'ac-test',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: acTable, alphabet: 'jpeg-ac' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('EOB — end of block')
+    expect(wrapper.find('[data-testid="huffman-row-240"]').text()).toContain('ZRL')
+    expect(wrapper.find('[data-testid="huffman-row-49"]').text()).toContain('run of 3 zeros')
+    // size 0 with run 1..14: EOBn, not "invalid".
+    expect(wrapper.find('[data-testid="huffman-row-32"]').text()).toContain('EOB2 — end-of-band run')
+    expect(wrapper.find('[data-testid="huffman-row-80"]').text()).toContain('EOB5 — end-of-band run')
+  })
+
   it('renders code-length alphabet meanings', () => {
     const clTable: HuffmanTableInfo = {
       entries: [

@@ -87,12 +87,16 @@ function meaning(symbol: number): string {
       : `DC difference category ${symbol} (${symbol} extra bits, ±${(1 << (symbol - 1))}–${(1 << symbol) - 1})`
   }
   if (props.alphabet === 'jpeg-ac') {
-    // (run << 4) | size: a run of zeros, then one coefficient.
+    // (run << 4) | size: a run of zeros, then one coefficient —
+    // except size 0 with run 1..14, the EOBn of progressive scans:
+    // "end-of-band run", the next (1<<run)+extra blocks have an
+    // all-zero band.
     if (symbol === 0x00) return 'EOB — end of block'
     if (symbol === 0xf0) return 'ZRL — run of 16 zeros'
     const run = symbol >> 4
     const size = symbol & 0xf
-    if (size === 0) return 'invalid'
+    if (size === 0)
+      return `EOB${run} — end-of-band run: the next 1–${1 << run} blocks have an all-zero band (progressive)`
     return `run of ${run} zero${run === 1 ? '' : 's'}, then a size-${size} value (${size} extra bits)`
   }
   if (symbol < 16) return `write code length ${symbol}`
