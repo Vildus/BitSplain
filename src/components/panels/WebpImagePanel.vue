@@ -133,6 +133,19 @@ const mainPixels = computed<Uint8Array>(() => {
   if (!m) return new Uint8Array(0)
   const base = showResidual.value ? m.residual : m.pixels
   if (!showAlpha.value) {
+    // The residual view drops TRANSPARENCY on purpose: for an opaque
+    // image the predictor nails alpha everywhere, so the alpha
+    // residual is 255−255 = 0 — rendered as display alpha it would
+    // make the whole image transparent except the border rows (edge
+    // predictors predict 0). The residual RGB is what the view is
+    // about; the alpha channel stays reachable via the alpha view,
+    // which shows residual alpha as grayscale.
+    if (showResidual.value) {
+      const out = new Uint8Array(base.length)
+      out.set(base)
+      for (let i = 3; i < out.length; i += 4) out[i] = 255
+      return out
+    }
     const view = overlayView.value
     if (!view) return base
     // Blend each map cell's color over the final pixels it covers —

@@ -239,6 +239,30 @@ describe('WebpImagePanel', () => {
     expect(wrapper.text()).toContain('residual')
   })
 
+  it('renders the residual view fully opaque (the alpha residual is not display alpha)', async () => {
+    // On the photo sample the predictor nails alpha everywhere, so
+    // the raw residual's alpha bytes are 0 — rendered as display alpha
+    // they made the whole view transparent except the border rows.
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    // The raw residual really does carry near-zero alpha (the premise).
+    const model = fileStore.model as { residual: Uint8Array }
+    const rawZeroAlpha = Array.from(
+      { length: 64 },
+      (_, i) => model.residual[model.residual.length - (i + 1) * 4 + 3]!,
+    )
+    expect(rawZeroAlpha.some((a) => a < 16)).toBe(true)
+    // …but the DISPLAYED bytes are fully opaque.
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const shown = (canvas.props('pixels') as Uint8Array)
+    expect(shown.length).toBeGreaterThan(1000)
+    for (let i = 3; i < shown.length; i += 4) {
+      expect(shown[i]).toBe(255)
+    }
+  })
+
   it('auto-follows the sub-image being decoded and locks on click', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
@@ -351,10 +375,19 @@ describe('WebpImagePanel', () => {
     // sample uses a single mode for its one block).
     expect(wrapper.find('[data-testid="overlay-legend"]').text()).toContain('ClampAddSubtractFull')
 
-    // The residual view leaves the overlay behind (different geometry).
+    // The residual view leaves the overlay behind (different geometry)
+    // — and renders OPAQUE: the alpha residual (255−255 = 0 wherever
+    // the predictor nails alpha) is data, not display transparency.
     await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
     await nextTick()
-    expect(canvas.props('pixels')).toBe(model.residual)
+    const residualView = canvas.props('pixels') as Uint8Array
+    expect(residualView).not.toBe(model.residual)
+    for (let i = 0; i < model.residual.length; i += 4) {
+      expect(residualView[i]).toBe(model.residual[i]!)
+      expect(residualView[i + 1]).toBe(model.residual[i + 1]!)
+      expect(residualView[i + 2]).toBe(model.residual[i + 2]!)
+      expect(residualView[i + 3]).toBe(255)
+    }
   })
 
   it('explains hovered sub-image cells in the bottom toolbox', async () => {
