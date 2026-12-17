@@ -20,6 +20,7 @@
 import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
+import { lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import type { PngImageInfo } from '@/lib/png/pixels'
 import {
   PREDICTOR_COLORS,
@@ -88,6 +89,30 @@ const activeSubImage = computed(
 const showResidual = ref(false)
 /** Render the alpha channel as grayscale instead of RGB (main). */
 const showAlpha = ref(false)
+/** The residual display: the raw encoded bytes (academic — what is
+ *  actually in the stream) or the error tint (how wrong the
+ *  prediction was, amber/sky at a gain). */
+const residualMode = ref<'error' | 'raw'>('error')
+/** The error view's gain: auto (p99 normalization) or manual slider. */
+const gainIsAuto = ref(true)
+const gainSlider = ref(50)
+
+/** The auto-gain for whatever delta the residual view currently
+ *  shows (the luma, or the alpha channel in the alpha view). */
+const residualGainAuto = computed(() => {
+  const m = model.value
+  if (!m) return 1
+  const res = m.residual
+  return residualAutoGain(res.length / 4, (i) =>
+    showAlpha.value
+      ? signedDelta(res[i * 4 + 3]!)
+      : lumaDelta(res[i * 4]!, res[i * 4 + 1]!, res[i * 4 + 2]!),
+  )
+})
+
+const residualGain = computed(() =>
+  gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
+)
 
 /** The overlay is a final-main-view feature (the residual stream has a
  *  different, palette-packed geometry; the alpha view replaces RGB). */
@@ -133,17 +158,30 @@ const mainPixels = computed<Uint8Array>(() => {
   if (!m) return new Uint8Array(0)
   const base = showResidual.value ? m.residual : m.pixels
   if (!showAlpha.value) {
-    // The residual view drops TRANSPARENCY on purpose: for an opaque
-    // image the predictor nails alpha everywhere, so the alpha
-    // residual is 255−255 = 0 — rendered as display alpha it would
-    // make the whole image transparent except the border rows (edge
-    // predictors predict 0). The residual RGB is what the view is
-    // about; the alpha channel stays reachable via the alpha view,
-    // which shows residual alpha as grayscale.
     if (showResidual.value) {
+      // The raw mode shows the ACTUAL encoded bytes — academic view
+      // of the stream; alpha is forced opaque on purpose (the
+      // predictor nails alpha on opaque images, so the alpha
+      // residual is 0 and as display alpha would blank the canvas).
+      if (residualMode.value === 'raw') {
+        const out = new Uint8Array(base.length)
+        out.set(base)
+        for (let i = 3; i < out.length; i += 4) out[i] = 255
+        return out
+      }
+      // The error view: the luma delta as a diverging amber/sky
+      // tint at the gain — signed deltas rendered as raw RGB are
+      // invisible salt-and-pepper (small +δ ≈ black, small −δ ≈
+      // saturated).
       const out = new Uint8Array(base.length)
-      out.set(base)
-      for (let i = 3; i < out.length; i += 4) out[i] = 255
+      const gain = residualGain.value
+      for (let i = 0; i < out.length; i += 4) {
+        const [r, g, b] = tintFor(lumaDelta(base[i]!, base[i + 1]!, base[i + 2]!), gain)
+        out[i] = r
+        out[i + 1] = g
+        out[i + 2] = b
+        out[i + 3] = 255
+      }
       return out
     }
     const view = overlayView.value
@@ -169,6 +207,19 @@ const mainPixels = computed<Uint8Array>(() => {
     return out
   }
   const out = new Uint8Array(base.length)
+  if (showResidual.value && residualMode.value === 'error') {
+    // The residual's alpha DELTA as the diverging tint (the raw gray
+    // alpha bytes are the raw mode's business).
+    const gain = residualGain.value
+    for (let i = 0; i < base.length; i += 4) {
+      const [r, g, b] = tintFor(signedDelta(base[i + 3]!), gain)
+      out[i] = r
+      out[i + 1] = g
+      out[i + 2] = b
+      out[i + 3] = 255
+    }
+    return out
+  }
   for (let i = 0; i < base.length; i += 4) {
     out[i] = out[i + 1] = out[i + 2] = base[i + 3]!
     out[i + 3] = 255
@@ -538,6 +589,52 @@ function roleCss(role: ViewRole): string {
         >
           {{ showResidual ? 'residual' : 'final' }} view
         </button>
+        <template v-if="showResidual">
+          <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="residual-mode">
+            <button
+              type="button"
+              data-testid="residual-mode-error"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="How wrong the prediction was — signed deltas as an amber/sky tint at a gain"
+              @click="residualMode = 'error'"
+            >
+              error
+            </button>
+            <button
+              type="button"
+              data-testid="residual-mode-raw"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="The actual encoded bytes (small +δ ≈ black, small −δ ≈ saturated)"
+              @click="residualMode = 'raw'"
+            >
+              raw
+            </button>
+          </div>
+          <input
+            v-if="residualMode === 'error'"
+            v-model.number="gainSlider"
+            type="range"
+            min="0"
+            max="100"
+            class="w-20"
+            data-testid="residual-gain"
+            :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+            @input="gainIsAuto = false"
+          />
+          <button
+            v-if="residualMode === 'error'"
+            type="button"
+            data-testid="residual-gain-auto"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+            @click="gainIsAuto = true"
+          >
+            auto ×{{ residualGainAuto.toFixed(1) }}
+          </button>
+        </template>
         <button
           type="button"
           data-testid="alpha-toggle"

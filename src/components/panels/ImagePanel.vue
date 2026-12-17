@@ -7,6 +7,7 @@ import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
+import { gainFromSamples, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES, passWidth } from '@/lib/png/pixels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -30,21 +31,27 @@ const showAlpha = ref(false)
  *  so their filtered stream has no per-pixel view. */
 const residualAvailable = computed(() => (model.value?.info.bitDepth ?? 0) >= 8)
 
-/** The filtered stream rendered at the final image's geometry: each
- *  pixel's byte group → RGB (the high byte for 16-bit samples,
- *  grayscale for 1-channel types — gray and palette indices), alpha
- *  forced OPAQUE — the filtered alpha delta is 0 wherever the filter
- *  predicts alpha exactly (255−255), which as display alpha would
- *  blank the whole canvas (the webp residual lesson); the alpha view
- *  shows those deltas as gray instead. */
-const residualPixels = computed<Uint8Array>(() => {
-  const m = model.value
-  if (!m || !residualAvailable.value) return new Uint8Array(0)
+/** The residual display: the raw encoded bytes (academic — what is
+ *  actually in the stream) or the error tint (how wrong the row
+ *  filters' predictions were, amber/sky at a gain). */
+const residualMode = ref<'error' | 'raw'>('error')
+/** The error view's gain: auto (p99 normalization) or manual slider. */
+const gainIsAuto = ref(true)
+const gainSlider = ref(50)
+
+/** Walk the filtered stream's pixel groups at the final image's
+ *  geometry: visit(outputRgbaIndex, r, g, b, signedDelta,
+ *  alphaByte|null). The bytes are the raw display channels (high
+ * bytes for 16-bit samples, gray for 1-channel types — gray and
+ * palette indices). */
+function walkResidual(
+  m: NonNullable<(typeof model)['value']>,
+  visit: (o: number, r: number, g: number, b: number, delta: number, alphaByte: number | null) => void,
+): void {
   const { width, height, colorType, bitDepth, interlaced } = m.info
   const channels = channelsPerPixel(colorType)
-  const bytesPerSample = bitDepth === 16 ? 2 : 1
-  const group = channels * bytesPerSample
-  const out = new Uint8Array(width * height * 4)
+  const bps = bitDepth === 16 ? 2 : 1
+  const group = channels * bps
   for (const s of m.scanlines) {
     const geometry = interlaced ? ADAM7_PASSES[s.pass]! : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
     const y = geometry.yStart + s.rowIndex * geometry.yStep
@@ -55,17 +62,72 @@ const residualPixels = computed<Uint8Array>(() => {
       const g = i * group
       if (g + group > data.length) break
       const o = (y * width + geometry.xStart + i * geometry.xStep) * 4
-      const gray = data[g]!
+      const b0 = data[g]!
       if (channels >= 3) {
-        out[o] = gray
-        out[o + 1] = data[g + bytesPerSample]!
-        out[o + 2] = data[g + 2 * bytesPerSample]!
+        const b1 = data[g + bps]!
+        const b2 = data[g + 2 * bps]!
+        visit(o, b0, b1, b2, lumaDelta(b0, b1, b2), channels === 4 ? data[g + 3 * bps]! : null)
       } else {
-        out[o] = out[o + 1] = out[o + 2] = gray
+        visit(o, b0, b0, b0, signedDelta(b0), channels === 2 ? data[g + bps]! : null)
       }
-      out[o + 3] = 255
     }
   }
+}
+
+/** The auto-gain for whatever delta the residual view currently shows
+ *  (the luma, or the alpha sample in the alpha view). */
+const residualGainAuto = computed(() => {
+  const m = model.value
+  if (!m || !residualAvailable.value) return 1
+  const alphaView = showAlpha.value
+  const samples: number[] = []
+  let seen = 0
+  const stride = Math.max(1, Math.floor((m.info.width * m.info.height) / 100_000))
+  walkResidual(m, (o, r, g, b, delta, alphaByte) => {
+    void o
+    void r
+    void g
+    void b
+    if (seen++ % stride === 0) {
+      samples.push(Math.abs(alphaView && alphaByte !== null ? signedDelta(alphaByte) : delta))
+    }
+  })
+  return gainFromSamples(samples)
+})
+
+const residualGain = computed(() =>
+  gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
+)
+
+/** The residual view's display bytes — opaque either way: the
+ *  filtered alpha delta is 0 wherever the filter predicts alpha
+ *  exactly (255−255), which as display alpha would blank the canvas
+ *  (the webp residual lesson). */
+const residualDisplay = computed<Uint8Array>(() => {
+  const m = model.value
+  if (!m || !residualAvailable.value) return new Uint8Array(0)
+  const out = new Uint8Array(m.info.width * m.info.height * 4)
+  const mode = residualMode.value
+  const alphaView = showAlpha.value
+  const gain = residualGain.value
+  walkResidual(m, (o, r, g, b, delta, alphaByte) => {
+    if (mode === 'raw') {
+      if (alphaView && alphaByte !== null) {
+        out[o] = out[o + 1] = out[o + 2] = alphaByte
+      } else {
+        out[o] = r
+        out[o + 1] = g
+        out[o + 2] = b
+      }
+    } else {
+      const d = alphaView ? (alphaByte !== null ? signedDelta(alphaByte) : delta) : delta
+      const [tr, tg, tb] = tintFor(d, gain)
+      out[o] = tr
+      out[o + 1] = tg
+      out[o + 2] = tb
+    }
+    out[o + 3] = 255
+  })
   return out
 })
 
@@ -73,11 +135,11 @@ const residualPixels = computed<Uint8Array>(() => {
 const displayPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
-  const base = showResidual.value && residualAvailable.value ? residualPixels.value : m.pixels
-  if (!showAlpha.value) return base
-  const out = new Uint8Array(base.length)
-  for (let i = 0; i < base.length; i += 4) {
-    out[i] = out[i + 1] = out[i + 2] = base[i + 3]!
+  if (showResidual.value && residualAvailable.value) return residualDisplay.value
+  if (!showAlpha.value) return m.pixels
+  const out = new Uint8Array(m.pixels.length)
+  for (let i = 0; i < m.pixels.length; i += 4) {
+    out[i] = out[i + 1] = out[i + 2] = m.pixels[i + 3]!
     out[i + 3] = 255
   }
   return out
@@ -312,6 +374,52 @@ function passCellClass(pass: number, cell: number): string {
           >
             {{ showResidual ? 'residual' : 'final' }} view
           </button>
+          <template v-if="showResidual && residualAvailable">
+            <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="residual-mode">
+              <button
+                type="button"
+                data-testid="residual-mode-error"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                title="How wrong the filters' predictions were — signed deltas as an amber/sky tint at a gain"
+                @click="residualMode = 'error'"
+              >
+                error
+              </button>
+              <button
+                type="button"
+                data-testid="residual-mode-raw"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                title="The actual encoded bytes (small +δ ≈ black, small −δ ≈ saturated)"
+                @click="residualMode = 'raw'"
+              >
+                raw
+              </button>
+            </div>
+            <input
+              v-if="residualMode === 'error'"
+              v-model.number="gainSlider"
+              type="range"
+              min="0"
+              max="100"
+              class="w-20"
+              data-testid="residual-gain"
+              :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+              @input="gainIsAuto = false"
+            />
+            <button
+              v-if="residualMode === 'error'"
+              type="button"
+              data-testid="residual-gain-auto"
+              class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+              @click="gainIsAuto = true"
+            >
+              auto ×{{ residualGainAuto.toFixed(1) }}
+            </button>
+          </template>
           <button
             type="button"
             data-testid="alpha-toggle"
@@ -326,8 +434,10 @@ function passCellClass(pass: number, cell: number): string {
         <p v-if="showResidual || showAlpha" class="text-[10px] text-slate-500" data-testid="png-view-caption">
           {{
             (showResidual
-              ? 'the filtered stream (pre-reconstruction) — per-channel deltas before the row filters are undone'
-              : 'the final image') + (showAlpha ? ' · the alpha channel as grayscale' : '')
+              ? residualMode === 'error'
+                ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
+                : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
+              : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
           }}
         </p>
         <PixelCanvas

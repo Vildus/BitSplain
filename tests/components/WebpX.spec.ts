@@ -239,13 +239,14 @@ describe('WebpImagePanel', () => {
     expect(wrapper.text()).toContain('residual')
   })
 
-  it('renders the residual view fully opaque (the alpha residual is not display alpha)', async () => {
+  it('renders the raw residual fully opaque (the alpha residual is not display alpha)', async () => {
     // On the photo sample the predictor nails alpha everywhere, so
     // the raw residual's alpha bytes are 0 — rendered as display alpha
     // they made the whole view transparent except the border rows.
     const { pinia, fileStore } = setup()
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
     await nextTick()
     // The raw residual really does carry near-zero alpha (the premise).
     const model = fileStore.model as { residual: Uint8Array }
@@ -261,6 +262,44 @@ describe('WebpImagePanel', () => {
     for (let i = 3; i < shown.length; i += 4) {
       expect(shown[i]).toBe(255)
     }
+  })
+
+  it('renders the error view: deltas as a diverging amber/sky tint with a gain', async () => {
+    const { pinia, fileStore } = setup()
+    const model = fileStore.model
+    if (model?.kind !== 'webp') throw new Error('expected webp')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    // Default = error mode, with the gain control visible.
+    expect(wrapper.find('[data-testid="residual-gain"]').exists()).toBe(true)
+    const shown = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    let amber = 0
+    let sky = 0
+    for (let i = 0; i < shown.length; i += 4) {
+      expect(shown[i + 3]).toBe(255)
+      if (shown[i]! > shown[i + 2]! + 16) amber++
+      if (shown[i + 2]! > shown[i]! + 16) sky++
+    }
+    // The tint is present (this sample's residuals are almost all
+    // zero-positive — a near-perfect gradient predictor — so amber
+    // dominates; the PNG test covers the two-sided case).
+    expect(amber).toBeGreaterThan(10)
+    // The gain slider dims the tint.
+    await wrapper.find('[data-testid="residual-gain"]').setValue(0)
+    await nextTick()
+    const dim = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    const lit = (arr: Uint8Array): number => {
+      let n = 0
+      for (let i = 0; i < arr.length; i += 4) {
+        if (arr[i]! + arr[i + 1]! + arr[i + 2]! > 60) n++
+      }
+      return n
+    }
+    expect(lit(dim)).toBeLessThan(lit(shown))
+    // Zero-delta pixels are black: the residual has exact matches
+    // somewhere (the color cache / exact predictions).
+    expect(shown.some((_, i) => i % 4 === 0 && shown[i] === 0 && shown[i + 1] === 0 && shown[i + 2] === 0)).toBe(true)
   })
 
   it('auto-follows the sub-image being decoded and locks on click', async () => {
@@ -379,6 +418,7 @@ describe('WebpImagePanel', () => {
     // — and renders OPAQUE: the alpha residual (255−255 = 0 wherever
     // the predictor nails alpha) is data, not display transparency.
     await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
     await nextTick()
     const residualView = canvas.props('pixels') as Uint8Array
     expect(residualView).not.toBe(model.residual)

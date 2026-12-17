@@ -76,6 +76,11 @@ test.describe('PNG images', () => {
     // groups land at their pass positions); the alpha view layers.
     await page.getByTestId('residual-toggle').click()
     await expect(page.getByTestId('png-view-caption')).toContainText('filtered stream')
+    // The error view is the default, with its gain control; the raw
+    // mode shows the actual encoded bytes.
+    await expect(page.getByTestId('residual-gain')).toBeVisible()
+    await page.getByTestId('residual-mode-raw').click()
+    await expect(page.getByTestId('png-view-caption')).toContainText('actual encoded bytes')
     await page.getByTestId('alpha-toggle').click()
     await expect(page.getByTestId('png-view-caption')).toContainText('alpha channel')
     await expect(page.getByTestId('image-canvas')).toBeVisible()

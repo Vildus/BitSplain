@@ -347,12 +347,13 @@ describe('ImagePanel', () => {
 })
 
 describe('ImagePanel residual and alpha views (PNG)', () => {
-  it('renders the residual view from the filtered stream, fully opaque', async () => {
+  it('renders the raw residual (the actual encoded bytes), fully opaque', async () => {
     const { pinia, fileStore } = setupPng()
     const model = fileStore.model
     if (model?.kind !== 'png') throw new Error('expected png')
     const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
     await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="png-view-caption"]').text()).toContain('filtered stream')
     const shown = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
@@ -364,6 +365,43 @@ describe('ImagePanel residual and alpha views (PNG)', () => {
     const s0 = model.scanlines[0]!
     const data = model.filtered.subarray(s0.filteredStart + 1, s0.filteredEnd)
     expect([shown[0], shown[1], shown[2]]).toEqual([data[0], data[1], data[2]])
+  })
+
+  it('renders the error view: deltas as a diverging amber/sky tint', async () => {
+    const { pinia, fileStore } = setupPng()
+    const model = fileStore.model
+    if (model?.kind !== 'png') throw new Error('expected png')
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-mode-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="residual-gain"]').exists()).toBe(true)
+    const shown = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    // Every pixel opaque, and some tint is present: at least one
+    // amber-dominant (r > b) or sky-dominant (b > r) pixel — the photo
+    // has both positive and negative deltas at a sane auto-gain.
+    let amber = 0
+    let sky = 0
+    for (let i = 0; i < shown.length; i += 4) {
+      expect(shown[i + 3]).toBe(255)
+      if (shown[i]! > shown[i + 2]! + 16) amber++
+      if (shown[i + 2]! > shown[i]! + 16) sky++
+    }
+    expect(amber).toBeGreaterThan(50)
+    expect(sky).toBeGreaterThan(50)
+    // The gain slider overrides the auto-gain (visible intensity
+    // changes): slide to minimum, the tint dims.
+    await wrapper.find('[data-testid="residual-gain"]').setValue(0)
+    await nextTick()
+    const dim = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    const lit = (arr: Uint8Array): number => {
+      let n = 0
+      for (let i = 0; i < arr.length; i += 4) {
+        if (arr[i]! + arr[i + 1]! + arr[i + 2]! > 60) n++
+      }
+      return n
+    }
+    expect(lit(dim)).toBeLessThan(lit(shown))
   })
 
   it('renders the alpha view as grayscale of the alpha channel', async () => {
