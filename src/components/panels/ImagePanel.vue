@@ -7,7 +7,7 @@ import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
-import { gainFromSamples, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { gainFromSamples, gainToSlider, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES, passWidth } from '@/lib/png/pixels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -95,9 +95,16 @@ const residualGainAuto = computed(() => {
   return gainFromSamples(samples)
 })
 
+/** The effective gain; clicking auto also parks the slider thumb at
+ *  the auto position, so the control always shows the truth. */
 const residualGain = computed(() =>
   gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
 )
+
+function useAutoGain(): void {
+  gainIsAuto.value = true
+  gainSlider.value = gainToSlider(residualGainAuto.value)
+}
 
 /** The residual view's display bytes — opaque either way: the
  *  filtered alpha delta is 0 wherever the filter predicts alpha
@@ -359,23 +366,37 @@ function passCellClass(pass: number, cell: number): string {
           <span class="ml-auto">
             {{ completedCount }}/{{ model?.scanlines.length ?? 0 }} scanlines
           </span>
-          <button
-            type="button"
-            data-testid="residual-toggle"
-            class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
-            :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-            :disabled="!residualAvailable"
-            :title="
-              residualAvailable
-                ? 'Toggle between the final image and the filtered stream the DEFLATE output carries'
-                : 'bit depths below 8 pack multiple pixels into each filtered byte — no per-pixel view'
-            "
-            @click="showResidual = !showResidual"
-          >
-            {{ showResidual ? 'residual' : 'final' }} view
-          </button>
-          <template v-if="showResidual && residualAvailable">
-            <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="residual-mode">
+          <!-- One right-aligned group, ordered so appearing controls
+               grow to the LEFT — the residual and alpha buttons never
+               move under the mouse. -->
+          <div class="flex items-center gap-2">
+            <template v-if="showResidual && residualAvailable && residualMode === 'error'">
+              <input
+                v-model.number="gainSlider"
+                type="range"
+                min="0"
+                max="100"
+                class="w-20"
+                data-testid="residual-gain"
+                :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+                @input="gainIsAuto = false"
+              />
+              <button
+                type="button"
+                data-testid="residual-gain-auto"
+                class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+                @click="useAutoGain"
+              >
+                auto ×{{ residualGainAuto.toFixed(1) }}
+              </button>
+            </template>
+            <div
+              v-if="showResidual && residualAvailable"
+              class="flex items-center overflow-hidden rounded border border-slate-700"
+              data-testid="residual-mode"
+            >
               <button
                 type="button"
                 data-testid="residual-mode-error"
@@ -397,47 +418,44 @@ function passCellClass(pass: number, cell: number): string {
                 raw
               </button>
             </div>
-            <input
-              v-if="residualMode === 'error'"
-              v-model.number="gainSlider"
-              type="range"
-              min="0"
-              max="100"
-              class="w-20"
-              data-testid="residual-gain"
-              :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
-              @input="gainIsAuto = false"
-            />
             <button
-              v-if="residualMode === 'error'"
               type="button"
-              data-testid="residual-gain-auto"
-              class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
-              :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-              title="Auto-gain: the image's 99th-percentile error maps to full intensity"
-              @click="gainIsAuto = true"
+              data-testid="residual-toggle"
+              class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+              :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              :disabled="!residualAvailable"
+              :title="
+                residualAvailable
+                  ? 'Toggle between the final image and the filtered stream the DEFLATE output carries'
+                  : 'bit depths below 8 pack multiple pixels into each filtered byte — no per-pixel view'
+              "
+              @click="showResidual = !showResidual"
             >
-              auto ×{{ residualGainAuto.toFixed(1) }}
+              {{ showResidual ? 'residual' : 'final' }} view
             </button>
-          </template>
-          <button
-            type="button"
-            data-testid="alpha-toggle"
-            class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
-            :class="showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-            title="Render the alpha channel alone as grayscale"
-            @click="showAlpha = !showAlpha"
-          >
-            alpha view
-          </button>
+            <button
+              type="button"
+              data-testid="alpha-toggle"
+              class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+              :class="showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="Render the alpha channel alone as grayscale"
+              @click="showAlpha = !showAlpha"
+            >
+              alpha view
+            </button>
+          </div>
         </div>
-        <p v-if="showResidual || showAlpha" class="text-[10px] text-slate-500" data-testid="png-view-caption">
+        <!-- Always rendered (a stable line) so appearing captions
+             don't shift the canvas below. -->
+        <p class="text-[10px] text-slate-500" data-testid="png-view-caption">
           {{
-            (showResidual
-              ? residualMode === 'error'
-                ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
-                : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
-              : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
+            showResidual || showAlpha
+              ? (showResidual
+                  ? residualMode === 'error'
+                    ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
+                    : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
+                  : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
+              : ''
           }}
         </p>
         <PixelCanvas

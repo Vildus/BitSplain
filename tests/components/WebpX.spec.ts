@@ -297,6 +297,12 @@ describe('WebpImagePanel', () => {
       return n
     }
     expect(lit(dim)).toBeLessThan(lit(shown))
+    // Clicking auto restores the auto gain AND parks the slider
+    // thumb at the position it corresponds to (it was dragged to 0).
+    await wrapper.find('[data-testid="residual-gain-auto"]').trigger('click')
+    await nextTick()
+    const sliderEl = wrapper.find('[data-testid="residual-gain"]').element as HTMLInputElement
+    expect(Number(sliderEl.value)).toBeGreaterThan(0)
     // Zero-delta pixels are black: the residual has exact matches
     // somewhere (the color cache / exact predictions).
     expect(shown.some((_, i) => i % 4 === 0 && shown[i] === 0 && shown[i + 1] === 0 && shown[i + 2] === 0)).toBe(true)

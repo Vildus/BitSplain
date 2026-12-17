@@ -57,3 +57,9 @@ export function residualAutoGain(count: number, deltaAt: (index: number) => numb
 export function sliderToGain(slider: number): number {
   return 0.25 * 2 ** ((slider / 100) * 8)
 }
+
+/** The inverse: the slider position a gain corresponds to (clamped
+ *  to the slider's range) — used to sync the thumb to the auto gain. */
+export function gainToSlider(gain: number): number {
+  return Math.min(100, Math.max(0, (100 * Math.log2(gain / 0.25)) / 8))
+}

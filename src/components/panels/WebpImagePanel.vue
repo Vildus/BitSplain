@@ -20,7 +20,7 @@
 import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
-import { lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import type { PngImageInfo } from '@/lib/png/pixels'
 import {
   PREDICTOR_COLORS,
@@ -110,9 +110,16 @@ const residualGainAuto = computed(() => {
   )
 })
 
+/** The effective gain; clicking auto also parks the slider thumb at
+ *  the auto position, so the control always shows the truth. */
 const residualGain = computed(() =>
   gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
 )
+
+function useAutoGain(): void {
+  gainIsAuto.value = true
+  gainSlider.value = gainToSlider(residualGainAuto.value)
+}
 
 /** The overlay is a final-main-view feature (the residual stream has a
  *  different, palette-packed geometry; the alpha view replaces RGB). */
@@ -577,43 +584,12 @@ function roleCss(role: ViewRole): string {
       >
         {{ view.label }}
       </button>
-      <!-- Main-image display toggles -->
-      <template v-if="activeRole === 'main'">
-        <button
-          type="button"
-          data-testid="residual-toggle"
-          class="ml-auto rounded border border-slate-700 px-2 py-0.5 transition-colors"
-          :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-          title="Toggle between the final image and the residual stream the entropy coder actually produced"
-          @click="showResidual = !showResidual"
-        >
-          {{ showResidual ? 'residual' : 'final' }} view
-        </button>
-        <template v-if="showResidual">
-          <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="residual-mode">
-            <button
-              type="button"
-              data-testid="residual-mode-error"
-              class="px-1.5 py-0.5 text-[10px] transition-colors"
-              :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-              title="How wrong the prediction was — signed deltas as an amber/sky tint at a gain"
-              @click="residualMode = 'error'"
-            >
-              error
-            </button>
-            <button
-              type="button"
-              data-testid="residual-mode-raw"
-              class="px-1.5 py-0.5 text-[10px] transition-colors"
-              :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-              title="The actual encoded bytes (small +δ ≈ black, small −δ ≈ saturated)"
-              @click="residualMode = 'raw'"
-            >
-              raw
-            </button>
-          </div>
+      <!-- Main-image display toggles: one right-aligned group,
+           ordered so appearing controls grow to the LEFT — the
+           residual and alpha buttons never move under the mouse. -->
+      <div v-if="activeRole === 'main'" class="ml-auto flex items-center gap-1">
+        <template v-if="showResidual && residualMode === 'error'">
           <input
-            v-if="residualMode === 'error'"
             v-model.number="gainSlider"
             type="range"
             min="0"
@@ -624,17 +600,52 @@ function roleCss(role: ViewRole): string {
             @input="gainIsAuto = false"
           />
           <button
-            v-if="residualMode === 'error'"
             type="button"
             data-testid="residual-gain-auto"
             class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
             :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
             title="Auto-gain: the image's 99th-percentile error maps to full intensity"
-            @click="gainIsAuto = true"
+            @click="useAutoGain"
           >
             auto ×{{ residualGainAuto.toFixed(1) }}
           </button>
         </template>
+        <div
+          v-if="showResidual"
+          class="flex items-center overflow-hidden rounded border border-slate-700"
+          data-testid="residual-mode"
+        >
+          <button
+            type="button"
+            data-testid="residual-mode-error"
+            class="px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="How wrong the prediction was — signed deltas as an amber/sky tint at a gain"
+            @click="residualMode = 'error'"
+          >
+            error
+          </button>
+          <button
+            type="button"
+            data-testid="residual-mode-raw"
+            class="px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="The actual encoded bytes (small +δ ≈ black, small −δ ≈ saturated)"
+            @click="residualMode = 'raw'"
+          >
+            raw
+          </button>
+        </div>
+        <button
+          type="button"
+          data-testid="residual-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+          :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+          title="Toggle between the final image and the residual stream the entropy coder actually produced"
+          @click="showResidual = !showResidual"
+        >
+          {{ showResidual ? 'residual' : 'final' }} view
+        </button>
         <button
           type="button"
           data-testid="alpha-toggle"
@@ -645,7 +656,7 @@ function roleCss(role: ViewRole): string {
         >
           alpha view
         </button>
-      </template>
+      </div>
     </div>
 
     <div class="flex min-h-0 flex-1 gap-3">
