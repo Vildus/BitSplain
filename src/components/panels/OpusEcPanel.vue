@@ -187,37 +187,41 @@ const interval = computed(() => {
             raw bits — no interval (not a range-coded decision)
           </span>
         </h4>
-        <div v-if="interval" class="relative h-8" data-testid="ec-interval">
-          <!-- The full range [0, ft). -->
-          <div class="absolute inset-x-0 top-3 h-2 rounded bg-slate-800" />
-          <!-- The symbol's interval. -->
-          <div
-            class="absolute top-3 h-2 rounded bg-sky-500"
-            :style="{ left: `${interval.flPct}%`, width: `${interval.widthPct}%` }"
-          />
-          <!-- The window's slot. -->
-          <div
-            v-if="interval.slotPct !== null"
-            class="absolute top-1 h-6 w-0.5 bg-amber-400"
-            :style="{ left: `${interval.slotPct}%` }"
-            :title="`the window landed at slot ${step.slot}`"
-          />
-          <!-- The cutoffs: symbols before this one were ruled out. -->
-          <span class="absolute left-0 top-0 font-mono text-[9px] text-slate-500">0</span>
-          <span class="absolute right-0 top-0 font-mono text-[9px] text-slate-500">{{ step.ft }}</span>
-          <span
-            v-if="interval.slotPct !== null"
-            class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-amber-400"
-            :style="{ left: `${interval.slotPct}%` }"
-          >
-            slot {{ step.slot }}
-          </span>
-          <span
-            class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-sky-400"
-            :style="{ left: `${interval.flPct + interval.widthPct / 2}%` }"
-          >
-            → {{ step.value }}
-          </span>
+        <!-- The bar itself stays rendered on raw-bit steps (empty,
+             dimmed) — its disappearance would shift everything below. -->
+        <div class="relative h-8" data-testid="ec-interval">
+          <template v-if="interval">
+            <!-- The full range [0, ft). -->
+            <div class="absolute inset-x-0 top-3 h-2 rounded bg-slate-800" />
+            <!-- The symbol's interval. -->
+            <div
+              class="absolute top-3 h-2 rounded bg-sky-500"
+              :style="{ left: `${interval.flPct}%`, width: `${interval.widthPct}%` }"
+            />
+            <!-- The window's slot. -->
+            <div
+              v-if="interval.slotPct !== null"
+              class="absolute top-1 h-6 w-0.5 bg-amber-400"
+              :style="{ left: `${interval.slotPct}%` }"
+              :title="`the window landed at slot ${step.slot}`"
+            />
+            <!-- The cutoffs: symbols before this one were ruled out. -->
+            <span class="absolute left-0 top-0 font-mono text-[9px] text-slate-500">0</span>
+            <span class="absolute right-0 top-0 font-mono text-[9px] text-slate-500">{{ step.ft }}</span>
+            <span
+              v-if="interval.slotPct !== null"
+              class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-amber-400"
+              :style="{ left: `${interval.slotPct}%` }"
+            >
+              slot {{ step.slot }}
+            </span>
+            <span
+              class="absolute top-6 -translate-x-1/2 font-mono text-[9px] text-sky-400"
+              :style="{ left: `${interval.flPct + interval.widthPct / 2}%` }"
+            >
+              → {{ step.value }}
+            </span>
+          </template>
         </div>
         <p class="mt-2 text-[11px] leading-relaxed text-slate-400">
           {{ stepDescription(step) }}

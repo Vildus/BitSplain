@@ -53,6 +53,8 @@ test.describe('Ogg Opus entropy decoder tab', () => {
     })
     await expect(page.getByTestId('ec-probability')).toBeVisible()
     await expect(page.getByTestId('ec-probability')).toContainText('raw bits')
+    // The interval BAR itself stays too — empty but present.
+    await expect(page.getByTestId('ec-interval')).toBeVisible()
     // Step inspector rows carry the meaning too.
     await expect(page.getByTestId('step-inspector')).toContainText('meaning')
 
