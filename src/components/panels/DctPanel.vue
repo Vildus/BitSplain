@@ -57,6 +57,17 @@ const block = computed(() => {
   }
 })
 
+/** The quant table the CURRENT BLOCK's component dequantizes with —
+ *  its DQT brightens while the block decodes (the component's tq,
+ *  from the SOF; each component owns one table for the whole file). */
+const activeQuantId = computed<number | null>(() => {
+  const b = block.value
+  const m = model.value
+  if (!b || !m) return null
+  const comp = m.container.components[b.componentIndex]
+  return comp?.tq ?? null
+})
+
 /** The quant table for the current block's component. */
 const quant = computed(() => {
   const m = model.value
@@ -446,6 +457,7 @@ function dequantClass(v: number, q: number): string {
               <div v-for="[id, table] of model.container.quantTables" :key="id">
                 <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
                   DQT {{ id }} (avg {{ Math.round(table.values.reduce((n, v) => n + v, 0) / 64) }})
+                <span v-if="id === activeQuantId" class="text-rose-400">· dequantizing</span>
                 </p>
                 <div
                   class="gap-[1px] font-mono text-[9px]"
@@ -460,10 +472,12 @@ function dequantClass(v: number, q: number): string {
                       quantRevealed.get(id)?.has(i)
                         ? q === 1
                           ? 'bg-slate-900 text-slate-500'
-                          : 'bg-rose-950/70 text-rose-300'
+                          : id === activeQuantId
+                            ? 'bg-rose-600/80 text-rose-50 ring-1 ring-rose-300/60'
+                            : 'bg-rose-950/70 text-rose-300'
                         : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'
                     "
-                    :title="`natural (${i % 8}, ${Math.floor(i / 8)}): ${q} (bigger = more loss)`"
+                    :title="`natural (${i % 8}, ${Math.floor(i / 8)}): ${q} (bigger = more loss)${id === activeQuantId ? ' — dequantizing the current block' : ''}`"
                   >
                     {{ q }}
                   </div>

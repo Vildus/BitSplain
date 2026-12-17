@@ -429,7 +429,18 @@ export function* parseJpegContainer(
         const tdTa = bytes[start + 2 + s * 2]!
         const comp = frame.components.find((c) => c.id === cs)
         if (!comp) throw new Error(`scan references unknown component id ${cs}`)
-        scanComponents.push(comp)
+        // A per-scan CLONE with this scan's table selectors — the frame
+        // component is shared between scans, and progressive files
+        // legitimately select different tables per scan (e.g. chroma:
+        // DC1 in the DC scan, AC0 in the AC scans). The clone also
+        // carries the scan-local dcPred. (The selectors were never
+        // written at all before — the frame defaults said 0/0, so the
+        // UI's step-following Huffman view always showed table 0.)
+        scanComponents.push({
+          ...comp,
+          dcTable: tdTa >> 4,
+          acTable: tdTa & 0x0f,
+        })
         // Snapshot the tables themselves: later DHTs redefine them.
         dcTables.push(huffmanTables.get(`0/${tdTa >> 4}`))
         acTables.push(huffmanTables.get(`1/${tdTa & 0x0f}`))

@@ -217,6 +217,25 @@ describe('DctPanel', () => {
     expect(wrapper.text()).not.toContain('pinned')
   })
 
+  it('chroma steps select the "1" tables (the SOS selectors)', async () => {
+    const { pinia, timeline } = setup('jpeg-photo')
+    const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
+    // A chroma DC step: the SOS assigns Cb/Cr DC1/AC1 — the view must
+    // follow table 1, not the frame default 0/0 (the selectors were
+    // never parsed before, so table 0 always showed).
+    const chromaDc = timeline.steps.findIndex(
+      (s) => s.type === 'jpeg:dc' && (s as { componentIndex: number }).componentIndex === 1,
+    )
+    expect(chromaDc).toBeGreaterThanOrEqual(0)
+    timeline.goTo(chromaDc)
+    await nextTick()
+    expect(wrapper.text()).toContain('the current step reads from it')
+    // The shown table is DC 1 (the caption + the active chip).
+    expect(wrapper.get('[data-testid="dct-huffman"]').text()).toContain('DC 1')
+    // The active quant table brightens for the current block.
+    expect(wrapper.text()).toContain('dequantizing')
+  })
+
   it('the EOB step lights up its AC-table symbol (0x00)', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
