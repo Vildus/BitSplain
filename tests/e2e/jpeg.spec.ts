@@ -64,7 +64,23 @@ test.describe('JPEG', () => {
     await expect(page.getByTestId('dct-idct')).toBeVisible()
     await expect(page.getByTestId('dct-mcu')).toBeVisible()
     // The tables render with symbols revealed.
-    await expect(page.getByTestId('dct-panel')).toContainText(/symbols/)
+    // The Huffman view is the shared table view, following the decode:
+    // the step's table with the JPEG meaning column.
+    await expect(page.getByTestId('dct-huffman')).toBeVisible()
+    await expect(page.getByTestId('dct-huffman')).toContainText(
+      'the table the current step decodes from',
+    )
+    await expect(page.getByTestId('dct-huffman')).toContainText(/extra bits|EOB|difference/)
+
+    // Pinning a chip shows that table instead; the caption says so.
+    const otherChip = page
+      .locator('[data-testid^="dct-huffman-chip-"]')
+      .nth(1)
+    await otherChip.click()
+    await expect(page.getByTestId('dct-huffman')).toContainText('pinned')
+    // Unpinning returns control to the step.
+    await otherChip.click()
+    await expect(page.getByTestId('dct-huffman')).not.toContainText('pinned')
 
     // Clicking the image jumps EXACTLY to the clicked pixel's block DC step.
     await page.getByTestId('tab-image').click()

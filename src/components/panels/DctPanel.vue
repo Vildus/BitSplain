@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import HuffmanTableView from '@/components/HuffmanTableView.vue'
+import type { HuffmanTableInfo } from '@/lib/huffman'
 import { ZIGZAG } from '@/lib/jpeg/markers'
 import { replayJpegCursor } from '@/lib/jpeg/replay'
 import { idctIslow } from '@/lib/jpeg/idct'
@@ -153,54 +155,110 @@ const quantRevealed = computed(() => {
   return revealed
 })
 
-/** Per-table symbol info for the Huffman display. */
+/** Per-table HuffmanTableInfo for the shared view, with the
+ *  progressive reveal applied (only the symbols the DHT step has
+ *  read so far appear as entries — the table fills in with the
+ *  decode, like the DQT grids). */
 const huffmanTables = computed(() => {
   const m = model.value
   const cur = cursor.value
   if (!m) return []
-  const out: {
-    tc: number
-    th: number
-    label: string
-    symbols: { index: number; symbol: number; length: number; code: string; revealed: boolean }[]
-    revealedCount: number
-  }[] = []
+  const out: { key: string; tc: number; th: number; info: HuffmanTableInfo }[] = []
   for (const [key, table] of m.container.huffmanTables) {
     const [tc, th] = key.split('/').map(Number) as [number, number]
     const revealed = cur?.huffmanRevealed.get(key) ?? 0
-    // Reconstruct codes + lengths from the counts (canonical).
-    const symbols: {
-      index: number
-      symbol: number
-      length: number
-      code: string
-      revealed: boolean
-    }[] = []
+    // Canonical codes from the counts, truncated to the reveal.
+    const entries: HuffmanTableInfo['entries'] = []
     let code = 0
     let index = 0
+    let codeSpace = 0
     for (let length = 1; length <= 16; length++) {
-      for (let i = 0; i < table.counts[length - 1]!; i++) {
-        symbols.push({
-          index,
-          symbol: table.symbols[index]!,
-          length,
-          code: code.toString(2).padStart(length, '0'),
-          revealed: index < revealed,
-        })
+      codeSpace += (table.counts[length - 1] ?? 0) * (1 << (16 - length))
+      for (let i = 0; i < (table.counts[length - 1] ?? 0); i++) {
+        if (index < revealed) {
+          entries.push({
+            symbol: table.symbols[index]!,
+            codeBinary: code.toString(2).padStart(length, '0'),
+            codeLength: length,
+          })
+        }
         code++
         index++
       }
       code <<= 1
     }
     out.push({
+      key,
       tc,
       th,
-      label: `${tc === 0 ? 'DC' : 'AC'} table ${th}`,
-      symbols,
-      revealedCount: revealed,
+      info: {
+        entries,
+        symbolCount: entries.length,
+        complete: codeSpace === 1 << 16,
+        empty: entries.length === 0,
+        alphabet: `${tc === 0 ? 'DC' : 'AC'} ${th}`,
+      },
     })
   }
   return out
+})
+
+/** The table the current step decodes from: a DHT definition step
+ *  selects the table it builds; a DC/AC coefficient step selects its
+ *  component's table for the current scan (the SOS Td/Ta selectors).
+ *  Null when the step has no table context (headers, restart
+ *  markers…) — the view then keeps the last selection. */
+const stepTableKey = computed<string | null>(() => {
+  const step = timeline.currentStep
+  const m = model.value
+  if (!m || !step) return null
+  if (step.type === 'jpeg:huffman-symbol' || step.type === 'jpeg:huffman-table') {
+    return `${step.tc}/${step.th}`
+  }
+  if (step.type === 'jpeg:dc' || step.type === 'jpeg:ac') {
+    return currentSymbol.value ? `${currentSymbol.value.tc}/${currentSymbol.value.th}` : null
+  }
+  return null
+})
+
+/** A manually pinned table (chip click), or null = follow the step. */
+const pinnedKey = ref<string | null>(null)
+
+/** The last step-driven selection — the sticky fallback. */
+const lastStepKey = ref<string | null>(null)
+watch(stepTableKey, (k) => {
+  if (k) lastStepKey.value = k
+}, { immediate: true })
+
+/** The table the view shows. */
+const activeTable = computed(() => {
+  const tables = huffmanTables.value
+  if (tables.length === 0) return null
+  const key = pinnedKey.value ?? lastStepKey.value ?? tables[0]!.key
+  return tables.find((t) => t.key === key) ?? tables[0]!
+})
+
+/** The current step's symbol, highlighted when it decodes from the
+ *  shown table. */
+const activeHighlight = computed<number | undefined>(() => {
+  const sym = currentSymbol.value
+  return sym && activeTable.value && sym.tc === activeTable.value.tc && sym.th === activeTable.value.th
+    ? sym.symbol
+    : undefined
+})
+
+/** Why this table is shown — the caption spells out the rule. */
+const activeReason = computed(() => {
+  const step = timeline.currentStep
+  if (!step || !activeTable.value) return ''
+  if (pinnedKey.value) return 'pinned — click the step-selected chip to follow the decode again'
+  if (step.type === 'jpeg:huffman-symbol' || step.type === 'jpeg:huffman-table') {
+    return 'being defined by the current DHT step'
+  }
+  if (step.type === 'jpeg:dc' || step.type === 'jpeg:ac') {
+    return `the current step reads from it (${componentName(step.componentIndex)} in this scan)`
+  }
+  return 'last used — no table context at this step'
 })
 
 /** Cell color for a coefficient value. */
@@ -360,66 +418,72 @@ function dequantClass(v: number, q: number): string {
             </span>
           </h3>
 
-          <!-- Quantization tables. -->
-          <div class="flex flex-wrap gap-6">
-            <div v-for="[id, table] of model.container.quantTables" :key="id">
-              <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
-                DQT {{ id }} (avg {{ Math.round(table.values.reduce((n, v) => n + v, 0) / 64) }})
-              </p>
-              <div
-                class="gap-[1px] font-mono text-[9px]"
-                style="display: grid; grid-template-columns: repeat(8, 24px); grid-template-rows: repeat(8, 20px)"
-                data-testid="dct-quant"
-              >
+          <!-- The tables: quantization grids left, the Huffman table
+               the current step decodes from right (chips pin another). -->
+          <div class="flex flex-wrap items-start gap-6">
+            <div class="flex flex-wrap gap-6">
+              <div v-for="[id, table] of model.container.quantTables" :key="id">
+                <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+                  DQT {{ id }} (avg {{ Math.round(table.values.reduce((n, v) => n + v, 0) / 64) }})
+                </p>
                 <div
-                  v-for="(q, i) in table.values"
-                  :key="i"
-                  class="flex h-5 w-6 items-center justify-center rounded-[1px]"
-                  :class="
-                    quantRevealed.get(id)?.has(i)
-                      ? q === 1
-                        ? 'bg-slate-900 text-slate-500'
-                        : 'bg-rose-950/70 text-rose-300'
-                      : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'
-                  "
-                  :title="`natural (${i % 8}, ${Math.floor(i / 8)}): ${q} (bigger = more loss)`"
+                  class="gap-[1px] font-mono text-[9px]"
+                  style="display: grid; grid-template-columns: repeat(8, 24px); grid-template-rows: repeat(8, 20px)"
+                  data-testid="dct-quant"
                 >
-                  {{ q }}
+                  <div
+                    v-for="(q, i) in table.values"
+                    :key="i"
+                    class="flex h-5 w-6 items-center justify-center rounded-[1px]"
+                    :class="
+                      quantRevealed.get(id)?.has(i)
+                        ? q === 1
+                          ? 'bg-slate-900 text-slate-500'
+                          : 'bg-rose-950/70 text-rose-300'
+                        : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'
+                    "
+                    :title="`natural (${i % 8}, ${Math.floor(i / 8)}): ${q} (bigger = more loss)`"
+                  >
+                    {{ q }}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <!-- Huffman tables: symbols with codes, revealed progressively. -->
-          <div class="flex flex-wrap gap-6">
-            <div
-              v-for="table of huffmanTables"
-              :key="table.label"
-              class="max-h-48 overflow-y-auto rounded-lg border border-slate-800"
-            >
-              <p class="sticky top-0 bg-slate-900/95 px-2 py-1 text-[10px] uppercase tracking-wider text-slate-500">
-                {{ table.label }} — {{ table.revealedCount }}/{{ table.symbols.length }} symbols
+            <!-- The Huffman table the current step decodes from — one
+                 view, switching with the decode (a DC step shows its
+                 component's DC table, an AC step the AC table, a DHT
+                 step the table it builds). Chips pin another table. -->
+            <div v-if="activeTable" class="min-w-[22rem] flex-1" data-testid="dct-huffman">
+              <div class="mb-2 flex flex-wrap items-center gap-1">
+                <button
+                  v-for="t of huffmanTables"
+                  :key="t.key"
+                  type="button"
+                  class="rounded px-1.5 py-0.5 text-[10px]"
+                  :class="
+                    t.key === activeTable.key
+                      ? stepTableKey === t.key && !pinnedKey
+                        ? 'bg-amber-600 font-semibold text-white'
+                        : 'bg-slate-600 font-semibold text-slate-100'
+                      : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                  "
+                  :data-testid="`dct-huffman-chip-${t.key}`"
+                  :title="pinnedKey === t.key ? 'unpin — follow the decode again' : 'show this table'"
+                  @click="pinnedKey = pinnedKey === t.key ? null : t.key"
+                >
+                  {{ t.info.alphabet }}
+                </button>
+              </div>
+              <p class="mb-2 text-[10px] text-slate-500">
+                the table the current step decodes from — {{ activeReason }}
               </p>
-              <table class="font-mono text-[10px]" :data-testid="`dct-huffman-${table.tc}-${table.th}`">
-                <tbody>
-                  <tr
-                    v-for="sym of table.symbols"
-                    :key="sym.index"
-                    class="border-t border-slate-800/40"
-                    :class="
-                      currentSymbol && currentSymbol.tc === table.tc && currentSymbol.th === table.th && currentSymbol.symbol === sym.symbol
-                        ? 'bg-amber-950/60 text-amber-200'
-                        : sym.revealed
-                          ? 'text-slate-300'
-                          : 'text-slate-700'
-                    "
-                  >
-                    <td class="px-2 py-0.5 text-slate-500">0x{{ sym.symbol.toString(16).padStart(2, '0') }}</td>
-                    <td class="px-2 py-0.5">{{ sym.revealed ? sym.code : '·'.repeat(sym.length) }}</td>
-                    <td class="px-2 py-0.5 text-slate-600">{{ sym.length }}b</td>
-                  </tr>
-                </tbody>
-              </table>
+              <HuffmanTableView
+                :key="activeTable.key"
+                :table="activeTable.info"
+                :alphabet="activeTable.tc === 0 ? 'jpeg-dc' : 'jpeg-ac'"
+                :highlight-symbol="activeHighlight"
+              />
             </div>
           </div>
         </section>

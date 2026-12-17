@@ -8,7 +8,15 @@ import { literalMeaning } from '@/utils/format'
 const props = defineProps<{
   table: HuffmanTableInfo
   /** Which alphabet this table decodes — controls the "meaning" column. */
-  alphabet: 'litlen' | 'dist' | 'cl' | 'webp-green' | 'webp-literal' | 'webp-dist'
+  alphabet:
+    | 'litlen'
+    | 'dist'
+    | 'cl'
+    | 'webp-green'
+    | 'webp-literal'
+    | 'webp-dist'
+    | 'jpeg-dc'
+    | 'jpeg-ac'
   highlightSymbol?: number
 }>()
 
@@ -33,6 +41,13 @@ function vp8lPrefixMeaning(code: number): string {
   const offset = (2 + (code & 1)) << extraBits
   const base = offset + 1
   return `values ${base.toLocaleString()}–${(base + (1 << extraBits) - 1).toLocaleString()} (+${extraBits} extra bit${extraBits === 1 ? '' : 's'})`
+}
+
+/** JPEG references symbols in hex (0xA5); the rest stay decimal. */
+function symbolText(symbol: number): string {
+  return props.alphabet === 'jpeg-dc' || props.alphabet === 'jpeg-ac'
+    ? `0x${symbol.toString(16).padStart(2, '0').toUpperCase()}`
+    : String(symbol)
 }
 
 function meaning(symbol: number): string {
@@ -63,6 +78,22 @@ function meaning(symbol: number): string {
   }
   if (props.alphabet === 'webp-dist') {
     return `distance code ${symbol}: ${vp8lPrefixMeaning(symbol)}`
+  }
+  if (props.alphabet === 'jpeg-dc') {
+    // The DC symbol IS the magnitude category of the block's
+    // differential DC coefficient.
+    return symbol === 0
+      ? 'DC difference 0 (no extra bits)'
+      : `DC difference category ${symbol} (${symbol} extra bits, ±${(1 << (symbol - 1))}–${(1 << symbol) - 1})`
+  }
+  if (props.alphabet === 'jpeg-ac') {
+    // (run << 4) | size: a run of zeros, then one coefficient.
+    if (symbol === 0x00) return 'EOB — end of block'
+    if (symbol === 0xf0) return 'ZRL — run of 16 zeros'
+    const run = symbol >> 4
+    const size = symbol & 0xf
+    if (size === 0) return 'invalid'
+    return `run of ${run} zero${run === 1 ? '' : 's'}, then a size-${size} value (${size} extra bits)`
   }
   if (symbol < 16) return `write code length ${symbol}`
   if (symbol === 16) return 'copy previous length ×3–6'
@@ -130,7 +161,7 @@ function meaning(symbol: number): string {
             class="border-t border-slate-800/60"
             :class="entry.symbol === highlightSymbol ? 'bg-sky-900/60' : 'hover:bg-slate-900'"
           >
-            <td class="px-3 py-1 text-slate-300">{{ entry.symbol }}</td>
+            <td class="px-3 py-1 text-slate-300">{{ symbolText(entry.symbol) }}</td>
             <td class="px-3 py-1 font-bold tracking-widest text-sky-300">
               {{ entry.codeBinary }}
             </td>

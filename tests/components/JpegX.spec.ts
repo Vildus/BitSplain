@@ -175,28 +175,46 @@ describe('DctPanel', () => {
     expect(hidden()).toBe(0)
   })
 
-  it('the Huffman tables reveal symbols progressively', async () => {
+  it('the Huffman view follows the decode and reveals symbols progressively', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(DctPanel, { global: { plugins: [pinia] } })
-    // Before the DHT: every table at zero revealed.
+    // Before the DHT: the shared view renders (the first table) with
+    // zero entries — the reveal has not started.
     timeline.goTo(0)
     await nextTick()
-    expect(wrapper.text()).toMatch(/DC table \d+ — 0\/\d+ symbols/)
+    expect(wrapper.find('[data-testid="dct-huffman"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('0 codes')
 
-    // After the DHT: some table has symbols revealed.
-    const afterDht = timeline.steps.findIndex((s) => s.type === 'jpeg:scan')
-    timeline.goTo(afterDht - 1)
+    // A DHT definition step selects the table it builds, filling in.
+    const symbolStep = timeline.steps.findIndex((s) => s.type === 'jpeg:huffman-symbol')
+    timeline.goTo(symbolStep + 5)
     await nextTick()
-    expect(wrapper.text()).toMatch(/DC table \d+ — [1-9]\d*\/\d+ symbols/)
+    expect(wrapper.text()).toContain('being defined by the current DHT step')
+    expect(wrapper.text()).toMatch(/[1-9]\d* codes/)
 
-    // On a DC step: its category symbol is highlighted in the DC table.
+    // On a DC step: its component's DC table is shown, the category
+    // symbol highlighted, and the meaning column decodes JPEG
+    // semantics (hex symbols, difference categories).
     const dcIndex = timeline.steps.findIndex((s) => s.type === 'jpeg:dc')
     timeline.goTo(dcIndex)
     await nextTick()
-    const highlighted = wrapper.findAll('tr').filter((row) => row.classes().some((cl) => cl.includes('bg-amber-950')))
+    expect(wrapper.text()).toContain('the current step reads from it')
+    expect(wrapper.text()).toMatch(/DC difference/)
+    expect(wrapper.text()).toMatch(/0x0\d/)
+    const highlighted = wrapper.findAll('tr').filter((row) => row.classes().some((cl) => cl.includes('bg-sky-900')))
     expect(highlighted.length).toBeGreaterThanOrEqual(1)
     // The block pipeline also appears on this step.
     expect(wrapper.find('[data-testid="dct-coefficients"]').exists()).toBe(true)
+
+    // Pinning a chip shows that table instead; unpinning returns
+    // control to the step.
+    const chip = wrapper.findAll('[data-testid^="dct-huffman-chip-"]')[1]!
+    await chip.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('pinned')
+    await chip.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).not.toContain('pinned')
   })
 
   it('the IDCT grid is a fixed square and the MCU matches its size', async () => {
