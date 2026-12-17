@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 test.describe('Ogg Opus entropy decoder tab', () => {
-  test('shows the interval, the window state and the buffer bytes', async ({ page }) => {
+  test('shows the interval, the window state and what it means', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-opus-tone').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
@@ -28,15 +28,31 @@ test.describe('Ogg Opus entropy decoder tab', () => {
       timeline.goTo(steps.findIndex((s: { type: string }) => s.type === 'celt:ec'))
     })
     await expect(panel).toContainText('the range coder')
-    await expect(page.getByTestId('ec-interval')).toBeVisible()
     await expect(page.getByTestId('ec-rng')).toBeVisible()
-    await expect(page.getByTestId('ec-buffer')).toBeVisible()
     await expect(panel).toContainText('% of the range')
 
     // The meaning panel: the caller's semantics (and the alphabet
-    // table when the decision is a symbol).
+    // table when the decision is a symbol) — at the bottom, always
+    // rendered (deactivated without data, so nothing shifts).
     await expect(page.getByTestId('ec-meaning')).toBeVisible()
     await expect(page.getByTestId('ec-meaning')).toContainText('feeds')
+    // The probability + interval blocks stay rendered on raw-bit
+    // steps too — deactivated, not gone (no layout shift).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeOpusScope.steps
+      timeline.goTo(
+        steps.findIndex(
+          (s: { type: string; method?: string }) => s.type === 'celt:ec' && s.method === 'raw-bits',
+        ),
+      )
+    })
+    await expect(page.getByTestId('ec-probability')).toBeVisible()
+    await expect(page.getByTestId('ec-probability')).toContainText('raw bits')
     // Step inspector rows carry the meaning too.
     await expect(page.getByTestId('step-inspector')).toContainText('meaning')
 

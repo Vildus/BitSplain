@@ -100,33 +100,6 @@ const interval = computed(() => {
   }
 })
 
-/** The frame's bytes around the current anchor: consumed (renormalized)
- *  vs pending — the buffer view. */
-const BYTE_CONTEXT = 10
-const bufferView = computed(() => {
-  const s = step.value
-  const m = fileStore.model
-  if (!s || m?.kind !== 'opus') return null
-  const bytes = fileStore.bytes
-  if (!bytes) return null
-  const anchorByte = Math.floor(s.bitStart / 8)
-  const from = Math.max(0, anchorByte - BYTE_CONTEXT)
-  const to = Math.min(bytes.length, anchorByte + BYTE_CONTEXT + 1)
-  const out: Array<{ offset: number; value: number; consumed: boolean; anchored: boolean }> = []
-  for (let i = from; i < to; i++) {
-    out.push({
-      offset: i,
-      value: bytes[i]!,
-      consumed: i < anchorByte,
-      anchored: i === anchorByte,
-    })
-  }
-  return out
-})
-
-function hex(v: number): string {
-  return v.toString(16).padStart(2, '0').toUpperCase()
-}
 </script>
 
 <template>
@@ -143,43 +116,6 @@ function hex(v: number): string {
           {{ methodLabel }} · {{ step.context }}
         </span>
       </header>
-
-      <!-- What this decision MEANS — the caller's semantics. -->
-      <section
-        v-if="step.meaning"
-        class="shrink-0 rounded-xl border border-emerald-900/50 bg-emerald-950/20 p-3"
-        data-testid="ec-meaning"
-      >
-        <h4 class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-          what it means
-        </h4>
-        <p class="text-xs leading-relaxed text-emerald-100">
-          {{ step.meaning.label }}
-          <span v-if="step.meaning.destination" class="text-emerald-400/70">
-            — feeds {{ step.meaning.destination }}
-          </span>
-        </p>
-        <!-- The alphabet table: what each symbol COULD have been. -->
-        <div
-          v-if="step.meaning.alphabet"
-          class="mt-2 max-h-44 overflow-y-auto rounded-lg border border-emerald-900/40"
-          data-testid="ec-alphabet"
-        >
-          <table class="w-full font-mono text-[11px]">
-            <tbody>
-              <tr
-                v-for="(label, sym) of step.meaning.alphabet"
-                :key="sym"
-                class="border-t border-emerald-900/30"
-                :class="sym === step.value ? 'bg-emerald-800/60 font-bold text-emerald-50' : 'text-slate-300'"
-              >
-                <td class="w-10 px-2 py-0.5 text-slate-500">{{ sym }}</td>
-                <td class="px-2 py-0.5">{{ label }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
 
       <!-- The frame layout: two read directions, by design. -->
       <section v-if="layout" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-layout">
@@ -216,27 +152,42 @@ function hex(v: number): string {
         </p>
       </section>
 
-      <!-- The probability of what was decoded. -->
-      <section v-if="probability" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3" data-testid="ec-probability">
+      <!-- The probability of what was decoded — always rendered
+           (deactivated without interval data, so nothing shifts). -->
+      <section
+        class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3"
+        :class="probability ? '' : 'opacity-40'"
+        data-testid="ec-probability"
+      >
         <h4 class="mb-1 flex items-baseline justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           <span>the probability of this decision</span>
-          <span class="font-mono text-[11px] font-bold normal-case text-emerald-300">
+          <span v-if="probability" class="font-mono text-[11px] font-bold normal-case text-emerald-300">
             P = {{ probability.fraction }} =
             {{ probability.pct < 0.1 ? '<0.1' : probability.pct.toFixed(1) }}%
+          </span>
+          <span v-else class="font-mono text-[11px] normal-case text-slate-500">
+            raw bits — no probability (each bit is fixed ½)
           </span>
         </h4>
       </section>
 
-      <!-- The decision's probability interval. -->
-      <section v-if="interval" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+      <!-- The decision's probability interval — always rendered
+           (deactivated without interval data, so nothing shifts). -->
+      <section
+        class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3"
+        :class="interval ? '' : 'opacity-40'"
+      >
         <h4 class="mb-2 flex items-baseline justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
           <span>the decision's interval — where the window landed</span>
-          <span class="font-mono normal-case">
+          <span v-if="interval" class="font-mono normal-case">
             [{{ step.fl }}, {{ step.fh }}) of {{ step.ft }} —
             {{ interval.share < 0.1 ? '<0.1' : interval.share.toFixed(1) }}% of the range
           </span>
+          <span v-else class="font-mono text-[10px] normal-case text-slate-500">
+            raw bits — no interval (not a range-coded decision)
+          </span>
         </h4>
-        <div class="relative h-8" data-testid="ec-interval">
+        <div v-if="interval" class="relative h-8" data-testid="ec-interval">
           <!-- The full range [0, ft). -->
           <div class="absolute inset-x-0 top-3 h-2 rounded bg-slate-800" />
           <!-- The symbol's interval. -->
@@ -300,31 +251,48 @@ function hex(v: number): string {
         </div>
       </section>
 
-      <!-- The buffer around the anchor. -->
-      <section v-if="bufferView" class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
-        <h4 class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          the frame's bytes around this decision
+      <!-- What this decision MEANS — the caller's semantics. At the
+           BOTTOM on purpose: its height varies (the alphabet table
+           appears only for symbol decisions), so nothing above it
+           ever shifts. -->
+      <section
+        class="shrink-0 rounded-xl border p-3"
+        :class="step.meaning ? 'border-emerald-900/50 bg-emerald-950/20' : 'border-slate-800 bg-slate-900/40 opacity-40'"
+        data-testid="ec-meaning"
+      >
+        <h4 class="mb-2 text-[10px] font-semibold uppercase tracking-wider" :class="step.meaning ? 'text-emerald-400' : 'text-slate-500'">
+          what it means
         </h4>
-        <div class="flex flex-wrap gap-1 font-mono text-[10px]" data-testid="ec-buffer">
-          <span
-            v-for="byte in bufferView"
-            :key="byte.offset"
-            class="rounded px-1.5 py-0.5"
-            :class="[
-              byte.anchored
-                ? 'bg-amber-500 font-bold text-slate-950'
-                : byte.consumed
-                  ? 'bg-slate-800 text-slate-500'
-                  : 'bg-slate-900 text-slate-300',
-            ]"
-            :title="`file byte ${byte.offset} (0x${byte.offset.toString(16)}) — ${byte.consumed ? 'already consumed' : 'pending'}${byte.anchored ? ' — the current anchor' : ''}`"
+        <template v-if="step.meaning">
+          <p class="text-xs leading-relaxed text-emerald-100">
+            {{ step.meaning.label }}
+            <span v-if="step.meaning.destination" class="text-emerald-400/70">
+              — feeds {{ step.meaning.destination }}
+            </span>
+          </p>
+          <!-- The alphabet table: what each symbol COULD have been. -->
+          <div
+            v-if="step.meaning.alphabet"
+            class="mt-2 max-h-44 overflow-y-auto rounded-lg border border-emerald-900/40"
+            data-testid="ec-alphabet"
           >
-            {{ hex(byte.value) }}
-          </span>
-        </div>
-        <p class="mt-2 text-[10px] text-slate-600">
-          consumed bytes are dim; the amber byte is the anchor this decision consumed from —
-          the bit stream tab highlights exactly these
+            <table class="w-full font-mono text-[11px]">
+              <tbody>
+                <tr
+                  v-for="(label, sym) of step.meaning.alphabet"
+                  :key="sym"
+                  class="border-t border-emerald-900/30"
+                  :class="sym === step.value ? 'bg-emerald-800/60 font-bold text-emerald-50' : 'text-slate-300'"
+                >
+                  <td class="w-10 px-2 py-0.5 text-slate-500">{{ sym }}</td>
+                  <td class="px-2 py-0.5">{{ label }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <p v-else class="text-xs text-slate-500">
+          this decision has no recorded meaning (an unannotated call site)
         </p>
       </section>
     </template>
