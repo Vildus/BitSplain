@@ -116,10 +116,13 @@ test.describe('WebP images', () => {
     )
     await page.goto('/')
     await page.getByTestId('sample-webp-photo').click()
-    // The format IS detected (RIFF/WEBP), so the workbench loads and the
-    // decoder's error is surfaced in the overview.
+    // The format IS detected (RIFF/WEBP), so the workbench loads and
+    // the decoder's error is surfaced in the overview. The VP8 chunk
+    // is accepted now — the error names the truncation (the 2-byte
+    // payload is too small for a keyframe's 10-byte header), not the
+    // format.
     await expect(page.getByTestId('workbench')).toBeVisible()
-    await expect(page.getByTestId('overview-panel')).toContainText('lossy')
+    await expect(page.getByTestId('overview-panel')).toContainText('VP8 chunk too small')
   })
 
   test('transparent pixels composite over the checkerboard (no bleed)', async ({ page }) => {

@@ -14,6 +14,7 @@
  * stream); the inverse transforms then rebuild the final image.
  */
 import { BitReader } from '../bit-reader'
+import { decodeVp8FrameHeader } from './vp8/frame-header'
 import { HuffmanTable } from '../huffman'
 import type { DecodeStep, StepBitField, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
 import {
@@ -725,9 +726,12 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     description: `RIFF ${riffSize.toLocaleString()} B — a WebP container`,
   }
 
-  // Walk the chunks, looking for the lossless VP8L payload.
+  // Walk the chunks, looking for the VP8L payload (lossless) or the
+  // VP8 payload (lossy — the frame header decodes; the macroblocks
+  // come in later stages).
   let at = 12
   let vp8l: { byteStart: number; byteEnd: number } | null = null
+  let sawVp8 = false
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -752,6 +756,26 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       vp8l = { byteStart: payloadStart, byteEnd: payloadEnd }
       break
     }
+    if (cc === 'VP8 ') {
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description: `Chunk VP8: ${size.toLocaleString()} B of lossy (VP8 keyframe) bitstream — the frame header decodes; the macroblock decode is next`,
+      }
+      sawVp8 = true
+      // Decode the frame header (segmentation, filter, quant, token
+      // prob updates) — the macroblock data is S2+.
+      const header = yield* decodeVp8FrameHeader(bytes, payloadStart, payloadEnd)
+      void header
+      at = payloadEnd + (padded ? 1 : 0)
+      continue
+    }
     yield {
       type: 'webp:chunk',
       category: 'webpContainer',
@@ -761,16 +785,21 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       size,
       byteStart: payloadStart,
       padded,
-      description: `Chunk ${cc}: ${size.toLocaleString()} B${cc === 'VP8X' ? ' (extended-format header)' : cc === 'VP8 ' ? ' (lossy VP8!)' : cc === 'ANMF' ? ' (animation frame!)' : ''} — skipped`,
+      description: `Chunk ${cc}: ${size.toLocaleString()} B${cc === 'VP8X' ? ' (extended-format header)' : cc === 'ANMF' ? ' (animation frame!)' : ''} — skipped`,
     }
-    if (cc === 'VP8 ' || cc === 'ANMF') {
+    if (cc === 'ANMF') {
       throw new Error(
-        `this is ${cc === 'VP8 ' ? 'a lossy (VP8) WebP' : 'an animated WebP'} — only lossless VP8L streams are supported`,
+        'this is an animated WebP — animation frames are not supported yet',
       )
     }
     at = payloadEnd + (padded ? 1 : 0)
   }
   if (!vp8l) {
+    if (sawVp8) {
+      throw new Error(
+        'VP8 (lossy) frames decode their header, but the macroblock decode is not implemented yet — the lossless pipeline needs a VP8L chunk',
+      )
+    }
     throw new Error('no VP8L chunk found (lossy VP8 / animated / metadata-only WebP?)')
   }
 

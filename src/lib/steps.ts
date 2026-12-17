@@ -30,6 +30,8 @@ export type StepCategory =
   | 'brContainer'
   | 'lz4Container'
   | 'webpContainer'
+  | 'vp8Header'
+  | 'vp8'
   | 'mp3Container'
   | 'structure'
   | 'blockHeader'
@@ -2472,6 +2474,42 @@ export interface WebpChunkStep extends StepBase {
   padded: boolean
 }
 
+/**
+ * One boolean decision INSIDE a VP8 symbol step (the LZMA lesson: one
+ * step per meaningful symbol, the bools carried as records, walkable
+ * on the EC tab).
+ */
+export interface Vp8BoolRecord {
+  /** The 8-bit probability of a 1 (128 = fair coin). */
+  prob: number
+  bit: 0 | 1
+  /** The decoder state at the decision (for the interval view). */
+  rangeBefore: number
+  valueBefore: number
+  split: number
+  /** Input bytes consumed by renormalization during this decision. */
+  renormBytes: number
+  /** Human context, e.g. "filter level" or "token prob update gate". */
+  context: string
+  /** The input bytes this decision's renormalization anchored to. */
+  bitStart: number
+  bitEnd: number
+}
+
+/** The VP8 keyframe's uncompressed data chunk (start code + dims). */
+export interface Vp8UncompressedStep extends StepBase {
+  type: 'vp8:uncompressed'
+  width?: number
+  height?: number
+}
+
+/** One field of the VP8 bool-coded frame header (or a later symbol). */
+export interface Vp8FieldStep extends StepBase {
+  type: 'vp8:field'
+  /** The bool decisions this field consumed, in order. */
+  bools: Vp8BoolRecord[]
+}
+
 export type WebpHeaderField = 'vp8l-signature' | 'width' | 'height' | 'alpha' | 'version'
 
 export interface WebpHeaderFieldStep extends StepBase {
@@ -3068,6 +3106,8 @@ export type DecodeStep =
   | CeltBoostStep
   | WebpSignatureStep
   | WebpChunkStep
+  | Vp8UncompressedStep
+  | Vp8FieldStep
   | WebpHeaderFieldStep
   | WebpTransformStep
   | WebpColorCacheStep
