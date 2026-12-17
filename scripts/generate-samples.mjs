@@ -412,6 +412,7 @@ function makeWebpSamples() {
   execFileSync('python3', [join(here, 'make-webp-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'webp-photo': readFileSync(join(tmp, 'webp-photo.webp')),
+    'webp-lossy': readFileSync(join(tmp, 'webp-lossy.webp')),
     'webp-palette': readFileSync(join(tmp, 'webp-palette.webp')),
     'webp-tiny': readFileSync(join(tmp, 'webp-tiny.webp')),
     'webp-groups': readFileSync(join(tmp, 'webp-groups.webp')),

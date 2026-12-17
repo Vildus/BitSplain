@@ -103,6 +103,8 @@ export interface WebpFileModel {
   subImages: WebpSubImageView[]
   /** The entropy-decoded pixel stream (BGRA per pixel). */
   output: Uint8Array
+  /** True for a lossy (VP8) file — fully decoded, pixels included. */
+  lossy: boolean
   error?: string
 }
 
@@ -133,6 +135,19 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
 
   const chunks: WebpChunkModel[] = []
   const transforms: WebpTransformModel[] = []
+  // The lossy rows' token byte ranges (per macroblock row).
+  const pictureHeight = result?.height ?? 0
+  const lossyRowBytes = new Map<number, { start: number; end: number }>()
+  if (result?.vp8) {
+    for (const step of steps) {
+      if (step.type === 'vp8:tokens') {
+        const r = lossyRowBytes.get(step.mbRow) ?? { start: step.bitStart / 8, end: step.bitStart / 8 }
+        r.start = Math.min(r.start, step.bitStart / 8)
+        r.end = Math.max(r.end, step.bitEnd / 8)
+        lossyRowBytes.set(step.mbRow, r)
+      }
+    }
+  }
   const rows: WebpRowModel[] = []
   const groups: WebpGroupModel[] = []
   // Code-reading steps, bucketed per (image, group). Sub-images have a
@@ -178,6 +193,23 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
           residualEnd: step.residualEnd,
           stepIndex: i,
         })
+        break
+      case 'vp8:row':
+        // A reconstructed macroblock row paints its 16 pixel rows,
+        // anchored to the DCT-partition bytes the row's tokens
+        // came from (the pre-scan below gathers them).
+        {
+          const range = lossyRowBytes.get(step.mbRow)
+          for (let j = 0; j < 16 && step.mbRow * 16 + j < pictureHeight; j++) {
+            rows.push({
+              rowIndex: step.mbRow * 16 + j,
+              residualStart: range?.start ?? 0,
+              residualEnd: range?.end ?? 0,
+              stepIndex: i,
+            })
+          }
+        }
+        break
         break
       case 'webp:color-cache':
         imageCacheBits.set(step.image, step.bits ?? 0)
@@ -323,7 +355,10 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   let output: Uint8Array = new Uint8Array(0)
   let pixels: Uint8Array = new Uint8Array(0)
   let residual: Uint8Array = new Uint8Array(0)
-  if (result) {
+  if (result?.vp8) {
+    // A lossy keyframe: the decoder already produced the RGBA.
+    pixels = result.vp8.pixels
+  } else if (result) {
     output = replayOutput(bytes, steps)
     const expected = new Uint8Array(result.pixels.length * 4)
     for (let i = 0; i < result.pixels.length; i++) {
@@ -367,6 +402,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     rows,
     subImages,
     output,
+    lossy: result?.vp8 !== undefined,
     error: globalError,
   }
 }

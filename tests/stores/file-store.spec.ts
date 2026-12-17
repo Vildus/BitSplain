@@ -125,7 +125,9 @@ describe('fileStore', () => {
                               : model?.kind === 'lz4'
                                 ? model.blocks.length
                                 : model?.kind === 'webp'
-                                  ? model.groups.length
+                                  ? model.lossy
+                                    ? model.steps.filter((s) => s.type === 'vp8:mb').length
+                                    : model.groups.length
                                   : model?.kind === 'opus'
                                     ? model.container.audioPackets.length
                                     : model?.kind === 'mp3'

@@ -2528,6 +2528,27 @@ export interface Vp8MbStep extends StepBase {
   bools: Vp8BoolRecord[]
 }
 
+/** One macroblock's residual tokens (S3), from its row's DCT partition. */
+export interface Vp8TokensStep extends StepBase {
+  type: 'vp8:tokens'
+  mbRow: number
+  mbCol: number
+  /** Non-zero coefficient count across all 24 blocks. */
+  nzTotal: number
+  /** True when the coefficient-skip bit spared this macroblock. */
+  skipped: boolean
+}
+
+/** One reconstructed macroblock row (prediction, transforms, deblocking). */
+export interface Vp8RowStep extends StepBase {
+  type: 'vp8:row'
+  mbRow: number
+  /** 0 none, 1 simple, 2 normal. */
+  filterType: number
+  /** The base loop-filter level from the header. */
+  filterLevel: number
+}
+
 export type WebpHeaderField = 'vp8l-signature' | 'width' | 'height' | 'alpha' | 'version'
 
 export interface WebpHeaderFieldStep extends StepBase {
@@ -3127,6 +3148,8 @@ export type DecodeStep =
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep
+  | Vp8TokensStep
+  | Vp8RowStep
   | WebpHeaderFieldStep
   | WebpTransformStep
   | WebpColorCacheStep

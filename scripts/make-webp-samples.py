@@ -65,6 +65,16 @@ def main():
             check=True,
             capture_output=True,
         )
+    # The same photo, lossy: a VP8 keyframe — the boolean decoder,
+    # macroblock modes, DCT tokens, the loop filter.
+    subprocess.run(
+        [
+            "cwebp", "-quiet", "-q", "75",
+            f"{OUT}/webp-photo-src.png", "-o", f"{OUT}/webp-lossy.webp",
+        ],
+        check=True,
+        capture_output=True,
+    )
     print("webp samples done")
 
 

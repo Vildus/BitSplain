@@ -127,9 +127,14 @@ def main():
             )
             # The reference decode (bit-exact oracle for S4+).
             subprocess.run(
-                ["dwebp", "-quiet", webp, "-pam"],
+                ["dwebp", "-quiet", webp, "-pam", "-o", webp[:-5] + ".pam"],
                 check=True,
-                cwd=OUT,
+            )
+            # The raw YUV planes (isolates reconstruction from the
+            # RGB conversion + upsampling).
+            subprocess.run(
+                ["dwebp", "-quiet", webp, "-yuv", "-o", webp[:-5] + ".yuv"],
+                check=True,
             )
             count += 1
         # Mode-decode exercise: segmentation via cwebp's own -segments
@@ -142,14 +147,28 @@ def main():
                 check=True,
             )
             subprocess.run(
-                ["dwebp", "-quiet", webp, "-pam"],
+                ["dwebp", "-quiet", webp, "-pam", "-o", webp[:-5] + ".pam"],
                 check=True,
-                cwd=OUT,
+            )
+            subprocess.run(
+                ["dwebp", "-quiet", webp, "-yuv", "-o", webp[:-5] + ".yuv"],
+                check=True,
             )
             count += 1
         if name == "photo":
+            parts4 = f"{OUT}/{name}-parts4.webp"
             vp8_keyframe_as_webp(
-                f"{OUT}/{name}.png", f"{OUT}/{name}-parts4.webp", token_parts=2
+                f"{OUT}/{name}.png", parts4, token_parts=2
+            )
+            # The reference decode of the wrapped file (valid WebP —
+            # dwebp decodes it like any other).
+            subprocess.run(
+                ["dwebp", "-quiet", parts4, "-pam", "-o", parts4[:-5] + ".pam"],
+                check=True,
+            )
+            subprocess.run(
+                ["dwebp", "-quiet", parts4, "-yuv", "-o", parts4[:-5] + ".yuv"],
+                check=True,
             )
             count += 1
     print(f"wrote {count} lossy webp corpus fixtures to {OUT}")

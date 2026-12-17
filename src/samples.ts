@@ -257,6 +257,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webp', 'vp8l', 'predictor'],
   },
   {
+    id: 'webp-lossy',
+    fileName: 'sample-lossy.webp',
+    title: 'WebP: lossy photo',
+    description:
+      'The same photo through cwebp -q 75: a VP8 keyframe — every field and mode decoded through the boolean arithmetic coder, DCT coefficient tokens, the Y2 Walsh\u2013Hadamard luma DCs, and the in-loop deblocking filter. The decode is bit-exact with dwebp.',
+    tags: ['webp', 'vp8', 'lossy', 'dct'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

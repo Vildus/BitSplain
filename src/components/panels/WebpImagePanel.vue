@@ -42,6 +42,10 @@ const model = computed(() => {
   return m?.kind === 'webp' ? m : null
 })
 
+/** A lossy (VP8) file: no residual stream or transform sub-images —
+ *  their controls stay in place but deactivate. */
+const isLossy = computed(() => model.value?.lossy === true)
+
 type ViewRole = 'main' | WebpSubImageView['role']
 type OverlayRole = 'off' | 'predictor' | 'color' | 'entropy'
 /** Which view to show; 'auto' follows the step being decoded. */
@@ -640,8 +644,16 @@ function roleCss(role: ViewRole): string {
           type="button"
           data-testid="residual-toggle"
           class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
-          :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
-          title="Toggle between the final image and the residual stream the entropy coder actually produced"
+          :disabled="isLossy"
+          :class="[
+            showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            isLossy ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          :title="
+            isLossy
+              ? 'the residual view is a lossless (VP8L) feature — VP8 residuals are DCT coefficients, not pixels'
+              : 'Toggle between the final image and the residual stream the entropy coder actually produced'
+          "
           @click="showResidual = !showResidual"
         >
           {{ showResidual ? 'residual' : 'final' }} view

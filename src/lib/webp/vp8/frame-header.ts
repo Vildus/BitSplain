@@ -270,12 +270,12 @@ export function* decodeVp8FrameHeader(
     }
   }
   readDelta('yDc')
-  readDelta('y2Ac')
   readDelta('y2Dc')
+  readDelta('y2Ac')
   readDelta('uvDc')
   readDelta('uvAc')
   yield withBools(
-    field('vp8:field', ...pos(), `quant indices: y AC ${yAc} (deltas ${quantDeltas.yDc}/${quantDeltas.y2Ac}/${quantDeltas.y2Dc}/${quantDeltas.uvDc}/${quantDeltas.uvAc})`, {}),
+    field('vp8:field', ...pos(), `quant indices: y AC ${yAc} (deltas y_dc ${quantDeltas.yDc}, y2_dc ${quantDeltas.y2Dc}, y2_ac ${quantDeltas.y2Ac}, uv_dc ${quantDeltas.uvDc}, uv_ac ${quantDeltas.uvAc})`, {}),
     dec,
   )
 

@@ -42,6 +42,10 @@ export class Vp8BoolDecoder {
   private anchorOffs: number
   /** The current symbol's decisions. */
   private bools: Vp8BoolRecord[] = []
+  /** When true, decisions are not recorded (the token decode —
+   *  millions of bools on real files; the EC-tab walk for tokens
+   *  gets its own design in a later stage). */
+  quiet = false
 
   constructor(
     private readonly bytes: Uint8Array,
@@ -110,18 +114,20 @@ export class Vp8BoolDecoder {
         this.bitCount = 0
       }
     }
-    const { bitStart, bitEnd } = this.anchor()
-    this.bools.push({
-      prob,
-      bit,
-      rangeBefore,
-      valueBefore,
-      split,
-      renormBytes: this.offs - consumedBefore,
-      context,
-      bitStart,
-      bitEnd,
-    })
+    const { bitStart, bitEnd } = this.quiet ? { bitStart: 0, bitEnd: 0 } : this.anchor()
+    if (!this.quiet) {
+      this.bools.push({
+        prob,
+        bit,
+        rangeBefore,
+        valueBefore,
+        split,
+        renormBytes: this.offs - consumedBefore,
+        context,
+        bitStart,
+        bitEnd,
+      })
+    }
     return bit
   }
 

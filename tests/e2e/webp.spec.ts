@@ -96,6 +96,53 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('bit-legend').first()).toContainText('distance')
   })
 
+  test('a lossy WebP decodes to the real image', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webp-lossy').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    // No error: the full keyframe decoded (header + modes + tokens +
+    // reconstruction), the image is real.
+    await expect(page.getByTestId('overview-panel')).toContainText('WebP lossy (VP8 keyframe)')
+    await expect(page.getByTestId('overview-panel')).toContainText('bit-exact with dwebp')
+    await expect(page.getByTestId('overview-panel')).not.toContainText('error')
+
+    // The Image tab paints the decoded pixels — jump to the last
+    // step so the whole frame has decoded.
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('image-canvas')).toBeVisible()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(200)
+    // Some real pixel data landed on the canvas (not a flat 0/255).
+    const nonBlank = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return 0
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let distinct = new Set<number>()
+      for (let i = 0; i < data.length; i += 4) distinct.add(data[i]! * 65536 + data[i + 1]! * 256 + data[i + 2]!)
+      return distinct.size
+    })
+    expect(nonBlank).toBeGreaterThan(100)
+
+    // The step log tells the VP8 story: macroblocks and their tokens.
+    await page.getByTestId('tab-bitstream').click()
+    const mbSteps = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.steps.filter((s: { type: string }) => s.type === 'vp8:mb').length
+    })
+    expect(mbSteps).toBe(30) // 96×72 → 6×5 macroblocks
+  })
+
   test('a lossy WebP is rejected with a clear error', async ({ page }) => {
     // Hand-craft a RIFF/WEBP file with a VP8 (lossy) chunk.
     await page.route('**/samples/sample-photo.webp', (route) =>

@@ -1,0 +1,169 @@
+/**
+ * The VP8 reconstruction oracle (S3+S4 of the lossy WebP epic):
+ * every fixture decodes BIT-EXACTLY with dwebp — the Y/U/V planes
+ * (prediction, transforms, the loop filter) AND the final RGBA (the
+ * fancy chroma upsampling + the color matrix). The token decode is
+ * verified structurally: every DCT partition consumed to within the
+ * bool decoder's look-ahead.
+ */
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import { ensureCorpus, runScript } from '../helpers/corpus'
+import { decodeVp8Keyframe } from '@/lib/webp/vp8/mb-modes'
+
+const dir = ensureCorpus('webp-lossy-corpus', () => {
+  runScript('make-webp-lossy-corpus.py')
+})
+
+function readFixture(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(join(dir, name)))
+}
+
+/** Find the VP8 chunk payload bounds in a RIFF file. */
+function vp8Payload(bytes: Uint8Array): { start: number; end: number } {
+  let at = 12
+  while (at + 8 <= bytes.length) {
+    const cc = String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
+    const size = bytes[at + 4]! | (bytes[at + 5]! << 8) | (bytes[at + 6]! << 16) | (bytes[at + 7]! << 24)
+    if (cc === 'VP8 ') return { start: at + 8, end: at + 8 + size }
+    at += 8 + size + (size % 2)
+  }
+  throw new Error('no VP8 chunk')
+}
+
+function decode(name: string) {
+  const bytes = readFixture(name)
+  const { start, end } = vp8Payload(bytes)
+  const steps = [...decodeVp8Keyframe(bytes, start, end)]
+  const gen = decodeVp8Keyframe(bytes, start, end)
+  let result = gen.next()
+  while (!result.done) result = gen.next()
+  return { steps, keyframe: result.value, bytes }
+}
+
+/** dwebp -yuv layout: w×h Y, then (w+1)/2 × (h+1)/2 U and V. */
+function readYuv(name: string, w: number, h: number) {
+  const ref = readFileSync(join(dir, name.replace('.webp', '.yuv')))
+  const uvW = (w + 1) >> 1
+  const uvH = (h + 1) >> 1
+  return {
+    y: ref.subarray(0, w * h),
+    u: ref.subarray(w * h, w * h + uvW * uvH),
+    v: ref.subarray(w * h + uvW * uvH, w * h + 2 * uvW * uvH),
+    uvW,
+    uvH,
+  }
+}
+
+/** dwebp -pam: RGBA (alpha 255 for lossless-alpha-free lossy). */
+function readPam(name: string): Uint8Array {
+  const all = readFileSync(join(dir, name.replace('.webp', '.pam')))
+  const head = all.toString('latin1')
+  const end = head.indexOf('ENDHDR\n') + 'ENDHDR\n'.length
+  return new Uint8Array(all.buffer, all.byteOffset + end)
+}
+
+const FIXTURES = readdirSync(dir).filter((n) => n.endsWith('.webp')).sort()
+
+describe('VP8 reconstruction (S3+S4)', () => {
+  it('has fixtures to test against', () => {
+    expect(FIXTURES.length).toBeGreaterThanOrEqual(16)
+  })
+
+  it('every fixture decodes bit-exactly with dwebp (the pixel oracle)', () => {
+    expect(FIXTURES.length).toBeGreaterThan(0)
+    for (const name of FIXTURES) {
+      const { keyframe } = decode(name)
+      const w = keyframe.header.width
+      const h = keyframe.header.height
+      const { y, u, v, yStride, uvStride } = keyframe.planes
+      const ref = readYuv(name, w, h)
+
+      let yBad = -1
+      for (let row = 0; row < h && yBad < 0; row++) {
+        for (let col = 0; col < w; col++) {
+          if (y[row * yStride + col]! !== ref.y[row * w + col]!) {
+            yBad = row * w + col
+            break
+          }
+        }
+      }
+      let uBad = -1
+      for (let row = 0; row < ref.uvH && uBad < 0; row++) {
+        for (let col = 0; col < ref.uvW; col++) {
+          if (u[row * uvStride + col]! !== ref.u[row * ref.uvW + col]!) {
+            uBad = row * ref.uvW + col
+            break
+          }
+        }
+      }
+      let vBad = -1
+      for (let row = 0; row < ref.uvH && vBad < 0; row++) {
+        for (let col = 0; col < ref.uvW; col++) {
+          if (v[row * uvStride + col]! !== ref.v[row * ref.uvW + col]!) {
+            vBad = row * ref.uvW + col
+            break
+          }
+        }
+      }
+      expect({ name, yBad, uBad, vBad }, `${name}: the YUV planes`).toEqual({
+        name,
+        yBad: -1,
+        uBad: -1,
+        vBad: -1,
+      })
+
+      // The final RGBA: the fancy upsampler + the color matrix.
+      const pam = readPam(name)
+      expect(keyframe.pixels.length, `${name}: RGBA size`).toBe(pam.length)
+      let firstBad = -1
+      for (let i = 0; i < pam.length; i++) {
+        if (keyframe.pixels[i]! !== pam[i]!) {
+          firstBad = i
+          break
+        }
+      }
+      expect(firstBad, `${name}: the RGBA pixels`).toBe(-1)
+    }
+  })
+
+  it('every DCT partition is consumed to within the look-ahead (the token oracle)', () => {
+    for (const name of FIXTURES) {
+      const { keyframe } = decode(name)
+      const sizes = keyframe.header.partitionSizes
+      for (let p = 0; p < keyframe.tokenBytesConsumed.length; p++) {
+        const consumed = keyframe.tokenBytesConsumed[p]!
+        const size = sizes[p + 1]!
+        expect(
+          { name, partition: p, consumed, size },
+          `${name} partition ${p}: consumed must reach the size within 2 bytes`,
+        ).toSatisfy((v: { consumed: number; size: number }) => v.consumed <= v.size && v.size - v.consumed <= 2)
+      }
+    }
+  })
+
+  it('the step log covers every macroblock, token block set and row', () => {
+    const { steps, keyframe } = decode('photo-q50.webp')
+    const mbW = (keyframe.header.width + 15) >> 4
+    const mbH = (keyframe.header.height + 15) >> 4
+    expect(steps.filter((s) => s.type === 'vp8:mb')).toHaveLength(mbW * mbH)
+    expect(steps.filter((s) => s.type === 'vp8:tokens')).toHaveLength(mbW * mbH)
+    expect(steps.filter((s) => s.type === 'vp8:row')).toHaveLength(mbH)
+    // The per-MB residual data is complete (nulls only for skip MBs).
+    expect(keyframe.residuals).toHaveLength(mbW * mbH)
+    // The Y/U/V planes are MB-aligned.
+    expect(keyframe.planes.y.length).toBe(16 * mbW * 16 * mbH)
+    expect(keyframe.planes.u.length).toBe(8 * mbW * 8 * mbH)
+  })
+
+  it('the flat image carries almost no coefficients, noise carries many', () => {
+    const flat = decode('flat-q90.webp').keyframe
+    const noise = decode('noise-q50.webp').keyframe
+    const nz = (kf: typeof flat): number =>
+      kf.residuals.reduce((n, r) => n + (r ? r.nzTotal : 0), 0)
+    expect(nz(flat)).toBeLessThan(60)
+    expect(nz(noise)).toBeGreaterThan(100)
+  })
+})

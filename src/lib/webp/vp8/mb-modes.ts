@@ -9,10 +9,12 @@
  * table is picked by its above and left neighbors' modes — a
  * non-4×4 (or out-of-frame) neighbor counts as B_DC_PRED.
  */
-import type { DecodeStep, Vp8MbStep } from '../../steps'
+import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokensStep } from '../../steps'
 import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
-import { withBools } from './bool-decoder'
+import { Vp8BoolDecoder, withBools } from './bool-decoder'
+import { buildBands, parseResiduals, type Vp8MbData, type Vp8NzState } from './tokens'
+import { planesToRgba, reconstructFrame, type Vp8Planes } from './reconstruct'
 import {
   AC_QLOOKUP,
   BMODE_TREE,
@@ -62,6 +64,15 @@ export interface Vp8KeyframeResult {
   /** Partition-0 bytes consumed by header + mode decoding — a
    *  well-formed stream consumes (nearly) all of partition 0. */
   partition0BytesConsumed: number
+  /** Per-MB residual data (null where the skip bit spared the MB). */
+  residuals: (Vp8MbData | null)[]
+  /** Bytes of each DCT partition consumed by token decoding — a
+   *  well-formed stream consumes (nearly) every partition. */
+  tokenBytesConsumed: number[]
+  /** The reconstructed Y/U/V planes (post loop filter). */
+  planes: Vp8Planes
+  /** The final RGBA pixels (fancy-upsamples chroma like dwebp). */
+  pixels: Uint8Array
 }
 
 /** The per-MB dequant factors (libvpx quant_common.c). */
@@ -236,5 +247,157 @@ export function* decodeVp8Keyframe(
     }
   }
 
-  return { header, mbs, partition0BytesConsumed: decoder.bytesConsumed }
+  const tokenResult = yield* decodeAndReconstruct(bytes, payloadEnd, header, mbs)
+  return {
+    header,
+    mbs,
+    partition0BytesConsumed: decoder.bytesConsumed,
+    residuals: tokenResult.residuals,
+    tokenBytesConsumed: tokenResult.tokenBytesConsumed,
+    planes: tokenResult.planes,
+    pixels: tokenResult.pixels,
+  }
+}
+
+/**
+ * S3+S4: the coefficient tokens from the DCT partitions, then the
+ * whole-frame reconstruction (prediction + transforms + the loop
+ * filter) and the RGBA conversion. Emits one step per macroblock's
+ * tokens, one per reconstructed row, one for the final conversion.
+ */
+function* decodeAndReconstruct(
+  bytes: Uint8Array,
+  payloadEnd: number,
+  header: Vp8FrameHeader,
+  mbs: Vp8Mb[],
+): Generator<
+  DecodeStep,
+  Pick<Vp8KeyframeResult, 'residuals' | 'planes' | 'pixels' | 'tokenBytesConsumed'>
+> {
+  const mbW = (header.width + 15) >> 4
+  const mbH = (header.height + 15) >> 4
+
+  // The DCT partitions: sizes from the table (the last runs to the
+  // chunk end). Each macroblock row reads its own partition.
+  const numParts = header.partitionCount
+  const partDecoders = []
+  {
+    let at = header.partition0End + (numParts - 1) * 3
+    for (let p = 0; p < numParts; p++) {
+      const size = header.partitionSizes[p + 1]!
+      const dec = new Vp8BoolDecoder(bytes, at, at + size)
+      dec.quiet = true // the token bools are not recorded (yet)
+      partDecoders.push(dec)
+      at += size
+    }
+  }
+
+  const bands = buildBands(header.tokenProbs)
+  const nz: Vp8NzState = {
+    above: new Uint8Array(mbW),
+    aboveDc: new Uint8Array(mbW),
+    left: 0,
+    leftDc: 0,
+  }
+
+  // The mode info the reconstructor wants, derived from the MB parse.
+  const residuals: (Vp8MbData | null)[] = []
+  const nzPerMb: number[] = []
+  for (let row = 0; row < mbH; row++) {
+    nz.left = 0
+    nz.leftDc = 0
+    const tokenDec = partDecoders[row & (numParts - 1)]!
+    for (let col = 0; col < mbW; col++) {
+      const mb = mbs[row * mbW + col]!
+      const isI4x4 = mb.ymode === B_PRED
+      const bitStart = tokenDec.bytePos() * 8
+      let res: Vp8MbData | null = null
+      if (!mb.skip) {
+        res = parseResiduals(
+          tokenDec,
+          bands,
+          {
+            y1: [mb.ydc, mb.yac],
+            y2: [mb.y2dc, mb.y2ac],
+            uv: [mb.uvdc, mb.uvac],
+          },
+          isI4x4,
+          nz,
+          col,
+        )
+      } else {
+        // A skipped macroblock still resets its nz context.
+        nz.above[col] = 0
+        nz.left = 0
+        if (!isI4x4) {
+          nz.aboveDc[col] = 0
+          nz.leftDc = 0
+        }
+      }
+      residuals.push(res)
+      nzPerMb.push(res ? res.nzTotal : 0)
+      const partEnd = tokenDec.bytePos() * 8
+      const step: Vp8TokensStep = {
+        type: 'vp8:tokens',
+        category: 'vp8',
+        bitStart,
+        bitEnd: Math.max(bitStart + 1, partEnd),
+        description: mb.skip
+          ? `MB (${row},${col}): no coefficients (skip bit)`
+          : `MB (${row},${col}): ${res!.nzTotal} non-zero coefficient${res!.nzTotal === 1 ? '' : 's'}`,
+        mbRow: row,
+        mbCol: col,
+        nzTotal: res ? res.nzTotal : 0,
+        skipped: mb.skip,
+      }
+      yield step
+    }
+  }
+
+  // Reconstruction + deblocking + RGB conversion.
+  const modeInfo = mbs.map((mb) => ({
+    isI4x4: mb.ymode === B_PRED,
+    imodes: mb.ymode === B_PRED ? mb.bmodes : [mb.ymode],
+    uvmode: mb.uvmode,
+    segment: mb.segmentId,
+  }))
+  const filterRecords: { mbRow: number; filterType: number; filterLevel: number }[] = []
+  const planes = reconstructFrame({
+    header,
+    mbW,
+    mbH,
+    modeInfo,
+    residuals,
+    bitSkips: mbs.map((mb) => mb.skip),
+    filterRecords,
+  })
+  for (const rec of filterRecords) {
+    const step: Vp8RowStep = {
+      type: 'vp8:row',
+      category: 'vp8',
+      bitStart: header.partition0End * 8,
+      bitEnd: payloadEnd * 8,
+      description:
+        `Reconstruct row ${rec.mbRow}: predict, add residuals, ` +
+        (rec.filterType === 0
+          ? 'no loop filter (level 0)'
+          : `deblock (${rec.filterType === 1 ? 'simple' : 'normal'} filter, level ${rec.filterLevel})`),
+      mbRow: rec.mbRow,
+      filterType: rec.filterType,
+      filterLevel: rec.filterLevel,
+    }
+    yield step
+  }
+
+  const tokenBytesConsumed = partDecoders.map((d) => d.bytesConsumed)
+  const pixels = planesToRgba(planes, header.width, header.height)
+  yield {
+    type: 'vp8:field',
+    category: 'vp8',
+    bitStart: header.partition0End * 8,
+    bitEnd: payloadEnd * 8,
+    description: `Upsample chroma (fancy) and convert YUV → RGBA: ${header.width}×${header.height} pixels`,
+    bools: [],
+  }
+  return { residuals, planes, pixels, tokenBytesConsumed }
 }

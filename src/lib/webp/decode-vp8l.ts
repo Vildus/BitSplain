@@ -14,7 +14,7 @@
  * stream); the inverse transforms then rebuild the final image.
  */
 import { BitReader } from '../bit-reader'
-import { decodeVp8Keyframe } from './vp8/mb-modes'
+import { decodeVp8Keyframe, type Vp8KeyframeResult } from './vp8/mb-modes'
 import { HuffmanTable } from '../huffman'
 import type { DecodeStep, StepBitField, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
 import {
@@ -62,6 +62,9 @@ export interface WebpDecodeResult extends StreamResult {
   byteEnd: number
   /** The residual image's width (palette-packed when color-indexing). */
   residualWidth: number
+  /** The lossy keyframe, when the file is a VP8 (lossy) WebP:
+   *  fully decoded, pixels included. */
+  vp8?: Vp8KeyframeResult
 }
 
 function readLe32(bytes: Uint8Array, at: number): number {
@@ -731,7 +734,7 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
   // come in later stages).
   let at = 12
   let vp8l: { byteStart: number; byteEnd: number } | null = null
-  let sawVp8 = false
+  let vp8Keyframe: Vp8KeyframeResult | null = null
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -766,14 +769,12 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         size,
         byteStart: payloadStart,
         padded,
-        description: `Chunk VP8: ${size.toLocaleString()} B of lossy (VP8 keyframe) bitstream — header + macroblock modes decoded below`,
+        description: `Chunk VP8: ${size.toLocaleString()} B of lossy (VP8 keyframe) bitstream — fully decoded below`,
       }
-      sawVp8 = true
-      // The frame header (segmentation, filter, quant, token prob
-      // updates) + every macroblock's modes (segment, skip, luma
-      // 16×16/4×4, chroma). The token/residual decode is S3.
-      const keyframe = yield* decodeVp8Keyframe(bytes, payloadStart, payloadEnd)
-      void keyframe
+      // The full keyframe decode: frame header, macroblock modes,
+      // coefficient tokens, reconstruction (prediction + transforms +
+      // the loop filter) and the RGBA pixels.
+      vp8Keyframe = yield* decodeVp8Keyframe(bytes, payloadStart, payloadEnd)
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
@@ -793,15 +794,32 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         'this is an animated WebP — animation frames are not supported yet',
       )
     }
+    if (cc === 'ALPH' && vp8Keyframe) {
+      throw new Error(
+        'this lossy WebP has an alpha channel (ALPH chunk) — alpha decoding is not supported yet',
+      )
+    }
     at = payloadEnd + (padded ? 1 : 0)
   }
   if (!vp8l) {
-    if (sawVp8) {
-      throw new Error(
-        'VP8 (lossy) keyframes decode their header and macroblock modes, but coefficient decoding + pixel reconstruction are not implemented yet (S3/S4)',
-      )
+    if (vp8Keyframe) {
+      // A lossy keyframe decoded fully — return it as the image.
+      const kf = vp8Keyframe
+      return {
+        width: kf.header.width,
+        height: kf.header.height,
+        alphaIsUsed: false,
+        byteStart: 0,
+        byteEnd: 0,
+        residualWidth: kf.header.width,
+        pixels: new Uint32Array(0),
+        transforms: [],
+        metaPrefix: { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
+        colorCacheBits: 0,
+        vp8: kf,
+      }
     }
-    throw new Error('no VP8L chunk found (lossy VP8 / animated / metadata-only WebP?)')
+    throw new Error('no VP8L chunk found (animated / metadata-only WebP?)')
   }
 
   // VP8L image header.

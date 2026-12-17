@@ -1117,12 +1117,13 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-[10px] uppercase tracking-wider text-slate-500">image</p>
           <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼️ {{ webpModel.fileName }}</p>
           <p class="text-xs text-slate-500">
-            WebP lossless (VP8L) · {{ webpModel.width }}×{{ webpModel.height }} ·
+            {{ webpModel.lossy ? 'WebP lossy (VP8 keyframe)' : 'WebP lossless (VP8L)' }} ·
+            {{ webpModel.width }}×{{ webpModel.height }} ·
             {{ (webpModel.width * webpModel.height).toLocaleString() }} pixels ·
             {{ webpModel.fileSize.toLocaleString() }} bytes
           </p>
         </div>
-        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <div v-if="!webpModel.lossy" class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <p class="text-[10px] uppercase tracking-wider text-slate-500">entropy coding</p>
           <p class="mt-1 font-mono text-sm text-emerald-300">
             {{ webpModel.groups.length }} prefix code group{{ webpModel.groups.length === 1 ? '' : 's' }}
@@ -1130,6 +1131,16 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-xs text-slate-500">
             {{ webpModel.transforms.map((t) => t.type).join(' · ') || 'no transforms' }} ·
             color cache {{ webpModel.colorCacheBits ? `${1 << webpModel.colorCacheBits} entries` : 'off' }}
+          </p>
+        </div>
+        <div v-else class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">prediction</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ webpModel.steps.filter((s) => s.type === 'vp8:mb').length.toLocaleString() }} macroblocks
+          </p>
+          <p class="text-xs text-slate-500">
+            intra prediction + DCT residuals, deblocked in-loop —
+            bit-exact with dwebp
           </p>
         </div>
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
@@ -1150,7 +1161,19 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
 
       <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
         <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
-        <p class="text-xs leading-relaxed text-slate-400">
+        <p v-if="webpModel.lossy" class="text-xs leading-relaxed text-slate-400">
+          WebP lossy is a single <span class="text-slate-200">VP8 keyframe</span> — the intra path
+          of the WebM video codec — wrapped in a RIFF container. Everything is decoded through a
+          boolean arithmetic coder: the frame header (segmentation, loop-filter strength, the
+          1056 token-probability updates), then per macroblock the prediction modes (16×16
+          DC/vertical/horizontal/true-motion, or ten 4×4 directional modes picked from the
+          neighbors' context), then the DCT coefficients as tokens through context-modeled
+          probability trees — the Y2 Walsh–Hadamard path carries the luma DCs. Reconstruction
+          predicts each block from its neighbors, adds the fixed-point IDCT of its residuals,
+          and an in-loop deblocking filter smooths the block edges before the YUV→RGB
+          conversion with "fancy" chroma upsampling. The decode is bit-exact with dwebp.
+        </p>
+        <p v-else class="text-xs leading-relaxed text-slate-400">
           WebP lossless is DEFLATE's cousin tuned for pixels: the image goes through reversible
           transforms (predictors that leave only residuals, color decorrelation, or a palette with
           bundled indices) — read in one order, undone in reverse — and the residual pixels are then
