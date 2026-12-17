@@ -7,7 +7,7 @@ import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
-import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES } from '@/lib/png/pixels'
+import { ADAM7_PASSES, channelsPerPixel, COLOR_TYPE_NAMES, passWidth } from '@/lib/png/pixels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -17,6 +17,70 @@ const timeline = useTimelineStore()
 const model = computed(() => {
   const m = fileStore.model
   return m?.kind === 'png' ? m : null
+})
+
+/** Show the filtered stream (pre-reconstruction) instead of the final
+ *  pixels — PNG's analog of webp's pre-transform residual. */
+const showResidual = ref(false)
+/** Render the alpha channel as grayscale instead of RGB. */
+const showAlpha = ref(false)
+
+/** The residual view needs at least one byte per pixel — sub-byte
+ *  depths (1/2/4-bit) pack multiple pixels into each filtered byte,
+ *  so their filtered stream has no per-pixel view. */
+const residualAvailable = computed(() => (model.value?.info.bitDepth ?? 0) >= 8)
+
+/** The filtered stream rendered at the final image's geometry: each
+ *  pixel's byte group → RGB (the high byte for 16-bit samples,
+ *  grayscale for 1-channel types — gray and palette indices), alpha
+ *  forced OPAQUE — the filtered alpha delta is 0 wherever the filter
+ *  predicts alpha exactly (255−255), which as display alpha would
+ *  blank the whole canvas (the webp residual lesson); the alpha view
+ *  shows those deltas as gray instead. */
+const residualPixels = computed<Uint8Array>(() => {
+  const m = model.value
+  if (!m || !residualAvailable.value) return new Uint8Array(0)
+  const { width, height, colorType, bitDepth, interlaced } = m.info
+  const channels = channelsPerPixel(colorType)
+  const bytesPerSample = bitDepth === 16 ? 2 : 1
+  const group = channels * bytesPerSample
+  const out = new Uint8Array(width * height * 4)
+  for (const s of m.scanlines) {
+    const geometry = interlaced ? ADAM7_PASSES[s.pass]! : { xStart: 0, yStart: 0, xStep: 1, yStep: 1 }
+    const y = geometry.yStart + s.rowIndex * geometry.yStep
+    if (y < 0 || y >= height) continue
+    const rowPixels = passWidth(geometry, width)
+    const data = m.filtered.subarray(s.filteredStart + 1, s.filteredEnd)
+    for (let i = 0; i < rowPixels; i++) {
+      const g = i * group
+      if (g + group > data.length) break
+      const o = (y * width + geometry.xStart + i * geometry.xStep) * 4
+      const gray = data[g]!
+      if (channels >= 3) {
+        out[o] = gray
+        out[o + 1] = data[g + bytesPerSample]!
+        out[o + 2] = data[g + 2 * bytesPerSample]!
+      } else {
+        out[o] = out[o + 1] = out[o + 2] = gray
+      }
+      out[o + 3] = 255
+    }
+  }
+  return out
+})
+
+/** The display bytes: final or residual base, then the alpha view. */
+const displayPixels = computed<Uint8Array>(() => {
+  const m = model.value
+  if (!m) return new Uint8Array(0)
+  const base = showResidual.value && residualAvailable.value ? residualPixels.value : m.pixels
+  if (!showAlpha.value) return base
+  const out = new Uint8Array(base.length)
+  for (let i = 0; i < base.length; i += 4) {
+    out[i] = out[i + 1] = out[i + 2] = base[i + 3]!
+    out[i + 3] = 255
+  }
+  return out
 })
 
 /** Scanlines complete at the current timeline position. */
@@ -233,10 +297,42 @@ function passCellClass(pass: number, cell: number): string {
           <span class="ml-auto">
             {{ completedCount }}/{{ model?.scanlines.length ?? 0 }} scanlines
           </span>
+          <button
+            type="button"
+            data-testid="residual-toggle"
+            class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+            :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            :disabled="!residualAvailable"
+            :title="
+              residualAvailable
+                ? 'Toggle between the final image and the filtered stream the DEFLATE output carries'
+                : 'bit depths below 8 pack multiple pixels into each filtered byte — no per-pixel view'
+            "
+            @click="showResidual = !showResidual"
+          >
+            {{ showResidual ? 'residual' : 'final' }} view
+          </button>
+          <button
+            type="button"
+            data-testid="alpha-toggle"
+            class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+            :class="showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="Render the alpha channel alone as grayscale"
+            @click="showAlpha = !showAlpha"
+          >
+            alpha view
+          </button>
         </div>
+        <p v-if="showResidual || showAlpha" class="text-[10px] text-slate-500" data-testid="png-view-caption">
+          {{
+            (showResidual
+              ? 'the filtered stream (pre-reconstruction) — per-channel deltas before the row filters are undone'
+              : 'the final image') + (showAlpha ? ' · the alpha channel as grayscale' : '')
+          }}
+        </p>
         <PixelCanvas
           v-if="model"
-          :pixels="model.pixels"
+          :pixels="displayPixels"
           :info="model.info"
           :scanlines="model.scanlines"
           :completed-count="completedCount"

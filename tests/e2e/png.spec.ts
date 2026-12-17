@@ -71,6 +71,14 @@ test.describe('PNG images', () => {
     await expect(page.getByTestId('image-canvas')).toBeVisible()
     await expect(page.getByTestId('pass-map')).toBeVisible()
     await expect(page.getByTestId('image-panel')).toContainText('Adam7')
+
+    // The residual view works on interlaced files too (the pixel
+    // groups land at their pass positions); the alpha view layers.
+    await page.getByTestId('residual-toggle').click()
+    await expect(page.getByTestId('png-view-caption')).toContainText('filtered stream')
+    await page.getByTestId('alpha-toggle').click()
+    await expect(page.getByTestId('png-view-caption')).toContainText('alpha channel')
+    await expect(page.getByTestId('image-canvas')).toBeVisible()
   })
 
   test('the Blocks & Codes tab shows the deflate block and follows clicks', async ({ page }) => {

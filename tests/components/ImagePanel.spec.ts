@@ -345,3 +345,87 @@ describe('ImagePanel', () => {
     expect(timeline.current).toBe(model.scanlines[3]!.stepIndex)
   })
 })
+
+describe('ImagePanel residual and alpha views (PNG)', () => {
+  it('renders the residual view from the filtered stream, fully opaque', async () => {
+    const { pinia, fileStore } = setupPng()
+    const model = fileStore.model
+    if (model?.kind !== 'png') throw new Error('expected png')
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="png-view-caption"]').text()).toContain('filtered stream')
+    const shown = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    expect(shown.length).toBe(model.pixels.length)
+    // Every pixel opaque — the filtered alpha delta is not display alpha.
+    for (let i = 3; i < shown.length; i += 4) expect(shown[i]).toBe(255)
+    // The RGB channels pass through the filtered stream: pixel (0,0)
+    // is the first data byte group of scanline 0 (RGBA, 8-bit).
+    const s0 = model.scanlines[0]!
+    const data = model.filtered.subarray(s0.filteredStart + 1, s0.filteredEnd)
+    expect([shown[0], shown[1], shown[2]]).toEqual([data[0], data[1], data[2]])
+  })
+
+  it('renders the alpha view as grayscale of the alpha channel', async () => {
+    const { pinia, fileStore } = setupPng()
+    const model = fileStore.model
+    if (model?.kind !== 'png') throw new Error('expected png')
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="alpha-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="png-view-caption"]').text()).toContain('alpha channel')
+    const shown = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels') as Uint8Array
+    for (let i = 0; i < shown.length; i += 4) {
+      expect([shown[i], shown[i + 1], shown[i + 2]]).toEqual([
+        model.pixels[i + 3]!,
+        model.pixels[i + 3]!,
+        model.pixels[i + 3]!,
+      ])
+      expect(shown[i + 3]).toBe(255)
+    }
+  })
+
+  it('disables the residual toggle for sub-byte depths (no per-pixel view)', async () => {
+    // A minimal 1-bit grayscale PNG, hand-built (the built-in samples
+    // are all 8-bit; the corpus lives outside the component tests).
+    const { deflateSync } = await import('node:zlib')
+    // PNG's CRC-32 (the reflected IEEE polynomial).
+    const crc32 = (buf: Buffer): number => {
+      let c = ~0
+      for (const b of buf) {
+        c ^= b
+        for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1
+      }
+      return ~c >>> 0
+    }
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4)
+      len.writeUInt32BE(data.length)
+      const crc = Buffer.alloc(4)
+      crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])))
+      return Buffer.concat([len, Buffer.from(type, 'latin1'), data, crc])
+    }
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(8, 0) // width: 8 pixels = 1 byte/row
+    ihdr.writeUInt32BE(1, 4) // height
+    ihdr[8] = 1 // bit depth
+    ihdr[9] = 0 // grayscale
+    const idat = deflateSync(Buffer.from([0b10101010])) // filter 0 + 8 pixels
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(new Uint8Array(png), 'tiny.png')
+    const model = fileStore.model
+    if (model?.kind !== 'png') throw new Error('expected png model')
+    expect(model.info.bitDepth).toBe(1)
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    const toggle = wrapper.find('[data-testid="residual-toggle"]')
+    expect((toggle.element as HTMLButtonElement).disabled).toBe(true)
+  })
+})
