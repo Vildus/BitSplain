@@ -214,3 +214,41 @@ describe('LzmaModelPanel after the EC refactor', () => {
     expect(wrapper.get('[data-testid="model-panel"]').text()).toContain('rep_len_mid')
   })
 })
+
+describe('LzmaModelPanel length coder', () => {
+  it('the length-coder probabilities adapt (the dead-branch regression)', async () => {
+    // The length grids sat at 1024 forever: applyRecord looked up
+    // arrays['lenLow'] (undefined — the arrays keys are 'len'/'repLen')
+    // and never reached the set/kind mapping in the name.
+    const { pinia, timeline } = setup('lzma-text')
+    const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    // The high tree is shared; the low/mid trees are per-posState, so
+    // harvest them across every posState through the switcher (a
+    // single posState's mid tree can be untouched — mid only codes
+    // lengths 10-17).
+    const harvest = (): Record<string, number[]> => {
+      const html = wrapper.get('[data-testid="model-panel"]').html()
+      const out: Record<string, number[]> = {}
+      for (const tree of ['len_high', 'len_low', 'len_mid', 'rep_len_low', 'rep_len_mid']) {
+        const re = new RegExp(tree.replace('_', '_') + String.raw`\[\d+\] = (\d+)`, 'g')
+        out[tree] = [...html.matchAll(re)].map((m) => Number(m[1]))
+      }
+      return out
+    }
+    const select = wrapper.get('[data-testid="model-pos-switcher"] select')
+    const totals: Record<string, number[]> = {}
+    for (let ps = 0; ps < 16; ps++) {
+      await select.setValue(String(ps))
+      await nextTick()
+      for (const [tree, probs] of Object.entries(harvest())) {
+        ;(totals[tree] ??= []).push(...probs)
+      }
+    }
+    for (const [tree, probs] of Object.entries(totals)) {
+      const adapted = probs.filter((p) => p !== 1024)
+      expect(adapted.length, `${tree} has adapted cells`).toBeGreaterThan(0)
+    }
+  })
+})

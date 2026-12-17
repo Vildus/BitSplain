@@ -103,12 +103,20 @@ function buildSnapshot(steps: DecodeStep[], upto: number): ModelSnapshot {
   /** Apply one range-coder record's probability adaptation. */
   const applyRecord = (record: { variable: string; index: number; probAfter: number }): void => {
     const target = arrays[record.variable]
-    if (target instanceof Uint16Array && record.index < target.length) {
-      target[record.index] = record.probAfter
-    } else if (target && !(target instanceof Uint16Array)) {
-      // len/repLen variable names map into their ProbSet arrays.
+    if (target instanceof Uint16Array) {
+      if (record.index < target.length) target[record.index] = record.probAfter
+      return
+    }
+    // Length-coder variables (lenLow / lenMid / lenHigh / lenChoice /
+    // repLen…) have no direct arrays entry — the set/kind in the NAME
+    // maps into the ProbSet. (Dead since the panel's birth, twice: the
+    // lookup used the full variable name against arrays['len']-style
+    // keys, and the kind extraction matched a capital-L "Len" the
+    // decoder never emits — 'lenMid' — so every length record fell
+    // through to the high tree. The length grids sat at 1024 forever.)
+    if (record.variable.startsWith('len') || record.variable.startsWith('repLen')) {
       const set = record.variable.startsWith('repLen') ? snap.repLen : snap.len
-      const kind = record.variable.replace(/^(rep)?Len/, '')
+      const kind = record.variable.replace(/^repLen/, '').replace(/^len/, '')
       const arr =
         kind === 'Choice' ? set.choice : kind === 'Choice2' ? set.choice2 : kind === 'Low' ? set.low : kind === 'Mid' ? set.mid : set.high
       if (record.index < arr.length) arr[record.index] = record.probAfter
