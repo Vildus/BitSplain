@@ -85,10 +85,6 @@ effort levels, pixel-exact RGBA. Deliberate exclusions:
   walked — the decode stops at the VP8L chunk, which is all the
   visualizer needs. VP8X-wrapped lossless files (extended format) decode
   fine; the VP8X canvas fields are shown as a chunk step only.
-- **Images above 4 Mi pixels** are rejected — every pixel is at least one
-  step, so a crafted 16384×16384 stream would produce a step log in the
-  hundreds of millions (the proven envelope is ~2.5M steps for a 1.5 MB
-  PNG).
 - **Near-lossless** (`-near_lossless`) files decode fine (the format is
   the same VP8L) but are not part of the corpus — the visualizer only
   promises bit-exact lossless.

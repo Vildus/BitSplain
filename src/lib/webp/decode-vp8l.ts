@@ -26,14 +26,6 @@ import {
 } from './constants'
 import { paletteFromDeltas, type TransformRecord } from './transforms'
 
-/**
- * Hard pixel cap: every pixel is at least one step, so a crafted
- * 16384×16384 stream would produce a step log in the hundreds of
- * millions. 4 Mi pixels (~2048×2048) sits at the proven envelope
- * (a 1.5 MB PNG decodes to 2.56M steps today).
- */
-export const WEBP_MAX_PIXELS = 1 << 22
-
 /** The color-cache hash multiplier (the spec's constant). */
 const CACHE_HASH_MULTIPLIER = 0x1e35a7bd
 
@@ -550,11 +542,11 @@ function* decodeImageData(
 ): Generator<DecodeStep, Uint32Array> {
   const isMain = image === 'main'
   const total = width * height
-  if (isMain && total > WEBP_MAX_PIXELS) {
-    throw new Error(
-      `image is ${width}×${height} (${total.toLocaleString()} pixels) — above the ${WEBP_MAX_PIXELS.toLocaleString()}-pixel limit for this visualizer`,
-    )
-  }
+  // No pixel cap — same position as PNG: the pixel loop emits one
+  // step per ITERATION (a webp:pixel:copy covers a whole LZ77 copy,
+  // a cache hit one pixel), so real-world step counts land far below
+  // the pixel count, and the global guards (the 10 MiB input hard
+  // cap, the dismissible uncompressed-output warning) bound the rest.
   const pixels = new Uint32Array(total)
   const cache = cacheBits > 0 ? new Uint32Array(1 << cacheBits) : null
   const insertCache = (argb: number) => {
