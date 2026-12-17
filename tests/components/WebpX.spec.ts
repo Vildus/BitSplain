@@ -539,27 +539,6 @@ describe('WebpBlockDetail', () => {
     }
   })
 
-  it('shows the prefix-coding math for the current backward reference', async () => {
-    const { pinia, fileStore, timeline } = setup()
-    const copyStep = timeline.steps.findIndex(
-      (s) => s.type === 'webp:pixel:copy' && s.image === 'main' && s.groupIndex === 0,
-    )
-    expect(copyStep).toBeGreaterThanOrEqual(0)
-    timeline.goTo(copyStep!)
-    const block = fileStore.scopeBlocks.find(
-      (b) => 'kind' in b && b.kind === 'webpGroup' && b.image === 'main' && b.index === 0,
-    )!
-    const wrapper = mount(WebpBlockDetail, {
-      props: { block: block as never },
-      global: { plugins: [pinia] },
-    })
-    await nextTick()
-    const math = wrapper.find('[data-testid="webp-copy-math"]')
-    expect(math.exists()).toBe(true)
-    expect(math.text()).toContain('length:')
-    expect(math.text()).toContain('distance:')
-  })
-
   it('sorts tables by code or by symbol', async () => {
     const { pinia, fileStore, timeline } = setup()
     goToType(timeline, 'webp:code-table', 0)

@@ -3,9 +3,8 @@
  * The Blocks & Codes view for a WebP prefix code group: the five codes
  * (green + length + cache, red, blue, alpha, distance) with their real
  * codes and meanings, live-highlighted by the symbol the timeline is
- * currently decoding (tables + SVG trees), the code-length construction
- * grid that fills in as the reading steps decode, and the interactive
- * prefix-coding math for the current backward reference.
+ * currently decoding (tables + SVG trees), and the code-length
+ * construction grid that fills in as the reading steps decode.
  */
 import { computed } from 'vue'
 
@@ -13,7 +12,7 @@ import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import { HuffmanTable, type HuffmanTableInfo } from '@/lib/huffman'
 import type { DecodeStep, WebpCodeWhich } from '@/lib/steps'
-import { CODE_LENGTH_CODE_ORDER, CODE_WHICH_NAMES, planeOffsetOf } from '@/lib/webp/constants'
+import { CODE_LENGTH_CODE_ORDER, CODE_WHICH_NAMES } from '@/lib/webp/constants'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -282,26 +281,6 @@ const constructionMaxSymbol = computed(() => {
   return s?.type === 'webp:code-table' ? s.maxSymbol : undefined
 })
 
-// ---------------------------------------------------------------------------
-// The current backward reference's prefix-coding math.
-// ---------------------------------------------------------------------------
-
-/** The VP8L prefix-coding split of a value: base + extra bits. */
-function prefixBase(code: number): { base: number; extra: number } {
-  if (code < 4) return { base: code + 1, extra: 0 }
-  const extra = (code - 2) >> 1
-  const offset = (2 + (code & 1)) << extra
-  return { base: offset + 1, extra }
-}
-
-const currentCopy = computed(() => {
-  const step = stepInGroup.value
-  if (!step || step.type !== 'webp:pixel:copy') return null
-  const len = prefixBase(step.lengthSymbol)
-  const dist = prefixBase(step.distSymbol)
-  return { step, len, dist }
-})
-
 const stepCount = computed(() => {
   // The group's own reading steps (its stepEnd may span the pixel data).
   const m = model.value
@@ -314,7 +293,6 @@ const stepCount = computed(() => {
   return last + 1 - props.block.stepStart
 })
 
-void currentStep
 </script>
 
 <template>
@@ -346,38 +324,6 @@ void currentStep
       decodes; scrub the timeline over pixels to watch the selection follow
       the spatially variant groups.
     </p>
-
-    <!-- The current backward reference, prefix-decoded step by step. -->
-    <section
-      v-if="currentCopy"
-      class="rounded-xl border border-amber-900/50 bg-amber-950/20 p-3 font-mono text-[11px] leading-relaxed text-amber-200"
-      data-testid="webp-copy-math"
-    >
-      <p class="mb-1 font-sans text-[10px] uppercase tracking-wider text-amber-500">
-        the current backward reference, code by code
-      </p>
-      <p>
-        length: green code {{ currentCopy.step.lengthSymbol }}
-        <template v-if="currentCopy.len.extra > 0">
-          (values {{ currentCopy.len.base.toLocaleString() }}–{{ (currentCopy.len.base + (1 << currentCopy.len.extra) - 1).toLocaleString() }})
-          + {{ currentCopy.len.extra }} extra bits (raw {{ currentCopy.step.lengthExtraRaw }})
-        </template>
-        → length {{ currentCopy.step.length }}
-      </p>
-      <p>
-        distance: code {{ currentCopy.step.distSymbol }}
-        <template v-if="currentCopy.dist.extra > 0">
-          (codes {{ currentCopy.dist.base.toLocaleString() }}–{{ (currentCopy.dist.base + (1 << currentCopy.dist.extra) - 1).toLocaleString() }})
-          + {{ currentCopy.dist.extra }} extra bits (raw {{ currentCopy.step.distExtraRaw }})
-        </template>
-        → distance code {{ currentCopy.step.distCode }}
-        <template v-if="currentCopy.step.distCode <= 120">
-          = 2D offset ({{ planeOffsetOf(currentCopy.step.distCode)?.[0] }}, {{ planeOffsetOf(currentCopy.step.distCode)?.[1] }})
-        </template>
-        → {{ currentCopy.step.distance }} pixels back
-        <template v-if="currentCopy.step.distance < currentCopy.step.length">(overlapping — repeats every {{ currentCopy.step.distance }})</template>
-      </p>
-    </section>
 
     <!-- Code construction: stage 1 (the code-length code), then the
          lengths grid filling in as the steps decode. -->
