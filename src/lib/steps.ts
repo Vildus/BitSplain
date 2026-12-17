@@ -808,8 +808,14 @@ export interface LzmaHeaderFieldStep extends StepBase {
  * range, `code` picks the side, and the probability cell adapts
  * `probBefore → probAfter`. Input is consumed only by renormalization.
  */
-export interface LzmaProbStep extends StepBase {
-  type: 'lzma:bit'
+/**
+ * One range-coder binary decision INSIDE a symbol step — not a step
+ * itself. LZMA emits one step per symbol (literal/match/…) and the
+ * bit decisions live inside it, walkable on the EC tab: a flat
+ * bit-per-step log was ~20 steps per symbol and buried the timeline
+ * (an 8 KB xz file produced 100k steps).
+ */
+export interface LzmaRcBitRecord {
   variable: LzmaProbVariable
   /** Flattened index into that probability array. */
   index: number
@@ -817,10 +823,16 @@ export interface LzmaProbStep extends StepBase {
   probAfter: number
   bit: 0 | 1
   bound: number
+  /** The RC state at the decision: the interval and the code. */
+  rangeBefore: number
+  codeBefore: number
   /** Input bytes consumed by renormalization during this decision. */
   renormBytes: number
   /** Human context, e.g. "state 7, posState 3" or "tree node 0b1011". */
   context: string
+  /** The input bytes this decision's renormalization anchored to. */
+  bitStart: number
+  bitEnd: number
 }
 
 export interface LzmaLiteralStep extends StepBase {
@@ -833,6 +845,8 @@ export interface LzmaLiteralStep extends StepBase {
   matchByteMode: boolean
   /** The byte the match-byte mode coded against, if any. */
   matchByte?: number
+  /** The range-coder decisions this symbol consumed. */
+  rcBits: LzmaRcBitRecord[]
 }
 
 export interface LzmaMatchStep extends StepBase {
@@ -849,11 +863,15 @@ export interface LzmaMatchStep extends StepBase {
   stateBefore: number
   stateAfter: number
   outputStart: number
+  /** The range-coder decisions this symbol consumed. */
+  rcBits: LzmaRcBitRecord[]
 }
 
 /** End-of-stream marker (only in .lzma streams with unknown size). */
 export interface LzmaEosStep extends StepBase {
   type: 'lzma:eos'
+  /** The range-coder decisions the marker consumed. */
+  rcBits: LzmaRcBitRecord[]
 }
 
 /** LZMA2 chunk header: control byte + sizes (+ optional properties byte). */
@@ -2880,7 +2898,6 @@ export type DecodeStep =
   | ZstdChecksumStep
   | ZstdFrameEndStep
   | LzmaHeaderFieldStep
-  | LzmaProbStep
   | LzmaLiteralStep
   | LzmaMatchStep
   | LzmaEosStep

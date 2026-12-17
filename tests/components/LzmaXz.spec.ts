@@ -43,22 +43,29 @@ describe('file store wiring for lzma/xz', () => {
     expect(fileStore.scopeOutput.length).toBeGreaterThan(100)
   })
 
-  it('every lzma:bit step reports a valid probability adaptation', () => {
+  it('every rcBit record reports a valid probability adaptation', () => {
     const { fileStore } = setup('lzma-text')
     let count = 0
+    let symbolSteps = 0
     for (const step of fileStore.timelineSteps) {
-      if (step.type !== 'lzma:bit') continue
-      count++
-      expect(step.probBefore).toBeGreaterThanOrEqual(1)
-      expect(step.probAfter).toBeGreaterThanOrEqual(1)
-      // A cell that predicted 0 moves toward 0 only on a 0 bit, etc.
-      if (step.bit === 0) {
-        expect(step.probAfter).toBeGreaterThanOrEqual(step.probBefore)
-      } else {
-        expect(step.probAfter).toBeLessThanOrEqual(step.probBefore)
+      if (step.type !== 'lzma:literal' && step.type !== 'lzma:match' && step.type !== 'lzma:eos') continue
+      symbolSteps++
+      for (const record of step.rcBits) {
+        count++
+        expect(record.probBefore).toBeGreaterThanOrEqual(1)
+        expect(record.probAfter).toBeGreaterThanOrEqual(1)
+        // A cell that predicted 0 moves toward 0 only on a 0 bit, etc.
+        if (record.bit === 0) {
+          expect(record.probAfter).toBeGreaterThanOrEqual(record.probBefore)
+        } else {
+          expect(record.probAfter).toBeLessThanOrEqual(record.probBefore)
+        }
       }
     }
     expect(count).toBeGreaterThan(100)
+    // The timeline holds SYMBOLS, not bits — the whole point of the
+    // refactor (the bits walk on the EC tab instead).
+    expect(symbolSteps).toBeLessThan(count / 4)
   })
 })
 
@@ -101,11 +108,16 @@ describe('LzmaModelPanel (the probability grids)', () => {
     const { pinia, fileStore, timeline } = setup('lzma-text')
     const wrapper = mount(LzmaModelPanel, { global: { plugins: [pinia] } })
 
-    // Jump onto a probability step: the outline marks its cell.
-    const bitIndex = fileStore.timelineSteps.findIndex((s) => s.type === 'lzma:bit')
-    timeline.goTo(bitIndex)
+    // Jump onto a symbol step: the model shows the probability state
+    // AFTER it (per-symbol state — the per-bit walk lives on the EC
+    // tab now).
+    const symbolIndex = fileStore.timelineSteps.findIndex(
+      (s) => s.type === 'lzma:literal' || s.type === 'lzma:match',
+    )
+    expect(symbolIndex).toBeGreaterThanOrEqual(0)
+    timeline.goTo(symbolIndex)
     await nextTick()
-    expect(wrapper.text()).toContain('→ bit')
+    expect(wrapper.find('[data-testid="model-panel"]').exists()).toBe(true)
 
     // Replaying to the end leaves every touched cell at its final value:
     // scrub to the last step, then check the panel still renders (no throw)

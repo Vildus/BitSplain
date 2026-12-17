@@ -17,7 +17,6 @@ const HOT_TYPES = new Set([
   'deflate:token:match',
   'zstd:literal',
   'zstd:sequence',
-  'lzma:bit',
   'lzma:literal',
   'lzma:match',
   'br:literal',

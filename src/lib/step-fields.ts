@@ -357,15 +357,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
       if (step.value !== undefined) push('value', String(step.value))
       break
-    case 'lzma:bit':
-      push('variable', step.variable)
-      push('index', step.index)
-      push('context', step.context)
-      push('bit', step.bit)
-      push('probability', `${step.probBefore} → ${step.probAfter}`)
-      push('bound', step.bound)
-      push('renormalized', step.renormBytes === 0 ? 'no (range still ≥ 2²⁴)' : `${step.renormBytes} byte${step.renormBytes > 1 ? 's' : ''}`)
-      break
     case 'lzma:literal': {
       const ch = step.byte >= 0x20 && step.byte < 0x7f ? `"${String.fromCharCode(step.byte)}"` : '(non-printable)'
       push('byte', `0x${step.byte.toString(16).padStart(2, '0')} ${ch}`)
@@ -373,6 +364,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('literal state', `${step.litState}`)
       push('mode', step.matchByteMode ? 'match-byte (after a match)' : 'normal bit tree')
       if (step.matchByte !== undefined) push('match byte', `0x${step.matchByte.toString(16).padStart(2, '0')}`)
+      push('range-coder bits', `${step.rcBits.length} — walk them on the EC tab`)
       break
     }
     case 'lzma:match':
@@ -382,9 +374,11 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('reps after', step.repsAfter.map((r) => r + 1).join(' / '))
       push('state', `${step.stateBefore} → ${step.stateAfter}`)
       push('output range', `${step.outputStart}–${step.outputStart + step.length}`)
+      push('range-coder bits', `${step.rcBits.length} — walk them on the EC tab`)
       break
     case 'lzma:eos':
       push('marker', 'fresh match with distance 0xFFFFFFFF')
+      push('range-coder bits', `${step.rcBits.length}`)
       break
     case 'lzma2:chunk-header':
       push('chunk', `#${step.chunkIndex}`)

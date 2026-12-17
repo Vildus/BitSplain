@@ -15,7 +15,7 @@
  *  - distance coder: 6-bit slot, reverse SpecPos tree or direct
  *    bits + 4-bit align tree
  */
-import type { DecodeStep, LzmaProbVariable } from '../steps'
+import type { DecodeStep, LzmaProbVariable, LzmaRcBitRecord } from '../steps'
 import type { OutputBuffer } from '../output-buffer'
 import { RangeDecoder } from './range-decoder'
 
@@ -144,8 +144,10 @@ export interface LzmaRunOptions {
  * Decode one range-coded LZMA run. Mutates `state` and appends to `out`.
  * Returns whether the run ended with an explicit end-of-stream marker.
  *
- * Every binary decision is a step, anchored to the input byte it last
- * consumed (range coder renormalizations are the only input consumption).
+ * One STEP per symbol (literal / match / EOS), carrying the range-coder
+ * binary decisions it consumed as `rcBits` records — walkable on the EC
+ * tab. Every record anchors to the input bytes its renormalization
+ * pulled (renormalizations are the only input consumption).
  */
 export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, boolean> {
   const { bytes, startByte, endByte, out, state, outputStart } = options
@@ -166,81 +168,102 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     return { bitStart: bitEnd - span * 8, bitEnd }
   }
 
-  /** One context-coded binary decision, as a step-yielding generator. */
-  const decision = function* (
+  /**
+   * The current symbol's range-coder decisions — NOT steps. One step
+   * per symbol carries them (walkable on the EC tab); a flat
+   * bit-per-step log buried the timeline (an 8 KB xz file produced
+   * 100k steps) for data nobody needed in the main walk.
+   */
+  let rcBits: LzmaRcBitRecord[] = []
+  /** Take the accumulated records (each symbol step calls this once). */
+  const takeRcBits = (): LzmaRcBitRecord[] => {
+    const bits = rcBits
+    rcBits = []
+    return bits
+  }
+  /** The symbol step's own byte anchor: its whole span, from the
+   *  first bit's anchor to the last (every byte the symbol's
+   *  renormalizations pulled, not just the tail). */
+  const symbolAnchor = (bits: LzmaRcBitRecord[]): { bitStart: number; bitEnd: number } => {
+    if (bits.length === 0) return anchorBits()
+    return { bitStart: bits[0]!.bitStart, bitEnd: bits[bits.length - 1]!.bitEnd }
+  }
+
+  /** One context-coded binary decision, recorded into the symbol. */
+  const decision = (
     probs: Uint16Array,
     index: number,
     variable: LzmaProbVariable,
     context: string,
-  ): Generator<DecodeStep, 0 | 1> {
+  ): 0 | 1 => {
     const result = rc.bit(probs, index)
     const { bitStart, bitEnd } = anchorBits()
-    yield {
-      type: 'lzma:bit',
-      category: 'probability',
-      bitStart,
-      bitEnd,
+    rcBits.push({
       variable,
       index,
       probBefore: result.probBefore,
       probAfter: result.probAfter,
       bit: result.bit,
       bound: result.bound,
+      rangeBefore: result.rangeBefore,
+      codeBefore: result.codeBefore,
       renormBytes: result.renormBytes,
       context,
-    }
+      bitStart,
+      bitEnd,
+    })
     return result.bit
   }
 
   /** One fixed-probability (0.5) direct bit. */
-  const directBit = function* (): Generator<DecodeStep, 0 | 1> {
+  const directBit = (): 0 | 1 => {
     const result = rc.directBit()
     const { bitStart, bitEnd } = anchorBits()
-    yield {
-      type: 'lzma:bit',
-      category: 'probability',
-      bitStart,
-      bitEnd,
+    rcBits.push({
       variable: 'direct',
       index: 0,
       probBefore: 1024,
       probAfter: 1024,
       bit: result.bit,
       bound: 0,
+      rangeBefore: result.rangeBefore,
+      codeBefore: result.codeBefore,
       renormBytes: result.renormBytes,
       context: 'direct bit (fixed 0.5)',
-    }
+      bitStart,
+      bitEnd,
+    })
     return result.bit
   }
 
-  /** Bit-tree decode (MSB first) where every node decision is a step. */
-  const tree = function* (
+  /** Bit-tree decode (MSB first), every node decision recorded. */
+  const tree = (
     probs: Uint16Array,
     base: number,
     numBits: number,
     variable: LzmaProbVariable,
     context: string,
-  ): Generator<DecodeStep, number> {
+  ): number => {
     let symbol = 1
     for (let i = 0; i < numBits; i++) {
-      const bit = yield* decision(probs, base + symbol, variable, context)
+      const bit = decision(probs, base + symbol, variable, context)
       symbol = (symbol << 1) | bit
     }
     return symbol - (1 << numBits)
   }
 
-  /** Reverse bit-tree decode (LSB first), every node decision a step. */
-  const treeReverse = function* (
+  /** Reverse bit-tree decode (LSB first), every node decision recorded. */
+  const treeReverse = (
     probs: Uint16Array,
     base: number,
     numBits: number,
     variable: LzmaProbVariable,
     context: string,
-  ): Generator<DecodeStep, number> {
+  ): number => {
     let m = 1
     let symbol = 0
     for (let i = 0; i < numBits; i++) {
-      const bit = yield* decision(probs, base + m, variable, context)
+      const bit = decision(probs, base + m, variable, context)
       m = (m << 1) | bit
       symbol |= bit << i
     }
@@ -248,58 +271,47 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
   }
 
   /** Literal tree bits (shared by the normal and match-byte trees). */
-  const literalTreeBits = function* (
+  const literalTreeBits = (
     probs: Uint16Array,
     litBase: number,
     symbolStart: number,
-  ): Generator<DecodeStep, number> {
+  ): number => {
     let symbol = symbolStart
     while (symbol < 0x100) {
-      const bit = yield* decision(
-        probs,
-        litBase + symbol,
-        'literal',
-        'literal tree')
+      const bit = decision(probs, litBase + symbol, 'literal', 'literal tree')
       symbol = (symbol << 1) | bit
     }
     return symbol & 0xff
   }
 
   /** Length coder: choice → low/mid/high (2-9 / 10-17 / 18-273). */
-  const decodeLen = function* (
+  const decodeLen = (
     probs: LzmaLenProbs,
     variable: 'len' | 'repLen',
     posState: number,
-  ): Generator<DecodeStep, number> {
+  ): number => {
     const prefix = variable === 'len' ? 'len' : 'repLen'
-    const choice = yield* decision(
-      probs.choice,
-      0,
-      `${prefix}Choice` as LzmaProbVariable,
-      'length coder')
+    const choice = decision(probs.choice, 0, `${prefix}Choice` as LzmaProbVariable, 'length coder')
     if (choice === 0) {
-      return (yield* tree(probs.low, posState * 8, 3, `${prefix}Low` as LzmaProbVariable, `length low tree, posState ${posState}`)) + 2
+      return tree(probs.low, posState * 8, 3, `${prefix}Low` as LzmaProbVariable, `length low tree, posState ${posState}`) + 2
     }
-    const choice2 = yield* decision(
-      probs.choice2,
-      0,
-      `${prefix}Choice2` as LzmaProbVariable,
-      'length coder')
+    const choice2 = decision(probs.choice2, 0, `${prefix}Choice2` as LzmaProbVariable, 'length coder')
     if (choice2 === 0) {
-      return (yield* tree(probs.mid, posState * 8, 3, `${prefix}Mid` as LzmaProbVariable, `length mid tree, posState ${posState}`)) + 10
+      return tree(probs.mid, posState * 8, 3, `${prefix}Mid` as LzmaProbVariable, `length mid tree, posState ${posState}`) + 10
     }
-    return (yield* tree(probs.high, 0, 8, `${prefix}High` as LzmaProbVariable, 'length high tree')) + 18
+    return tree(probs.high, 0, 8, `${prefix}High` as LzmaProbVariable, 'length high tree') + 18
   }
 
   let outPos = outputStart
   const limit = options.size === null ? Number.POSITIVE_INFINITY : outputStart + options.size
   let endedWithMarker = false
+  let rcBitsUsed: LzmaRcBitRecord[] = []
 
   while (outPos < limit) {
     const posState = state.position & ((1 << state.props.pb) - 1)
 
     // ---- packet header ----
-    const isMatchBit = yield* decision(
+    const isMatchBit = decision(
       state.isMatch,
       (state.state << 4) + posState,
       'isMatch',
@@ -326,7 +338,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         while (symbol < 0x100 && !diverged) {
           const matchBit = (matchByte >>> 7) & 1
           matchByte = (matchByte << 1) & 0xff
-          const bit = yield* decision(
+          const bit = decision(
             state.literal,
             litBase + ((1 + matchBit) << 8) + symbol,
             'literal',
@@ -335,7 +347,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
           if (matchBit !== bit) diverged = true
         }
         if (diverged) {
-          byte = yield* literalTreeBits(state.literal, litBase, symbol)
+          byte = literalTreeBits(state.literal, litBase, symbol)
         } else {
           byte = symbol & 0xff
         }
@@ -345,29 +357,31 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         yield {
           type: 'lzma:literal',
           category: 'literal',
-          ...anchorBits(),
+          ...symbolAnchor((rcBitsUsed = takeRcBits(), rcBitsUsed)),
           byte,
           outputStart: outPos,
           litState,
           matchByteMode: true,
           matchByte,
+          rcBits: rcBitsUsed,
         }
         outPos++
         continue
       }
 
-      byte = yield* literalTreeBits(state.literal, litBase, 1)
+      byte = literalTreeBits(state.literal, litBase, 1)
       out.pushByte(byte)
       state.position++
       state.state = state.state < 4 ? 0 : state.state < 10 ? state.state - 3 : state.state - 6
       yield {
         type: 'lzma:literal',
         category: 'literal',
-        ...anchorBits(),
+        ...symbolAnchor((rcBitsUsed = takeRcBits(), rcBitsUsed)),
         byte,
         outputStart: outPos,
         litState,
         matchByteMode: false,
+        rcBits: rcBitsUsed,
       }
       outPos++
       continue
@@ -380,13 +394,13 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     let repIndex: number
     let short = false
 
-    const isRepBit = yield* decision(state.isRep, state.state, 'isRep', `state ${state.state}`)
+    const isRepBit = decision(state.isRep, state.state, 'isRep', `state ${state.state}`)
 
     if (isRepBit === 1) {
       // ---- *REP packet ----
-      const repG0Bit = yield* decision(state.isRepG0, state.state, 'isRepG0', `state ${state.state}`)
+      const repG0Bit = decision(state.isRepG0, state.state, 'isRepG0', `state ${state.state}`)
       if (repG0Bit === 0) {
-        const rep0LongBit = yield* decision(
+        const rep0LongBit = decision(
           state.isRep0Long,
           (state.state << 4) + posState,
           'isRep0Long',
@@ -403,7 +417,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
           yield {
             type: 'lzma:match',
             category: 'sequence',
-            ...anchorBits(),
+            ...symbolAnchor((rcBitsUsed = takeRcBits(), rcBitsUsed)),
             length,
             distance,
             repIndex,
@@ -412,6 +426,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
             stateBefore,
             stateAfter: state.state,
             outputStart: outPos,
+            rcBits: rcBitsUsed,
           }
           outPos++
           continue
@@ -419,14 +434,14 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         repIndex = 0
         distance = state.reps[0]!
       } else {
-        const repG1Bit = yield* decision(state.isRepG1, state.state, 'isRepG1', `state ${state.state}`)
+        const repG1Bit = decision(state.isRepG1, state.state, 'isRepG1', `state ${state.state}`)
         if (repG1Bit === 0) {
           repIndex = 1
           distance = state.reps[1]!
           state.reps[1] = state.reps[0]!
           state.reps[0] = distance
         } else {
-          const repG2Bit = yield* decision(state.isRepG2, state.state, 'isRepG2', `state ${state.state}`)
+          const repG2Bit = decision(state.isRepG2, state.state, 'isRepG2', `state ${state.state}`)
           if (repG2Bit === 0) {
             repIndex = 2
             distance = state.reps[2]!
@@ -443,7 +458,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
           }
         }
       }
-      length = yield* decodeLen(state.repLen, 'repLen', posState)
+      length = decodeLen(state.repLen, 'repLen', posState)
       state.state = state.state < 7 ? 8 : 11
     } else {
       // ---- MATCH (fresh distance) ----
@@ -451,11 +466,11 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       state.reps[3] = state.reps[2]!
       state.reps[2] = state.reps[1]!
       state.reps[1] = state.reps[0]!
-      length = yield* decodeLen(state.len, 'len', posState)
+      length = decodeLen(state.len, 'len', posState)
 
       // Distance: 6-bit slot first, then slot-specific low bits.
       const lenToPosState = Math.min(length - 2, 3)
-      const slot = yield* tree(
+      const slot = tree(
         state.posSlot,
         lenToPosState * 64,
         6,
@@ -469,7 +484,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         // `<< 30` overflows int32 — keep the base unsigned.
         const slotBase = (((2 | (slot & 1)) << numDirectBits) >>> 0) as number
         if (slot < 14) {
-          distance = slotBase + (yield* treeReverse(
+          distance = slotBase + (treeReverse(
             state.specPos,
             slotBase - slot,
             numDirectBits,
@@ -479,10 +494,10 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         } else {
           let direct = 0
           for (let i = 0; i < numDirectBits - 4; i++) {
-            const bit = yield* directBit()
+            const bit = directBit()
             direct = (direct << 1) | bit
           }
-          const align = yield* treeReverse(state.align, 0, 4, 'align', 'distance align bits')
+          const align = treeReverse(state.align, 0, 4, 'align', 'distance align bits')
           distance = slotBase + (direct << 4) + align
         }
       }
@@ -497,8 +512,9 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
         yield {
           type: 'lzma:eos',
           category: 'structure',
-          ...anchorBits(),
+          ...symbolAnchor((rcBitsUsed = takeRcBits(), rcBitsUsed)),
           description: 'End-of-stream marker (fresh match with distance 0xFFFFFFFF)',
+          rcBits: rcBitsUsed,
         }
         break
       }
@@ -515,7 +531,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
     yield {
       type: 'lzma:match',
       category: 'sequence',
-      ...anchorBits(),
+      ...symbolAnchor((rcBitsUsed = takeRcBits(), rcBitsUsed)),
       length,
       distance,
       repIndex,
@@ -524,6 +540,7 @@ export function* decodeLzmaRun(options: LzmaRunOptions): Generator<DecodeStep, b
       stateBefore,
       stateAfter: state.state,
       outputStart: outPos,
+      rcBits: rcBitsUsed,
     }
     outPos += length
   }

@@ -54,16 +54,14 @@ export function stepDescription(step: DecodeStep): string {
       return `Sequence #${step.sequenceIndex}: LL state ${step.stateLL} → code ${step.llCode} (+${step.llExtra} extra = ${step.literalsLength} literals), OF state ${step.stateOF} → code ${step.ofCode} (+${step.ofExtra} = offset ${step.offsetValue}), ML state ${step.stateML} → code ${step.mlCode} (+${step.mlExtra} = ${step.matchLength}-byte match${step.offsetValue <= 3 ? `, repeat code ${step.offsetValue}` : ''})`
 
     // ---- LZMA (.lzma / xz / 7z) ----
-    case 'lzma:bit':
-      return `${step.context} (${step.variable} cell ${step.index}): bit ${step.bit}, prob ${step.probBefore} → ${step.probAfter}${step.renormBytes ? `, renormalized ${step.renormBytes} byte${step.renormBytes > 1 ? 's' : ''}` : ''}`
     case 'lzma:literal':
       return step.matchByteMode
-        ? `Literal ${hex2(step.byte)} in match-byte mode against ${hex2(step.matchByte ?? 0)}`
-        : `Literal ${hex2(step.byte)}`
+        ? `Literal ${hex2(step.byte)} in match-byte mode against ${hex2(step.matchByte ?? 0)} — ${step.rcBits.length} range-coder bits (the EC tab walks them)`
+        : `Literal ${hex2(step.byte)} — ${step.rcBits.length} range-coder bits (the EC tab walks them)`
     case 'lzma:match':
       return step.short
-        ? `Short rep: 1 byte from distance ${step.distance + 1} (rep0)`
-        : `${step.repIndex >= 0 ? `Long rep[${step.repIndex}]` : 'Match'}: length ${step.length}, distance ${step.distance + 1}${step.repIndex >= 0 ? ` (rep${step.repIndex})` : ''}`
+        ? `Short rep: 1 byte from distance ${step.distance + 1} (rep0) — ${step.rcBits.length} range-coder bits`
+        : `${step.repIndex >= 0 ? `Long rep[${step.repIndex}]` : 'Match'}: length ${step.length}, distance ${step.distance + 1}${step.repIndex >= 0 ? ` (rep${step.repIndex})` : ''} — ${step.rcBits.length} range-coder bits (the EC tab walks them)`
 
     // ---- Brotli ----
     case 'br:literal':

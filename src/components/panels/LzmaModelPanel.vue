@@ -100,21 +100,30 @@ function buildSnapshot(steps: DecodeStep[], upto: number): ModelSnapshot {
     }
   }
 
+  /** Apply one range-coder record's probability adaptation. */
+  const applyRecord = (record: { variable: string; index: number; probAfter: number }): void => {
+    const target = arrays[record.variable]
+    if (target instanceof Uint16Array && record.index < target.length) {
+      target[record.index] = record.probAfter
+    } else if (target && !(target instanceof Uint16Array)) {
+      // len/repLen variable names map into their ProbSet arrays.
+      const set = record.variable.startsWith('repLen') ? snap.repLen : snap.len
+      const kind = record.variable.replace(/^(rep)?Len/, '')
+      const arr =
+        kind === 'Choice' ? set.choice : kind === 'Choice2' ? set.choice2 : kind === 'Low' ? set.low : kind === 'Mid' ? set.mid : set.high
+      if (record.index < arr.length) arr[record.index] = record.probAfter
+    }
+  }
+
   for (let i = 0; i <= upto && i < steps.length; i++) {
     const step = steps[i]!
     switch (step.type) {
-      case 'lzma:bit': {
-        const target = arrays[step.variable]
-        if (target instanceof Uint16Array && step.index < target.length) {
-          target[step.index] = step.probAfter
-        } else if (target && !(target instanceof Uint16Array)) {
-          // len/repLen variable names map into their ProbSet arrays.
-          const set = step.variable.startsWith('repLen') ? snap.repLen : snap.len
-          const kind = step.variable.replace(/^(rep)?Len/, '')
-          const arr =
-            kind === 'Choice' ? set.choice : kind === 'Choice2' ? set.choice2 : kind === 'Low' ? set.low : kind === 'Mid' ? set.mid : set.high
-          if (step.index < arr.length) arr[step.index] = step.probAfter
-        }
+      case 'lzma:literal':
+      case 'lzma:match':
+      case 'lzma:eos': {
+        // The bit decisions live INSIDE the symbol step now (the EC
+        // tab walks them); the probability state advances with each.
+        for (const record of step.rcBits) applyRecord(record)
         break
       }
       case 'lzma:header-field':
@@ -179,11 +188,6 @@ function decodeProps(props: number): { lc: number; lp: number; pb: number } {
 
 const snapshot = computed(() => buildSnapshot(timeline.steps, timeline.current))
 
-const currentDecision = computed(() => {
-  const step = timeline.currentStep
-  return step?.type === 'lzma:bit' ? step : null
-})
-
 /** Cell color for a probability: red (bit 1 likely) ↔ blue (bit 0 likely). */
 function probColor(p: number): string {
   const stops: [number, number, number][] = [
@@ -202,9 +206,6 @@ function probColor(p: number): string {
   const bl = Math.round(a[2] + (b[2] - a[2]) * local)
   return `rgb(${r}, ${g}, ${bl})`
 }
-
-const isCurrent = (variable: string, index: number): boolean =>
-  currentDecision.value?.variable === variable && currentDecision.value.index === index
 
 const literalGrid = computed(() => {
   const base = snapshot.value.lastLitState * 0x300
@@ -265,9 +266,6 @@ const props = computed(() => {
         <span class="font-bold text-amber-300">{{ snapshot.state }}</span> · reps
         {{ snapshot.reps.map((r) => r + 1).join(' / ') }}
       </span>
-      <span v-if="currentDecision" class="font-mono text-[11px] text-sky-400">
-        {{ currentDecision.variable }}[{{ currentDecision.index }}] → bit {{ currentDecision.bit }}
-      </span>
     </header>
 
     <!-- is_match: the packet-header decision, 12 states × 16 posStates -->
@@ -280,7 +278,6 @@ const props = computed(() => {
           <div
             class="flex h-4 items-center justify-center rounded-[1px] text-[8px] font-bold text-black/60"
             :style="{ backgroundColor: probColor(cell.prob) }"
-            :class="{ 'outline outline-2 outline-sky-300': isCurrent('isMatch', cell.index) }"
             :title="`is_match[${Math.floor(i / 16)}][${i % 16}] = ${cell.prob}`"
           />
         </template>
@@ -308,18 +305,7 @@ const props = computed(() => {
           :key="cell.index"
           class="h-4 w-4 rounded-[1px]"
           :style="{ backgroundColor: probColor(cell.prob) }"
-          :class="{
-            'outline outline-2 outline-sky-300': isCurrent(
-              row.name === 'is_rep'
-                ? 'isRep'
-                : row.name === 'is_rep_g0'
-                  ? 'isRepG0'
-                  : row.name === 'is_rep_g1'
-                    ? 'isRepG1'
-                    : 'isRepG2',
-              cell.index,
-            ),
-          }"
+
           :title="`${row.name}[${cell.index}] = ${cell.prob}`"
         />
       </div>
@@ -335,7 +321,6 @@ const props = computed(() => {
             :key="cell.index"
             class="h-4 rounded-[1px]"
             :style="{ backgroundColor: probColor(cell.prob) }"
-            :class="{ 'outline outline-2 outline-sky-300': isCurrent('isRep0Long', cell.index) }"
             :title="`is_rep0_long[${Math.floor(i / 16)}][${i % 16}] = ${cell.prob}`"
           />
         </div>
@@ -354,7 +339,6 @@ const props = computed(() => {
           :key="cell.index"
           class="h-3 rounded-[1px]"
           :style="{ backgroundColor: probColor(cell.prob) }"
-          :class="{ 'outline outline-2 outline-sky-300': isCurrent('literal', cell.index) }"
           :title="`literal[${cell.index}] = ${cell.prob}`"
         />
       </div>
@@ -371,7 +355,6 @@ const props = computed(() => {
           :key="cell.index"
           class="h-3.5 rounded-[1px]"
           :style="{ backgroundColor: probColor(cell.prob) }"
-          :class="{ 'outline outline-2 outline-sky-300': isCurrent('posSlot', cell.index) }"
           :title="`pos_slot[${Math.floor(cell.index / 64)}][${cell.index % 64}] = ${cell.prob}`"
         />
       </div>
@@ -382,7 +365,6 @@ const props = computed(() => {
             :key="cell.index"
             class="h-3 w-3 rounded-[1px]"
             :style="{ backgroundColor: probColor(cell.prob) }"
-            :class="{ 'outline outline-2 outline-sky-300': isCurrent('specPos', cell.index) }"
             :title="`spec_pos[${cell.index}] = ${cell.prob}`"
           />
         </div>
@@ -392,7 +374,6 @@ const props = computed(() => {
             :key="cell.index"
             class="h-3.5 w-3.5 rounded-[1px]"
             :style="{ backgroundColor: probColor(cell.prob) }"
-            :class="{ 'outline outline-2 outline-sky-300': isCurrent('align', cell.index) }"
             :title="`align[${cell.index}] = ${cell.prob}`"
           />
         </div>
@@ -410,7 +391,6 @@ const props = computed(() => {
           :key="cell.index"
           class="h-3.5 rounded-[1px]"
           :style="{ backgroundColor: probColor(cell.prob) }"
-          :class="{ 'outline outline-2 outline-sky-300': isCurrent('lenHigh', cell.index) }"
           :title="`len_high[${cell.index}] = ${cell.prob}`"
         />
       </div>

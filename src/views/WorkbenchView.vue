@@ -107,7 +107,11 @@ const visibleTabs = computed(() =>
       (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus || fileStore.isMp3) &&
       (tab.id !== 'celt' || scopeKind.value === 'opus') &&
       (tab.id !== 'silk' || scopeKind.value === 'opus') &&
-      (tab.id !== 'ec' || scopeKind.value === 'opus') &&
+      (tab.id !== 'ec' ||
+        scopeKind.value === 'opus' ||
+        scopeKind.value === 'lzma' ||
+        scopeKind.value === 'xz' ||
+        scopeKind.value === '7z') &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&

@@ -23,13 +23,14 @@ test.describe('LZMA streams (.lzma)', () => {
     const cells = await page.locator('[data-testid="model-panel"] div[style*="rgb"]').count()
     expect(cells).toBeGreaterThan(1000)
 
-    // Walking the timeline moves onto binary decisions, and the current
-    // decision is highlighted in the panel readout.
+    // Walking the timeline lands on SYMBOL steps now (the binary
+    // decisions live inside them, walked on the EC tab) — the
+    // description names the bit count.
     const description = page.getByTestId('step-description')
     await page.getByTestId('next-step').click()
     await page.getByTestId('next-step').click()
     await page.getByTestId('next-step').click()
-    await expect(description).toContainText('isMatch cell')
+    await expect(description).toContainText('range-coder bits')
 
     // The LZ77 window shows the decoded output with literal/match coloring.
     await page.getByTestId('tab-lz77').click()
@@ -146,5 +147,46 @@ test.describe('XZ archives', () => {
     })
     await expect(description).toContainText('sha256')
     await expect(description).toContainText('matches')
+  })
+
+  test('the EC tab walks the range-coder bits inside a symbol', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-xz-multiblock').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Jump onto a symbol step (a literal or match).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const steps = pinia._s.get('file').activeXzScope
+        ? pinia._s.get('file').activeXzScope.steps
+        : pinia._s.get('file').timelineSteps
+      timeline.goTo(
+        steps.findIndex(
+          (s: any) => s.type === 'lzma:literal' || s.type === 'lzma:match',
+        ),
+      )
+    })
+    await page.getByTestId('tab-ec').click()
+    const panel = page.getByTestId('lzma-ec-panel')
+    await expect(panel).toBeVisible()
+    await expect(panel).toContainText('binary decisions inside this symbol')
+    // The interval view shows the decision's math.
+    await expect(page.getByTestId('lzma-ec-interval')).toBeVisible()
+    await expect(page.getByTestId('lzma-ec-math')).toContainText('bound = (range >> 11)')
+    // The bit list and the state strip render.
+    await expect(page.getByTestId('lzma-ec-bits')).toBeVisible()
+    await expect(page.getByTestId('lzma-ec-strip')).toBeVisible()
+
+    // Walking the bits stays inside the tab: the button advances the
+    // local cursor, the main timeline's step counter does not move.
+    const counter = page.getByTestId('step-counter')
+    const before = await counter.textContent()
+    await page.getByTestId('lzma-ec-next').click()
+    await expect(page.getByTestId('lzma-ec-next')).toBeEnabled()
+    expect(await counter.textContent()).toBe(before)
   })
 })

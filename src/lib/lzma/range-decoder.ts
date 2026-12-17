@@ -20,6 +20,9 @@ export interface RcBitResult {
   bound: number
   probBefore: number
   probAfter: number
+  /** The RC state at the decision (for the EC interval view). */
+  rangeBefore: number
+  codeBefore: number
   /** Input bytes consumed by renormalization during this decision. */
   renormBytes: number
 }
@@ -27,6 +30,9 @@ export interface RcBitResult {
 /** Result of one fixed-probability (0.5) binary decision. */
 export interface RcDirectResult {
   bit: 0 | 1
+  rangeBefore: number
+  codeBefore: number
+  /** Input bytes consumed by renormalization during this decision. */
   renormBytes: number
 }
 
@@ -84,6 +90,9 @@ export class RangeDecoder {
   bit(probs: Uint16Array, index: number): RcBitResult {
     const consumedBefore = this.consumed
     if (this.range < TOP) this.normalize()
+    // The state this decision sees (post any pre-normalization).
+    const rangeBefore = this.range
+    const codeBefore = this.code
     const probBefore = probs[index]!
     const bound = Math.floor(this.range / 2048) * probBefore
     let bit: 0 | 1
@@ -100,13 +109,23 @@ export class RangeDecoder {
     }
     probs[index] = probAfter
     if (this.range < TOP) this.normalize()
-    return { bit, bound, probBefore, probAfter, renormBytes: this.consumed - consumedBefore }
+    return {
+      bit,
+      bound,
+      probBefore,
+      probAfter,
+      rangeBefore,
+      codeBefore,
+      renormBytes: this.consumed - consumedBefore,
+    }
   }
 
   /** One fixed-probability (0.5) bit, used for distance direct bits. */
   directBit(): RcDirectResult {
     const consumedBefore = this.consumed
     if (this.range < TOP) this.normalize()
+    const rangeBefore = this.range
+    const codeBefore = this.code
     this.range = this.range >>> 1
     this.code = (this.code - this.range) >>> 0
     // Branchless trick from the reference decoder: the sign of `code`
@@ -115,7 +134,7 @@ export class RangeDecoder {
     this.code = (this.code + (this.range & t)) >>> 0
     const bit: 0 | 1 = t === 0 ? 1 : 0
     if (this.range < TOP) this.normalize()
-    return { bit, renormBytes: this.consumed - consumedBefore }
+    return { bit, rangeBefore, codeBefore, renormBytes: this.consumed - consumedBefore }
   }
 }
 
