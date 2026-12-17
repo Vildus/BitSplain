@@ -425,3 +425,422 @@ describe('MP3 Huffman codebook derivation (the packed trees, unpacked)', () => {
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// The edge-case fixtures: MPEG 2.5, free format, CRC-protected frames,
+// hand-crafted ID3v2 tags and corrupted streams — the real-world
+// shakeout's committed gates.
+// ---------------------------------------------------------------------------
+
+/** The MPEG audio CRC-16 (poly 0x8005, init 0xFFFF, MSB-first) —
+ *  reimplemented here so the fixture builder is independent of the
+ *  decoder's own routine. */
+function crc16Step(crc: number, b: number): number {
+  crc ^= b << 8
+  for (let k = 0; k < 8; k++) {
+    crc = crc & 0x8000 ? ((crc << 1) ^ 0x8005) & 0xffff : (crc << 1) & 0xffff
+  }
+  return crc
+}
+
+/** Repack a --nores 112 kbps MPEG1-stereo encode (main_data_begin = 0
+ *  everywhere — every frame self-contained) into 128 kbps slots with
+ *  the protection bit set and the computed CRC inserted after each
+ *  header. The 2 CRC bytes come out of the frame's slack, so the
+ *  audio payload survives byte-for-byte. */
+function repackWithCrc(src: Buffer): Buffer {
+  const out: number[] = []
+  let at = 0
+  let frames = 0
+  while (at + 4 <= src.length) {
+    if (src[at] === 0xff && (src[at + 1]! & 0xe0) === 0xe0 && ((src[at + 1]! >> 1) & 3) === 1) {
+      const br = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 352][src[at + 2]! >> 4]!
+      const sr = [44100, 48000, 32000][(src[at + 2]! >> 2) & 3]!
+      const flen = Math.floor((1152 * br * 125) / sr) + (src[at + 2]! & 0x2 ? 1 : 0)
+      if (at + flen > src.length || flen < 40) break
+      const side = src.subarray(at + 4, at + 4 + 32)
+      const main = src.subarray(at + 36, at + flen)
+      // New header: bitrate index 9 (128 kbps), padding off, protected.
+      const nh = [
+        src[at]!,
+        src[at + 1]! & 0xfe,
+        (((src[at + 2]! & 0x0f) | (9 << 4)) & 0xfd) >>> 0,
+        src[at + 3]!,
+      ]
+      let crc = 0xffff
+      for (const b of [nh[2]!, nh[3]!]) crc = crc16Step(crc, b)
+      for (const b of side) crc = crc16Step(crc, b)
+      const frame = [...nh, crc >> 8, crc & 0xff, ...side, ...main]
+      const newLen = Math.floor((1152 * 128 * 125) / 44100) // 417, no padding
+      if (frame.length > newLen) throw new Error('nores frame does not fit the 128k slot')
+      out.push(...frame, ...new Array<number>(newLen - frame.length).fill(0))
+      at += flen
+      frames++
+    } else {
+      out.push(src[at]!)
+      at++
+    }
+  }
+  if (frames < 10) throw new Error(`repack found only ${frames} frames`)
+  return Buffer.from(out)
+}
+
+/** Walk a 417-byte-stride CRC-repacked file to frame n's byte offset. */
+function crcFrameAt(src: Buffer, n: number): number {
+  let at = 0
+  let count = -1
+  while (at + 4 <= src.length) {
+    if (src[at] === 0xff && (src[at + 1]! & 0xe0) === 0xe0) {
+      count++
+      if (count === n) return at
+      at += 417
+    } else {
+      at++
+    }
+  }
+  throw new Error(`frame ${n} not found`)
+}
+
+/** The minimp3 oracle CLI (ffmpeg cannot reference free-format or
+ *  CRC-protected files — its demuxer rejects the former, its decoder
+ *  misreads the latter's side info). */
+const minimp3Dec = execFileSync('bash', [
+  join(process.cwd(), 'scripts', 'ensure-minimp3.sh'),
+])
+  .toString()
+  .trim()
+
+/** Decode with the minimp3 oracle into raw s16le. */
+function minimp3Raw(path: string): Int16Array {
+  const raw = `${path}.minimp3.raw`
+  execFileSync(minimp3Dec, [path, raw], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const b = readFileSync(raw)
+  return new Int16Array(b.buffer, b.byteOffset, b.length >> 1)
+}
+
+// --- ID3v2 tag builders (every version family + the nasty flags) ---
+function id3Syncsafe(n: number): number[] {
+  return [(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]
+}
+function id3Unsync(bytes: number[]): number[] {
+  const out: number[] = []
+  for (const b of bytes) {
+    out.push(b)
+    if (b === 0xff) out.push(0)
+  }
+  return out
+}
+function id3Text(bytes: number[]): number[] {
+  return bytes
+}
+function buildId3(version: number, flags: number, body: number[]): Uint8Array {
+  return Uint8Array.from([0x49, 0x44, 0x33, version, 0, flags, ...id3Syncsafe(body.length), ...body])
+}
+const asciiBytes = (s: string): number[] => Array.from(s, (c) => c.charCodeAt(0) & 0xff)
+const utf8Bytes = (s: string): number[] => Array.from(new TextEncoder().encode(s))
+const v22Frame = (id: string, payload: number[]): number[] => [
+  ...asciiBytes(id),
+  (payload.length >> 16) & 0xff,
+  (payload.length >> 8) & 0xff,
+  payload.length & 0xff,
+  ...payload,
+]
+const v23Frame = (id: string, payload: number[]): number[] => [
+  ...asciiBytes(id),
+  (payload.length >>> 24) & 0xff,
+  (payload.length >>> 16) & 0xff,
+  (payload.length >>> 8) & 0xff,
+  payload.length & 0xff,
+  0,
+  0,
+  ...payload,
+]
+const v24Frame = (id: string, payload: number[], flags = 0): number[] => [
+  ...asciiBytes(id),
+  ...id3Syncsafe(payload.length),
+  (flags >> 8) & 0xff,
+  flags & 0xff,
+  ...payload,
+]
+
+{
+  const wav = join(corpusDir, 'edge-44k.wav')
+  writeWav(
+    wav,
+    44100,
+    2,
+    (i, c) => 6000 * Math.sin((2 * Math.PI * (c === 0 ? 440 : 660) * i) / 44100),
+    0.5,
+  )
+  const run = (args: string[], out: string) =>
+    execFileSync('lame', ['--quiet', ...args, wav, join(corpusDir, out)])
+  const ref = (mp3: string) =>
+    execFileSync('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', join(corpusDir, mp3),
+      '-c:a', 'pcm_s16le',
+      join(corpusDir, mp3.replace('.mp3', '.expected.wav')),
+    ])
+
+  // MPEG 2.5 (half-rate LSF) — the lame CLI and ffmpeg as producers.
+  run(['--resample', '8000', '-b', '32'], 'mpeg25-8k-lame.mp3')
+  run(['--resample', '11025', '-b', '32'], 'mpeg25-11k-lame.mp3')
+  execFileSync('ffmpeg', [
+    '-y', '-hide_banner', '-loglevel', 'error', '-i', wav,
+    '-c:a', 'libmp3lame', '-ar', '12000', '-b:a', '32k',
+    join(corpusDir, 'mpeg25-12k-ffmpeg.mp3'),
+  ])
+  for (const n of ['mpeg25-8k-lame', 'mpeg25-11k-lame', 'mpeg25-12k-ffmpeg']) ref(`${n}.mp3`)
+
+  // Free format (bitrate index 0): the frame length comes from the
+  // next matching header, not the tables.
+  run(['--freeformat', '-b', '128'], 'freeformat-128.mp3')
+
+  // CRC-protected frames + a corrupted variant.
+  run(['--nores', '-b', '112'], 'edge-nores-112.mp3')
+  const crcFile = repackWithCrc(readFileSync(join(corpusDir, 'edge-nores-112.mp3')))
+  writeFileSync(join(corpusDir, 'crc-protected.mp3'), crcFile)
+  const bad = Buffer.from(crcFile)
+  bad[crcFrameAt(crcFile, 6) + 4 + 2 + 10]! ^= 0x55 // inside frame 6's side info
+  writeFileSync(join(corpusDir, 'crc-mismatch.mp3'), bad)
+
+  // The plain 128k encode everything else hangs off.
+  run(['-b', '128'], 'edge-base.mp3')
+  ref('edge-base.mp3')
+
+  // Corrupted streams.
+  const base = readFileSync(join(corpusDir, 'edge-base.mp3'))
+  writeFileSync(join(corpusDir, 'truncated.mp3'), base.subarray(0, Math.floor(base.length * 0.7)))
+  const flipped = Buffer.from(base)
+  flipped[Math.floor(base.length * 0.4)]! ^= 0xff
+  writeFileSync(join(corpusDir, 'flipped-byte.mp3'), flipped)
+  writeFileSync(join(corpusDir, 'junk-prefix.mp3'), Buffer.concat([Buffer.alloc(100, 0x4a), base]))
+  writeFileSync(join(corpusDir, 'trailing-garbage.mp3'), Buffer.concat([base, Buffer.alloc(300, 0xab)]))
+
+  // The ID3 zoo, each prepended to the same audio.
+  const id3v22 = buildId3(
+    2, 0,
+    [
+      ...v22Frame('TT2', id3Text([0, ...asciiBytes('ÿ Title v2.2')])),
+      ...v22Frame('TP1', id3Text([0, ...asciiBytes('Artist v2.2')])),
+    ],
+  )
+  const id3v23Unsync = buildId3(3, 0x80, id3Unsync([
+    ...v23Frame('TIT2', id3Text([0, 0xff, ...asciiBytes('Aÿÿ unsync')])),
+    ...v23Frame('TPE1', id3Text([0, ...asciiBytes('v2.3')])),
+  ]))
+  const id3v23Ext = buildId3(3, 0x40, [
+    // v2.3 extended header: size 6 (excluding the size field) + 6 bytes.
+    0, 0, 0, 6, 0, 0, 0, 0, 0, 0,
+    ...v23Frame('TIT2', id3Text([1, 0xfe, 0xff, 0x00, 0x54, 0x00, 0x65, 0x00, 0x78, 0x00, 0x74])), // UTF-16BE BOM "Text"
+    ...v23Frame('TPE1', id3Text([0, ...asciiBytes('ext header')])),
+  ])
+  const apicPayload = [
+    0, ...asciiBytes('image/jpeg'), 0, 3, 0,
+    ...Array.from({ length: 64 }, (_, i) => (i % 7 === 0 ? 0xff : i & 0x7f)),
+  ]
+  const id3v24Body = [
+      ...v24Frame('TIT2', id3Text([3, ...utf8Bytes('Píseň v2.4 ✓')])),
+      ...v24Frame('TPE1', id3Text([3, ...asciiBytes('v2.4 artist')])),
+      ...v24Frame('APIC', apicPayload),
+  ]
+  // The footer flag is declared: '3DI' + version + flags + the size.
+  const id3v24 = Uint8Array.from([
+    ...buildId3(4, 0x10, id3v24Body),
+    0x33, 0x44, 0x49, 4, 0, 0x10,
+    ...id3Syncsafe(id3v24Body.length),
+  ])
+  const id3v24FrameUnsync = buildId3(
+    4, 0,
+    [
+      // Frame-level unsync (flag 0x02): the payload is stored with
+      // FF 00 pairs folded in; the parser must unfold before reading.
+      ...v24Frame('TIT2', id3Unsync(id3Text([3, 0xff, ...utf8Bytes(' ÿ frame-unsync')])), 0x02),
+      ...v24Frame('TPE1', id3Text([3, ...asciiBytes('plain')])),
+    ],
+  )
+  const zoo: Array<[string, Uint8Array]> = [
+    ['id3v22', id3v22],
+    ['id3v23-unsync', id3v23Unsync],
+    ['id3v23-ext', id3v23Ext],
+    ['id3v24', id3v24],
+    ['id3v24-frame-unsync', id3v24FrameUnsync],
+  ]
+  for (const [name, tag] of zoo) {
+    writeFileSync(join(corpusDir, `${name}.mp3`), Buffer.concat([Buffer.from(tag), base]))
+  }
+}
+
+/** Whole-file our-decode PCM (every frame, untrimmed). */
+function ourPcm(name: string): { bytes: Uint8Array; model: ReturnType<typeof decodeMp3>; pcm: Int16Array } {
+  const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+  const model = decodeMp3(bytes, name)
+  const seg = openMp3Segment(bytes, model, 0, model.frames.length)!
+  return {
+    bytes,
+    model,
+    pcm: new Int16Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength / 2),
+  }
+}
+
+describe('MP3 edge cases — MPEG 2.5, free format, CRC, corruption', () => {
+  it('decodes MPEG 2.5 (8/11.025/12 kHz) within ±2 LSB (ffmpeg refs)', () => {
+    for (const name of ['mpeg25-8k-lame', 'mpeg25-11k-lame', 'mpeg25-12k-ffmpeg']) {
+      const { model, pcm } = ourPcm(`${name}.mp3`)
+      expect(model.error, name).toBeUndefined()
+      expect(model.frames[0]!.header.version, name).toBe('MPEG2.5')
+      expect(model.frames[0]!.header.frameSamples, name).toBe(576)
+      const xing = model.frames.find((fr) => fr.xing)!
+      const skip = xing.header.frameSamples * 2 + (model.gapless?.startSkip ?? 0) * 2
+      const expected = wavSamples(join(corpusDir, `${name}.expected.wav`))
+      let maxDelta = 0
+      let within2 = 0
+      const count = Math.min(expected.length, pcm.length - skip)
+      for (let i = 0; i < count; i++) {
+        const d = Math.abs(pcm[skip + i]! - expected[i]!)
+        maxDelta = Math.max(maxDelta, d)
+        if (d <= 2) within2++
+      }
+      expect(maxDelta, name).toBeLessThanOrEqual(2)
+      expect(within2 / count, name).toBeGreaterThanOrEqual(0.98)
+    }
+  })
+
+  it('decodes free-format streams within ±2 LSB (minimp3 oracle)', () => {
+    const { model, pcm } = ourPcm('freeformat-128.mp3')
+    expect(model.error).toBeUndefined()
+    expect(model.frames[0]!.header.freeFormat).toBe(true)
+    // The derived bitrate shows up in the parsed header.
+    expect(model.frames[0]!.header.bitrateKbps).toBeGreaterThan(100)
+    const ref = minimp3Raw(join(corpusDir, 'freeformat-128.mp3'))
+    const count = Math.min(ref.length, pcm.length)
+    expect(count).toBeGreaterThan(1000)
+    let maxDelta = 0
+    let within2 = 0
+    for (let i = 0; i < count; i++) {
+      const d = Math.abs(pcm[i]! - ref[i]!)
+      maxDelta = Math.max(maxDelta, d)
+      if (d <= 2) within2++
+    }
+    expect(maxDelta).toBeLessThanOrEqual(2)
+    expect(within2 / count).toBeGreaterThanOrEqual(0.98)
+  })
+
+  it('decodes CRC-protected frames within ±2 LSB and verifies every CRC (minimp3 oracle)', () => {
+    const { model, pcm } = ourPcm('crc-protected.mp3')
+    expect(model.error).toBeUndefined()
+    expect(model.frames[0]!.header.protectedByCrc).toBe(true)
+    const seg = openMp3Segment(new Uint8Array(readFileSync(join(corpusDir, 'crc-protected.mp3'))), model, 0, model.frames.length)!
+    const crcSteps = seg.steps.filter((s) => s.type === 'mp3:crc')
+    expect(crcSteps.length).toBe(model.frames.length)
+    for (const step of crcSteps) {
+      expect(step.type === 'mp3:crc' && step.ok).toBe(true)
+    }
+    const ref = minimp3Raw(join(corpusDir, 'crc-protected.mp3'))
+    const count = Math.min(ref.length, pcm.length)
+    let maxDelta = 0
+    let within2 = 0
+    for (let i = 0; i < count; i++) {
+      const d = Math.abs(pcm[i]! - ref[i]!)
+      maxDelta = Math.max(maxDelta, d)
+      if (d <= 2) within2++
+    }
+    expect(maxDelta).toBeLessThanOrEqual(2)
+    expect(within2 / count).toBeGreaterThanOrEqual(0.98)
+  })
+
+  it('flags a corrupted protected frame (CRC mismatch) and keeps decoding', () => {
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'crc-mismatch.mp3')))
+    const model = decodeMp3(bytes, 'crc-mismatch.mp3')
+    expect(model.error).toBeUndefined()
+    const seg = openMp3Segment(bytes, model, 0, model.frames.length)!
+    const mismatches = seg.steps.filter(
+      (s) => s.type === 'mp3:crc' && s.type === 'mp3:crc' && !s.ok,
+    )
+    expect(mismatches.length).toBe(1)
+    // Exactly frame 6 (the flipped side-info byte) — the decode
+    // continues around it.
+    if (mismatches[0]!.type === 'mp3:crc') {
+      expect(mismatches[0]!.frameIndex).toBe(6)
+      expect(mismatches[0]!.description).toContain('MISMATCH')
+    }
+    // The frames AFTER the corrupt one decode byte-identically to
+    // the clean file (--nores: no reservoir to poison).
+    const clean = ourPcm('crc-protected.mp3')
+    const bad = new Int16Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength / 2)
+    // The synthesis filterbank's overlap-add window carries the
+    // corruption one frame forward — start two frames past it.
+    const from = 8 * 1152 * 2
+    for (let i = from; i < Math.min(clean.pcm.length, bad.length); i += 997) {
+      expect(bad[i]).toBe(clean.pcm[i])
+    }
+  })
+
+  it('survives truncated frames, flipped bytes, junk and trailing garbage', () => {
+    const base = ourPcm('edge-base.mp3')
+    for (const name of ['truncated.mp3', 'flipped-byte.mp3', 'junk-prefix.mp3', 'trailing-garbage.mp3']) {
+      const bytes = new Uint8Array(readFileSync(join(corpusDir, name)))
+      const model = decodeMp3(bytes, name)
+      expect(model.error, name).toBeUndefined()
+      const seg = openMp3Segment(bytes, model, 0, model.frames.length)!
+      expect(seg.pcm.length, name).toBeGreaterThan(1000)
+      if (name === 'truncated.mp3') {
+        // Everything decoded must match the intact stream.
+        const truncated = new Int16Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength / 2)
+        for (let i = 0; i < truncated.length; i += 733) {
+          expect(truncated[i], name).toBe(base.pcm[i])
+        }
+        expect(model.frames.length).toBeLessThan(base.model.frames.length)
+      }
+      if (name === 'junk-prefix.mp3' || name === 'trailing-garbage.mp3') {
+        expect(model.frames.length, name).toBe(base.model.frames.length)
+      }
+    }
+  })
+})
+
+describe('MP3 ID3v2 zoo — every version family and the nasty flags', () => {
+  const base = ourPcm('edge-base.mp3')
+
+  it('parses ID3v2.2 (3-character frame IDs, 3-byte sizes)', () => {
+    const { model } = ourPcm('id3v22.mp3')
+    expect(model.id3!.version).toBe(2)
+    const tt2 = model.id3!.frames.find((f) => f.frameId === 'TT2')!
+    expect(tt2.text).toBe('ÿ Title v2.2')
+    expect(model.id3!.frames.find((f) => f.frameId === 'TP1')!.text).toBe('Artist v2.2')
+  })
+
+  it('unfolds whole-tag unsynchronization (v2.3, flag 0x80)', () => {
+    const { model } = ourPcm('id3v23-unsync.mp3')
+    expect(model.id3!.version).toBe(3)
+    const tit2 = model.id3!.frames.find((f) => f.frameId === 'TIT2')!
+    expect(tit2.text).toBe('ÿAÿÿ unsync')
+  })
+
+  it('skips the v2.3 extended header and reads UTF-16BE BOM text', () => {
+    const { model } = ourPcm('id3v23-ext.mp3')
+    const tit2 = model.id3!.frames.find((f) => f.frameId === 'TIT2')!
+    expect(tit2.text).toBe('Text')
+    expect(model.id3!.frames.find((f) => f.frameId === 'TPE1')!.text).toBe('ext header')
+  })
+
+  it('parses ID3v2.4 with UTF-8, an APIC binary frame and a footer', () => {
+    const { model } = ourPcm('id3v24.mp3')
+    expect(model.id3!.version).toBe(4)
+    expect(model.id3!.frames.find((f) => f.frameId === 'TIT2')!.text).toBe('Píseň v2.4 ✓')
+    const apic = model.id3!.frames.find((f) => f.frameId === 'APIC')!
+    // 1 encoding + 'image/jpeg' (10) + NUL + 1 type + NUL + 64 binary.
+    expect(apic.size).toBe(64 + 1 + 10 + 1 + 1 + 1)
+    // The audio is unaffected: same frame grid as the bare file.
+    expect(model.frames.length).toBe(base.model.frames.length)
+  })
+
+  it('unfolds per-frame unsynchronization (v2.4, frame flag 0x02)', () => {
+    const { model } = ourPcm('id3v24-frame-unsync.mp3')
+    const tit2 = model.id3!.frames.find((f) => f.frameId === 'TIT2')!
+    // The lone 0xFF payload byte is invalid UTF-8 (it is there to
+    // exercise the FF 00 unfolding) — it decodes as U+FFFD.
+    expect(tit2.text).toBe('\ufffd ÿ frame-unsync')
+    expect(model.id3!.frames.find((f) => f.frameId === 'TPE1')!.text).toBe('plain')
+  })
+})

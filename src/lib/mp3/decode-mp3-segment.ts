@@ -19,6 +19,7 @@ import {
   synthGranule,
   type HuffmanStats,
 } from './decode-mp3-core'
+import { mp3Crc16 } from './decode-mp3-container'
 import type { FrameIndexEntry, FrameHeader } from './decode-mp3-container'
 
 export interface Mp3Spectrum {
@@ -150,6 +151,34 @@ export function decodeMp3Segment(
       continue
     }
     sideAt = sideReader.bytePosition
+
+    // --- the CRC-16 verification (protected frames) ---
+    if (header.protectedByCrc) {
+      // The checksum covers header[2..4) + the side information; the
+      // stored 16 bits sit right after the header.
+      const sis = sideAt - sideInfoStart
+      const computed = mp3Crc16(
+        bytes,
+        sideInfoStart,
+        sideInfoStart + sis,
+        mp3Crc16(bytes, entry.byteStart + 2, entry.byteStart + 4),
+      )
+      const stored = (bytes[entry.byteStart + 4]! << 8) | bytes[entry.byteStart + 5]!
+      const ok = stored === computed
+      steps.push({
+        type: 'mp3:crc',
+        category: 'mp3Container',
+        bitStart: (entry.byteStart + 4) * 8,
+        bitEnd: (entry.byteStart + 6) * 8,
+        frameIndex: entry.index,
+        stored,
+        computed,
+        ok,
+        description: ok
+          ? `Frame ${entry.index}: CRC-16 ok (0x${stored.toString(16).padStart(4, '0')}) — the header + side info check out`
+          : `Frame ${entry.index}: CRC-16 MISMATCH (stored 0x${stored.toString(16).padStart(4, '0')}, the covered bytes hash to 0x${computed.toString(16).padStart(4, '0')}) — the frame is corrupt; the decode continues anyway`,
+      })
+    }
 
     /**
      * The reservoir step's bit anchor: the side-info bits that ARE the
@@ -343,8 +372,12 @@ export function decodeMp3Segment(
         const scratch2 = new Float32Array(576)
         for (let ch = 0; ch < nch; ch++) {
           const gr = grInfo[g]![ch]!
+          // minimp3: n_long_bands <<= (HDR_GET_MY_SAMPLE_RATE == 2) —
+          // that combined index is 2 exactly for MPEG 2.5 at 8 kHz
+          // (sample-rate bits + 3×version bits), NOT 32 kHz.
           const nLongBands =
-            (gr.mixedBlock ? 2 : 0) << (header.sampleRateHz === 32000 ? 1 : 0)
+            (gr.mixedBlock ? 2 : 0) <<
+            (header.version === 'MPEG2.5' && header.sampleRateHz === 8000 ? 1 : 0)
           let aaBands = 31
           if (gr.nShortSfb) {
             aaBands = nLongBands - 1

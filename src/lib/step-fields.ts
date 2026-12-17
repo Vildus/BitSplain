@@ -592,6 +592,12 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('CRC', step.protectedByCrc ? '16-bit protected' : 'none')
       push('frame size', `${step.frameBytes} B`)
       break
+    case 'mp3:crc':
+      push('frame', `#${step.frameIndex}`)
+      push('stored', `0x${step.stored.toString(16).padStart(4, '0')}`)
+      push('computed', `0x${step.computed.toString(16).padStart(4, '0')}`)
+      push('verdict', step.ok ? 'ok — the covered bytes check out' : 'MISMATCH — the frame is corrupt')
+      break
     case 'mp3:side-info':
       push('frame', `#${step.frameIndex}`)
       push('granule', `${step.granule}`)

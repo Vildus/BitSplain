@@ -392,10 +392,10 @@ npm run typecheck     # vue-tsc
 **The oracle corpora generate themselves.** On the first run every corpus
 builds under the gitignored `.corpus/` directory (later runs hit the cache)
 — nothing is expected to pre-exist anywhere. That needs the reference tools
-on PATH (`zstd`, `7z`, `xz`, `bzip2`, `lz4`, `flac`, `ffmpeg`, `cwebp`,
-`python3` with PIL, `cmake` + `gcc` for the Opus oracle, which is cloned
-and built automatically); a missing tool fails the run loudly instead of
-skipping the gates.
+on PATH (`zstd`, `7z`, `xz`, `bzip2`, `lz4`, `flac`, `lame`, `ffmpeg`,
+`cwebp`, `python3` with PIL, `cmake` + `gcc` for the Opus and minimp3
+oracles, which are cloned and built automatically); a missing tool fails
+the run loudly instead of skipping the gates.
 
 **The built-in samples are frozen.** `npm run samples` only ever creates
 *missing* files — the committed bytes in `public/samples/` are canonical, so

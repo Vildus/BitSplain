@@ -2697,6 +2697,18 @@ export interface Mp3ReservoirStep extends StepBase {
   borrowed: { fileStart: number; length: number; frameIndex?: number }[]
 }
 
+/** The frame's CRC-16 verification (protection bit set: the checksum
+ *  covers the header's last two bytes + the side information). */
+export interface Mp3CrcStep extends StepBase {
+  type: 'mp3:crc'
+  frameIndex: number
+  /** The checksum stored in the frame (after the header). */
+  stored: number
+  /** What the covered bytes actually hash to. */
+  computed: number
+  ok: boolean
+}
+
 /** One scalefactor group read (slen-coded, or reused via scfsi). */
 export interface Mp3ScfStep extends StepBase {
   type: 'mp3:scf'
@@ -3027,6 +3039,7 @@ export type DecodeStep =
   | Mp3FrameHeaderStep
   | Mp3SideInfoStep
   | Mp3ReservoirStep
+  | Mp3CrcStep
   | Mp3ScfStep
   | Mp3HuffmanStep
   | Mp3Count1Step

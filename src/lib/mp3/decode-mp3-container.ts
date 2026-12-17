@@ -105,6 +105,23 @@ export function hdrPadding(bytes: Uint8Array, i: number): number {
   return (bytes[i + 2]! & 0x2) !== 0 ? (isLayer1 ? 4 : 1) : 0
 }
 
+/**
+ * The MPEG audio CRC-16 (polynomial 0x8005, init 0xFFFF, MSB-first,
+ * no reflection): when the header's protection bit says "protected",
+ * a 16-bit checksum follows the header and covers the header's last
+ * two bytes plus the side information.
+ */
+export function mp3Crc16(bytes: Uint8Array, from: number, to: number, init = 0xffff): number {
+  let crc = init
+  for (let i = from; i < to; i++) {
+    crc ^= bytes[i]! << 8
+    for (let k = 0; k < 8; k++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x8005) & 0xffff : (crc << 1) & 0xffff
+    }
+  }
+  return crc
+}
+
 /** Parse the full header at byte offset i. */
 export function parseHeader(bytes: Uint8Array, i: number, freeFormatBytes: number): FrameHeader {
   const h1 = bytes[i + 1]!
@@ -119,12 +136,23 @@ export function parseHeader(bytes: Uint8Array, i: number, freeFormatBytes: numbe
   const channelMode: Mp3ChannelMode =
     modeBits === 0 ? 'stereo' : modeBits === 1 ? 'joint stereo' : modeBits === 2 ? 'dual channel' : 'mono'
   const frameSamples = hdrFrameSamples(bytes, i)
-  const bitrateKbps = 2 * HALFRATE[(h1 & 0x8) !== 0 ? 1 : 0]![((h1 >> 1) & 3) - 1]![bitrateIdx]!
   const sampleRateHz = (HZ[sampleRateIdx]! >> ((h1 & 0x8) !== 0 ? 0 : 1)) >> ((h1 & 0x10) !== 0 ? 0 : 1)
-  let frameBytes = (frameSamples * bitrateKbps * 125) / sampleRateHz
+  const tableKbps = 2 * HALFRATE[(h1 & 0x8) !== 0 ? 1 : 0]![((h1 >> 1) & 3) - 1]![bitrateIdx]!
+  // Free format: the header's bitrate index is 0 — the real bitrate
+  // comes from the frame length the scan derived (frameBytes over
+  // the frame's samples at its sample rate).
+  const bitrateKbps =
+    bitrateIdx === 0 && freeFormatBytes > 0
+      ? Math.round((freeFormatBytes * 8 * sampleRateHz) / frameSamples / 1000)
+      : tableKbps
+  let frameBytes = (frameSamples * tableKbps * 125) / sampleRateHz
   if (((h1 >> 1) & 3) === 3) frameBytes &= ~3 // Layer I slot align
   // The padding slot is part of the frame (Layer III: +1 byte).
   const paddedBytes = Math.floor(frameBytes) + ((h2 & 0x2) !== 0 ? 1 : 0)
+  // Free format: the measured length IS the frame (a recomputation
+  // from the derived bitrate could round differently by a byte).
+  const resolvedBytes =
+    bitrateIdx === 0 ? freeFormatBytes + ((h2 & 0x2) !== 0 ? 1 : 0) : paddedBytes
   return {
     version,
     layer,
@@ -135,7 +163,7 @@ export function parseHeader(bytes: Uint8Array, i: number, freeFormatBytes: numbe
     msStereo: (h3 & 0x20) !== 0,
     intensityStereo: (h3 & 0x10) !== 0,
     protectedByCrc: (h1 & 1) === 0,
-    frameBytes: Math.floor(frameBytes) ? paddedBytes : freeFormatBytes,
+    frameBytes: bitrateIdx === 0 ? resolvedBytes : Math.floor(frameBytes) ? paddedBytes : freeFormatBytes,
     frameSamples,
     freeFormat: bitrateIdx === 0,
     bitrateIndex: bitrateIdx,
@@ -151,10 +179,21 @@ export function parseHeader(bytes: Uint8Array, i: number, freeFormatBytes: numbe
 // ID3v2 / ID3v1 tags
 // ---------------------------------------------------------------------------
 
+function syncsafe(bytes: Uint8Array, at: number): number {
+  return (
+    ((bytes[at]! & 0x7f) << 21) | ((bytes[at + 1]! & 0x7f) << 14) | ((bytes[at + 2]! & 0x7f) << 7) | (bytes[at + 3]! & 0x7f)
+  )
+}
+
+/** One frame of an ID3v2 tag. `byteStart`/`byteEnd` are the payload's
+ *  position in the FILE (for bit-anchored steps) — for
+ *  unsynchronized tags the raw span can be longer than `size`, since
+ *  every folded FF 00 pair re-expands. */
 export interface Id3FrameInfo {
   frameId: string
   size: number
   byteStart: number
+  byteEnd: number
   text?: string
 }
 
@@ -164,51 +203,128 @@ export interface Id3Info {
   frames: Id3FrameInfo[]
 }
 
-function syncsafe(bytes: Uint8Array, at: number): number {
-  return (
-    ((bytes[at]! & 0x7f) << 21) | ((bytes[at + 1]! & 0x7f) << 14) | ((bytes[at + 2]! & 0x7f) << 7) | (bytes[at + 3]! & 0x7f)
-  )
+/** Undo unsynchronization in place: every FF 00 pair is FF. Returns
+ *  the shortened view and a map from logical indices to the source
+ *  offsets (so file positions stay true). */
+function deUnsync(src: Uint8Array): { data: Uint8Array; map: number[] } {
+  const out = new Uint8Array(src.length)
+  const map: number[] = []
+  let n = 0
+  for (let i = 0; i < src.length; i++) {
+    out[n] = src[i]!
+    map[n] = i
+    n++
+    if (src[i] === 0xff && i + 1 < src.length && src[i + 1] === 0x00) i++
+  }
+  return { data: out.subarray(0, n), map }
+}
+
+/** Decode a text payload (the encoding byte is the first payload
+ *  byte: 0 = ISO-8859-1, 1 = UTF-16 with BOM, 2 = UTF-16BE, 3 = UTF-8). */
+function decodeId3Text(payload: Uint8Array): string {
+  const enc = payload[0] ?? 0
+  const body = payload.subarray(1)
+  let text: string
+  try {
+    if (enc === 3) {
+      text = new TextDecoder('utf-8').decode(body)
+    } else if (enc === 2) {
+      text = new TextDecoder('utf-16be').decode(body)
+    } else if (enc === 1) {
+      // UTF-16 with a BOM: FF FE = little-endian, FE FF = big-endian.
+      if (body[0] === 0xfe && body[1] === 0xff) {
+        text = new TextDecoder('utf-16be').decode(body.subarray(2))
+      } else if (body[0] === 0xff && body[1] === 0xfe) {
+        text = new TextDecoder('utf-16le').decode(body.subarray(2))
+      } else {
+        text = new TextDecoder('utf-16le').decode(body)
+      }
+    } else {
+      text = new TextDecoder('latin1').decode(body)
+    }
+  } catch {
+    return ''
+  }
+  return text.replace(/\0+$/g, '').replace(/^\uFEFF/, '')
 }
 
 export function parseId3v2(bytes: Uint8Array): Id3Info | null {
   if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
     return null
   }
-  const version = bytes[3]!
+  const version = bytes[3]! // 2, 3 or 4
+  const flags = bytes[5]!
   const size = syncsafe(bytes, 6)
-  const frames: Id3FrameInfo[] = []
-  let at = 10
   const end = Math.min(bytes.length, 10 + size)
-  while (at + 10 <= end) {
-    const frameId = String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
-    if (!/^[A-Z0-9]{4}$/.test(frameId)) break
-    const sizeBytes =
-      version >= 4
-        ? syncsafe(bytes, at + 4)
-        : (bytes[at + 4]! << 24) | (bytes[at + 5]! << 16) | (bytes[at + 6]! << 8) | bytes[at + 7]!
-    const payloadStart = at + 10
-    if (payloadStart + sizeBytes > end) break
-    const frame: Id3FrameInfo = { frameId, size: sizeBytes, byteStart: payloadStart }
-    if (frameId.startsWith('T') && sizeBytes > 0) {
-      const encoding = bytes[payloadStart]!
-      try {
-        let text: string
-        if (encoding === 0 || encoding === 3) {
-          text = new TextDecoder(encoding === 0 ? 'latin1' : 'utf8').decode(
-            bytes.subarray(payloadStart + 1, payloadStart + sizeBytes),
-          )
-        } else {
-          text = new TextDecoder('utf-16le').decode(
-            bytes.subarray(payloadStart + 1, payloadStart + sizeBytes),
-          )
-        }
-        frame.text = text.replace(/\0+$/g, '').replace(/^\uFEFF/, '')
-      } catch {
-        /* non-text payload */
-      }
+
+  // The tag body in "logical" (desynchronized) coordinates, plus the
+  // map back to file offsets when unsynchronization folded FF 00 pairs
+  // away (v2.3 whole-tag unsync; v2.4 folds per frame instead).
+  let body: Uint8Array
+  let rawMap: number[] | null = null
+  if (version === 3 && (flags & 0x80) !== 0) {
+    const { data, map } = deUnsync(bytes.subarray(10, end))
+    body = data
+    rawMap = map
+  } else {
+    body = bytes.subarray(10, end)
+  }
+  /** File offset of a logical body position. */
+  const fileOf = (at: number): number =>
+    rawMap ? 10 + (rawMap[at] ?? (rawMap[rawMap.length - 1]! + 1)) : 10 + at
+
+  let at = 0
+  // The extended header (v2.3/v2.4, flag 0x40) precedes the frames.
+  if (version >= 3 && (flags & 0x40) !== 0 && body.length >= 4) {
+    let extSize: number
+    if (version === 4) {
+      // v2.4: syncsafe, counts itself.
+      extSize = syncsafe(body, 0)
+    } else {
+      // v2.3: a plain 32-bit size that excludes the size field itself.
+      extSize = (((body[0]! << 24) | (body[1]! << 16) | (body[2]! << 8) | body[3]!) >>> 0) + 4
+    }
+    at += extSize
+  }
+
+  const idLen = version === 2 ? 3 : 4
+  const headerLen = version === 2 ? 6 : 10
+  const frames: Id3FrameInfo[] = []
+  while (at + headerLen <= body.length) {
+    let frameId = ''
+    for (let c = 0; c < idLen; c++) frameId += String.fromCharCode(body[at + c]!)
+    if (frameId.includes('\0') || !/^[A-Z0-9]+$/.test(frameId)) break
+    let frameSize: number
+    let frameFlags = 0
+    if (version === 2) {
+      frameSize = (body[at + 3]! << 16) | (body[at + 4]! << 8) | body[at + 5]!
+    } else if (version === 4) {
+      frameSize = syncsafe(body, at + 4)
+      frameFlags = (body[at + 8]! << 8) | body[at + 9]!
+    } else {
+      frameSize = (((body[at + 4]! << 24) | (body[at + 5]! << 16) | (body[at + 6]! << 8) | body[at + 7]!) >>> 0)
+      frameFlags = (body[at + 8]! << 8) | body[at + 9]!
+    }
+    const payloadStart = at + headerLen
+    if (payloadStart + frameSize > body.length) break
+    let payload = body.subarray(payloadStart, payloadStart + frameSize)
+    // v2.4 per-frame unsynchronization (flag 0x02): fold FF 00 pairs.
+    if (version === 4 && (frameFlags & 0x02) !== 0 && frameSize > 0) {
+      payload = deUnsync(payload).data
+    }
+    const frame: Id3FrameInfo = {
+      frameId,
+      size: frameSize,
+      byteStart: fileOf(payloadStart),
+      byteEnd: fileOf(payloadStart + frameSize),
+      // (For unsynced payloads the raw span grows past byteEnd by one
+      // byte per folded pair — the step anchor stays approximate.)
+    }
+    if (frameId.startsWith('T') && frameSize > 0 && !frameId.startsWith('TX')) {
+      frame.text = decodeId3Text(payload)
     }
     frames.push(frame)
-    at = payloadStart + sizeBytes
+    at = payloadStart + frameSize
   }
   return { version, size, frames }
 }
@@ -339,7 +455,7 @@ export function* scanFrames(
         type: 'mp3:id3-frame',
         category: 'mp3Container',
         bitStart: frame.byteStart * 8,
-        bitEnd: (frame.byteStart + frame.size) * 8,
+        bitEnd: frame.byteEnd * 8,
         frameId: frame.frameId,
         size: frame.size,
         text: frame.text,
@@ -359,7 +475,7 @@ export function* scanFrames(
       at++
       continue
     }
-    const header = parseHeader(bytes, at, freeFormatBytes)
+    let header = parseHeader(bytes, at, freeFormatBytes)
     if (header.layer !== 3) {
       // Layers I/II: rejected with a clear error at load; stop scanning.
       break
@@ -376,11 +492,30 @@ export function* scanFrames(
           break
         }
       }
-      if (!found) break
+      if (!found) {
+        // The stream's LAST frame has no next header to measure
+        // against — free format is constant-bitrate by construction,
+        // so the established frame length carries it. (Without any
+        // known length there is nothing to do — reject the frame.)
+        if (freeFormatBytes > 0 && at + freeFormatBytes + hdrPadding(bytes, at) <= scanEnd) {
+          frameBytes = freeFormatBytes + hdrPadding(bytes, at)
+        } else break
+      }
+      // Re-parse with the now-known length so the derived bitrate
+      // and frame size land in the header (the first frame of the
+      // stream was parsed before the length existed).
+      header = parseHeader(bytes, at, freeFormatBytes)
+      frameBytes = header.frameBytes
     }
     if (frameBytes < 4 || at + frameBytes > scanEnd) break
-    // The next frame must agree (guards against garbage that syncs).
-    if (at + frameBytes + 4 <= scanEnd && !hdrCompare(at, at + frameBytes, bytes)) {
+    // The next frame must agree — but only when the next position
+    // actually holds a header: a valid FINAL frame followed by junk
+    // (trailing garbage, a metadata blob) must not be rejected.
+    if (
+      at + frameBytes + 4 <= scanEnd &&
+      hdrValid(bytes, at + frameBytes) &&
+      !hdrCompare(at, at + frameBytes, bytes)
+    ) {
       at++
       continue
     }

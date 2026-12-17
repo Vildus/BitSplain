@@ -150,7 +150,7 @@ export function decodeMp3(bytes: Uint8Array, fileName: string): Mp3FileModel {
   }
 
   if (frames.length === 0 && !globalError) {
-    globalError = 'No MPEG audio frames found — Layer I/II and free-format streams are not supported.'
+    globalError = 'No MPEG audio Layer III frames found — Layer I/II streams are not supported.'
     steps.push({
       type: 'decode:error',
       category: 'error',

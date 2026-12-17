@@ -106,12 +106,16 @@ export class MainDataReader {
   }
 
   peekFrom(pos: number, n: number): number {
+    // Bits past the stream's end read as ZERO — the peek must always
+    // return n bits (a truncated peek corrupts the Huffman tree
+    // lookup when a code straddles the granule data's end, which
+    // real-world transients produce and stationary tones never do).
     let v = 0
     for (let i = 0; i < n; i++) {
       const p = pos + i
-      if (p >= this.limit) break
-      const { value } = this.locate(p)
-      v = (v << 1) | ((value >> (7 - (p & 7))) & 1)
+      const bit =
+        p < this.limit ? ((this.locate(p).value >> (7 - (p & 7))) & 1) : 0
+      v = (v << 1) | bit
     }
     return v >>> 0
   }
@@ -378,6 +382,9 @@ export function decodeScalefactors(
     }
     // minimp3: scf_partition += k — the g_mod walk offsets the row.
     partitionOffset = rowBase + k
+    // LSF: scfsi = -16 (always negative → no scfsi reuse possible,
+    // and the max-valued scalefactor encodes the intensity marker).
+    scfsi = -16
   }
   const counts = [
     FLAT_SCF_PARTITIONS[partitionOffset] ?? 0,

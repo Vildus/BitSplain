@@ -25,9 +25,27 @@ map + the borrow/spend ledger) tabs. Deliberate exclusions:
 
 - **Layers I/II** are rejected with a clear error (they are a different
   scalefactor/bitalloc design, not a small delta on Layer III).
-- **Free-format** streams are detected (the frame length is derived from
-  the next matching header during the scan) but rejected at decode —
-  no reference corpus to verify against.
+- **Free-format** streams ARE supported (the frame length is derived
+  from the next matching header during the scan, and the stream's last
+  frame — which has no next header — reuses the established length).
+  Verified against the minimp3 oracle over LAME `--freeformat`
+  fixtures; ffmpeg's demuxer rejects free-format files, so minimp3 is
+  the reference for them.
+- **CRC-protected frames** are verified: the MPEG CRC-16 over the
+  header's last two bytes + the side info is checked and surfaced as
+  an `mp3:crc` step (a mismatch is a visible warning — the decode
+  continues, as real decoders do). Notably, ffmpeg's own mp3float
+  decoder MISREADS CRC-protected frames (it does not skip the 2 CRC
+  bytes before the side info and produces garbage) — verified against
+  minimp3 and our decode, which agree bit-exactly. The corpus builds
+  CRC fixtures by re-packing a `--nores` encode into 128 kbps slots
+  with computed CRCs, plus a corrupted variant gating the mismatch
+  path.
+- **iTunSMPB** gapless comments (Apple's encoder-delay metadata in an
+  ID3 COMM frame) are not parsed — gapless trimming uses the LAME tag
+  only. ffmpeg applies iTunSMPB, so such files compare with a raw
+  alignment in the shakeout harness (the audio itself decodes
+  identically).
 - **Bit-exact PCM** is out of reach by construction: the pipeline is
   computed in float64 where minimp3/libmp3lame use float32, and the
   two references disagree with each other by the same ±1–2 LSB. The
@@ -39,8 +57,11 @@ map + the borrow/spend ledger) tabs. Deliberate exclusions:
   annotations then mark the span rather than exact contiguous bits
   (inherent to the reservoir-as-segments file model; rare, and the
   span only ever grows).
-- **ID3v2.3 text encodings** beyond ISO-8859-1/UTF-16 (e.g. UTF-16BE
-  without BOM) render best-effort.
+- **ID3v2.3/2.4 text encodings**: the full set is handled
+  (ISO-8859-1, UTF-16 with either BOM, UTF-16BE, UTF-8), plus v2.2
+  3-character frames, whole-tag and per-frame unsynchronization,
+  extended headers and footers — all gated by the corpus's hand-crafted
+  tag zoo. Raw UTF-16 without a BOM assumes little-endian.
 
 ## WebP: accepted scope limits
 
