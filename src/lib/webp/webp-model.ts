@@ -9,7 +9,7 @@ import { replayOutput } from '../model'
 import type { DecodeStep, WebpCodeWhich, WebpImageRole } from '../steps'
 import { decodeWebpSteps, type WebpDecodeResult, type WebpTransformInfo } from './decode-vp8l'
 import type { Vp8FrameHeader } from './vp8/frame-header'
-import type { Vp8Mb } from './vp8/mb-modes'
+import type { Vp8Mb, Vp8RowSnapshot } from './vp8/mb-modes'
 import type { Vp8MbData } from './vp8/tokens'
 import type { Vp8Planes } from './vp8/reconstruct'
 import { applyInverseTransforms, argbToRgba, type TransformRecord } from './transforms'
@@ -60,6 +60,8 @@ export interface WebpVp8Model {
   residuals: (Vp8MbData | null)[]
   /** The reconstructed planes (post loop filter). */
   planes: Vp8Planes
+  /** Per-row EC replay snapshots (the EC tab re-derives token bools). */
+  rowSnapshots: Vp8RowSnapshot[]
 }
 
 export interface WebpChunkModel {
@@ -476,6 +478,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
       })),
       residuals: kf.residuals,
       planes: kf.planes,
+      rowSnapshots: kf.rowSnapshots,
     }
   }
 

@@ -8,6 +8,7 @@ import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
+import Vp8EcPanel from '@/components/panels/Vp8EcPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import { PREDICTOR_COLORS } from '@/lib/webp/constants'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -750,5 +751,93 @@ describe('lossy webp (VP8) UI', () => {
     await nextTick()
     const pendingAtEnd = wrapper.findAll('[data-testid="vp8-y-blocks"] .text-transparent').length
     expect(pendingAtEnd).toBe(0)
+  })
+})
+
+describe('Vp8EcPanel (the bool-decoder walk)', () => {
+  it('walks a header field step: the decisions, the interval, the strip', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Before any VP8 step: the hint.
+    expect(wrapper.text()).toContain('Step onto a VP8 field')
+    // A header field step: its recorded bools.
+    goToType(timeline, 'vp8:field', 2)
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-strip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-interval"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('binary decision')
+    // The next button advances the local cursor.
+    const before = wrapper.text()
+    await wrapper.find('[data-testid="vp8-ec-next"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).not.toBe(before)
+  })
+
+  it('builds the macroblock from a vp8:mb walk: chips fill, sub-blocks appear', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Find a B_PRED macroblock step (its sub-block grid is the point).
+    const bpIdx = timeline.steps.findIndex(
+      (s) => s.type === 'vp8:mb' && (s as { ymode: number }).ymode === 4,
+    )
+    expect(bpIdx).toBeGreaterThanOrEqual(0)
+    timeline.goTo(bpIdx)
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-subblocks"]').exists()).toBe(true)
+    // At decision 1 nothing is built yet: the chips are pending.
+    let pending = wrapper.findAll('[data-testid="vp8-ec-subblocks"] .border-dashed').length
+    expect(pending).toBe(16)
+    // Step through the whole walk: everything fills.
+    for (let i = 0; i < 200; i++) {
+      const next = wrapper.find('[data-testid="vp8-ec-next"]')
+      if (next.attributes('disabled') !== undefined) break
+      await next.trigger('click')
+    }
+    await nextTick()
+    pending = wrapper.findAll('[data-testid="vp8-ec-subblocks"] .border-dashed').length
+    expect(pending).toBe(0)
+    // The mode chips show real values.
+    expect(wrapper.text()).toContain('4×4 B_PRED')
+  })
+
+  it('walks a token step via the re-derivation, with the block grid', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const tokensIdx = timeline.steps.findIndex((s) => s.type === 'vp8:token')
+    expect(tokensIdx).toBeGreaterThanOrEqual(0)
+    timeline.goTo(tokensIdx)
+    await nextTick()
+    // The re-derived bools render (the walk header + interval).
+    expect(wrapper.text()).toContain('binary decision')
+    expect(wrapper.find('[data-testid="vp8-ec-interval"]').exists()).toBe(true)
+    // The block grid shows the decoded block's positions.
+    expect(wrapper.find('[data-testid="vp8-ec-blockgrid"]').exists()).toBe(true)
+    // A later token of the same macroblock: the ordinal moves without
+    // re-deriving (the cache) — the walk still renders.
+    const step = timeline.steps[tokensIdx] as { mbRow: number; mbCol: number }
+    const nextIdx = timeline.steps.findIndex(
+      (s, i) =>
+        i > tokensIdx &&
+        s.type === 'vp8:token' &&
+        (s as { mbRow: number; mbCol: number }).mbRow === step.mbRow &&
+        (s as { mbRow: number; mbCol: number }).mbCol === step.mbCol,
+    )
+    if (nextIdx > tokensIdx) {
+      timeline.goTo(nextIdx)
+      await nextTick()
+      expect(wrapper.text()).toContain('binary decision')
+    }
+  })
+
+  it('a row step explains it has no bool decisions', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    goToType(timeline, 'vp8:row', 0)
+    await nextTick()
+    expect(wrapper.text()).toContain('no bool-decoder decisions')
   })
 })

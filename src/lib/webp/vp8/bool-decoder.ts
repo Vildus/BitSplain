@@ -44,8 +44,29 @@ export class Vp8BoolDecoder {
   private bools: Vp8BoolRecord[] = []
   /** When true, decisions are not recorded (the token decode —
    *  millions of bools on real files; the EC-tab walk for tokens
-   *  gets its own design in a later stage). */
+   *  re-derives them on demand via the row snapshots). */
   quiet = false
+
+  snapshot(): Vp8BoolSnapshot {
+    return {
+      range: this.range,
+      value: this.value,
+      bitCount: this.bitCount,
+      offs: this.offs,
+      anchorOffs: this.anchorOffs,
+      quiet: this.quiet,
+    }
+  }
+
+  restore(s: Vp8BoolSnapshot): void {
+    this.range = s.range
+    this.value = s.value
+    this.bitCount = s.bitCount
+    this.offs = s.offs
+    this.anchorOffs = s.anchorOffs
+    this.quiet = s.quiet
+    this.bools = []
+  }
 
   constructor(
     private readonly bytes: Uint8Array,
@@ -139,7 +160,10 @@ export class Vp8BoolDecoder {
         this.bitCount = 0
       }
     }
-    const { bitStart, bitEnd } = this.quiet ? { bitStart: 0, bitEnd: 0 } : this.anchor()
+    // The anchor bookkeeping ALWAYS runs (the EC replay's quiet phase
+    // must keep the anchor advancing so the re-recorded spans are
+    // honest); only the record push is quiet.
+    const { bitStart, bitEnd } = this.anchor()
     if (!this.quiet) {
       this.bools.push({
         prob,
@@ -181,6 +205,17 @@ export class Vp8BoolDecoder {
     for (let i = n - 1; i >= 0; i--) v = v | (this.literal(context) << i)
     return v
   }
+}
+
+/** The decoder state, for snapshots (the EC replay restores a row's
+ *  state and re-records just the target macroblock's tokens). */
+export interface Vp8BoolSnapshot {
+  range: number
+  value: number
+  bitCount: number
+  offs: number
+  anchorOffs: number
+  quiet: boolean
 }
 
 /** Attach a symbol step's bool records; ergonomic builder. */

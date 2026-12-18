@@ -12,7 +12,7 @@
 import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokenStep } from '../../steps'
 import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
-import { Vp8BoolDecoder, withBools } from './bool-decoder'
+import { Vp8BoolDecoder, withBools, type Vp8BoolSnapshot } from './bool-decoder'
 import { buildBands, parseResiduals, type Vp8MbData, type Vp8NzState } from './tokens'
 import { planesToRgba, reconstructFrame, type Vp8Planes } from './reconstruct'
 import {
@@ -70,6 +70,20 @@ const SUBBLOCK_CTX: string[][] = Array.from({ length: 16 }, (_, b) =>
   Array.from({ length: 9 }, (_, n) => `4×4 #${b}, node ${n}`),
 )
 
+/** A macroblock row's starting state for the EC replay: the token
+ *  decoder snapshot plus the row's nz context. Cheap (one per row)
+ *  and enough to re-derive ANY macroblock's tokens in that row in
+ *  O(row): restore, quietly replay the earlier macroblocks of the
+ *  row (feeding nz), then record the target. */
+export interface Vp8RowSnapshot {
+  mbRow: number
+  decoder: Vp8BoolSnapshot
+  above: Uint8Array
+  aboveDc: Uint8Array
+  left: number
+  leftDc: number
+}
+
 export interface Vp8KeyframeResult {
   header: Vp8FrameHeader
   /** The macroblocks, raster order (row-major). */
@@ -86,6 +100,8 @@ export interface Vp8KeyframeResult {
   planes: Vp8Planes
   /** The final RGBA pixels (fancy-upsamples chroma like dwebp). */
   pixels: Uint8Array
+  /** Per-row EC replay snapshots (the EC tab re-derives token bools). */
+  rowSnapshots: Vp8RowSnapshot[]
 }
 
 /** The per-MB dequant factors (libvpx quant_common.c). */
@@ -267,6 +283,7 @@ export function* decodeVp8Keyframe(
     tokenBytesConsumed: tokenResult.tokenBytesConsumed,
     planes: tokenResult.planes,
     pixels: tokenResult.pixels,
+    rowSnapshots: tokenResult.rowSnapshots,
   }
 }
 
@@ -283,7 +300,10 @@ function* decodeAndReconstruct(
   mbs: Vp8Mb[],
 ): Generator<
   DecodeStep,
-  Pick<Vp8KeyframeResult, 'residuals' | 'planes' | 'pixels' | 'tokenBytesConsumed'>
+  Pick<
+    Vp8KeyframeResult,
+    'residuals' | 'planes' | 'pixels' | 'tokenBytesConsumed' | 'rowSnapshots'
+  >
 > {
   const mbW = (header.width + 15) >> 4
   const mbH = (header.height + 15) >> 4
@@ -310,6 +330,7 @@ function* decodeAndReconstruct(
     left: 0,
     leftDc: 0,
   }
+  const rowSnapshots: Vp8RowSnapshot[] = []
 
   // The mode info the reconstructor wants, derived from the MB parse.
   const residuals: (Vp8MbData | null)[] = []
@@ -318,6 +339,16 @@ function* decodeAndReconstruct(
     nz.left = 0
     nz.leftDc = 0
     const tokenDec = partDecoders[row & (numParts - 1)]!
+    // The row's EC replay snapshot: taken before its first
+    // macroblock's tokens.
+    rowSnapshots.push({
+      mbRow: row,
+      decoder: tokenDec.snapshot(),
+      above: nz.above.slice(),
+      aboveDc: nz.aboveDc.slice(),
+      left: nz.left,
+      leftDc: nz.leftDc,
+    })
     for (let col = 0; col < mbW; col++) {
       const mb = mbs[row * mbW + col]!
       const isI4x4 = mb.ymode === B_PRED
@@ -417,5 +448,5 @@ function* decodeAndReconstruct(
     description: `Upsample chroma (fancy) and convert YUV → RGBA: ${header.width}×${header.height} pixels`,
     bools: [],
   }
-  return { residuals, planes, pixels, tokenBytesConsumed }
+  return { residuals, planes, pixels, tokenBytesConsumed, rowSnapshots }
 }

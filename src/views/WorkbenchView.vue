@@ -107,7 +107,8 @@ const visibleTabs = computed(() =>
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
-      (tab.id !== 'blocks' || (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4)) &&
+      (tab.id !== 'blocks' ||
+        (scopeKind.value !== 'lzma' && !fileStore.isJpeg && !fileStore.isLz4 && !fileStore.isLossyWebp)) &&
       (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus || fileStore.isMp3) &&
       (tab.id !== 'celt' || scopeKind.value === 'opus') &&
       (tab.id !== 'silk' || scopeKind.value === 'opus') &&
@@ -115,7 +116,8 @@ const visibleTabs = computed(() =>
         scopeKind.value === 'opus' ||
         scopeKind.value === 'lzma' ||
         scopeKind.value === 'xz' ||
-        scopeKind.value === '7z') &&
+        scopeKind.value === '7z' ||
+        fileStore.isLossyWebp) &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&

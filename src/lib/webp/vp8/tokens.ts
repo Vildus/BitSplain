@@ -70,6 +70,10 @@ export interface Vp8TokenEvent {
   dequant?: number
 }
 
+/** Called after each token event completes (the EC replay uses it to
+ *  slice the recording decoder's bools per event). */
+export type Vp8TokenEventHook = (event: Vp8TokenEvent) => void
+
 /**
  * Read one block's coefficients, recording a token event per decoded
  * event (EOB gate, zero runs grouped, each coefficient). Returns the
@@ -87,10 +91,12 @@ function getCoeffs(
   events: Vp8TokenEvent[],
   plane: number,
   block: number,
+  onEvent?: Vp8TokenEventHook,
 ): number {
   const pushEvent = (ev: Omit<Vp8TokenEvent, 'bitStart' | 'bitEnd'>, bitStart: number): void => {
     const end = dec.bytePos() * 8
     events.push({ ...ev, bitStart, bitEnd: Math.max(end, bitStart + 1) })
+    onEvent?.(events[events.length - 1]!)
   }
   let p = probs[n]![ctx]!
   for (; n < 16; ++n) {
@@ -199,6 +205,7 @@ export function parseResiduals(
   isI4x4: boolean,
   nz: Vp8NzState,
   mbX: number,
+  onEvent?: Vp8TokenEventHook,
 ): Vp8MbData {
   const coeffs = new Int16Array(384)
   const dc = new Int16Array(16)
@@ -215,7 +222,7 @@ export function parseResiduals(
   if (!isI4x4) {
     // The Y2 block: the 16 luma DCs, Walsh–Hadamard coded.
     const ctx = nz.aboveDc[mbX]! + nz.leftDc
-    const nzv = getCoeffs(dec, bands[1]!, ctx, q.y2, 0, dc, 0, events, 0, 0)
+    const nzv = getCoeffs(dec, bands[1]!, ctx, q.y2, 0, dc, 0, events, 0, 0, onEvent)
     nz.aboveDc[mbX] = nz.leftDc = nzv > 0 ? 1 : 0
     if (nzv > 1) {
       // more than just the DC → the full transform
@@ -247,7 +254,7 @@ export function parseResiduals(
     let nzCoeffs = 0
     for (let x = 0; x < 4; ++x) {
       const ctx = l + (tnz & 1)
-      const nzv = getCoeffs(dec, acProbs, ctx, q.y1, first, coeffs, dst, events, 1, y * 4 + x)
+      const nzv = getCoeffs(dec, acProbs, ctx, q.y1, first, coeffs, dst, events, 1, y * 4 + x, onEvent)
       l = nzv > first ? 1 : 0
       tnz = ((tnz >>> 1) | (l << 7)) >>> 0
       nzCoeffs = nzCodeBits(nzCoeffs, nzv, coeffs[dst] !== 0 ? 1 : 0)
@@ -270,7 +277,7 @@ export function parseResiduals(
       let l = lnz & 1
       for (let x = 0; x < 2; ++x) {
         const ctx = l + (tnz & 1)
-        const nzv = getCoeffs(dec, bands[2]!, ctx, q.uv, 0, coeffs, dst, events, 2 + ch / 2, y * 2 + x)
+        const nzv = getCoeffs(dec, bands[2]!, ctx, q.uv, 0, coeffs, dst, events, 2 + ch / 2, y * 2 + x, onEvent)
         l = nzv > 0 ? 1 : 0
         tnz = ((tnz >>> 1) | (l << 3)) >>> 0
         nzCoeffs = nzCodeBits(nzCoeffs, nzv, coeffs[dst] !== 0 ? 1 : 0)

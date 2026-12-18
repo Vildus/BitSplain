@@ -166,6 +166,31 @@ test.describe('WebP images', () => {
     }, firstEcField)
     await expect(page.getByTestId('bitstream-panel')).toContainText('renormalization pulled')
 
+    // The EC tab: the bool-decoder walk (the LZMA EC treatment).
+    await page.getByTestId('tab-ec').click()
+    await expect(page.getByTestId('vp8-ec-panel')).toBeVisible()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'vp8:mb')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('vp8-ec-panel')).toContainText('binary decision')
+    await expect(page.getByTestId('vp8-ec-strip')).toBeVisible()
+    // The token walk (re-derived on demand).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'vp8:token')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('vp8-ec-panel')).toContainText('binary decision')
+    await expect(page.getByTestId('vp8-ec-blockgrid')).toBeVisible()
+
     // The step log tells the VP8 story: macroblocks and their tokens.
     await page.getByTestId('tab-bitstream').click()
     const mbSteps = await page.evaluate(() => {
