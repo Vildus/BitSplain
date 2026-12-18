@@ -376,6 +376,29 @@ export const B_PRED = 4
 
 export const YMODE_NAMES = ['DC_PRED', 'V_PRED', 'H_PRED', 'TM_PRED', 'B_PRED (4×4)']
 export const UV_MODE_NAMES = ['DC_PRED', 'V_PRED', 'H_PRED', 'TM_PRED']
+
+/** Human explanations of the luma 4×4 modes (what each predictor
+ *  actually computes — the pixel-hover toolbox's text). */
+export const BMODE_EXPLANATIONS: readonly string[] = [
+  'the average of the 4 pixels above and the 4 to the left',
+  'true motion: left + top − top-left, clamped to 0–255',
+  'vertical: pairs of the pixels above, averaged with a half shift right',
+  'horizontal: pairs of the pixels to the left, averaged with a half shift down',
+  'down-left: each pixel averages the three samples running up-right from above',
+  'down-right: each pixel averages the three samples running up-left to the top-left corner',
+  'vertical-right: the pixels above with a half shift, mixed toward the diagonal',
+  "vertical-left: the pixels above, continuing past the block's top-right",
+  'horizontal-down: the pixels to the left with a half shift, mixed toward the diagonal',
+  'horizontal-up: the pixels to the left, continuing below the block',
+]
+
+/** The 16×16 / chroma mode explanations (the same idea, coarser). */
+export const SQUARE_EXPLANATIONS: readonly string[] = [
+  'the average of the pixels above and to the left (127/129 at the frame edges)',
+  'copies the row of pixels above',
+  'copies the column of pixels to the left',
+  'true motion: left + top − top-left, clamped to 0–255',
+]
 export const BMODE_NAMES = [
   'B_DC_PRED', 'B_TM_PRED', 'B_VE_PRED', 'B_HE_PRED',
   'B_LD_PRED', 'B_RD_PRED', 'B_VR_PRED', 'B_VL_PRED',

@@ -21,7 +21,15 @@
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
-import { mbColor } from '@/lib/webp/vp8/colors'
+import { BMODE_COLORS, mbColor } from '@/lib/webp/vp8/colors'
+import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
+import {
+  BMODE_EXPLANATIONS,
+  BMODE_NAMES,
+  SQUARE_EXPLANATIONS,
+  UV_MODE_NAMES,
+  YMODE_NAMES,
+} from '@/lib/webp/vp8/tables'
 import { computed, ref, watch } from 'vue'
 import type { PngImageInfo } from '@/lib/png/pixels'
 import {
@@ -249,21 +257,38 @@ const mainPixels = computed<Uint8Array>(() => {
           ? (views?.idctRgba ?? m.pixels)
           : m.pixels
     if (lossyOverlay.value === 'off') return base
-    // Blend each macroblock's coloring over its 16×16 area.
+    // Blend the macroblock map over the image — at the same
+    // resolution the Macroblocks tab shows: B_PRED macroblocks
+    // color each 4×4 sub-block by its own mode (the map IS sub-block
+    // resolved there), everything else per macroblock.
     const t = overlayOpacity.value
     const out = new Uint8Array(base.length)
     out.set(base)
-    for (const mb of v.mbs) {
-      const color = mbColor(mb, lossyOverlay.value)
-      const x0 = mb.mbCol * 16
-      const y0 = mb.mbRow * 16
-      for (let y = y0; y < Math.min(y0 + 16, m.height); y++) {
-        for (let x = x0; x < Math.min(x0 + 16, m.width); x++) {
+    const blend = (color: readonly [number, number, number], x0: number, y0: number, w: number, h: number): void => {
+      for (let y = y0; y < Math.min(y0 + h, m.height); y++) {
+        for (let x = x0; x < Math.min(x0 + w, m.width); x++) {
           const o = (y * m.width + x) * 4
           out[o] = base[o]! * (1 - t) + color[0] * t
           out[o + 1] = base[o + 1]! * (1 - t) + color[1] * t
           out[o + 2] = base[o + 2]! * (1 - t) + color[2] * t
         }
+      }
+    }
+    for (const mb of v.mbs) {
+      const x0 = mb.mbCol * 16
+      const y0 = mb.mbRow * 16
+      if (lossyOverlay.value === 'ymode' && mb.ymode === 4) {
+        for (let n = 0; n < 16; n++) {
+          blend(
+            BMODE_COLORS[mb.bmodes[n] ?? 0] ?? [71, 85, 105],
+            x0 + (n % 4) * 4,
+            y0 + Math.floor(n / 4) * 4,
+            4,
+            4,
+          )
+        }
+      } else {
+        blend(mbColor(mb, lossyOverlay.value), x0, y0, 16, 16)
       }
     }
     return out
@@ -587,6 +612,81 @@ const hoverSub = computed(() => {
     swatch: [(px >>> 16) & 0xff, (px >>> 8) & 0xff, px & 0xff] as [number, number, number],
     title: `palette index ${h.x}`,
     lines: [`#${px.toString(16).padStart(8, '0')} — alpha ${(px >>> 24) & 0xff}`],
+  }
+})
+
+/** The lossy hover: which macroblock/sub-block the pixel belongs to,
+ *  its prediction mode WITH an explanation, and the prediction math
+ *  (the predicted luma computed on demand from the pre-filter
+ *  planes — a single block, so no dependency on the lazy full-frame
+ *  views), the actual, and the residual delta. */
+const lossyHover = computed<
+  | {
+      mbRow: number
+      mbCol: number
+      sub: number
+      segmentId: number
+      modeName: string
+      explanation: string
+      chromaModeName: string
+      predLuma: number
+      actualLuma: number
+      delta: number
+      rgba: [number, number, number, number] | null
+      left: number | null
+      top: number | null
+      topLeft: number | null
+    }
+  | null
+>(() => {
+  const m = model.value
+  const h = hovered.value
+  if (!m || !m.lossy || !h) return null
+  if (activeSubImage.value) return null
+  if (h.x >= m.width || h.y >= m.height) return null
+  const v = m.vp8!
+  const mbRow = Math.floor(h.y / 16)
+  const mbCol = Math.floor(h.x / 16)
+  const mb = v.mbs[mbRow * v.mbW + mbCol]
+  if (!mb) return null
+  // Only pixels whose row has reconstructed — the prediction reads
+  // the row above's ACTUAL pixels, which don't exist yet earlier.
+  const row = m.rows[h.y]
+  if (!row || row.stepIndex > timeline.current) return null
+  const sub = Math.floor((h.y % 16) / 4) * 4 + Math.floor((h.x % 16) / 4)
+  const is4x4 = mb.ymode === 4
+  const lumaMode = is4x4 ? (mb.bmodes[sub] ?? 0) : mb.ymode
+  // The prediction at this pixel, on demand (the oracle-backed
+  // functions reading the pre-filter planes).
+  let predLuma: number
+  if (is4x4) {
+    const values = predictLuma4(v.preFilter, mbCol, mbRow, sub, lumaMode, mbCol === v.mbW - 1)
+    predLuma = values[(h.y % 4) * 4 + (h.x % 4)]!
+  } else {
+    const values = predictSquare(v.preFilter, 0, mbCol * 16, mbRow * 16, 16, lumaMode)
+    predLuma = values[(h.y % 16) * 16 + (h.x % 16)]!
+  }
+  const pre = v.preFilter
+  const actualLuma = pre.y[h.y * pre.yStride + h.x]!
+  const at = (x: number, y: number): number | null =>
+    x >= 0 && y >= 0 && x < pre.yStride ? (pre.y[y * pre.yStride + x] ?? null) : null
+  return {
+    mbRow,
+    mbCol,
+    sub,
+    segmentId: mb.segmentId,
+    modeName: is4x4 ? (BMODE_NAMES[lumaMode] ?? '?') : (YMODE_NAMES[lumaMode] ?? '?'),
+    explanation: is4x4
+      ? (BMODE_EXPLANATIONS[lumaMode] ?? '')
+      : (SQUARE_EXPLANATIONS[lumaMode] ?? ''),
+    chromaModeName: UV_MODE_NAMES[mb.uvmode] ?? '?',
+    predLuma,
+    actualLuma,
+    delta: actualLuma - predLuma,
+    rgba: rgbaAt(h.x, h.y),
+    left: h.x > 0 ? at(h.x - 1, h.y) : null,
+    top: h.y > 0 ? at(h.x, h.y - 1) : null,
+    topLeft: h.x > 0 && h.y > 0 ? at(h.x - 1, h.y - 1) : null,
   }
 })
 
@@ -975,6 +1075,52 @@ function roleCss(role: ViewRole): string {
         </p>
         <p v-for="line in hoverSub.lines" :key="line" class="text-[11px] leading-relaxed text-slate-400">
           {{ line }}
+        </p>
+      </template>
+
+      <!-- Main image (lossy): the block, its mode, the prediction math -->
+      <template v-else-if="lossyHover">
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hovered!.x }}, {{ hovered!.y }}) — macroblock
+          ({{ lossyHover.mbRow }},{{ lossyHover.mbCol }}){{
+            model?.vp8?.mbs[lossyHover.mbRow * (model.vp8?.mbW ?? 1) + lossyHover.mbCol]?.ymode === 4
+              ? `, sub-block ${lossyHover.sub}`
+              : ''
+          }}{{ lossyHover.segmentId ? `, segment ${lossyHover.segmentId}` : '' }}
+          — luma predictor
+          <span class="font-bold text-sky-300">{{ lossyHover.modeName }}</span>
+        </p>
+        <p class="mb-1 text-[11px] leading-relaxed text-slate-400" data-testid="vp8-hover-explanation">
+          {{ lossyHover.explanation }}. Chroma: {{ lossyHover.chromaModeName }}.
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+          <span class="flex items-center gap-1 text-slate-400">
+            RGBA:
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${lossyHover.rgba?.[0]}, ${lossyHover.rgba?.[1]}, ${lossyHover.rgba?.[2]})` }"
+            />
+            {{ lossyHover.rgba?.join(', ') }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            L: <span class="inline-block size-3 rounded-sm border border-black/30" :style="{ backgroundColor: `rgb(${lossyHover.left ?? 0},${lossyHover.left ?? 0},${lossyHover.left ?? 0})` }" /> {{ lossyHover.left ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            T: <span class="inline-block size-3 rounded-sm border border-black/30" :style="{ backgroundColor: `rgb(${lossyHover.top ?? 0},${lossyHover.top ?? 0},${lossyHover.top ?? 0})` }" /> {{ lossyHover.top ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            TL: <span class="inline-block size-3 rounded-sm border border-black/30" :style="{ backgroundColor: `rgb(${lossyHover.topLeft ?? 0},${lossyHover.topLeft ?? 0},${lossyHover.topLeft ?? 0})` }" /> {{ lossyHover.topLeft ?? '—' }}
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-slate-400" data-testid="vp8-hover-math">
+          predicted luma
+          <span class="text-sky-300">{{ lossyHover.predLuma }}</span>
+          + residual
+          <span :class="lossyHover.delta >= 0 ? 'text-amber-300' : 'text-sky-300'">
+            {{ lossyHover.delta >= 0 ? `+${lossyHover.delta}` : lossyHover.delta }}
+          </span>
+          = pre-filter luma {{ lossyHover.actualLuma }} — the deblocking filter may have
+          nudged the final pixel
         </p>
       </template>
 

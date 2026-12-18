@@ -331,6 +331,19 @@ test.describe('WebP images', () => {
     }, cursorPos)
     expect(blueFound).toBe(true)
 
+    // The pixel hover explains the block, its mode, the math.
+    await page.getByTestId('tab-image').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.getByTestId('image-canvas').hover({ position: { x: 100, y: 100 } })
+    await expect(page.getByTestId('vp8-hover-explanation')).toBeVisible()
+    await expect(page.getByTestId('predictor-math')).toContainText('luma predictor')
+
     // The rows interleave with the tokens: at a mid-frame token, the
     // image has already painted some rows (the honest order).
     const paintedRows = await page.evaluate(() => {

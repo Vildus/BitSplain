@@ -653,6 +653,13 @@ describe('OverviewPanel webp section', () => {
   })
 })
 
+/** Jump the panel's timeline store to the end (everything decoded). */
+function timeline0(wrapper: ReturnType<typeof mount>): void {
+  const vm = wrapper.vm as unknown as { $pinia: { _s: Map<string, { goTo(i: number): void; steps: unknown[] }> } }
+  const timeline = vm.$pinia._s.get('timeline')!
+  timeline.goTo(timeline.steps.length - 1)
+}
+
 describe('lossy webp (VP8) UI', () => {
   it('the vp8 steps are VISIBLE in the timeline (the category-filter regression)', () => {
     // The filter's enable-map is built from STEP_CATEGORIES — a
@@ -853,6 +860,66 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     // Non-token steps: no cursor.
     expect(tokenBlockRect({ type: 'vp8:mb', mbRow: 0, mbCol: 0, plane: 1, block: 0 })).toBeNull()
     expect(tokenBlockRect(null)).toBeNull()
+  })
+
+  it('the luma-modes overlay resolves B_PRED macroblocks to their sub-blocks', async () => {
+    const { pinia, view } = setup('webp-lossy')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline0(wrapper)
+    await view.setTab('image')
+    // Overlay the luma modes at full opacity.
+    await wrapper.find('[data-testid="vp8-overlay-ymode"]').trigger('click')
+    await wrapper.find('[data-testid="overlay-opacity"]').setValue(100)
+    await nextTick()
+    // The canvas renders through PixelCanvas — check its pixels prop
+    // (the panel's mainPixels) for sub-block resolution: a B_PRED
+    // macroblock's area must contain more than ONE distinct color
+    // (its sub-block modes), unlike the 16×16 overlay.
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels: Uint8Array = canvas.props('pixels')
+    const m = useFileStore().model
+    const vp8Model = m?.kind === 'webp' ? m.vp8 : null
+    expect(vp8Model).not.toBeNull()
+    // Find a B_PRED macroblock.
+    const bpIdx = vp8Model!.mbs.findIndex((mb) => mb.ymode === 4)
+    expect(bpIdx).toBeGreaterThanOrEqual(0)
+    const mb = vp8Model!.mbs[bpIdx]!
+    const colors = new Set<string>()
+    for (let n = 0; n < 16; n++) {
+      const px = mb.mbCol * 16 + (n % 4) * 4
+      const py = mb.mbRow * 16 + Math.floor(n / 4) * 4
+      const o = (py * ((m as { width: number }).width) + px) * 4
+      colors.add(`${pixels[o]!},${pixels[o + 1]!},${pixels[o + 2]!}`)
+    }
+    // The sub-block modes differ → at least 2 distinct colors.
+    expect(colors.size).toBeGreaterThan(1)
+  })
+
+  it('the pixel hover explains the block, its mode, and the prediction math', async () => {
+    const { pinia, view } = setup('webp-lossy')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline0(wrapper)
+    await view.setTab('image')
+    // Hover a pixel inside a macroblock with coefficients.
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    canvas.vm.$emit('hover', { x: 5, y: 5 })
+    await nextTick()
+    const box = wrapper.find('[data-testid="predictor-math"]')
+    expect(box.exists()).toBe(true)
+    expect(box.text()).toContain('macroblock (0,0)')
+    expect(box.text()).toContain('luma predictor')
+    expect(wrapper.find('[data-testid="vp8-hover-explanation"]').exists()).toBe(true)
+    const math = wrapper.find('[data-testid="vp8-hover-math"]').text()
+    expect(math).toContain('predicted luma')
+    expect(math).toContain('residual')
+    // The math holds: predicted + residual === the pre-filter luma
+    // (the panel computes it from the same oracle-backed functions).
+    const pred = Number(/predicted luma\s+(\d+)/.exec(math)?.[1])
+    const res = Number(/residual\s+([+-]?\d+)/.exec(math)?.[1])
+    const actual = Number(/pre-filter luma\s+(\d+)/.exec(math)?.[1])
+    expect(pred + res).toBe(actual)
   })
 
   it('a row step explains it has no bool decisions', async () => {
