@@ -17,7 +17,7 @@ import { DEFAULT_TOKEN_PROBS } from './tables'
 const K_BANDS = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
 
 /** Decode order → natural (row-major) position. */
-const K_ZIGZAG = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+export const K_ZIGZAG = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
 
 /** Large-value category extra-bit probabilities (libwebp kCat3..6). */
 const K_CAT3 = [173, 148, 140]
@@ -56,9 +56,25 @@ export function defaultBands(): Vp8Bands {
 /** One block's dequant pair: [dc, ac] (libwebp's quant_t). */
 export type Vp8Dq = readonly [number, number]
 
+/** One decoded token event (a coefficient, a zero run, an EOB) with
+ *  its byte span — the raw material for the per-token steps. */
+export interface Vp8TokenEvent {
+  bitStart: number
+  bitEnd: number
+  /** 0 = Y2, 1 = Y, 2 = U, 3 = V. */
+  plane: number
+  block: number
+  kind: 'coeff' | 'zero' | 'eob'
+  position: number
+  value: number
+  dequant?: number
+}
+
 /**
- * Read one block's coefficients. Returns the position of the last
- * non-zero coefficient plus one (0 = empty block), libwebp-exact.
+ * Read one block's coefficients, recording a token event per decoded
+ * event (EOB gate, zero runs grouped, each coefficient). Returns the
+ * position of the last non-zero coefficient plus one (0 = empty
+ * block), libwebp-exact.
  */
 function getCoeffs(
   dec: Vp8BoolDecoder,
@@ -68,17 +84,37 @@ function getCoeffs(
   n: number,
   out: Int16Array,
   outOff: number,
+  events: Vp8TokenEvent[],
+  plane: number,
+  block: number,
 ): number {
+  const pushEvent = (ev: Omit<Vp8TokenEvent, 'bitStart' | 'bitEnd'>, bitStart: number): void => {
+    const end = dec.bytePos() * 8
+    events.push({ ...ev, bitStart, bitEnd: Math.max(end, bitStart + 1) })
+  }
   let p = probs[n]![ctx]!
   for (; n < 16; ++n) {
-    if (dec.decision(p[0]!, 'coeffs EOB') === 0) return n // previous coeff was last
+    const gateStart = dec.bytePos() * 8
+    if (dec.decision(p[0]!, 'coeffs EOB') === 0) {
+      pushEvent({ plane, block, kind: 'eob', position: n, value: 0 }, gateStart)
+      return n // previous coeff was last
+    }
+    // Zero run: consecutive ZERO tokens, each advancing one position.
+    const runFirst = n
+    const runStart = dec.bytePos() * 8
+    let runLen = 0
     while (dec.decision(p[1]!, 'coeffs zero run') === 0) {
-      // sequence of zero coefficients
+      runLen++
       ++n
       p = probs[n]![0]!
+      if (n === 16) break
+    }
+    if (runLen > 0) {
+      pushEvent({ plane, block, kind: 'zero', position: runFirst, value: runLen }, runStart)
       if (n === 16) return 16
     }
-    // a non-zero coefficient: its magnitude, then its sign.
+    // A non-zero coefficient: its magnitude, then its sign.
+    const coeffStart = dec.bytePos() * 8
     let v: number
     const pCtx = probs[n + 1]!
     if (dec.decision(p[2]!, 'coeffs magnitude') === 0) {
@@ -111,8 +147,10 @@ function getCoeffs(
       }
       p = pCtx[2]!
     }
-    out[outOff + K_ZIGZAG[n]!] =
-      (dec.decision(128, 'coeff sign') === 1 ? -v : v) * dq[n > 0 ? 1 : 0]
+    const dequant = dq[n > 0 ? 1 : 0]
+    const token = dec.decision(128, 'coeff sign') === 1 ? -v : v
+    out[outOff + K_ZIGZAG[n]!] = token * dequant
+    pushEvent({ plane, block, kind: 'coeff', position: n, value: token, dequant }, coeffStart)
   }
   return 16
 }
@@ -134,6 +172,8 @@ export interface Vp8MbData {
   nzTotal: number
   /** True when the MB has no coefficients at all (filter f_inner gate). */
   allSkip: boolean
+  /** The token events, decode order (the per-token steps). */
+  events: Vp8TokenEvent[]
 }
 
 export interface Vp8NzState {
@@ -162,6 +202,7 @@ export function parseResiduals(
 ): Vp8MbData {
   const coeffs = new Int16Array(384)
   const dc = new Int16Array(16)
+  const events: Vp8TokenEvent[] = []
   let dst = 0
   let first: number
   let acProbs: number[][][]
@@ -174,7 +215,7 @@ export function parseResiduals(
   if (!isI4x4) {
     // The Y2 block: the 16 luma DCs, Walsh–Hadamard coded.
     const ctx = nz.aboveDc[mbX]! + nz.leftDc
-    const nzv = getCoeffs(dec, bands[1]!, ctx, q.y2, 0, dc, 0)
+    const nzv = getCoeffs(dec, bands[1]!, ctx, q.y2, 0, dc, 0, events, 0, 0)
     nz.aboveDc[mbX] = nz.leftDc = nzv > 0 ? 1 : 0
     if (nzv > 1) {
       // more than just the DC → the full transform
@@ -206,7 +247,7 @@ export function parseResiduals(
     let nzCoeffs = 0
     for (let x = 0; x < 4; ++x) {
       const ctx = l + (tnz & 1)
-      const nzv = getCoeffs(dec, acProbs, ctx, q.y1, first, coeffs, dst)
+      const nzv = getCoeffs(dec, acProbs, ctx, q.y1, first, coeffs, dst, events, 1, y * 4 + x)
       l = nzv > first ? 1 : 0
       tnz = ((tnz >>> 1) | (l << 7)) >>> 0
       nzCoeffs = nzCodeBits(nzCoeffs, nzv, coeffs[dst] !== 0 ? 1 : 0)
@@ -229,7 +270,7 @@ export function parseResiduals(
       let l = lnz & 1
       for (let x = 0; x < 2; ++x) {
         const ctx = l + (tnz & 1)
-        const nzv = getCoeffs(dec, bands[2]!, ctx, q.uv, 0, coeffs, dst)
+        const nzv = getCoeffs(dec, bands[2]!, ctx, q.uv, 0, coeffs, dst, events, 2 + ch / 2, y * 2 + x)
         l = nzv > 0 ? 1 : 0
         tnz = ((tnz >>> 1) | (l << 3)) >>> 0
         nzCoeffs = nzCodeBits(nzCoeffs, nzv, coeffs[dst] !== 0 ? 1 : 0)
@@ -248,7 +289,7 @@ export function parseResiduals(
   let nzTotal = 0
   for (let i = 0; i < 384; i++) if (coeffs[i] !== 0) nzTotal++
 
-  return { coeffs, nonZeroY, nonZeroUV, nzTotal, allSkip: (nonZeroY | nonZeroUV) === 0 }
+  return { coeffs, nonZeroY, nonZeroUV, nzTotal, allSkip: (nonZeroY | nonZeroUV) === 0, events }
 }
 
 // ---------------------------------------------------------------------------

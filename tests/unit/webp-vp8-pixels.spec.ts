@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeVp8Keyframe } from '@/lib/webp/vp8/mb-modes'
+import { K_ZIGZAG as ZIGZAG } from '@/lib/webp/vp8/tokens'
 
 const dir = ensureCorpus('webp-lossy-corpus', () => {
   runScript('make-webp-lossy-corpus.py')
@@ -144,18 +145,67 @@ describe('VP8 reconstruction (S3+S4)', () => {
     }
   })
 
-  it('the step log covers every macroblock, token block set and row', () => {
+  it('the step log covers every macroblock, its tokens, and the rows — with honest anchors', () => {
     const { steps, keyframe } = decode('photo-q50.webp')
     const mbW = (keyframe.header.width + 15) >> 4
     const mbH = (keyframe.header.height + 15) >> 4
     expect(steps.filter((s) => s.type === 'vp8:mb')).toHaveLength(mbW * mbH)
-    expect(steps.filter((s) => s.type === 'vp8:tokens')).toHaveLength(mbW * mbH)
     expect(steps.filter((s) => s.type === 'vp8:row')).toHaveLength(mbH)
     // The per-MB residual data is complete (nulls only for skip MBs).
     expect(keyframe.residuals).toHaveLength(mbW * mbH)
     // The Y/U/V planes are MB-aligned.
     expect(keyframe.planes.y.length).toBe(16 * mbW * 16 * mbH)
     expect(keyframe.planes.u.length).toBe(8 * mbW * 8 * mbH)
+
+    // ---- per-token steps: every non-skipped MB's events, the values
+    // matching the residual arrays ----
+    const tokenSteps = steps.filter((s) => s.type === 'vp8:token')
+    expect(tokenSteps.length).toBeGreaterThan(mbW * mbH)
+    const seenCoeffs = new Map<number, number>()
+    for (const s of tokenSteps) {
+      if (s.type !== 'vp8:token' || s.kind !== 'coeff') continue
+      const mb = s.mbRow * mbW + s.mbCol
+      seenCoeffs.set(mb, (seenCoeffs.get(mb) ?? 0) + 1)
+      // The token × its dequant lands in the residual array.
+      const res = keyframe.residuals[mb]!
+      const off = s.plane === 0 ? -1 : s.plane === 1 ? s.block * 16 : 256 + (s.plane - 2) * 64 + s.block * 16
+      if (off >= 0) {
+        expect(res.coeffs[off + ZIGZAG[s.position]!]!, `MB ${mb} token at ${s.position}`).toBe(
+          s.value * (s.dequant ?? 1),
+        )
+      } else {
+        // Y2: the WHT output spreads into the Y blocks' DC slots —
+        // just check the token is a plausible WHT input.
+        expect(Math.abs(s.value)).toBeGreaterThan(0)
+      }
+    }
+    // Every non-skipped MB has coefficient events; skipped ones none.
+    for (let i = 0; i < mbW * mbH; i++) {
+      const res = keyframe.residuals[i]
+      if (res) expect(seenCoeffs.has(i), `MB ${i}`).toBe(true)
+      else expect(seenCoeffs.has(i), `skipped MB ${i}`).toBe(false)
+    }
+
+    // ---- honest anchors: each step highlights only its own bytes ----
+    const p0Start = 10 * 8 // the compressed header begins after the 10-byte tag
+    const p0End = keyframe.header.partition0End * 8
+    let mbSpans = 0
+    for (const s of steps) {
+      if (s.type === 'vp8:mb') {
+        // Within partition 0, and NOT the whole partition.
+        expect(s.bitStart, 'MB span start').toBeGreaterThanOrEqual(p0Start)
+        expect(s.bitEnd, 'MB span end').toBeLessThanOrEqual(p0End)
+        if (s.bitEnd - s.bitStart < p0End - p0Start) mbSpans++
+      } else if (s.type === 'vp8:field' && s.fields) {
+        // The header fields carry per-part bit fields whose spans
+        // lie inside the step's own span.
+        for (const f of s.fields) {
+          expect(f.bitStart, `field ${f.label} start`).toBeGreaterThanOrEqual(s.bitStart)
+          expect(f.bitEnd, `field ${f.label} end`).toBeLessThanOrEqual(s.bitEnd)
+        }
+      }
+    }
+    expect(mbSpans, 'macroblocks with their own (non-partition-wide) spans').toBe(mbW * mbH)
   })
 
   it('the flat image carries almost no coefficients, noise carries many', () => {

@@ -14,6 +14,7 @@
  */
 import { runDigits } from './bzip2/mtf'
 import { DISTANCE_MAP } from './webp/constants'
+import { K_ZIGZAG } from './webp/vp8/tokens'
 import type { DecodeStep } from './steps'
 
 const DISTANCE_MAP_X = DISTANCE_MAP.map((d) => d[0])
@@ -80,6 +81,20 @@ export function stepDescription(step: DecodeStep): string {
         : `AC: ${step.run} zero${step.run === 1 ? '' : 's'}, category ${step.size}, bits ${binary(step.bits, step.size)} → ${step.value} (zigzag ${step.natural})`
     case 'jpeg:eob':
       return `EOB: the remaining coefficients are zero`
+    case 'vp8:token': {
+      // The plane names: Y2 is the Walsh–Hadamard luma-DC block, Y the
+      // sixteen luma blocks, U/V the chroma.
+      const blockName =
+        step.plane === 0 ? 'Y2' : `${['', 'Y', 'U', 'V'][step.plane]} block ${step.block}`
+      if (step.kind === 'eob') {
+        return `${blockName}: end of block — the coefficients from position ${step.position} on are zero`
+      }
+      if (step.kind === 'zero') {
+        return `${blockName}: run of ${step.value} zero coefficient${step.value === 1 ? '' : 's'} (positions ${step.position}–${step.position + step.value - 1})`
+      }
+      const dequant = step.dequant ?? 1
+      return `${blockName}, position ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant} (natural position ${K_ZIGZAG[step.position]})`
+    }
     case 'jpeg:eob-run':
       return `EOB${step.r}: run of ${step.runLength} block${step.runLength === 1 ? '' : 's'} with an all-zero band (2^${step.r}${step.r ? ` + ${step.extraBits}` : ''})`
     case 'jpeg:refine-dc':

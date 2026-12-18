@@ -5,6 +5,7 @@
 import { runDigits } from '@/lib/bzip2/mtf'
 import { planeOffsetOf } from '@/lib/webp/constants'
 import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
+import { K_ZIGZAG } from '@/lib/webp/vp8/tokens'
 import type { DecodeStep } from '@/lib/steps'
 
 export interface StepField {
@@ -1344,9 +1345,25 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
       push('bool decisions', `${step.bools.length}`)
       break
-    case 'vp8:tokens': {
+    case 'vp8:token': {
       push('macroblock', `(${step.mbRow},${step.mbCol})`)
-      push('non-zero coefficients', step.skipped ? 'none (skip bit)' : `${step.nzTotal}`)
+      push(
+        'block',
+        step.plane === 0 ? 'Y2 (luma DCs)' : `${['', 'Y', 'U', 'V'][step.plane]} ${step.block}`,
+      )
+      if (step.kind === 'coeff') {
+        push('kind', 'coefficient')
+        push('position', `zigzag ${step.position} (natural ${K_ZIGZAG[step.position]})`)
+        push('token value', `${step.value}`)
+        if (step.dequant !== undefined) push('dequantized', `${step.value * step.dequant}`)
+      } else if (step.kind === 'zero') {
+        push('kind', 'zero run')
+        push('run length', `${step.value}`)
+        push('positions', `${step.position}–${step.position + step.value - 1}`)
+      } else {
+        push('kind', 'end of block')
+        push('from position', `${step.position}`)
+      }
       break
     }
     case 'vp8:row':

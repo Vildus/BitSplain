@@ -5,7 +5,7 @@
  * indices, token-probability updates) — one step per FIELD, the bool
  * decisions carried inside as records, walkable on the EC tab.
  */
-import type { DecodeStep } from '../../steps'
+import type { DecodeStep, StepBitField, Vp8BoolRecord } from '../../steps'
 import { withBools, Vp8BoolDecoder } from './bool-decoder'
 import { COEF_UPDATE_PROBS, DEFAULT_TOKEN_PROBS } from './tables'
 
@@ -90,6 +90,59 @@ const field = (
   }) as DecodeStep
 
 /**
+ * The semantic part a header bool belongs to (for the separate bit
+ * meanings in the Bit Stream view): bools decode in order, and
+ * consecutive bools of the same part merge into one colored field.
+ * The decoder's context strings carry the semantics.
+ */
+function headerPart(context: string): string {
+  let c = context.replace(/, node \d+$/, '').replace(/ sign$/, '')
+  let m = /quantizer (?:update|value), segment (\d)/.exec(c)
+  if (m) return `segment ${m[1]} quantizers`
+  m = /loop filter (?:update|value), segment (\d)/.exec(c)
+  if (m) return `segment ${m[1]} filter level`
+  m = /segment tree prob(?:ability)? (?:update )?(\d)/.exec(c)
+  if (m) return `segment tree probability ${m[1]}`
+  m = /token prob(?:ability)? (?:update gate )?\[(\d)\]/.exec(c)
+  if (m) return `block type ${m[1]} probability updates`
+  m = /(yDc|y2Dc|y2Ac|uvDc|uvAc) delta(?: present)?/.exec(c)
+  if (m) return `${m[1]} delta`
+  m = /(ref|mode) delta (\d)(?: update)?/.exec(c)
+  if (m) return `${m[1]} delta ${m[2]}`
+  return c
+}
+
+/** Attach a header field's per-part bit fields AND its bool records:
+ *  the Bit Stream view colors each semantic part separately. */
+function withHeaderFields<T extends DecodeStep>(step: T, dec: Vp8BoolDecoder): T & { bools: Vp8BoolRecord[] } {
+  const withFields = step as T & { bools: Vp8BoolRecord[]; fields?: StepBitField[] }
+  withFields.fields = headerPartFields(dec.peekBools())
+  return withBools(withFields, dec)
+}
+
+/** Per-part bit fields for a header step: its bool records, grouped
+ *  into consecutive same-part spans (each part its own color). */
+function headerPartFields(records: readonly Vp8BoolRecord[]): StepBitField[] {
+  const fields: StepBitField[] = []
+  for (const b of records) {
+    const part = headerPart(b.context)
+    const last = fields[fields.length - 1]
+    if (last && last.label === part) {
+      last.bitEnd = Math.max(last.bitEnd, b.bitEnd)
+    } else {
+      fields.push({
+        group: `vp8-header:${part}`,
+        role: 'argument',
+        bitStart: b.bitStart,
+        bitEnd: Math.max(b.bitEnd, b.bitStart + 1),
+        label: part,
+      })
+    }
+  }
+  return fields
+}
+
+/**
  * Decode the VP8 frame header from a chunk payload.
  * Returns the header and the header steps.
  */
@@ -165,11 +218,16 @@ export function* decodeVp8FrameHeader(
   const headerStart = payloadStart + 10
   const partition0End = headerStart + firstPartSize
   const dec = new Vp8BoolDecoder(bytes, headerStart, partition0End)
-  const pos = (): [number, number] => [dec.bytePos() * 8, dec.bytePos() * 8 + 1]
+  /** The field's honest anchor: the bytes its bools' renormalization
+   *  pulled (not just the decoder's final cursor position). */
+  const pos = (): [number, number] => {
+    const span = dec.collectedSpan()
+    return [span.bitStart, span.bitEnd]
+  }
 
   const colorSpace = dec.literal('color space')
   const clamping = dec.literal('clamping')
-  yield withBools(
+  yield withHeaderFields(
     field('vp8:field', ...pos(), `color space ${colorSpace}, clamping ${clamping}`, {}),
     dec,
   )
@@ -210,7 +268,7 @@ export function* decodeVp8FrameHeader(
         }
       }
     }
-    yield withBools(
+    yield withHeaderFields(
       field('vp8:field', ...pos(), `segmentation: enabled`, {}),
       dec,
     )
@@ -244,7 +302,7 @@ export function* decodeVp8FrameHeader(
       }
     }
   }
-  yield withBools(
+  yield withHeaderFields(
     field(
       'vp8:field',
       ...pos(),
@@ -256,7 +314,7 @@ export function* decodeVp8FrameHeader(
   // ---- partitions ----
   const partitionLog = dec.literalBits(2, 'log2 partition count')
   const partitionCount = 1 << partitionLog
-  yield withBools(
+  yield withHeaderFields(
     field('vp8:field', ...pos(), `${partitionCount} DCT partition${partitionCount === 1 ? '' : 's'}`, {}),
     dec,
   )
@@ -274,7 +332,7 @@ export function* decodeVp8FrameHeader(
   readDelta('y2Ac')
   readDelta('uvDc')
   readDelta('uvAc')
-  yield withBools(
+  yield withHeaderFields(
     field('vp8:field', ...pos(), `quant indices: y AC ${yAc} (deltas y_dc ${quantDeltas.yDc}, y2_dc ${quantDeltas.y2Dc}, y2_ac ${quantDeltas.y2Ac}, uv_dc ${quantDeltas.uvDc}, uv_ac ${quantDeltas.uvAc})`, {}),
     dec,
   )
@@ -296,7 +354,7 @@ export function* decodeVp8FrameHeader(
       }
     }
   }
-  yield withBools(
+  yield withHeaderFields(
     field('vp8:field', ...pos(), `token probabilities: ${tokenUpdates} update${tokenUpdates === 1 ? '' : 's'}${refreshEntropy ? ', entropy refreshed' : ''}`, {}),
     dec,
   )
@@ -307,7 +365,7 @@ export function* decodeVp8FrameHeader(
   if (coeffSkipEnabled) {
     coeffSkipFalse = dec.literalBits(8, 'prob skip false')
   }
-  yield withBools(
+  yield withHeaderFields(
     field('vp8:field', ...pos(), `coefficient skip: ${coeffSkipEnabled ? `enabled, P(encode tokens) = ${coeffSkipFalse}/256` : 'disabled'}`, {}),
     dec,
   )

@@ -661,7 +661,7 @@ describe('lossy webp (VP8) UI', () => {
     const visible = new Set(timeline.visibleStepIndices)
     for (let i = 0; i < timeline.steps.length; i++) {
       const s = timeline.steps[i]!
-      if (s.type === 'vp8:mb' || s.type === 'vp8:tokens' || s.type === 'vp8:row') {
+      if (s.type === 'vp8:mb' || s.type === 'vp8:token' || s.type === 'vp8:row') {
         expect(visible.has(i), `step ${i} (${s.type}) must be visible`).toBe(true)
       }
     }
@@ -721,9 +721,7 @@ describe('lossy webp (VP8) UI', () => {
     await nextTick()
     expect(wrapper.text()).toContain('token step')
     // At a macroblock's token step (a non-skipped one): the blocks render.
-    const tokensIdx = timeline.steps.findIndex(
-      (s) => s.type === 'vp8:tokens' && !(s as { skipped: boolean }).skipped,
-    )
+    const tokensIdx = timeline.steps.findIndex((s) => s.type === 'vp8:token')
     expect(tokensIdx).toBeGreaterThanOrEqual(0)
     timeline.goTo(tokensIdx)
     await nextTick()

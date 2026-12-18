@@ -9,7 +9,7 @@
  * table is picked by its above and left neighbors' modes — a
  * non-4×4 (or out-of-frame) neighbor counts as B_DC_PRED.
  */
-import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokensStep } from '../../steps'
+import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokenStep } from '../../steps'
 import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
 import { Vp8BoolDecoder, withBools } from './bool-decoder'
@@ -56,6 +56,19 @@ export interface Vp8Mb {
   uvdc: number
   uvac: number
 }
+
+/** Shared context strings for the mode bools (three million records
+ *  on real files — a fresh template string per record cost ~150 MB of
+ *  heap; the step itself says which macroblock, so the contexts carry
+ *  no coordinates). */
+const SEGMENT_CTX = ['segment, node 0', 'segment, node 1']
+const SKIP_CTX = 'coefficient skip'
+const LUMA_TREE_CTX = Array.from({ length: 4 }, (_, i) => `luma mode, node ${i}`)
+const CHROMA_TREE_CTX = Array.from({ length: 3 }, (_, i) => `chroma mode, node ${i}`)
+/** [sub-block][node] — sixteen sub-blocks, nine tree nodes each. */
+const SUBBLOCK_CTX: string[][] = Array.from({ length: 16 }, (_, b) =>
+  Array.from({ length: 9 }, (_, n) => `4×4 #${b}, node ${n}`),
+)
 
 export interface Vp8KeyframeResult {
   header: Vp8FrameHeader
@@ -122,10 +135,10 @@ export function* decodeVp8Keyframe(
 
   /** Walk a tree: bit 0 goes left, bit 1 goes right; a positive
    *  entry is the next node's index, a negative one is -(leaf). */
-  const readTree = (tree: readonly number[], probs: readonly number[], context: string): number => {
+  const readTree = (tree: readonly number[], probs: readonly number[], nodeCtx: string[]): number => {
     let i = 0
     for (;;) {
-      const bit = decoder.decision(probs[i >> 1]!, `${context}, node ${i >> 1}`)
+      const bit = decoder.decision(probs[i >> 1]!, nodeCtx[i >> 1]!)
       const v = bit === 1 ? tree[i + 1]! : tree[i]!
       if (v <= 0) return -v
       i = v
@@ -159,20 +172,20 @@ export function* decodeVp8Keyframe(
       if (seg.enabled && seg.updateMap) {
         // libvpx read_mb_features: a hand-rolled 2-level tree over
         // the (up to) 4 segments, gated by treeProbs 0/1/2.
-        if (decoder.decision(seg.treeProbs[0]!, `MB (${row},${col}) segment, node 0`) === 1) {
-          segmentId = 2 + decoder.decision(seg.treeProbs[2]!, `MB (${row},${col}) segment, node 1`)
+        if (decoder.decision(seg.treeProbs[0]!, SEGMENT_CTX[0]!) === 1) {
+          segmentId = 2 + decoder.decision(seg.treeProbs[2]!, SEGMENT_CTX[1]!)
         } else {
-          segmentId = decoder.decision(seg.treeProbs[1]!, `MB (${row},${col}) segment, node 1`)
+          segmentId = decoder.decision(seg.treeProbs[1]!, SEGMENT_CTX[1]!)
         }
       }
 
       // -- the coefficient-skip flag --
       const skip = header.coeffSkipEnabled
-        ? decoder.decision(header.coeffSkipFalse, `MB (${row},${col}) coefficient skip`) === 1
+        ? decoder.decision(header.coeffSkipFalse, SKIP_CTX) === 1
         : false
 
       // -- the luma mode: 16×16 (4 modes) or 4×4 (B_PRED + 16 sub-blocks) --
-      const ymode = readTree(KF_YMODE_TREE, KF_YMODE_PROBS, `MB (${row},${col}) luma mode`)
+      const ymode = readTree(KF_YMODE_TREE, KF_YMODE_PROBS, LUMA_TREE_CTX)
       const bmodes: number[] = []
       if (ymode === B_PRED) {
         for (let i = 0; i < 16; i++) {
@@ -193,17 +206,13 @@ export function* decodeVp8Keyframe(
                 : B_DC_PRED
               : bmodes[i - 1]!
           bmodes.push(
-            readTree(
-              BMODE_TREE,
-              KF_BMODE_PROBS[above]![left]!,
-              `MB (${row},${col}) 4×4 #${i} mode`,
-            ),
+            readTree(BMODE_TREE, KF_BMODE_PROBS[above]![left]!, SUBBLOCK_CTX[i]!),
           )
         }
       }
 
       // -- the chroma mode (one for both U and V) --
-      const uvmode = readTree(UV_MODE_TREE, KF_UV_MODE_PROBS, `MB (${row},${col}) chroma mode`)
+      const uvmode = readTree(UV_MODE_TREE, KF_UV_MODE_PROBS, CHROMA_TREE_CTX)
 
       const dequant = dequantFor(header, segmentId)
       const mb: Vp8Mb = {
@@ -222,13 +231,15 @@ export function* decodeVp8Keyframe(
         ymode === B_PRED
           ? '4×4 B_PRED (16 sub-block modes)'
           : `16×16 ${YMODE_NAMES[ymode]}`
-      const part = header.partition0End
+      // The MB's own bytes: the span its mode bools' renormalization
+      // pulled (not the whole partition).
+      const span = decoder.collectedSpan()
       yield withBools(
         {
           type: 'vp8:mb',
           category: 'vp8',
-          bitStart: (part - header.partitionSizes[0]!) * 8,
-          bitEnd: part * 8,
+          bitStart: span.bitStart,
+          bitEnd: span.bitEnd,
           description:
             `MB (${row},${col}): ${ymodeText}, chroma ${UV_MODE_NAMES[uvmode]}` +
             (header.coeffSkipEnabled ? (skip ? ', no coefficients' : ', has coefficients') : '') +
@@ -310,7 +321,6 @@ function* decodeAndReconstruct(
     for (let col = 0; col < mbW; col++) {
       const mb = mbs[row * mbW + col]!
       const isI4x4 = mb.ymode === B_PRED
-      const bitStart = tokenDec.bytePos() * 8
       let res: Vp8MbData | null = null
       if (!mb.skip) {
         res = parseResiduals(
@@ -336,21 +346,29 @@ function* decodeAndReconstruct(
       }
       residuals.push(res)
       nzPerMb.push(res ? res.nzTotal : 0)
-      const partEnd = tokenDec.bytePos() * 8
-      const step: Vp8TokensStep = {
-        type: 'vp8:tokens',
-        category: 'vp8',
-        bitStart,
-        bitEnd: Math.max(bitStart + 1, partEnd),
-        description: mb.skip
-          ? `MB (${row},${col}): no coefficients (skip bit)`
-          : `MB (${row},${col}): ${res!.nzTotal} non-zero coefficient${res!.nzTotal === 1 ? '' : 's'}`,
-        mbRow: row,
-        mbCol: col,
-        nzTotal: res ? res.nzTotal : 0,
-        skipped: mb.skip,
+      // The tokens, one step per event (the JPEG per-coefficient
+      // treatment): hot steps, descriptions derived on demand. The
+      // events become the steps and are then dropped — the model's
+      // residuals keep only the coefficient arrays.
+      if (res) {
+        for (const ev of res.events) {
+          yield {
+            type: 'vp8:token',
+            category: 'token',
+            bitStart: ev.bitStart,
+            bitEnd: ev.bitEnd,
+            mbRow: row,
+            mbCol: col,
+            plane: ev.plane,
+            block: ev.block,
+            kind: ev.kind,
+            position: ev.position,
+            value: ev.value,
+            ...(ev.dequant !== undefined ? { dequant: ev.dequant } : {}),
+          } as Vp8TokenStep
+        }
+        res.events.length = 0
       }
-      yield step
     }
   }
 

@@ -2508,6 +2508,9 @@ export interface Vp8FieldStep extends StepBase {
   type: 'vp8:field'
   /** The bool decisions this field consumed, in order. */
   bools: Vp8BoolRecord[]
+  /** The field's semantic parts (segment gates, values…), each its
+   *  own color in the Bit Stream view. */
+  fields?: StepBitField[]
 }
 
 /** One macroblock's mode decisions (segment, skip, luma/chroma modes). */
@@ -2528,15 +2531,28 @@ export interface Vp8MbStep extends StepBase {
   bools: Vp8BoolRecord[]
 }
 
-/** One macroblock's residual tokens (S3), from its row's DCT partition. */
-export interface Vp8TokensStep extends StepBase {
-  type: 'vp8:tokens'
+/** One decoded token (JPEG's per-coefficient treatment): a
+ *  coefficient, a run of zero coefficients, or an end-of-block — the
+ *  events GetCoeffs decodes, one step each. Hot steps: descriptions
+ *  and fields derive on demand; the bools are NOT recorded (the EC
+ *  tab re-derives them for the token under the cursor). */
+export interface Vp8TokenStep extends StepBase {
+  type: 'vp8:token'
   mbRow: number
   mbCol: number
-  /** Non-zero coefficient count across all 24 blocks. */
-  nzTotal: number
-  /** True when the coefficient-skip bit spared this macroblock. */
-  skipped: boolean
+  /** 0 = Y2 (the Walsh–Hadamard luma DCs), 1 = Y, 2 = U, 3 = V. */
+  plane: number
+  /** The block within the plane (Y2: 0; Y: 0–15; U/V: 0–3). */
+  block: number
+  kind: 'coeff' | 'zero' | 'eob'
+  /** The zigzag position: coeff — the coefficient's; zero — the
+   *  run's first; eob — where the block ended. */
+  position: number
+  /** coeff: the signed token value; zero: the run length. */
+  value: number
+  /** coeff: the dequant factor (token × dequant = the dequantized
+   *  coefficient written to the block). */
+  dequant?: number
 }
 
 /** One reconstructed macroblock row (prediction, transforms, deblocking). */
@@ -3148,7 +3164,7 @@ export type DecodeStep =
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep
-  | Vp8TokensStep
+  | Vp8TokenStep
   | Vp8RowStep
   | WebpHeaderFieldStep
   | WebpTransformStep

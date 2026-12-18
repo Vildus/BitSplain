@@ -194,7 +194,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   const lossyRowBytes = new Map<number, { start: number; end: number }>()
   if (result?.vp8) {
     for (const step of steps) {
-      if (step.type === 'vp8:tokens') {
+      if (step.type === 'vp8:token') {
         const r = lossyRowBytes.get(step.mbRow) ?? { start: step.bitStart / 8, end: step.bitStart / 8 }
         r.start = Math.min(r.start, step.bitStart / 8)
         r.end = Math.max(r.end, step.bitEnd / 8)
@@ -439,22 +439,39 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   if (result?.vp8) {
     const kf = result.vp8
     const modeSteps: number[] = []
-    const tokenSteps: number[] = []
     const rowSteps = new Map<number, number>()
+    /** The FIRST token step per macroblock, raster order. */
+    const firstToken: number[] = []
     for (let i = 0; i < steps.length; i++) {
       const s = steps[i]!
       if (s.type === 'vp8:mb') modeSteps.push(i)
-      else if (s.type === 'vp8:tokens') tokenSteps.push(i)
       else if (s.type === 'vp8:row') rowSteps.set(s.mbRow, i)
+    }
+    const mbW = (kf.header.width + 15) >> 4
+    const mbH = (kf.header.height + 15) >> 4
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i]!
+      if (s.type !== 'vp8:token') continue
+      const idx = s.mbRow * mbW + s.mbCol
+      if (firstToken[idx] === undefined) firstToken[idx] = i
+    }
+    /** A skipped macroblock has no token steps: its "tokens read"
+     *  state resolves at the NEXT macroblock's first token (the
+     *  binary-search-preserving monotonic fill), or past the last
+     *  one for trailing skipped macroblocks. */
+    let next = steps.length
+    for (let i = mbW * mbH - 1; i >= 0; i--) {
+      if (firstToken[i] !== undefined) next = firstToken[i]!
+      else firstToken[i] = next
     }
     vp8 = {
       header: kf.header,
-      mbW: (kf.header.width + 15) >> 4,
-      mbH: (kf.header.height + 15) >> 4,
+      mbW,
+      mbH,
       mbs: kf.mbs.map((mb, i) => ({
         ...mb,
         modeStepIndex: modeSteps[i] ?? 0,
-        tokenStepIndex: tokenSteps[i] ?? 0,
+        tokenStepIndex: firstToken[i] ?? steps.length,
         rowStepIndex: rowSteps.get(mb.mbRow) ?? 0,
       })),
       residuals: kf.residuals,

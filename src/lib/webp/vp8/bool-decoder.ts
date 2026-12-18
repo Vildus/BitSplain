@@ -87,6 +87,31 @@ export class Vp8BoolDecoder {
     return out
   }
 
+  /** The bit span of the currently collected bools — the bytes their
+   *  renormalization actually pulled (the honest anchor for a step:
+   *  "these are the bytes this field consumed"). */
+  collectedSpan(): { bitStart: number; bitEnd: number } {
+    const span = this.spanOf(this.bools)
+    return span ?? { bitStart: this.offs * 8, bitEnd: this.offs * 8 + 1 }
+  }
+
+  /** The records collected for the current symbol (for per-part bit
+   *  field grouping before they are taken). */
+  peekBools(): readonly Vp8BoolRecord[] {
+    return this.bools
+  }
+
+  private spanOf(records: readonly Vp8BoolRecord[]): { bitStart: number; bitEnd: number } | null {
+    if (records.length === 0) return null
+    let start = Number.POSITIVE_INFINITY
+    let end = 0
+    for (const b of records) {
+      if (b.bitStart < start) start = b.bitStart
+      if (b.bitEnd > end) end = b.bitEnd
+    }
+    return { bitStart: start, bitEnd: Math.max(end, start + 1) }
+  }
+
   /** One context-coded boolean decision, recorded into the symbol. */
   decision(prob: number, context: string): 0 | 1 {
     const rangeBefore = this.range

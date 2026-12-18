@@ -172,9 +172,7 @@ test.describe('WebP images', () => {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
       }
       const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
-      const idx = timeline.steps.findIndex(
-        (s: { type: string; skipped: boolean }) => s.type === 'vp8:tokens' && !s.skipped,
-      )
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'vp8:token')
       timeline.goTo(idx)
     })
     await expect(page.getByTestId('vp8-y-blocks')).toBeVisible()
