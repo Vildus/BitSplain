@@ -110,6 +110,56 @@ const showResidual = ref(false)
 /** Show the PREDICTION image (what the transforms predicted, zero
  *  residuals — VP8L's analog of the lossy prediction view). */
 const showPrediction = ref(false)
+/** The alpha view's own toolbar state (scoped to the alpha image —
+ *  toggling it must not leak into the VP8 view). */
+const alphaShowResidual = ref(false)
+const alphaShowPrediction = ref(false)
+/** The alpha's PREDICTION image (the inverse chain over the alpha's
+ *  residual stream with its predictor stage's residuals zeroed) —
+ *  grayscale green, lazy like the lossless prediction view. */
+const alphaPrediction = ref<Uint8Array | null>(null)
+watch(alphaShowPrediction, (on) => {
+  if (!on || alphaPrediction.value !== null) return
+  const m = model.value
+  if (!m || !m.lossy) return
+  if (!m.alphaResidualArgb.length || !m.alphaTransforms.some((t) => t.type === 'predictor')) {
+    alphaShowPrediction.value = false
+    return
+  }
+  const predicted = predictionImage(
+    m.alphaResidualArgb,
+    m.alphaTransforms as TransformRecord[],
+    m.height,
+  )
+  if (!predicted) {
+    alphaShowPrediction.value = false
+    return
+  }
+  const rgba = argbToRgba(predicted, m.width, m.height)
+  // Grayscale: the predicted GREEN channel (everything in the alpha
+  // view is grayscale — only green carries meaning).
+  const out = new Uint8Array(m.width * m.height * 4)
+  for (let i = 0; i < m.width * m.height; i++) {
+    out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = rgba[i * 4 + 1]!
+    out[i * 4 + 3] = 255
+  }
+  alphaPrediction.value = out
+})
+/** The alpha view's active sub-mode: image / residual / prediction. */
+const alphaViewActive = computed(
+  () => !!(model.value?.lossy && model.value.alphaPlane && activeRole.value === 'alpha'),
+)
+/** The alpha's residual stream is real (the compressed method). */
+const alphaResidualAvailable = computed(
+  () => (model.value?.alphaResidualArgb.length ?? 0) > 0,
+)
+/** The alpha's stream has a predictor transform (gates its
+ *  prediction view chip). */
+const alphaHasPredictorTransform = computed(() => {
+  const m = model.value
+  return !!(m?.lossy && m.alphaTransforms.some((t) => t.type === 'predictor'))
+})
+
 /** Whether the file has a predictor transform (gates the
  *  prediction view's chip). */
 const hasPredictorTransform = computed(() => {
@@ -198,8 +248,13 @@ const showAlpha = ref(false)
 const lossyOverlayInactive = computed(
   () => lossyView.value === 'residual' || activeRole.value === 'alpha',
 )
-/** The lossless overlay column's deactivation flag (same rule). */
-const overlayInactive = computed(() => showResidual.value || showAlpha.value)
+/** The overlay column's deactivation flag (same rule for the
+ *  lossless main view and the alpha view). */
+const overlayInactive = computed(() =>
+  alphaViewActive.value
+    ? alphaShowResidual.value || alphaShowPrediction.value
+    : showResidual.value || showAlpha.value,
+)
 /** The residual display: the raw encoded bytes (academic — what is
  *  actually in the stream) or the error tint (how wrong the
  *  prediction was, amber/sky at a gain). */
@@ -213,6 +268,12 @@ const gainSlider = ref(50)
 const residualGainAuto = computed(() => {
   const m = model.value
   if (!m) return 1
+  // The alpha view's residual: the GREEN deltas — the corrections
+  // the entropy coder added to the predicted alpha.
+  if (m.lossy && alphaViewActive.value && alphaShowResidual.value && alphaResidualAvailable.value) {
+    const argb = m.alphaResidualArgb
+    return residualAutoGain(argb.length, (i) => signedDelta((argb[i]! >>> 8) & 0xff))
+  }
   // A lossy file's residual is the pipeline view's luma delta.
   const res = m.lossy ? (lossyViews.value?.residualRgba ?? m.residual) : m.residual
   return residualAutoGain(res.length / 4, (i) =>
@@ -246,9 +307,15 @@ function useAutoGain(): void {
 
 /** The overlay is a final-main-view feature (the residual stream has a
  *  different, palette-packed geometry; the alpha view replaces RGB). */
-const overlayable = computed(
-  () => activeRole.value === 'main' && !showResidual.value && !showAlpha.value,
-)
+const overlayable = computed(() => {
+  // The lossless main image (not its residual/alpha views)...
+  if (!model.value?.lossy) {
+    return activeRole.value === 'main' && !showResidual.value && !showAlpha.value
+  }
+  // ...or the alpha IMAGE view (not its residual/prediction views —
+  // the alpha's maps overlay its own grayscale).
+  return alphaViewActive.value && !alphaShowResidual.value && !alphaShowPrediction.value
+})
 
 const overlayView = computed<WebpSubImageView | null>(() =>
   overlayRole.value !== 'off' && overlayable.value
@@ -261,7 +328,13 @@ const overlayOpacity = computed(() => Math.round(overlayOpacityPct.value / 5) * 
 // --- per-view pixels / geometry ---
 
 const info = computed<PngImageInfo>(() => ({
-  width: activeSubImage.value?.width ?? (showResidual.value && !showPrediction.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)),
+  width:
+    activeSubImage.value?.width ??
+    (alphaViewActive.value
+      ? (alphaShowResidual.value ? (model.value?.alphaResidualWidth ?? 0) : (model.value?.width ?? 0))
+      : showResidual.value && !showPrediction.value
+        ? (model.value?.residualWidth ?? 0)
+        : (model.value?.width ?? 0)),
   height: activeSubImage.value?.height ?? (model.value?.height ?? 0),
   bitDepth: 8,
   colorType: 6,
@@ -286,6 +359,34 @@ function roleColor(role: WebpSubImageView['role'], px: number): readonly [number
  *  file the PIPELINE view picks the base (final / prediction / the
  *  residual's tint / the iDCT output) and the macroblock map can
  *  overlay the non-residual views. */
+/** Blend a map view's cell colors over a base image (shared by the
+ *  lossless main view and the alpha view — the block sizes account
+ *  for palette-packing: packed maps cover 2^widthBits final columns
+ *  per cell). */
+function blendMapOverlay(
+  base: Uint8Array,
+  view: WebpSubImageView,
+  width: number,
+  height: number,
+): Uint8Array {
+  const t = overlayOpacity.value
+  const out = new Uint8Array(base.length)
+  for (let y = 0; y < height; y++) {
+    const mapRow = Math.min((y / view.blockH) | 0, view.height - 1)
+    const rowBase = mapRow * view.width
+    for (let x = 0; x < width; x++) {
+      const mapX = Math.min((x / view.blockW) | 0, view.width - 1)
+      const rgb = roleColor(view.role, view.argb[rowBase + mapX]!)
+      const o = (y * width + x) * 4
+      out[o] = base[o]! * (1 - t) + rgb[0] * t
+      out[o + 1] = base[o + 1]! * (1 - t) + rgb[1] * t
+      out[o + 2] = base[o + 2]! * (1 - t) + rgb[2] * t
+      out[o + 3] = base[o + 3]!
+    }
+  }
+  return out
+}
+
 const mainPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
@@ -293,17 +394,51 @@ const mainPixels = computed<Uint8Array>(() => {
   if (m.lossy) {
     const v = m.vp8!
     const views = lossyViews.value
-    if (activeRole.value === 'alpha' && m.alphaPlane) {
-      // The ALPH plane as grayscale. The reveal is per-row (the
-      // alpha sub-decode's own rows, gated in `scanlines` below) —
-      // the plane decodes before the VP8 image in file order.
+    if (alphaViewActive.value) {
+      // The residual view: the alpha stream's PRE-transform
+      // residuals — what the entropy coder produced.
+      if (alphaShowResidual.value && alphaResidualAvailable.value) {
+        const argb = m.alphaResidualArgb
+        const resW = m.alphaResidualWidth
+        // The raw mode: the actual coded ARGB bytes (academic —
+        // what sits in the stream; alpha forced opaque so the
+        // canvas doesn't blank).
+        if (residualMode.value === 'raw') {
+          const out = argbToRgba(argb, resW, m.height)
+          for (let i = 3; i < out.length; i += 4) out[i] = 255
+          return out
+        }
+        // The error view: the GREEN residual as the diverging tint —
+        // the exact correction added to the predicted alpha.
+        const out = new Uint8Array(argb.length * 4)
+        const gain = residualGain.value
+        for (let i = 0; i < argb.length; i++) {
+          const [r, g, b] = tintFor(signedDelta((argb[i]! >>> 8) & 0xff), gain)
+          out[i * 4] = r
+          out[i * 4 + 1] = g
+          out[i * 4 + 2] = b
+          out[i * 4 + 3] = 255
+        }
+        return out
+      }
+      // The prediction view: the alpha's VP8L prediction (the chain
+      // with its predictor residuals zeroed) — grayscale green.
+      if (alphaShowPrediction.value && alphaPrediction.value) return alphaPrediction.value
+      // The alpha image itself: the ALPH plane as grayscale. The
+      // reveal is per-row (the alpha sub-decode's own rows, gated in
+      // `scanlines` below) — the plane decodes before the VP8 image
+      // in file order.
       const out = new Uint8Array(m.width * m.height * 4)
-      const plane = m.alphaPlane
+      const plane = m.alphaPlane!
       for (let i = 0; i < plane.length; i++) {
         out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = plane[i]!
         out[i * 4 + 3] = 255
       }
-      return out
+      // The VP8L overlays: the alpha's own maps over the image,
+      // exactly like the lossless main view.
+      const view = overlayView.value
+      if (!view) return out
+      return blendMapOverlay(out, view, m.width, m.height)
     }
     if (lossyView.value === 'residual') {
       const base = views?.residualRgba ?? m.pixels
@@ -405,25 +540,7 @@ const mainPixels = computed<Uint8Array>(() => {
     }
     const view = overlayView.value
     if (!view) return base
-    // Blend each map cell's color over the final pixels it covers —
-    // the block sizes account for palette-packing (packed maps cover
-    // 2^widthBits final columns per cell).
-    const t = overlayOpacity.value
-    const out = new Uint8Array(base.length)
-    for (let y = 0; y < m.height; y++) {
-      const mapRow = Math.min((y / view.blockH) | 0, view.height - 1)
-      const rowBase = mapRow * view.width
-      for (let x = 0; x < m.width; x++) {
-        const mapX = Math.min((x / view.blockW) | 0, view.width - 1)
-        const rgb = roleColor(view.role, view.argb[rowBase + mapX]!)
-        const o = (y * m.width + x) * 4
-        out[o] = base[o]! * (1 - t) + rgb[0] * t
-        out[o + 1] = base[o + 1]! * (1 - t) + rgb[1] * t
-        out[o + 2] = base[o + 2]! * (1 - t) + rgb[2] * t
-        out[o + 3] = base[o + 3]!
-      }
-    }
-    return out
+    return blendMapOverlay(base, view, m.width, m.height)
   }
   const out = new Uint8Array(base.length)
   if (showResidual.value && residualMode.value === 'error') {
@@ -486,14 +603,16 @@ const scanlines = computed(() => {
   }
   // The lossy alpha view: the ALPH sub-decode's rows (residual-space
   // rows map 1:1 to display rows — color-indexing packs columns,
-  // never rows).
+  // never rows). The RESIDUAL view displays at the stream's packed
+  // width; the image/prediction views at the full width.
   const m = model.value
-  if (m?.lossy && m.alphaPlane && activeRole.value === 'alpha') {
+  if (m?.lossy && m.alphaPlane && alphaViewActive.value) {
+    const w = alphaShowResidual.value ? m.alphaResidualWidth : m.width
     return m.alphaRows.map((r) => ({
       pass: 0,
       rowIndex: r.rowIndex,
-      filteredStart: r.rowIndex * m.width * 4 - 1,
-      filteredEnd: (r.rowIndex + 1) * m.width * 4,
+      filteredStart: r.rowIndex * w * 4 - 1,
+      filteredEnd: (r.rowIndex + 1) * w * 4,
       stepIndex: r.stepIndex,
       filterType: 0,
     }))
@@ -510,9 +629,9 @@ const scanlines = computed(() => {
 
 const completedCount = computed(() => {
   const current = timeline.current
-  const alphaView = model.value?.lossy && model.value.alphaPlane && activeRole.value === 'alpha'
+  const alphaView = alphaViewActive.value
   const rows = alphaView
-    ? model.value.alphaRows
+    ? (model.value?.alphaRows ?? [])
     : (activeSubImage.value?.rows ?? model.value?.rows ?? [])
   let count = 0
   for (const row of rows) {
@@ -544,13 +663,14 @@ const byteRange = computed<readonly [number, number] | null>(() => {
   }
   if (current.image === 'alpha') {
     // The alpha sub-image's steps: synthesize the range in the alpha
-    // view's display space (like the sub-image branch) — exact when
-    // the alpha stream isn't column-packed. Only while the alpha
-    // image is the view showing.
+    // view's display space (like the sub-image branch) — the residual
+    // view displays at the stream's packed width, the image views at
+    // the full width (exact when the stream isn't column-packed).
     const m = model.value
-    if (!m?.alphaPlane || activeRole.value !== 'alpha') return null
-    if (m.alphaResidualWidth !== m.width) return null
-    const pos = current.y * m.width + current.x
+    if (!m?.alphaPlane || !alphaViewActive.value) return null
+    const w = alphaShowResidual.value ? m.alphaResidualWidth : m.width
+    if (!alphaShowResidual.value && m.alphaResidualWidth !== m.width) return null
+    const pos = current.y * w + current.x
     const len = current.type === 'webp:pixel:copy' ? current.length : 1
     return [pos * 4, (pos + len) * 4]
   }
@@ -989,17 +1109,115 @@ function roleCss(role: ViewRole): string {
         type="button"
         class="rounded-full border px-2 py-0.5 transition-colors"
         :class="viewMode !== 'auto' && activeRole === view.role ? roleCss(view.role) : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
-        :title="`${view.width}×${view.height} — decoded before the main image`"
+        :title="
+          isLossy
+            ? `${view.width}×${view.height} — the alpha stream\'s own map, decoded before the alpha image`
+            : `${view.width}×${view.height} — decoded before the main image`
+        "
         @click="viewMode = view.role"
       >
         {{ view.label }}
       </button>
+      <!-- The ALPHA view's toolbar (right side): the same controls a
+           VP8L image gets — residual and prediction views, with the
+           raw/error modes and the gain slider. -->
+      <div
+        v-if="alphaViewActive"
+        class="ml-auto flex items-center gap-1"
+        data-testid="alpha-toolbar"
+      >
+        <template v-if="alphaShowResidual && residualMode === 'error'">
+          <input
+            v-model.number="gainSlider"
+            type="range"
+            min="0"
+            max="100"
+            class="w-20"
+            data-testid="residual-gain"
+            :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+            @input="gainIsAuto = false"
+          />
+          <button
+            type="button"
+            data-testid="residual-gain-auto"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+            @click="useAutoGain"
+          >
+            auto ×{{ residualGainAuto.toFixed(1) }}
+          </button>
+        </template>
+        <div
+          v-if="alphaShowResidual"
+          class="flex items-center overflow-hidden rounded border border-slate-700"
+          data-testid="residual-mode"
+        >
+          <button
+            type="button"
+            data-testid="residual-mode-error"
+            class="px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="How wrong the alpha prediction was: the green residual, amber +/sky −, amplified"
+            @click="residualMode = 'error'"
+          >
+            error
+          </button>
+          <button
+            type="button"
+            data-testid="residual-mode-raw"
+            class="px-1.5 py-0.5 text-[10px] transition-colors"
+            :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+            title="The actual coded ARGB bytes (only green matters — the decoder takes the green channel)"
+            @click="residualMode = 'raw'"
+          >
+            raw
+          </button>
+        </div>
+        <button
+          type="button"
+          data-testid="alpha-prediction-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :disabled="!alphaHasPredictorTransform"
+          :class="[
+            alphaShowPrediction ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            !alphaHasPredictorTransform ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          :title="
+            alphaHasPredictorTransform
+              ? 'The alpha the VP8L predictors alone produce — the alpha stream\'s inverse transforms with its predictor residuals zeroed (pre the spatial filter)'
+              : 'the alpha stream has no predictor transform — nothing is predicted'
+          "
+          @click="alphaShowPrediction = !alphaShowPrediction; if (alphaShowPrediction) alphaShowResidual = false"
+        >
+          prediction view
+        </button>
+        <button
+          type="button"
+          data-testid="alpha-residual-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :disabled="!alphaResidualAvailable"
+          :class="[
+            alphaShowResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            !alphaResidualAvailable ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          :title="
+            alphaResidualAvailable
+              ? 'The alpha stream\'s pre-transform residuals — what the entropy coder produced (only green matters)'
+              : 'the raw ALPH method stores plain bytes — no residual stream'
+          "
+          @click="alphaShowResidual = !alphaShowResidual; if (alphaShowResidual) alphaShowPrediction = false"
+        >
+          {{ alphaShowResidual ? 'residual' : 'alpha' }} view
+        </button>
+      </div>
+
       <!-- The lossy pipeline switcher: the image at every stage. Always
            rendered for lossy files (no layout shift when the view
            follows the alpha decode) — deactivated while another
            image (the alpha) is showing. -->
       <div
-        v-if="isLossy"
+        v-if="isLossy && !alphaViewActive"
         class="ml-auto flex items-center gap-1 transition-opacity"
         :class="activeRole === 'main' ? '' : 'pointer-events-none opacity-30'"
         :title="activeRole === 'main' ? undefined : 'the pipeline views show the VP8 image — switch to it first'"
@@ -1181,10 +1399,14 @@ function roleCss(role: ViewRole): string {
               <span v-if="activeSubImage.role === 'predictor'">· color = prediction mode</span>
               <span v-else-if="activeSubImage.role === 'entropy'">· color = prefix code group</span>
             </template>
-            <template v-else-if="activeRole === 'alpha'">
-              alpha (ALPH) · {{ model.width }}×{{ model.height }} · the alpha image, a VP8L
-              sub-image decoded before the VP8 keyframe (file order) · spatial filter:
-              {{ ALPHA_FILTER_NAMES[model.alphaFilter] }}
+            <template v-else-if="alphaViewActive">
+              {{
+                alphaShowResidual
+                  ? `the alpha stream\'s residual (pre-transform) · ${model.alphaResidualWidth}×${model.height}`
+                  : alphaShowPrediction
+                    ? 'the predicted alpha · what the VP8L predictors produce, zero residuals (pre the spatial filter)'
+                    : `alpha (ALPH) · ${model.width}×${model.height} · a VP8L sub-image decoded before the VP8 keyframe (file order) · spatial filter: ${ALPHA_FILTER_NAMES[model.alphaFilter]}`
+              }}
             </template>
             <template v-else>
               {{ showResidual ? model.residualWidth : model.width }}×{{ model.height }}
@@ -1261,18 +1483,17 @@ function roleCss(role: ViewRole): string {
         </label>
       </div>
 
-      <!-- Overlay column (lossless): superimpose the maps onto the final
-           image. Always rendered (no layout shift) — deactivated
-           (dimmed) while the residual or alpha view replaces it. -->
+      <!-- Overlay column (lossless main + the alpha view): superimpose
+           the maps onto the image. Always rendered while one of those
+           views shows (no layout shift) — deactivated (dimmed) while
+           a residual/prediction view replaces the image. -->
       <div
-        v-if="activeRole === 'main' && !isLossy"
+        v-if="(activeRole === 'main' && !isLossy) || alphaViewActive"
         class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
         :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
         :title="
           overlayInactive
-            ? showResidual
-              ? 'the residual stream has a different geometry — no overlay over it'
-              : 'the alpha view replaces RGB — switch back to the final image for the overlay'
+            ? 'the residual/prediction stream has a different geometry — no overlay over it'
             : undefined
         "
         data-testid="overlay-panel"

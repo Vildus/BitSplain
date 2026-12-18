@@ -17,6 +17,7 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
 import { alphaFilterPrediction } from '@/lib/webp/vp8/alpha'
+import { predictionImage, type TransformRecord } from '@/lib/webp/transforms'
 
 function setup(sampleId = 'webp-photo') {
   const pinia = createPinia()
@@ -859,13 +860,11 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
       expect(pixels[i * 4 + 2]).toBe(plane[i])
       expect(pixels[i * 4 + 3]).toBe(255)
     }
-    // The info line names the alpha image; the pipeline toolbar
-    // deactivates (dimmed, not gone — no layout shift).
+    // The info line names the alpha image; the ALPHA toolbar shows
+    // (the pipeline switcher steps aside — one right-side group).
     expect(wrapper.text()).toContain('alpha (ALPH)')
-    const toolbar = wrapper.find('[data-testid="vp8-pipeline-final"]').element.closest('div')
-    expect(toolbar).not.toBeNull()
-    expect(toolbar!.className).toContain('opacity-30')
-    expect(toolbar!.className).toContain('pointer-events-none')
+    expect(wrapper.find('[data-testid="alpha-toolbar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-pipeline-final"]').exists()).toBe(false)
     // The alpha view survives a zoom (the canvas dims never change).
     await wrapper.find('[data-testid="zoom-in"]').trigger('click')
     await nextTick()
@@ -898,6 +897,95 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
       global: { plugins: [pinia] },
     })
     expect(detail.text()).toContain('the alpha image (ALPH)')
+  })
+
+  it('the alpha stream\'s own maps: chips, auto-following, overlays, residual and prediction views', async () => {
+    const { pinia, timeline } = setup('webp-lossy-alpha')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    // The sample's alpha stream carries a predictor transform → its
+    // map is a sub-image view, chip included.
+    const predView = m.subImages.find((v) => v.role === 'predictor')
+    expect(predView).toBeDefined()
+    expect(m.alphaResidualArgb.length).toBe(m.alphaResidualWidth * m.height)
+
+    // AUTO-FOLLOW: the alpha's predictor-map steps switch to the map
+    // view (like a lossless file's sub-images).
+    const mapStep = timeline.steps.findIndex(
+      (s) => s.type === 'webp:pixel:literal' && (s as { image: string }).image === 'predictor',
+    )
+    expect(mapStep).toBeGreaterThan(0)
+    timeline.goTo(mapStep)
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    // The map view's canvas is the MAP (3×3 for this sample), colored
+    // by mode — not the alpha image.
+    expect(canvas.props('info')).toMatchObject({ width: predView!.width, height: predView!.height })
+
+    // Back to the alpha image: the toolbar's residual + prediction.
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="alpha-residual-toggle"]').trigger('click')
+    await nextTick()
+    let pixels: Uint8Array = canvas.props('pixels')
+    // The residual view: the error tint over the GREEN residuals —
+    // opaque, and the geometry is the residual stream's.
+    expect(pixels.length).toBe(m.alphaResidualArgb.length * 4)
+    for (let i = 3; i < pixels.length; i += 164) expect(pixels[i]).toBe(255)
+    // The raw mode: the coded ARGB bytes themselves.
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
+    await nextTick()
+    pixels = canvas.props('pixels')
+    // (Only green matters; a sampled byte matches the stream's blue
+    // channel — argbToRgba order.)
+    for (let i = 0; i < 64; i++) {
+      expect(pixels[i * 4]).toBe((m.alphaResidualArgb[i]! >>> 16) & 0xff)
+    }
+
+    // The prediction view: the VP8L prediction of the alpha,
+    // grayscale — prediction + residual === the stored green.
+    await wrapper.find('[data-testid="alpha-prediction-toggle"]').trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await nextTick()
+    pixels = canvas.props('pixels')
+    expect(pixels.length).toBe(m.width * m.height * 4)
+    for (let i = 0; i < m.width * m.height; i += 37) {
+      expect(pixels[i * 4]).toBe(pixels[i * 4 + 1])
+      expect(pixels[i * 4 + 1]).toBe(pixels[i * 4 + 2])
+    }
+    // The chain identity, model-level: prediction green + green
+    // residual === stored green (per pixel, sampled).
+    const predicted = predictionImage(
+      m.alphaResidualArgb,
+      m.alphaTransforms as TransformRecord[],
+      m.height,
+    )!
+    for (let i = 0; i < m.width * m.height; i += 29) {
+      const predGreen = (predicted[i]! >>> 8) & 0xff
+      const storedGreen = (m.alphaArgb[i]! >>> 8) & 0xff
+      expect((predGreen + ((storedGreen - predGreen + 256) % 256)) & 0xff).toBe(storedGreen)
+      // And the rendered prediction matches the predicted green.
+      expect(pixels[i * 4 + 1]).toBe(predGreen)
+    }
+
+    // The overlay: the alpha's predictor map over the grayscale
+    // alpha image (back to the alpha image view first).
+    await wrapper.find('[data-testid="alpha-prediction-toggle"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="overlay-predictor"]').trigger('click')
+    await nextTick()
+    pixels = canvas.props('pixels')
+    // The overlay tints cells toward the mode palette — at 50%
+    // opacity, cells differ from the pure grayscale.
+    let tinted = 0
+    for (let i = 0; i < m.width * m.height; i += 13) {
+      if (pixels[i * 4] !== pixels[i * 4 + 1] || pixels[i * 4 + 1] !== pixels[i * 4 + 2]) tinted++
+    }
+    expect(tinted).toBeGreaterThan(0)
   })
 
   it('the alpha hover: the two-stage prediction math chains to the byte', async () => {

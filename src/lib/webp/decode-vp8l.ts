@@ -87,6 +87,11 @@ export interface WebpDecodeResult extends StreamResult {
   /** The bytes the spatial filter unfilters (the hover's filter-stage
    *  math). */
   alphaStored: Uint8Array
+  /** The alpha stream's meta-prefix (its entropy image). */
+  alphaMetaPrefix: WebpMetaPrefixInfo
+  /** The alpha's PRE-transform residual stream — the residual and
+   *  prediction views' input. */
+  alphaResidualArgb: Uint32Array
   /** The composited RGBA when alpha was applied (else the keyframe's
    *  own pixels are the truth). */
   pixelsOverride?: Uint8Array
@@ -769,6 +774,14 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
   let alphaTransforms: WebpTransformInfo[] = []
   let alphaFilter = 0
   let alphaStored: Uint8Array = new Uint8Array(0)
+  let alphaMetaPrefix: WebpMetaPrefixInfo = {
+    present: false,
+    prefixBits: 0,
+    mapWidth: 0,
+    mapHeight: 0,
+    numGroups: 1,
+  }
+  let alphaResidualArgb: Uint32Array = new Uint32Array(0)
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -892,6 +905,8 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       alphaTransforms = decoded.transforms
       alphaFilter = decoded.filter
       alphaStored = decoded.stored
+      alphaMetaPrefix = decoded.metaPrefix
+      alphaResidualArgb = decoded.residualArgb
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
@@ -952,6 +967,8 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         alphaTransforms,
         alphaFilter,
         alphaStored,
+        alphaMetaPrefix,
+        alphaResidualArgb,
         ...(pixels !== kf.pixels ? { pixelsOverride: pixels } : {}),
       }
     }
@@ -1045,6 +1062,14 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     alphaTransforms: [],
     alphaFilter: 0,
     alphaStored: new Uint8Array(0),
+    alphaMetaPrefix: {
+      present: false,
+      prefixBits: 0,
+      mapWidth: 0,
+      mapHeight: 0,
+      numGroups: 1,
+    },
+    alphaResidualArgb: new Uint32Array(0),
     residualWidth: packedWidth,
   }
 }

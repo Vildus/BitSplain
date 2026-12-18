@@ -7,7 +7,7 @@
  */
 import { replayOutput } from '../model'
 import type { DecodeStep, WebpCodeWhich, WebpImageRole } from '../steps'
-import { decodeWebpSteps, type WebpDecodeResult, type WebpTransformInfo } from './decode-vp8l'
+import { decodeWebpSteps, type WebpDecodeResult, type WebpMetaPrefixInfo, type WebpTransformInfo } from './decode-vp8l'
 import type { Vp8FrameHeader } from './vp8/frame-header'
 import type { Vp8Mb, Vp8RowSnapshot } from './vp8/mb-modes'
 import type { Vp8MbData } from './vp8/tokens'
@@ -27,6 +27,79 @@ export interface WebpVp8MbModel extends Vp8Mb {
  *  token phase the macroblock whose vp8:tokens step was last read
  *  (the mode steps all precede the token steps in the log). Returns
  *  −1 before any macroblock. */
+/** Populate roleWidth for a VP8L stream's map roles (the row
+ *  tracking's geometry). Shared by the main image and the alpha
+ *  sub-image's own stream. */
+function setRoleWidths(
+  roleWidth: Map<string, number>,
+  transforms: WebpTransformInfo[],
+  metaPrefix: WebpMetaPrefixInfo,
+): void {
+  for (const t of transforms) {
+    if (t.type === 'predictor' || t.type === 'cross-color') {
+      roleWidth.set(t.type === 'predictor' ? 'predictor' : 'color', t.mapWidth ?? 1)
+    }
+    if (t.type === 'color-indexing') roleWidth.set('palette', t.colorTableSize ?? 1)
+  }
+  if (metaPrefix.present) roleWidth.set('entropy', metaPrefix.mapWidth)
+}
+
+/** Build a stream's sub-image views (the maps its transforms carry,
+ *  plus its entropy image). Shared by the main image and the alpha
+ *  sub-image's own stream — the geometry math is identical. */
+function buildSubImages(
+  transforms: WebpTransformInfo[],
+  metaPrefix: WebpMetaPrefixInfo,
+  roleRows: Map<string, { rowIndex: number; stepIndex: number }[]>,
+): WebpSubImageView[] {
+  const views: WebpSubImageView[] = []
+  // A map read after the color-indexing transform lives in packed
+  // columns — its cells then cover 2^widthBits FINAL pixels each.
+  let widthFactor = 1
+  for (const t of transforms) {
+    if (t.type === 'predictor' || t.type === 'cross-color') {
+      const block = 1 << (t.sizeBits ?? 2)
+      views.push({
+        role: t.type === 'predictor' ? 'predictor' : 'color',
+        label: t.type === 'predictor' ? 'predictor map' : 'color map',
+        width: t.mapWidth ?? 1,
+        height: t.mapHeight ?? 1,
+        argb: t.map!,
+        rows: roleRows.get(t.type === 'predictor' ? 'predictor' : 'color') ?? [],
+        blockW: block * widthFactor,
+        blockH: block,
+      })
+    }
+    if (t.type === 'color-indexing' && t.palette) {
+      views.push({
+        role: 'palette',
+        label: 'palette',
+        width: t.colorTableSize ?? t.palette.length,
+        height: 1,
+        argb: t.palette,
+        rows: roleRows.get('palette') ?? [],
+        blockW: 1,
+        blockH: 1,
+      })
+      widthFactor *= 1 << (t.widthBits ?? 0)
+    }
+  }
+  if (metaPrefix.present && metaPrefix.map) {
+    const block = 1 << metaPrefix.prefixBits
+    views.push({
+      role: 'entropy',
+      label: 'entropy image',
+      width: metaPrefix.mapWidth,
+      height: metaPrefix.mapHeight,
+      argb: metaPrefix.map,
+      rows: roleRows.get('entropy') ?? [],
+      blockW: block * widthFactor,
+      blockH: block,
+    })
+  }
+  return views
+}
+
 export function vp8MbAtCursor(mbs: readonly WebpVp8MbModel[], current: number): number {
   if (mbs.length === 0) return -1
   const search = (key: (mb: WebpVp8MbModel) => number): number => {
@@ -182,6 +255,11 @@ export interface WebpFileModel {
   /** The alpha sub-image's pixel-loop width (packed when its
    *  color-indexing bundles columns). */
   alphaResidualWidth: number
+  /** The alpha stream's meta-prefix (its entropy image). */
+  alphaMetaPrefix: WebpMetaPrefixInfo
+  /** The alpha's PRE-transform residual stream — the residual and
+   *  prediction views' input. */
+  alphaResidualArgb: Uint32Array
   /** True for a lossy (VP8) file — fully decoded, pixels included. */
   lossy: boolean
   /** The lossy view (macroblocks, coefficients, planes). */
@@ -354,8 +432,14 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     if (result.metaPrefix.present) roleWidth.set('entropy', result.metaPrefix.mapWidth)
     const paletteT = result.transforms.find((t) => t.type === 'color-indexing')
     if (paletteT) roleWidth.set('palette', paletteT.colorTableSize ?? 1)
-    // The ALPH sub-image (lossy files): its own pixel-loop width.
+    // The ALPH sub-image (lossy files): its own pixel-loop width...
     if (result.alphaResidualWidth > 0) roleWidth.set('alpha', result.alphaResidualWidth)
+    // ...and its own transforms' map roles (a lossy file's only VP8L
+    // stream is the alpha's, so the role names never collide with a
+    // main image's).
+    if (result.vp8 && result.alphaTransforms.length > 0) {
+      setRoleWidths(roleWidth, result.alphaTransforms, result.alphaMetaPrefix)
+    }
   }
   const roleRows = new Map<string, { rowIndex: number; stepIndex: number }[]>()
   const roleCursor = new Map<string, number>()
@@ -386,52 +470,14 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     roleCursor.set(step.image, cursor)
   }
 
-  const subImages: WebpSubImageView[] = []
-  if (result) {
-    // A map read after the color-indexing transform lives in packed
-    // columns — its cells then cover 2^widthBits FINAL pixels each.
-    let widthFactor = 1
-    for (const t of result.transforms) {
-      if (t.type === 'predictor' || t.type === 'cross-color') {
-        const block = 1 << (t.sizeBits ?? 2)
-        subImages.push({
-          role: t.type === 'predictor' ? 'predictor' : 'color',
-          label: t.type === 'predictor' ? 'predictor map' : 'color map',
-          width: t.mapWidth ?? 1,
-          height: t.mapHeight ?? 1,
-          argb: t.map!,
-          rows: roleRows.get(t.type === 'predictor' ? 'predictor' : 'color') ?? [],
-          blockW: block * widthFactor,
-          blockH: block,
-        })
-      }
-      if (t.type === 'color-indexing' && t.palette) {
-        subImages.push({
-          role: 'palette',
-          label: 'palette',
-          width: t.colorTableSize ?? t.palette.length,
-          height: 1,
-          argb: t.palette,
-          rows: roleRows.get('palette') ?? [],
-          blockW: 1,
-          blockH: 1,
-        })
-        widthFactor *= 1 << (t.widthBits ?? 0)
-      }
-    }
-    if (result.metaPrefix.present && result.metaPrefix.map) {
-      const block = 1 << result.metaPrefix.prefixBits
-      subImages.push({
-        role: 'entropy',
-        label: 'entropy image',
-        width: result.metaPrefix.mapWidth,
-        height: result.metaPrefix.mapHeight,
-        argb: result.metaPrefix.map,
-        rows: roleRows.get('entropy') ?? [],
-        blockW: block * widthFactor,
-        blockH: block,
-      })
-    }
+  // Sub-image views: the main image's maps (lossless files)...
+  const subImages: WebpSubImageView[] = result
+    ? buildSubImages(result.transforms, result.metaPrefix, roleRows)
+    : []
+  // ...and, for a lossy+alpha file, the ALPHA stream's own maps —
+  // decoded before the VP8 keyframe, listed after the alpha chip.
+  if (result?.vp8 && result.alphaTransforms.length > 0) {
+    subImages.push(...buildSubImages(result.alphaTransforms, result.alphaMetaPrefix, roleRows))
   }
 
   // Replay the residual stream from the step log, then verify it matches
@@ -542,6 +588,9 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     alphaFilter: result?.alphaFilter ?? 0,
     alphaStored: result?.alphaStored ?? new Uint8Array(0),
     alphaResidualWidth: result?.alphaResidualWidth ?? 0,
+    alphaMetaPrefix:
+      result?.alphaMetaPrefix ?? { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
+    alphaResidualArgb: result?.alphaResidualArgb ?? new Uint32Array(0),
     lossy: result?.vp8 !== undefined,
     vp8,
     error: globalError,

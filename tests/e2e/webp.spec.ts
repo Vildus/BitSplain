@@ -530,6 +530,53 @@ test.describe('WebP images', () => {
     expect(composite.blended).toBeGreaterThan(100)
     expect(composite.opaque).toBeGreaterThan(100)
 
+    // The alpha stream's own maps: the predictor-map chip follows the
+    // alpha's sub-image steps, and the alpha view gets the VP8L
+    // toolbar (residual + prediction views, overlays).
+    const chipText = await page.getByTestId('webp-view-chips').textContent()
+    expect(chipText).toContain('predictor map')
+    await page.getByTestId('lossy-alpha-toggle').click()
+    await page.waitForTimeout(100)
+    // The prediction view: the VP8L prediction of the alpha (gray).
+    await page.getByTestId('alpha-prediction-toggle').click()
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('webp-image-panel')).toContainText('predicted alpha')
+    await page.getByTestId('alpha-prediction-toggle').click()
+    await page.waitForTimeout(100)
+    // The residual view: the coded residuals, then back.
+    await page.getByTestId('alpha-residual-toggle').click()
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('webp-image-panel')).toContainText('residual (pre-transform)')
+    await page.getByTestId('alpha-residual-toggle').click()
+    await page.waitForTimeout(100)
+    // The overlay: the alpha's predictor map over the grayscale.
+    await page.getByTestId('overlay-predictor').click()
+    await page.waitForTimeout(200)
+    const tinted = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const W = 96
+      const H = 72
+      const zoom = Math.min(canvas.width / W, canvas.height / H)
+      const offX = (canvas.width - W * zoom) / 2
+      const offY = (canvas.height - H * zoom) / 2
+      let tinted = 0
+      for (let y = 0; y < H; y += 2) {
+        for (let x = 0; x < W; x += 2) {
+          const d = ctx.getImageData(
+            Math.round(offX + (x + 0.5) * zoom),
+            Math.round(offY + (y + 0.5) * zoom),
+            1,
+            1,
+          ).data
+          if (d[0] !== d[1] || d[1] !== d[2]) tinted++
+        }
+      }
+      return tinted
+    })
+    expect(tinted).toBeGreaterThan(50)
+    await page.getByTestId('overlay-off').click()
+
     // The Blocks & Codes tab exists for a lossy+alpha file (the alpha
     // sub-image's prefix codes) — the sidebar group opens it.
     await expect(page.getByTestId('tab-blocks')).toBeVisible()

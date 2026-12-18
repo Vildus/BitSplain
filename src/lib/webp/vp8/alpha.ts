@@ -16,7 +16,7 @@
 import type { DecodeStep } from '../../steps'
 import { BitReader } from '../../bit-reader'
 import { applyInverseTransforms, type TransformRecord } from '../transforms'
-import { decodeImageStream, type WebpTransformInfo } from '../decode-vp8l'
+import { decodeImageStream, type WebpMetaPrefixInfo, type WebpTransformInfo } from '../decode-vp8l'
 
 /** The spatial filter's prediction for pixel (x, y), reading the
  *  FINAL (unfiltered) plane's neighbors — exactly the value the
@@ -142,6 +142,12 @@ export interface AlphaChunkResult {
    *  file's own bytes; for the compressed method, the reconstructed
    *  green channel). The hover's filter-stage math reads them. */
   stored: Uint8Array
+  /** The stream's meta-prefix (the entropy image, when present). */
+  metaPrefix: WebpMetaPrefixInfo
+  /** The PRE-transform residual stream (the entropy decoder's own
+   *  output) — the residual and prediction views' input. Empty for
+   *  the raw method. */
+  residualArgb: Uint32Array
 }
 
 /** Decode an ALPH chunk payload into a W×H alpha plane. Emits the
@@ -191,6 +197,8 @@ export function* decodeAlphaChunk(
       transforms: [],
       filter,
       stored,
+      metaPrefix: { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
+      residualArgb: new Uint32Array(0),
     }
   }
 
@@ -213,5 +221,7 @@ export function* decodeAlphaChunk(
     transforms: stream.transforms,
     filter,
     stored: alpha,
+    metaPrefix: stream.metaPrefix,
+    residualArgb: stream.pixels,
   }
 }
