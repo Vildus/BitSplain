@@ -29,6 +29,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** A click (not a drag) at image coordinates. */
   imageClick: [{ x: number; y: number }]
+  /** Hover at image coordinates (null when leaving the canvas). */
+  imageHover: [{ x: number; y: number } | null]
 }>()
 
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -103,11 +105,28 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (!dragging) return
+  if (!dragging) {
+    // Hover (no drag): report image coordinates.
+    const canvas = canvasRef.value
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect()
+      const { x, y } = screenToImage(
+        viewport.value,
+        event.clientX - rect.left,
+        event.clientY - rect.top,
+      )
+      emit('imageHover', { x: Math.floor(x), y: Math.floor(y) })
+    }
+    return
+  }
   const dx = event.clientX - dragStart.x
   const dy = event.clientY - dragStart.y
   if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true
   viewport.value = { ...viewport.value, offsetX: dragOrigin.x + dx, offsetY: dragOrigin.y + dy }
+}
+
+function onPointerLeave(): void {
+  emit('imageHover', null)
 }
 
 function onPointerUp(event: PointerEvent): void {
@@ -242,6 +261,7 @@ defineExpose({ applyFit, repaint: requestRepaint })
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointerleave="onPointerLeave"
     />
     <!-- Controls. -->
     <div class="absolute left-2 top-2 flex gap-1">

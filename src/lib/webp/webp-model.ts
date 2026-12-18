@@ -8,7 +8,59 @@
 import { replayOutput } from '../model'
 import type { DecodeStep, WebpCodeWhich, WebpImageRole } from '../steps'
 import { decodeWebpSteps, type WebpDecodeResult, type WebpTransformInfo } from './decode-vp8l'
+import type { Vp8FrameHeader } from './vp8/frame-header'
+import type { Vp8Mb } from './vp8/mb-modes'
+import type { Vp8MbData } from './vp8/tokens'
+import type { Vp8Planes } from './vp8/reconstruct'
 import { applyInverseTransforms, argbToRgba, type TransformRecord } from './transforms'
+
+/** One macroblock with its step indices (lossy WebP): the mode
+ *  read, the coefficient tokens, and its row's reconstruction. */
+export interface WebpVp8MbModel extends Vp8Mb {
+  modeStepIndex: number
+  tokenStepIndex: number
+  rowStepIndex: number
+}
+
+/** The macroblock the timeline cursor is on: during the mode phase
+ *  (before the first token step) the last vp8:mb read, during the
+ *  token phase the macroblock whose vp8:tokens step was last read
+ *  (the mode steps all precede the token steps in the log). Returns
+ *  −1 before any macroblock. */
+export function vp8MbAtCursor(mbs: readonly WebpVp8MbModel[], current: number): number {
+  if (mbs.length === 0) return -1
+  const search = (key: (mb: WebpVp8MbModel) => number): number => {
+    let lo = 0
+    let hi = mbs.length - 1
+    let found = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (key(mbs[mid]!) <= current) {
+        found = mid
+        lo = mid + 1
+      } else hi = mid - 1
+    }
+    return found
+  }
+  const byToken = search((mb) => mb.tokenStepIndex)
+  if (byToken >= 0) return byToken
+  return search((mb) => mb.modeStepIndex)
+}
+
+/** The lossy (VP8) view of the file: everything the Macroblocks and
+ *  DCT panels walk. */
+export interface WebpVp8Model {
+  header: Vp8FrameHeader
+  mbW: number
+  mbH: number
+  /** The macroblocks, raster order. */
+  mbs: WebpVp8MbModel[]
+  /** Per-MB residual data (the dequantized coefficients), raster
+   *  order — null where the skip bit spared the macroblock. */
+  residuals: (Vp8MbData | null)[]
+  /** The reconstructed planes (post loop filter). */
+  planes: Vp8Planes
+}
 
 export interface WebpChunkModel {
   fourCC: string
@@ -105,6 +157,8 @@ export interface WebpFileModel {
   output: Uint8Array
   /** True for a lossy (VP8) file — fully decoded, pixels included. */
   lossy: boolean
+  /** The lossy view (macroblocks, coefficients, planes). */
+  vp8?: WebpVp8Model
   error?: string
 }
 
@@ -380,6 +434,34 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     residual = argbToRgba(result.pixels, result.residualWidth, result.height)
   }
 
+  // The lossy view: MB info with the step indices each panel jumps to.
+  let vp8: WebpVp8Model | undefined
+  if (result?.vp8) {
+    const kf = result.vp8
+    const modeSteps: number[] = []
+    const tokenSteps: number[] = []
+    const rowSteps = new Map<number, number>()
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i]!
+      if (s.type === 'vp8:mb') modeSteps.push(i)
+      else if (s.type === 'vp8:tokens') tokenSteps.push(i)
+      else if (s.type === 'vp8:row') rowSteps.set(s.mbRow, i)
+    }
+    vp8 = {
+      header: kf.header,
+      mbW: (kf.header.width + 15) >> 4,
+      mbH: (kf.header.height + 15) >> 4,
+      mbs: kf.mbs.map((mb, i) => ({
+        ...mb,
+        modeStepIndex: modeSteps[i] ?? 0,
+        tokenStepIndex: tokenSteps[i] ?? 0,
+        rowStepIndex: rowSteps.get(mb.mbRow) ?? 0,
+      })),
+      residuals: kf.residuals,
+      planes: kf.planes,
+    }
+  }
+
   return {
     kind: 'webp',
     fileName,
@@ -403,6 +485,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     subImages,
     output,
     lossy: result?.vp8 !== undefined,
+    vp8,
     error: globalError,
   }
 }

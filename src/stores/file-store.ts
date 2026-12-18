@@ -167,6 +167,9 @@ export const useFileStore = defineStore('file', () => {
   /** True when the loaded file is a WebP (lossless) image. */
   const isWebp = computed(() => model.value?.kind === 'webp')
 
+  /** True when the loaded WebP is lossy (a decoded VP8 keyframe). */
+  const isLossyWebp = computed(() => isWebp.value && model.value?.kind === 'webp' && model.value.lossy)
+
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
     if (m?.kind !== 'zip' || activeEntry.value === null) return null
@@ -651,6 +654,7 @@ export const useFileStore = defineStore('file', () => {
     isBrotli,
     isLz4,
     isWebp,
+    isLossyWebp,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,

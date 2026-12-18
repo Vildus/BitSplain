@@ -3180,35 +3180,49 @@ export type DecodeStep =
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
-export const STEP_CATEGORIES: { id: StepCategory; label: string }[] = [
-  { id: 'gzipHeader', label: 'gzip header' },
-  { id: 'gzipTrailer', label: 'gzip trailer' },
-  { id: 'zipContainer', label: 'zip container' },
-  { id: 'zstdContainer', label: 'zstd container' },
-  { id: 'pngContainer', label: 'png container' },
-  { id: 'lzmaHeader', label: 'lzma header' },
-  { id: 'xzContainer', label: 'xz container' },
-  { id: 'probability', label: 'model bits' },
-  { id: 'flacContainer', label: 'flac container' },
-  { id: 'bzContainer', label: 'bzip2 container' },
-  { id: 'gifContainer', label: 'gif container' },
-  { id: '7zContainer', label: '7z container' },
-  { id: 'oggContainer', label: 'ogg container' },
-  { id: 'celt', label: 'celt entropy coder' },
-  { id: 'silk', label: 'silk decoder' },
-  { id: 'jpegContainer', label: 'jpeg container' },
-  { id: 'brContainer', label: 'brotli container' },
-  { id: 'lz4Container', label: 'lz4 container' },
-  { id: 'webpContainer', label: 'webp container' },
-  { id: 'mp3Container', label: 'mp3 container' },
-  { id: 'structure', label: 'structure' },
-  { id: 'blockHeader', label: 'block headers' },
-  { id: 'table', label: 'Huffman tables' },
-  { id: 'token', label: 'tokens' },
-  { id: 'literal', label: 'literals' },
-  { id: 'sequence', label: 'sequences' },
-  { id: 'error', label: 'errors' },
-]
+/** Every step category's filter label, in display order. A Record
+ *  keyed by StepCategory so the compiler REFUSES a missing entry —
+ *  the timeline filter's enable-map is built from this list, and a
+ *  missing category would silently hide all its steps from the UI
+ *  (the vp8 categories' first cut did exactly that; StepInspector's
+ *  label map caught its half, this list didn't have one).
+ *  Object key order is the display order. */
+const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
+  gzipHeader: 'gzip header',
+  gzipTrailer: 'gzip trailer',
+  zipContainer: 'zip container',
+  zstdContainer: 'zstd container',
+  pngContainer: 'png container',
+  lzmaHeader: 'lzma header',
+  xzContainer: 'xz container',
+  probability: 'model bits',
+  flacContainer: 'flac container',
+  bzContainer: 'bzip2 container',
+  gifContainer: 'gif container',
+  '7zContainer': '7z container',
+  oggContainer: 'ogg container',
+  celt: 'celt entropy coder',
+  silk: 'silk decoder',
+  jpegContainer: 'jpeg container',
+  brContainer: 'brotli container',
+  lz4Container: 'lz4 container',
+  webpContainer: 'webp container',
+  vp8Header: 'vp8 header',
+  vp8: 'vp8 decode',
+  mp3Container: 'mp3 container',
+  structure: 'structure',
+  blockHeader: 'block headers',
+  table: 'Huffman tables',
+  token: 'tokens',
+  literal: 'literals',
+  sequence: 'sequences',
+  error: 'errors',
+}
+
+/** The toggleable timeline-filter categories. */
+export const STEP_CATEGORIES: readonly { id: StepCategory; label: string }[] = (
+  Object.keys(STEP_CATEGORY_LABELS) as StepCategory[]
+).map((id) => ({ id, label: STEP_CATEGORY_LABELS[id] }))
 
 /** Steps that produce output bytes (used for output highlighting / jump-to-byte). */
 export function stepOutputRange(step: DecodeStep): [number, number] | null {

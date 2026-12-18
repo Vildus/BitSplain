@@ -1344,6 +1344,18 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
       push('bool decisions', `${step.bools.length}`)
       break
+    case 'vp8:tokens': {
+      push('macroblock', `(${step.mbRow},${step.mbCol})`)
+      push('non-zero coefficients', step.skipped ? 'none (skip bit)' : `${step.nzTotal}`)
+      break
+    }
+    case 'vp8:row':
+      push('macroblock row', String(step.mbRow))
+      push(
+        'loop filter',
+        step.filterType === 0 ? 'off (level 0)' : `${step.filterType === 1 ? 'simple' : 'normal'}, level ${step.filterLevel}`,
+      )
+      break
   }
   return rows
 }

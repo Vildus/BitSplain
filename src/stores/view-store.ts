@@ -41,6 +41,8 @@ export type WorkbenchTab =
   | 'mtf'
   | 'lzw'
   | 'dct'
+  | 'modes'
+  | 'vp8dct'
   | 'contexts'
   | 'spectrum'
   | 'reservoir'
@@ -63,6 +65,8 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'mtf', label: 'MTF & Runs' },
   { id: 'lzw', label: 'LZW' },
   { id: 'dct', label: 'DCT' },
+  { id: 'modes', label: 'Macroblocks' },
+  { id: 'vp8dct', label: 'DCT' },
   { id: 'contexts', label: 'Contexts' },
   { id: 'spectrum', label: 'Spectrum' },
   { id: 'reservoir', label: 'Bit Reservoir' },

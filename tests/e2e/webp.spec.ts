@@ -141,6 +141,44 @@ test.describe('WebP images', () => {
       return timeline.steps.filter((s: { type: string }) => s.type === 'vp8:mb').length
     })
     expect(mbSteps).toBe(30) // 96×72 → 6×5 macroblocks
+
+    // The vp8 steps are VISIBLE to the stepper (the category-filter
+    // regression: a missing STEP_CATEGORIES entry hides them all).
+    const visibleSteps = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.visibleStepIndices.length
+    })
+    expect(visibleSteps).toBeGreaterThan(50)
+
+    // The Macroblocks tab: the map, the view switcher, the legend.
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('vp8-modes-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-modes-panel')).toContainText('6×5 macroblocks')
+    await page.getByTestId('vp8-view-segment').click()
+    await expect(page.getByTestId('vp8-modes-panel')).toContainText('segment 3')
+    await page.getByTestId('vp8-view-ymode').click()
+    await expect(page.getByTestId('vp8-modes-panel')).toContainText('B_PRED (4×4)')
+
+    // The DCT tab: quant cards + (after scrubbing to a token step) the
+    // coefficient blocks.
+    await page.getByTestId('tab-vp8dct').click()
+    await expect(page.getByTestId('vp8-dct-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-segment-0')).toBeVisible()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex(
+        (s: { type: string; skipped: boolean }) => s.type === 'vp8:tokens' && !s.skipped,
+      )
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('vp8-y-blocks')).toBeVisible()
+    await expect(page.getByTestId('vp8-uv-blocks')).toBeVisible()
   })
 
   test('a lossy WebP is rejected with a clear error', async ({ page }) => {

@@ -40,6 +40,8 @@ import BwtPanel from '@/components/panels/BwtPanel.vue'
 import MtfPanel from '@/components/panels/MtfPanel.vue'
 import LzwPanel from '@/components/panels/LzwPanel.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
+import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
+import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import BrotliPanel from '@/components/panels/BrotliPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
@@ -70,6 +72,8 @@ const panels = {
   mtf: MtfPanel,
   lzw: LzwPanel,
   dct: DctPanel,
+  modes: Vp8ModesPanel,
+  vp8dct: Vp8DctPanel,
   contexts: BrotliPanel,
   spectrum: Mp3SpectrumPanel,
   reservoir: Mp3ReservoirPanel,
@@ -127,6 +131,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
+      ((tab.id !== 'modes' && tab.id !== 'vp8dct') || fileStore.isLossyWebp) &&
       (tab.id !== 'contexts' || fileStore.isBrotli),
   ),
 )

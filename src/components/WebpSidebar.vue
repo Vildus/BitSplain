@@ -3,9 +3,11 @@
  * The WebP sidebar: RIFF chunks, the transform chain, the color cache /
  * meta-prefix configuration, the palette, and the prefix code groups.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import type { WebpTransformModel } from '@/lib/webp/webp-model'
+import { UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
+import { mbColor, rgbCss } from '@/lib/webp/vp8/colors'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -60,6 +62,61 @@ const pixelStats = computed(() => {
   }
   return { literals, copies, cacheHits }
 })
+
+// ---- lossy (VP8) ----
+
+const vp8 = computed(() => model.value?.vp8 ?? null)
+
+/** Per-row aggregates for the macroblock-row list. */
+const vp8Rows = computed(() => {
+  const v = vp8.value
+  if (!v) return []
+  const rows: { mbRow: number; nzTotal: number; segmentBits: number }[] = []
+  for (let mbRow = 0; mbRow < v.mbH; mbRow++) {
+    let nzTotal = 0
+    let segmentBits = 0
+    for (let col = 0; col < v.mbW; col++) {
+      const i = mbRow * v.mbW + col
+      const res = v.residuals[i]
+      nzTotal += res ? res.nzTotal : 0
+      segmentBits |= 1 << v.mbs[i]!.segmentId
+    }
+    rows.push({ mbRow, nzTotal, segmentBits })
+  }
+  return rows
+})
+
+/** Expanded macroblock rows (a Set of row indices). */
+const expandedRows = ref(new Set<number>())
+
+function toggleRow(mbRow: number): void {
+  const next = new Set(expandedRows.value)
+  if (next.has(mbRow)) next.delete(mbRow)
+  else next.add(mbRow)
+  expandedRows.value = next
+}
+
+/** The row an MB belongs to, for the nz detail under an expanded row. */
+function rowMbs(mbRow: number) {
+  const v = vp8.value
+  if (!v) return []
+  return v.mbs.slice(mbRow * v.mbW, (mbRow + 1) * v.mbW)
+}
+
+const vp8Totals = computed(() => {
+  const v = vp8.value
+  if (!v) return null
+  let nz = 0
+  let skipped = 0
+  let segments = new Set<number>()
+  for (let i = 0; i < v.mbs.length; i++) {
+    const mb = v.mbs[i]!
+    nz += v.residuals[i]?.nzTotal ?? 0
+    if (mb.skip) skipped++
+    segments.add(mb.segmentId)
+  }
+  return { nz, skipped, segments: segments.size }
+})
 </script>
 
 <template>
@@ -70,14 +127,24 @@ const pixelStats = computed(() => {
         {{ model.width }}×{{ model.height }}
         <span class="text-slate-500">· {{ model.width * model.height }} pixels</span>
       </p>
-      <p class="text-slate-500">
+      <p v-if="vp8" class="text-slate-500">
+        {{ vp8.mbW * vp8.mbH }} macroblocks ({{ vp8.mbW }}×{{ vp8.mbH }}) ·
+        {{ vp8Totals?.segments }} segment{{ vp8Totals?.segments === 1 ? '' : 's' }} ·
+        loop filter
+        {{
+          vp8.header.filter.level === 0
+            ? 'off'
+            : `${vp8.header.filter.type === 1 ? 'simple' : 'normal'} (level ${vp8.header.filter.level})`
+        }}
+      </p>
+      <p v-else class="text-slate-500">
         alpha {{ model.alphaIsUsed ? 'used' : 'unused' }} ·
         {{ model.groups.length }} prefix code group{{ model.groups.length === 1 ? '' : 's' }}
       </p>
-      <p v-if="model.colorCacheBits" class="text-slate-500">
+      <p v-if="!vp8 && model.colorCacheBits" class="text-slate-500">
         color cache {{ 1 << model.colorCacheBits }} entries
       </p>
-      <p v-if="model.metaPrefix.present" class="text-slate-500">
+      <p v-if="!vp8 && model.metaPrefix.present" class="text-slate-500">
         entropy image {{ model.metaPrefix.mapWidth }}×{{ model.metaPrefix.mapHeight }} ({{ 1 << model.metaPrefix.prefixBits }}-pixel blocks)
       </p>
     </section>
@@ -114,6 +181,64 @@ const pixelStats = computed(() => {
           :title="`index ${i}: #${px.toString(16).padStart(8, '0')}`"
         />
       </div>
+    </section>
+
+    <section v-if="vp8">
+      <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">macroblock rows</h3>
+      <p class="mb-1 text-[10px] text-slate-600">
+        one entry per reconstructed row — expand for its macroblocks
+      </p>
+      <ul class="space-y-0.5 font-mono text-[11px]">
+        <li v-for="row in vp8Rows" :key="row.mbRow">
+          <div class="flex items-center">
+            <button
+              type="button"
+              class="rounded px-1 py-0.5 text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-300"
+              :data-testid="`vp8-row-toggle-${row.mbRow}`"
+              :title="expandedRows.has(row.mbRow) ? 'hide this row\'s macroblocks' : 'show this row\'s macroblocks'"
+              @click="toggleRow(row.mbRow)"
+            >
+              {{ expandedRows.has(row.mbRow) ? '▾' : '▸' }}
+            </button>
+            <button
+              type="button"
+              class="flex-1 rounded px-1 py-0.5 text-left transition-colors hover:bg-slate-800"
+              :data-testid="`vp8-row-${row.mbRow}`"
+              :title="`row ${row.mbRow}: ${vp8.mbW} macroblocks, ${row.nzTotal} non-zero coefficients — click to jump to its reconstruction`"
+              @click="timeline.pause(); timeline.goTo(vp8.mbs[row.mbRow * vp8.mbW]!.rowStepIndex)"
+            >
+              <span
+                :class="
+                  timeline.current >= vp8.mbs[row.mbRow * vp8.mbW]!.rowStepIndex
+                    ? 'text-emerald-300'
+                    : 'text-slate-400'
+                "
+              >row {{ row.mbRow }}</span>
+              <span class="text-slate-600"> {{ row.nzTotal }} nz</span>
+            </button>
+          </div>
+          <div v-if="expandedRows.has(row.mbRow)" class="flex flex-wrap gap-px py-0.5 pl-3">
+            <button
+              v-for="mb in rowMbs(row.mbRow)"
+              :key="`${mb.mbRow}-${mb.mbCol}`"
+              type="button"
+              class="size-4 rounded-[1px] border border-black/30 transition-transform hover:scale-125"
+              :style="{ backgroundColor: rgbCss(mbColor(mb, 'ymode')) }"
+              :data-testid="`vp8-mb-${mb.mbRow}-${mb.mbCol}`"
+              :title="`MB (${mb.mbRow},${mb.mbCol}): ${mb.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[mb.ymode]} luma, ${UV_MODE_NAMES[mb.uvmode]} chroma${mb.segmentId ? `, segment ${mb.segmentId}` : ''} — click to jump to its mode read`"
+              @click="timeline.pause(); timeline.goTo(mb.modeStepIndex)"
+            />
+          </div>
+        </li>
+      </ul>
+      <button
+        v-if="expandedRows.size"
+        type="button"
+        class="mt-1 rounded px-1 py-0.5 text-[10px] text-slate-500 hover:text-slate-300"
+        @click="expandedRows = new Set()"
+      >
+        collapse expanded rows
+      </button>
     </section>
 
     <section>
@@ -172,8 +297,15 @@ const pixelStats = computed(() => {
     </section>
 
     <section>
-      <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">pixel decode</h3>
-      <p class="text-slate-500">
+      <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+        {{ vp8 ? 'coefficient decode' : 'pixel decode' }}
+      </h3>
+      <p v-if="vp8 && vp8Totals" class="text-slate-500">
+        {{ vp8Totals.nz.toLocaleString() }} non-zero coefficients ·
+        {{ vp8Totals.skipped.toLocaleString() }} skipped macroblocks ·
+        {{ vp8.header.tokenUpdates.toLocaleString() }} token-probability updates
+      </p>
+      <p v-else class="text-slate-500">
         {{ pixelStats.literals.toLocaleString() }} literals ·
         {{ pixelStats.copies.toLocaleString() }} copies ·
         {{ pixelStats.cacheHits.toLocaleString() }} cache hits

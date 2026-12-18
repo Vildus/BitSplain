@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest'
 import WebpSidebar from '@/components/WebpSidebar.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
+import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
+import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import { PREDICTOR_COLORS } from '@/lib/webp/constants'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -646,5 +648,89 @@ describe('OverviewPanel webp section', () => {
     const wrapper = mount(OverviewPanel, { global: { plugins: [pinia] } })
     expect(wrapper.text()).toContain('WebP lossless (VP8L)')
     expect(wrapper.text()).toContain('96×72')
+  })
+})
+
+describe('lossy webp (VP8) UI', () => {
+  it('the vp8 steps are VISIBLE in the timeline (the category-filter regression)', () => {
+    // The filter's enable-map is built from STEP_CATEGORIES — a
+    // category missing from that list hides every step of the
+    // category (the first cut showed ~4 steps for any lossy file).
+    const { timeline } = setup('webp-lossy')
+    expect(timeline.steps.length).toBeGreaterThan(50)
+    const visible = new Set(timeline.visibleStepIndices)
+    for (let i = 0; i < timeline.steps.length; i++) {
+      const s = timeline.steps[i]!
+      if (s.type === 'vp8:mb' || s.type === 'vp8:tokens' || s.type === 'vp8:row') {
+        expect(visible.has(i), `step ${i} (${s.type}) must be visible`).toBe(true)
+      }
+    }
+  })
+
+  it('the sidebar lists macroblock rows, expandable to clickable macroblocks', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(WebpSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    // 96×72 → 6 MB columns × 5 rows → 6 MBs per row.
+    expect(wrapper.text()).toContain('30 macroblocks (6×5)')
+    expect(wrapper.text()).toContain('row 4')
+    expect(wrapper.text()).toContain('non-zero coefficients')
+    // Expanding row 0 shows its 6 macroblock cells.
+    expect(wrapper.find('[data-testid="vp8-mb-0-3"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="vp8-row-toggle-0"]').trigger('click')
+    expect(wrapper.findAll('[data-testid^="vp8-mb-0-"]')).toHaveLength(6)
+    // Clicking a macroblock jumps to its mode step.
+    await wrapper.find('[data-testid="vp8-mb-0-3"]').trigger('click')
+    await nextTick()
+    expect(timeline.currentStep?.type).toBe('vp8:mb')
+    expect((timeline.currentStep as { mbCol: number }).mbCol).toBe(3)
+  })
+
+  it('the Macroblocks panel shows the map, views and the current macroblock', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8ModesPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-modes-panel"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('6×5 macroblocks')
+    expect(wrapper.text()).toContain('no macroblocks decoded yet')
+    // The legend covers the five luma modes.
+    expect(wrapper.text()).toContain('TM_PRED')
+    // Jump to a macroblock's mode step: the readout names it.
+    goToType(timeline, 'vp8:mb', 7)
+    await nextTick()
+    expect(wrapper.text()).toContain('decoding MB')
+    // The view switcher swaps the legend (chroma has no B_PRED).
+    await wrapper.find('[data-testid="vp8-view-uvmode"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).not.toContain('B_PRED (4×4)')
+    // The segment view names its segments.
+    await wrapper.find('[data-testid="vp8-view-segment"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('segment 3')
+  })
+
+  it('the DCT panel follows the decode: quant cards, coefficients, output', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8DctPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.text()).toContain('no macroblock decoded yet')
+    // The quant cards are there from the start, one per segment.
+    expect(wrapper.findAll('[data-testid^="vp8-segment-"]').length).toBeGreaterThan(0)
+    // Before the token step: the coefficients are pending.
+    goToType(timeline, 'vp8:mb', 0)
+    await nextTick()
+    expect(wrapper.text()).toContain('token step')
+    // At a macroblock's token step (a non-skipped one): the blocks render.
+    const tokensIdx = timeline.steps.findIndex(
+      (s) => s.type === 'vp8:tokens' && !(s as { skipped: boolean }).skipped,
+    )
+    expect(tokensIdx).toBeGreaterThanOrEqual(0)
+    timeline.goTo(tokensIdx)
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-y-blocks"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-uv-blocks"]').exists()).toBe(true)
+    // 16 luma blocks with values; the header shows the mode + segment.
+    expect(wrapper.findAll('[data-testid="vp8-y-blocks"] > div')).toHaveLength(16)
+    expect(wrapper.text()).toContain('segment')
   })
 })
