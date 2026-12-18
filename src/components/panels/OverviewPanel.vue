@@ -1117,7 +1117,9 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-[10px] uppercase tracking-wider text-slate-500">image</p>
           <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼️ {{ webpModel.fileName }}</p>
           <p class="text-xs text-slate-500">
-            {{ webpModel.lossy ? 'WebP lossy (VP8 keyframe)' : 'WebP lossless (VP8L)' }} ·
+            {{ webpModel.lossy ? 'WebP lossy (VP8 keyframe)' : 'WebP lossless (VP8L)' }}{{
+              webpModel.alphaPlane ? ' + ALPH alpha' : ''
+            }} ·
             {{ webpModel.width }}×{{ webpModel.height }} ·
             {{ (webpModel.width * webpModel.height).toLocaleString() }} pixels ·
             {{ webpModel.fileSize.toLocaleString() }} bytes
@@ -1172,6 +1174,12 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           predicts each block from its neighbors, adds the fixed-point IDCT of its residuals,
           and an in-loop deblocking filter smooths the block edges before the YUV→RGB
           conversion with "fancy" chroma upsampling. The decode is bit-exact with dwebp.
+        </p>
+        <p v-if="webpModel.lossy && webpModel.alphaPlane" class="mt-2 text-xs leading-relaxed text-slate-400">
+          The transparency rides in an <span class="text-slate-200">ALPH chunk</span> — a second,
+          whole VP8L-coded image that decodes before the VP8 data (file order), then composites
+          onto the keyframe. The Image tab's <span class="text-slate-200">alpha view</span>
+          renders it alone, grayscale.
         </p>
         <p v-else class="text-xs leading-relaxed text-slate-400">
           WebP lossless is DEFLATE's cousin tuned for pixels: the image goes through reversible

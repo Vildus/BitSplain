@@ -265,6 +265,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webp', 'vp8', 'lossy', 'dct'],
   },
   {
+    id: 'webp-lossy-alpha',
+    fileName: 'sample-lossy-alpha.webp',
+    title: 'WebP: lossy photo with alpha',
+    description:
+      'The same photo, lossy, with a transparent cut-out: the color is a VP8 keyframe and the alpha plane rides in the ALPH chunk — a second, whole VP8L-coded image that decodes first (file order). Watch the alpha channel decode symbol by symbol, then paint row by row as grayscale, then composite onto the image.',
+    tags: ['webp', 'vp8', 'lossy', 'vp8l', 'alpha'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

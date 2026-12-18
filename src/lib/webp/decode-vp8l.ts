@@ -15,6 +15,7 @@
  */
 import { BitReader } from '../bit-reader'
 import { decodeVp8Keyframe, type Vp8KeyframeResult } from './vp8/mb-modes'
+import { decodeAlphaChunk } from './vp8/alpha'
 import { HuffmanTable } from '../huffman'
 import type { DecodeStep, StepBitField, WebpCodeWhich, WebpImageRole, WebpTransformType } from '../steps'
 import {
@@ -51,6 +52,10 @@ interface StreamResult {
   transforms: WebpTransformInfo[]
   metaPrefix: WebpMetaPrefixInfo
   colorCacheBits: number
+  /** The pixel loop's width — post-transform (packed, when color
+   *  indexing bundles columns). The webp:pixel steps' x/y live in
+   *  this space. */
+  residualWidth: number
 }
 
 export interface WebpDecodeResult extends StreamResult {
@@ -65,6 +70,16 @@ export interface WebpDecodeResult extends StreamResult {
   /** The lossy keyframe, when the file is a VP8 (lossy) WebP:
    *  fully decoded, pixels included. */
   vp8?: Vp8KeyframeResult
+  /** The ALPH chunk's decoded W×H alpha plane (lossy WebP with
+   *  alpha — composited into the pixels). */
+  alphaPlane?: Uint8Array
+  /** The alpha sub-image's pixel-loop width (packed, when its
+   *  color-indexing bundles columns) — the space its webp:pixel
+   *  steps' x/y live in. */
+  alphaResidualWidth: number
+  /** The composited RGBA when alpha was applied (else the keyframe's
+   *  own pixels are the truth). */
+  pixelsOverride?: Uint8Array
 }
 
 function readLe32(bytes: Uint8Array, at: number): number {
@@ -316,7 +331,7 @@ function* readHuffmanCode(
 // Image stream decoding (spec sections 5 + 6)
 // ---------------------------------------------------------------------------
 
-function* decodeImageStream(
+export function* decodeImageStream(
   reader: BitReader,
   xsize: number,
   ysize: number,
@@ -531,7 +546,7 @@ function* decodeImageStream(
     image,
   )
 
-  return { pixels, transforms, metaPrefix, colorCacheBits: cacheBits }
+  return { pixels, transforms, metaPrefix, colorCacheBits: cacheBits, residualWidth: curWidth }
 }
 
 function* decodeImageData(
@@ -735,6 +750,11 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
   let at = 12
   let vp8l: { byteStart: number; byteEnd: number } | null = null
   let vp8Keyframe: Vp8KeyframeResult | null = null
+  // The VP8X canvas (ALPH's dimensions come from it — the alpha
+  // chunk sits BEFORE the VP8 chunk in the file).
+  let canvas: { width: number; height: number } | null = null
+  let alphaPlane: Uint8Array | undefined
+  let alphaResidualWidth = 0
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -778,6 +798,85 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
+    if (cc === 'VP8X') {
+      if (size < 10) throw new Error(`VP8X chunk too small (${size} B, need 10)`)
+      const flags = bytes[payloadStart]!
+      const canvasW = (bytes[payloadStart + 4]! | (bytes[payloadStart + 5]! << 8) | (bytes[payloadStart + 6]! << 16)) + 1
+      const canvasH = (bytes[payloadStart + 7]! | (bytes[payloadStart + 8]! << 8) | (bytes[payloadStart + 9]! << 16)) + 1
+      canvas = { width: canvasW, height: canvasH }
+      const flag = (mask: number, name: string): string =>
+        flags & mask ? `${name} ✓` : name
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description:
+          `Chunk VP8X (extended format): a ${canvasW}×${canvasH} canvas` +
+          (flags & 0x10 ? ' with an alpha channel' : '') +
+          (flags & 0x02 ? ', animated' : '') +
+          (flags & 0x20 ? ', ICC profile' : '') +
+          (flags & 0x08 ? ', EXIF metadata' : '') +
+          (flags & 0x04 ? ', XMP metadata' : ''),
+      }
+      yield {
+        type: 'webp:header-field',
+        category: 'webpContainer',
+        bitStart: payloadStart * 8,
+        bitEnd: (payloadStart + 1) * 8,
+        field: 'vp8x-flags',
+        raw: [flags],
+        value: flags,
+        meaning: `flags: ${flag(0x02, 'animation')}, ${flag(0x04, 'XMP')}, ${flag(0x08, 'EXIF')}, ${flag(0x10, 'alpha')}, ${flag(0x20, 'ICC')}`,
+        description: `VP8X flags byte: 0x${flags.toString(16).padStart(2, '0')}`,
+      }
+      yield {
+        type: 'webp:header-field',
+        category: 'webpContainer',
+        bitStart: (payloadStart + 4) * 8,
+        bitEnd: (payloadStart + 10) * 8,
+        field: 'canvas-size',
+        value: canvasW,
+        meaning: `the canvas is ${canvasW}×${canvasH} pixels`,
+        description: `Canvas size: ${canvasW}×${canvasH} (two 24-bit values, each +1)`,
+      }
+      at = payloadEnd + (padded ? 1 : 0)
+      continue
+    }
+    if (cc === 'ALPH') {
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description: `Chunk ALPH: ${size.toLocaleString()} B of alpha bitstream — decoded below (file order: the alpha bytes come before the VP8 image)`,
+      }
+      if (!canvas) {
+        throw new Error('an ALPH chunk without a VP8X header (alpha requires the extended format)')
+      }
+      if (vp8l) {
+        throw new Error('an ALPH chunk in a lossless file (alpha for VP8L lives in the pixel stream itself)')
+      }
+      const decoded = yield* decodeAlphaChunk(
+        bytes,
+        payloadStart,
+        payloadEnd,
+        canvas.width,
+        canvas.height,
+      )
+      alphaPlane = decoded.plane
+      alphaResidualWidth = decoded.residualWidth
+      at = payloadEnd + (padded ? 1 : 0)
+      continue
+    }
     yield {
       type: 'webp:chunk',
       category: 'webpContainer',
@@ -787,28 +886,40 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       size,
       byteStart: payloadStart,
       padded,
-      description: `Chunk ${cc}: ${size.toLocaleString()} B${cc === 'VP8X' ? ' (extended-format header)' : cc === 'ANMF' ? ' (animation frame!)' : ''} — skipped`,
+      description: `Chunk ${cc}: ${size.toLocaleString()} B — skipped`,
     }
     if (cc === 'ANMF') {
       throw new Error(
         'this is an animated WebP — animation frames are not supported yet',
       )
     }
-    if (cc === 'ALPH' && vp8Keyframe) {
-      throw new Error(
-        'this lossy WebP has an alpha channel (ALPH chunk) — alpha decoding is not supported yet',
-      )
-    }
     at = payloadEnd + (padded ? 1 : 0)
   }
   if (!vp8l) {
     if (vp8Keyframe) {
-      // A lossy keyframe decoded fully — return it as the image.
+      // A lossy keyframe decoded fully — the ALPH alpha (decoded at
+      // its file position, before the VP8 chunk) composites into the
+      // RGBA.
       const kf = vp8Keyframe
+      let pixels = kf.pixels
+      let alphaIsUsed = false
+      if (alphaPlane) {
+        if (canvas && (canvas.width !== kf.header.width || canvas.height !== kf.header.height)) {
+          throw new Error(
+            `the VP8X canvas (${canvas.width}×${canvas.height}) differs from the VP8 frame ` +
+              `(${kf.header.width}×${kf.header.height}) — a still image's frame must fill its canvas`,
+          )
+        }
+        pixels = kf.pixels.slice()
+        for (let i = 0; i < alphaPlane.length; i++) {
+          pixels[i * 4 + 3] = alphaPlane[i]!
+          if (alphaPlane[i]! !== 255) alphaIsUsed = true
+        }
+      }
       return {
         width: kf.header.width,
         height: kf.header.height,
-        alphaIsUsed: false,
+        alphaIsUsed,
         byteStart: 0,
         byteEnd: 0,
         residualWidth: kf.header.width,
@@ -817,6 +928,9 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         metaPrefix: { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
         colorCacheBits: 0,
         vp8: kf,
+        alphaPlane,
+        alphaResidualWidth,
+        ...(pixels !== kf.pixels ? { pixelsOverride: pixels } : {}),
       }
     }
     throw new Error('no VP8L chunk found (animated / metadata-only WebP?)')
@@ -904,6 +1018,7 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     metaPrefix: stream.metaPrefix,
     colorCacheBits: stream.colorCacheBits,
     pixels: stream.pixels,
+    alphaResidualWidth: 0,
     residualWidth: packedWidth,
   }
 }

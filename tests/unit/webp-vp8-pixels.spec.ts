@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeVp8Keyframe } from '@/lib/webp/vp8/mb-modes'
+import { decodeWebpSteps } from '@/lib/webp/decode-vp8l'
 import { K_ZIGZAG as ZIGZAG } from '@/lib/webp/vp8/tokens'
 
 const dir = ensureCorpus('webp-lossy-corpus', () => {
@@ -32,6 +33,27 @@ function vp8Payload(bytes: Uint8Array): { start: number; end: number } {
     at += 8 + size + (size % 2)
   }
   throw new Error('no VP8 chunk')
+}
+
+/** Whether a RIFF file carries a chunk (ALPH detection). */
+function findChunk(bytes: Uint8Array, fourCC: string): { start: number; end: number } | null {
+  let at = 12
+  while (at + 8 <= bytes.length) {
+    const cc = String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
+    const size = bytes[at + 4]! | (bytes[at + 5]! << 8) | (bytes[at + 6]! << 16) | (bytes[at + 7]! << 24)
+    if (cc === fourCC) return { start: at + 8, end: at + 8 + size }
+    at += 8 + size + (size % 2)
+  }
+  return null
+}
+
+/** The whole-file decode (the composite with the ALPH alpha). */
+function decodeWholeFile(name: string): Uint8Array {
+  const bytes = readFixture(name)
+  const gen = decodeWebpSteps(bytes)
+  let result = gen.next()
+  while (!result.done) result = gen.next()
+  return result.value.pixelsOverride ?? result.value.vp8!.pixels
 }
 
 function decode(name: string) {
@@ -76,7 +98,7 @@ describe('VP8 reconstruction (S3+S4)', () => {
   it('every fixture decodes bit-exactly with dwebp (the pixel oracle)', () => {
     expect(FIXTURES.length).toBeGreaterThan(0)
     for (const name of FIXTURES) {
-      const { keyframe } = decode(name)
+      const { keyframe, bytes } = decode(name)
       const w = keyframe.header.width
       const h = keyframe.header.height
       const { y, u, v, yStride, uvStride } = keyframe.planes
@@ -116,12 +138,17 @@ describe('VP8 reconstruction (S3+S4)', () => {
         vBad: -1,
       })
 
-      // The final RGBA: the fancy upsampler + the color matrix.
+      // The final RGBA: the fancy upsampler + the color matrix. For
+      // files with an ALPH chunk the PAM carries the composited
+      // alpha, so compare the whole-file decode (the keyframe's own
+      // pixels are alpha-255 everywhere — the alpha lives in ALPH).
+      const hasAlph = findChunk(bytes, 'ALPH') !== null
+      const rgba = hasAlph ? decodeWholeFile(name) : keyframe.pixels
       const pam = readPam(name)
-      expect(keyframe.pixels.length, `${name}: RGBA size`).toBe(pam.length)
+      expect(rgba.length, `${name}: RGBA size`).toBe(pam.length)
       let firstBad = -1
       for (let i = 0; i < pam.length; i++) {
-        if (keyframe.pixels[i]! !== pam[i]!) {
+        if (rgba[i]! !== pam[i]!) {
           firstBad = i
           break
         }

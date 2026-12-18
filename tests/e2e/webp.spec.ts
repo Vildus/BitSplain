@@ -378,6 +378,106 @@ test.describe('WebP images', () => {
     expect(nonBlankMid).toBeGreaterThan(100)
   })
 
+  test('a lossy WebP with alpha decodes the ALPH channel and composites', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webp-lossy-alpha').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('overview-panel')).not.toContainText('error')
+
+    // The step log walks the alpha sub-image BEFORE the VP8 keyframe
+    // (file order: VP8X → ALPH → VP8).
+    const alphaFirst = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const header = timeline.steps.findIndex((s: { type: string }) => s.type === 'webp:alpha-header')
+      const firstVp8 = timeline.steps.findIndex((s: { type: string }) => s.type.startsWith('vp8:'))
+      return { header, firstVp8, total: timeline.steps.length }
+    })
+    expect(alphaFirst.header).toBeGreaterThan(0)
+    expect(alphaFirst.firstVp8).toBeGreaterThan(alphaFirst.header)
+
+    // The Image tab: the alpha view chip activates and renders the
+    // grayscale plane (decodes before the image, in file order).
+    await page.getByTestId('tab-image').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(200)
+    await page.getByTestId('lossy-alpha-toggle').click()
+    await expect(page.getByTestId('image-canvas')).toBeVisible()
+    await page.waitForTimeout(200)
+    // Grayscale: R === G === B on sampled IMAGE pixels (the letterbox
+    // around the fitted image is canvas transparency — skip it), and
+    // the cut-out is real (not all white).
+    const gray = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const W = 96
+      const H = 72
+      const zoom = Math.min(canvas.width / W, canvas.height / H)
+      const offX = (canvas.width - W * zoom) / 2
+      const offY = (canvas.height - H * zoom) / 2
+      let grayOk = true
+      let nonWhite = 0
+      let checked = 0
+      for (let y = 0; y < H; y += 3) {
+        for (let x = 0; x < W; x += 3) {
+          const d = ctx.getImageData(
+            Math.round(offX + (x + 0.5) * zoom),
+            Math.round(offY + (y + 0.5) * zoom),
+            1,
+            1,
+          ).data
+          if (d[0] !== d[1] || d[1] !== d[2]) grayOk = false
+          if (d[0]! < 250) nonWhite++
+          checked++
+        }
+      }
+      return { grayOk, nonWhite, checked }
+    })
+    expect(gray.grayOk).toBe(true)
+    expect(gray.nonWhite).toBeGreaterThan(30)
+    expect(gray.checked).toBeGreaterThan(200)
+
+    // The final view composites: the dark checkerboard blends through
+    // the translucent cut-out (the opaque border stays orange).
+    await page.getByTestId('lossy-alpha-toggle').click()
+    await page.waitForTimeout(100)
+    const composite = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const W = 96
+      const H = 72
+      const zoom = Math.min(canvas.width / W, canvas.height / H)
+      const offX = (canvas.width - W * zoom) / 2
+      const offY = (canvas.height - H * zoom) / 2
+      let blended = 0
+      let opaque = 0
+      for (let y = 0; y < H; y += 2) {
+        for (let x = 0; x < W; x += 2) {
+          const d = ctx.getImageData(
+            Math.round(offX + (x + 0.5) * zoom),
+            Math.round(offY + (y + 0.5) * zoom),
+            1,
+            1,
+          ).data
+          if (d[0]! < 150) blended++ // alpha pulled R well below the ~200 orange
+          else if (d[0]! > 170) opaque++
+        }
+      }
+      return { blended, opaque }
+    })
+    expect(composite.blended).toBeGreaterThan(100)
+    expect(composite.opaque).toBeGreaterThan(100)
+  })
+
   test('a lossy WebP is rejected with a clear error', async ({ page }) => {
     // Hand-craft a RIFF/WEBP file with a VP8 (lossy) chunk.
     await page.route('**/samples/sample-photo.webp', (route) =>

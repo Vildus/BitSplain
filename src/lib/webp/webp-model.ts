@@ -163,6 +163,11 @@ export interface WebpFileModel {
   /** The pre-transform ARGB residual stream (the transforms' input —
    *  the prediction view replays them with zeroed residuals). */
   residualArgb: Uint32Array
+  /** The ALPH chunk's decoded W×H alpha plane (lossy + alpha files). */
+  alphaPlane?: Uint8Array
+  /** The alpha decode's row completions (residual-space rows, 1:1
+   *  with display rows vertically) — gates the alpha view's reveal. */
+  alphaRows: { rowIndex: number; stepIndex: number }[]
   /** True for a lossy (VP8) file — fully decoded, pixels included. */
   lossy: boolean
   /** The lossy view (macroblocks, coefficients, planes). */
@@ -224,6 +229,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     color: 2,
     entropy: 3,
     palette: 4,
+    alpha: 5,
   }
   // The color-cache size of each image role (sizes the green alphabet);
   // the cache step precedes its image's code steps in the log.
@@ -334,6 +340,8 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     if (result.metaPrefix.present) roleWidth.set('entropy', result.metaPrefix.mapWidth)
     const paletteT = result.transforms.find((t) => t.type === 'color-indexing')
     if (paletteT) roleWidth.set('palette', paletteT.colorTableSize ?? 1)
+    // The ALPH sub-image (lossy files): its own pixel-loop width.
+    if (result.alphaResidualWidth > 0) roleWidth.set('alpha', result.alphaResidualWidth)
   }
   const roleRows = new Map<string, { rowIndex: number; stepIndex: number }[]>()
   const roleCursor = new Map<string, number>()
@@ -418,8 +426,9 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   let pixels: Uint8Array = new Uint8Array(0)
   let residual: Uint8Array = new Uint8Array(0)
   if (result?.vp8) {
-    // A lossy keyframe: the decoder already produced the RGBA.
-    pixels = result.vp8.pixels
+    // A lossy keyframe: the decoder already produced the RGBA —
+    // the ALPH-composited one when the file has alpha.
+    pixels = result.pixelsOverride ?? result.vp8.pixels
   } else if (result) {
     output = replayOutput(bytes, steps)
     const expected = new Uint8Array(result.pixels.length * 4)
@@ -512,6 +521,8 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     subImages,
     output,
     residualArgb: result && !result.vp8 ? result.pixels : new Uint32Array(0),
+    alphaPlane: result?.alphaPlane,
+    alphaRows: roleRows.get('alpha') ?? [],
     lossy: result?.vp8 !== undefined,
     vp8,
     error: globalError,

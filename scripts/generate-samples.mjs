@@ -413,6 +413,7 @@ function makeWebpSamples() {
   return {
     'webp-photo': readFileSync(join(tmp, 'webp-photo.webp')),
     'webp-lossy': readFileSync(join(tmp, 'webp-lossy.webp')),
+    'webp-lossy-alpha': readFileSync(join(tmp, 'webp-lossy-alpha.webp')),
     'webp-palette': readFileSync(join(tmp, 'webp-palette.webp')),
     'webp-tiny': readFileSync(join(tmp, 'webp-tiny.webp')),
     'webp-groups': readFileSync(join(tmp, 'webp-groups.webp')),

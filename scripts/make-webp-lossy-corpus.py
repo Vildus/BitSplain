@@ -42,6 +42,17 @@ def make_images():
             noise.putpixel((x, y), (random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)))
     images["noise"] = noise
 
+    # An RGBA image with a real alpha gradient + a soft shape (the
+    # ALPH fixtures: lossy color + a coded alpha channel).
+    rgba = Image.new("RGBA", (64, 48))
+    for y in range(48):
+        for x in range(64):
+            import math as _m
+            a = int(255 * (0.5 + 0.5 * _m.sin(x / 9.0) * _m.cos(y / 11.0)))
+            inside = 18 <= x <= 44 and 10 <= y <= 36
+            rgba.putpixel((x, y), (200, 90, 40, max(a, 255) if not inside else a))
+    images["alphachan"] = rgba
+
     for name, img in images.items():
         img.save(f"{OUT}/{name}.png")
     return images
@@ -171,6 +182,31 @@ def main():
                 check=True,
             )
             count += 1
+    # ALPH fixtures: lossy color with the RGBA source's alpha — the
+    # alpha coded through the ALPH chunk. Variants: the quality of
+    # the color, the alpha's own quality, its method (0 = fast/no
+    # prediction... 1 = compressed) and its predictive filter.
+    for q, extra, suffix in (
+        (10, (), "-alpha"),
+        (75, ("-alpha_q", "100"), "-alpha-q100"),
+        (90, ("-alpha_method", "0"), "-alpha-m0"),
+        (50, ("-alpha_filter", "best"), "-alpha-fbest"),
+        (50, ("-alpha_filter", "none"), "-alpha-fnone"),
+    ):
+        webp = f"{OUT}/alphachan{suffix}.webp"
+        subprocess.run(
+            ["cwebp", "-quiet", "-q", str(q), *extra, f"{OUT}/alphachan.png", "-o", webp],
+            check=True,
+        )
+        subprocess.run(
+            ["dwebp", "-quiet", webp, "-pam", "-o", webp[:-5] + ".pam"],
+            check=True,
+        )
+        subprocess.run(
+            ["dwebp", "-quiet", webp, "-yuv", "-o", webp[:-5] + ".yuv"],
+            check=True,
+        )
+        count += 1
     print(f"wrote {count} lossy webp corpus fixtures to {OUT}")
 
 

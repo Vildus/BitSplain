@@ -54,6 +54,20 @@ def main():
                 px[x, y] = ((x * 29 + y * 13) % 256, int(90 + 80 * math.sin((x + y) / 11.0)), (y * 3) % 256)
     img.save(f"{OUT}/webp-groups-src.png")
 
+    # An RGBA image with a real alpha gradient (the lossy-alpha
+    # sample: the color decodes as a VP8 keyframe, the alpha through
+    # the ALPH chunk — a whole second VP8L-coded image).
+    import math
+
+    img = Image.new("RGBA", (96, 72))
+    px = img.load()
+    for y in range(72):
+        for x in range(96):
+            a = int(255 * (0.5 + 0.5 * math.sin(x / 8.0) * math.cos(y / 10.0)))
+            inside = 24 <= x < 72 and 16 <= y < 56
+            px[x, y] = (200, 90, 40, 255 if not inside else a)
+    img.save(f"{OUT}/webp-alpha-src.png")
+
     import subprocess
 
     for name in ("photo", "palette", "tiny", "groups"):
@@ -71,6 +85,16 @@ def main():
         [
             "cwebp", "-quiet", "-q", "75",
             f"{OUT}/webp-photo-src.png", "-o", f"{OUT}/webp-lossy.webp",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    # The same source, lossy with alpha: the ALPH chunk's own VP8L
+    # sub-image codes the alpha plane.
+    subprocess.run(
+        [
+            "cwebp", "-quiet", "-q", "75", "-alpha_q", "100", "-exact",
+            f"{OUT}/webp-alpha-src.png", "-o", f"{OUT}/webp-lossy-alpha.webp",
         ],
         check=True,
         capture_output=True,

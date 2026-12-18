@@ -2455,7 +2455,7 @@ export interface BrDictionaryStep extends StepBase {
 
 /** Which image a step belongs to: the main ARGB image, or one of the
  *  sub-images (transform block maps, the entropy image, the palette). */
-export type WebpImageRole = 'main' | 'predictor' | 'color' | 'entropy' | 'palette'
+export type WebpImageRole = 'main' | 'predictor' | 'color' | 'entropy' | 'palette' | 'alpha'
 
 export interface WebpSignatureStep extends StepBase {
   type: 'webp:signature'
@@ -2510,6 +2510,19 @@ export interface Vp8FieldStep extends StepBase {
   bools: Vp8BoolRecord[]
 }
 
+/** The ALPH chunk's one-byte header (lossy alpha): method, filter,
+ *  pre-processing — followed by the alpha bitstream itself. */
+export interface WebpAlphaHeaderStep extends StepBase {
+  type: 'webp:alpha-header'
+  /** 0 = raw W×H bytes, 1 = lossless (VP8L) compressed. */
+  method: number
+  /** 0 none, 1 horizontal, 2 vertical, 3 gradient (per-pixel). */
+  filter: number
+  /** 0 none, 1 = level reduction (reported; the default decode
+   *  path ignores it, like dwebp without -alpha_dither). */
+  preProcessing: number
+}
+
 /** One macroblock's mode decisions (segment, skip, luma/chroma modes). */
 export interface Vp8MbStep extends StepBase {
   type: 'vp8:mb'
@@ -2562,7 +2575,14 @@ export interface Vp8RowStep extends StepBase {
   filterLevel: number
 }
 
-export type WebpHeaderField = 'vp8l-signature' | 'width' | 'height' | 'alpha' | 'version'
+export type WebpHeaderField =
+  | 'vp8l-signature'
+  | 'vp8x-flags'
+  | 'canvas-size'
+  | 'width'
+  | 'height'
+  | 'alpha'
+  | 'version'
 
 export interface WebpHeaderFieldStep extends StepBase {
   type: 'webp:header-field'
@@ -3158,6 +3178,7 @@ export type DecodeStep =
   | CeltBoostStep
   | WebpSignatureStep
   | WebpChunkStep
+  | WebpAlphaHeaderStep
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep

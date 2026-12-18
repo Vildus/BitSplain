@@ -57,7 +57,7 @@ const model = computed(() => {
  *  their controls stay in place but deactivate. */
 const isLossy = computed(() => model.value?.lossy === true)
 
-type ViewRole = 'main' | WebpSubImageView['role']
+type ViewRole = 'main' | Exclude<WebpSubImageView['role'], 'alpha'>
 type OverlayRole = 'off' | 'predictor' | 'color' | 'entropy'
 /** Which view to show; 'auto' follows the step being decoded. */
 const viewMode = ref<'auto' | ViewRole>('auto')
@@ -87,7 +87,7 @@ function roleOfStep(): ViewRole {
     step.type === 'webp:color-cache'
   ) {
     const role = step.image
-    if (role !== 'main' && subImages.value.some((v) => v.role === role)) return role
+    if (role !== 'main' && role !== 'alpha' && subImages.value.some((v) => v.role === role)) return role
   }
   return 'main'
 }
@@ -184,6 +184,25 @@ const LOSSY_VIEW_LABELS: Record<LossyView, string> = {
 }
 /** Render the alpha channel as grayscale instead of RGB (main). */
 const showAlpha = ref(false)
+/** The lossy pipeline view 'final' is the only one with alpha — the
+ *  prediction/residual/iDCT views are pre-alpha YUV stages (the
+ *  ALPH plane composites onto the final image only). */
+watch(lossyView, (view) => {
+  if (view !== 'final') showAlpha.value = false
+})
+/** A lossy file's alpha view needs the ALPH plane, and only exists in
+ *  the final pipeline view. */
+const lossyAlphaAvailable = computed(() => {
+  const m = model.value
+  return !!m?.alphaPlane && lossyView.value === 'final'
+})
+/** The lossy overlay column deactivates (never disappears — no layout
+ *  shift) where the overlay doesn't apply. */
+const lossyOverlayInactive = computed(
+  () => lossyView.value === 'residual' || showAlpha.value,
+)
+/** The lossless overlay column's deactivation flag (same rule). */
+const overlayInactive = computed(() => showResidual.value || showAlpha.value)
 /** The residual display: the raw encoded bytes (academic — what is
  *  actually in the stream) or the error tint (how wrong the
  *  prediction was, amber/sky at a gain). */
@@ -277,6 +296,18 @@ const mainPixels = computed<Uint8Array>(() => {
   if (m.lossy) {
     const v = m.vp8!
     const views = lossyViews.value
+    if (showAlpha.value && m.alphaPlane) {
+      // The ALPH plane as grayscale. The reveal is per-row (the
+      // alpha sub-decode's own rows, gated in `scanlines` below) —
+      // the plane decodes before the VP8 image in file order.
+      const out = new Uint8Array(m.width * m.height * 4)
+      const plane = m.alphaPlane
+      for (let i = 0; i < plane.length; i++) {
+        out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = plane[i]!
+        out[i * 4 + 3] = 255
+      }
+      return out
+    }
     if (lossyView.value === 'residual') {
       const base = views?.residualRgba ?? m.pixels
       if (base === m.pixels && !views) return base
@@ -456,6 +487,20 @@ const scanlines = computed(() => {
       filterType: 0,
     }))
   }
+  // The lossy alpha view: the ALPH sub-decode's rows (residual-space
+  // rows map 1:1 to display rows — color-indexing packs columns,
+  // never rows).
+  const m = model.value
+  if (m?.lossy && m.alphaPlane && showAlpha.value) {
+    return m.alphaRows.map((r) => ({
+      pass: 0,
+      rowIndex: r.rowIndex,
+      filteredStart: r.rowIndex * m.width * 4 - 1,
+      filteredEnd: (r.rowIndex + 1) * m.width * 4,
+      stepIndex: r.stepIndex,
+      filterType: 0,
+    }))
+  }
   return (model.value?.rows ?? []).map((r) => ({
     pass: 0,
     rowIndex: r.rowIndex,
@@ -468,7 +513,10 @@ const scanlines = computed(() => {
 
 const completedCount = computed(() => {
   const current = timeline.current
-  const rows = activeSubImage.value?.rows ?? model.value?.rows ?? []
+  const alphaView = model.value?.lossy && model.value.alphaPlane && showAlpha.value
+  const rows = alphaView
+    ? model.value.alphaRows
+    : (activeSubImage.value?.rows ?? model.value?.rows ?? [])
   let count = 0
   for (const row of rows) {
     if (row.stepIndex <= current) count++
@@ -908,6 +956,26 @@ function roleCss(role: ViewRole): string {
         >
           {{ label }}
         </button>
+        <button
+          type="button"
+          data-testid="lossy-alpha-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :disabled="!lossyAlphaAvailable"
+          :class="[
+            showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            !lossyAlphaAvailable ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          :title="
+            !model?.alphaPlane
+              ? 'this lossy file has no ALPH chunk — its alpha is 255 everywhere'
+              : lossyView !== 'final'
+                ? 'the alpha composites onto the final image only — the prediction/residual/iDCT stages are pre-alpha'
+                : 'Render the ALPH chunk\'s alpha channel alone as grayscale (decoded before the VP8 image, in file order)'
+          "
+          @click="showAlpha = !showAlpha"
+        >
+          alpha view
+        </button>
       </div>
 
       <!-- Main-image display toggles (lossless): one right-aligned group,
@@ -1024,7 +1092,15 @@ function roleCss(role: ViewRole): string {
             </template>
             <template v-else>
               {{ showResidual ? model.residualWidth : model.width }}×{{ model.height }}
-              {{ showResidual ? 'residual (pre-transform)' : showAlpha ? 'alpha channel' : 'final image' }} ·
+              {{
+                showResidual
+                  ? 'residual (pre-transform)'
+                  : showAlpha
+                    ? 'alpha channel (ALPH)'
+                    : isLossy && lossyView !== 'final'
+                      ? `${LOSSY_VIEW_LABELS[lossyView]} stage`
+                      : 'final image'
+              }} ·
               {{ transformSummary }}
             </template>
           </span>
@@ -1042,10 +1118,21 @@ function roleCss(role: ViewRole): string {
         <p v-else class="p-4 text-xs text-slate-500">No image data decoded (decode error).</p>
       </div>
 
-      <!-- The lossy overlay column: the macroblock map over the image. -->
+      <!-- The lossy overlay column: the macroblock map over the image.
+           Always rendered (no layout shift) — deactivated (dimmed)
+           where the overlay doesn't apply (the residual stream has a
+           different geometry; the alpha view replaces RGB). -->
       <div
-        v-if="activeRole === 'main' && isLossy && lossyView !== 'residual'"
-        class="flex w-36 shrink-0 flex-col gap-2"
+        v-if="activeRole === 'main' && isLossy"
+        class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+        :class="lossyOverlayInactive ? 'pointer-events-none opacity-30' : ''"
+        :title="
+          lossyOverlayInactive
+            ? showAlpha
+              ? 'the alpha view replaces RGB — switch back to the final image for the overlay'
+              : 'the residual stream has a different geometry — no macroblock map over it'
+            : undefined
+        "
         data-testid="overlay-panel"
       >
         <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
@@ -1078,10 +1165,20 @@ function roleCss(role: ViewRole): string {
         </label>
       </div>
 
-      <!-- Overlay column (lossless): superimpose the maps onto the final image -->
+      <!-- Overlay column (lossless): superimpose the maps onto the final
+           image. Always rendered (no layout shift) — deactivated
+           (dimmed) while the residual or alpha view replaces it. -->
       <div
-        v-if="activeRole === 'main' && !isLossy && !showResidual && !showAlpha"
-        class="flex w-36 shrink-0 flex-col gap-2"
+        v-if="activeRole === 'main' && !isLossy"
+        class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+        :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
+        :title="
+          overlayInactive
+            ? showResidual
+              ? 'the residual stream has a different geometry — no overlay over it'
+              : 'the alpha view replaces RGB — switch back to the final image for the overlay'
+            : undefined
+        "
         data-testid="overlay-panel"
       >
         <p class="text-[10px] uppercase tracking-wider text-slate-500">overlay</p>

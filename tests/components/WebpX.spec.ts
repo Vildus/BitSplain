@@ -762,6 +762,87 @@ describe('lossy webp (VP8) UI', () => {
   })
 })
 
+describe('lossy webp with alpha (ALPH, S5)', () => {
+  it('the alpha sub-image decodes BEFORE the VP8 keyframe (file order), header first', () => {
+    const { timeline } = setup('webp-lossy-alpha')
+    // The ALPH header step exists and carries the method/filter.
+    const headerIdx = timeline.steps.findIndex((s) => s.type === 'webp:alpha-header')
+    expect(headerIdx).toBeGreaterThan(0)
+    const header = timeline.steps[headerIdx] as { method: number; filter: number }
+    expect(header.method).toBe(1) // lossless (VP8L) compressed
+    // The alpha's pixel steps all precede the first vp8 step.
+    const firstVp8 = timeline.steps.findIndex((s) => s.type.startsWith('vp8:'))
+    expect(firstVp8).toBeGreaterThan(0)
+    const alphaPixels = timeline.steps.filter(
+      (s) => (s.type === 'webp:pixel:literal' || s.type === 'webp:pixel:copy' || s.type === 'webp:pixel:cache') && (s as { image: string }).image === 'alpha',
+    )
+    expect(alphaPixels.length).toBeGreaterThan(0)
+    // ...and the alpha rows complete within that block (per-row reveal).
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    expect(m.alphaPlane).toBeDefined()
+    expect(m.alphaRows.length).toBe(m.height)
+    for (const row of m.alphaRows) expect(row.stepIndex).toBeLessThan(firstVp8)
+  })
+
+  it('the final image composites the alpha plane', () => {
+    const { timeline } = setup('webp-lossy-alpha')
+    timeline.goTo(timeline.steps.length - 1)
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    const plane = m.alphaPlane!
+    expect(plane.length).toBe(m.width * m.height)
+    let transparent = 0
+    for (let i = 0; i < plane.length; i++) {
+      expect(m.pixels[i * 4 + 3]).toBe(plane[i])
+      if (plane[i]! < 255) transparent++
+    }
+    expect(transparent).toBeGreaterThan(0) // a real cut-out, not all-opaque
+  })
+
+  it('the alpha view chip: grayscale render, gated off outside the final pipeline view', async () => {
+    const { pinia, timeline } = setup('webp-lossy-alpha')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    const toggle = wrapper.find('[data-testid="lossy-alpha-toggle"]')
+    expect((toggle.element as HTMLButtonElement).disabled).toBe(false)
+    await toggle.trigger('click')
+    await nextTick()
+    // Grayscale: every pixel's RGB equals its alpha byte.
+    const pixels: Uint8Array = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels')
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    const plane = m.alphaPlane!
+    for (let i = 0; i < plane.length; i += 17) {
+      expect(pixels[i * 4]).toBe(plane[i])
+      expect(pixels[i * 4 + 1]).toBe(plane[i])
+      expect(pixels[i * 4 + 2]).toBe(plane[i])
+      expect(pixels[i * 4 + 3]).toBe(255)
+    }
+    // A file without ALPH: the chip deactivates.
+    const plain = setup('webp-lossy')
+    const wrapper2 = mount(WebpImagePanel, { global: { plugins: [plain.pinia] } })
+    await nextTick()
+    const toggle2 = wrapper2.find('[data-testid="lossy-alpha-toggle"]')
+    expect((toggle2.element as HTMLButtonElement).disabled).toBe(true)
+    // Switching to the prediction pipeline view turns the alpha view
+    // off and deactivates the chip (the stages are pre-alpha).
+    await toggle.trigger('click') // back to the final view
+    await nextTick()
+    await toggle.trigger('click') // alpha on
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-pipeline-prediction"]').trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await nextTick()
+    const toggle3 = wrapper.find('[data-testid="lossy-alpha-toggle"]')
+    expect((toggle3.element as HTMLButtonElement).disabled).toBe(true)
+    // The alpha view state reset — the info line no longer claims it.
+    expect(wrapper.text()).not.toContain('alpha channel')
+  })
+})
+
 describe('Vp8EcPanel (the bool-decoder walk)', () => {
   it('walks a header field step: the decisions, the interval, the strip', async () => {
     const { pinia, timeline } = setup('webp-lossy')
