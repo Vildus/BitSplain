@@ -41,6 +41,7 @@ import {
   planeOffsetOf,
 } from '@/lib/webp/constants'
 import { predictWithMode } from '@/lib/webp/transforms'
+import { alphaFilterPrediction } from '@/lib/webp/vp8/alpha'
 import type { WebpSubImageView } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -57,7 +58,7 @@ const model = computed(() => {
  *  their controls stay in place but deactivate. */
 const isLossy = computed(() => model.value?.lossy === true)
 
-type ViewRole = 'main' | Exclude<WebpSubImageView['role'], 'alpha'>
+type ViewRole = 'main' | 'alpha' | WebpSubImageView['role']
 type OverlayRole = 'off' | 'predictor' | 'color' | 'entropy'
 /** Which view to show; 'auto' follows the step being decoded. */
 const viewMode = ref<'auto' | ViewRole>('auto')
@@ -87,7 +88,11 @@ function roleOfStep(): ViewRole {
     step.type === 'webp:color-cache'
   ) {
     const role = step.image
-    if (role !== 'main' && role !== 'alpha' && subImages.value.some((v) => v.role === role)) return role
+    if (role === 'alpha') {
+      // The ALPH sub-image (lossy + alpha files): its steps are the
+      // first act of the file — the view follows them.
+      if (model.value?.alphaPlane) return 'alpha'
+    } else if (role !== 'main' && subImages.value.some((v) => v.role === role)) return role
   }
   return 'main'
 }
@@ -182,24 +187,16 @@ const LOSSY_VIEW_LABELS: Record<LossyView, string> = {
   residual: 'residual',
   idct: 'iDCT output',
 }
+/** The ALPH header's spatial filters (the unfilter each stored byte is
+ *  a residual of). */
+const ALPHA_FILTER_NAMES: readonly string[] = ['none', 'horizontal', 'vertical', 'gradient']
 /** Render the alpha channel as grayscale instead of RGB (main). */
 const showAlpha = ref(false)
-/** The lossy pipeline view 'final' is the only one with alpha — the
- *  prediction/residual/iDCT views are pre-alpha YUV stages (the
- *  ALPH plane composites onto the final image only). */
-watch(lossyView, (view) => {
-  if (view !== 'final') showAlpha.value = false
-})
-/** A lossy file's alpha view needs the ALPH plane, and only exists in
- *  the final pipeline view. */
-const lossyAlphaAvailable = computed(() => {
-  const m = model.value
-  return !!m?.alphaPlane && lossyView.value === 'final'
-})
 /** The lossy overlay column deactivates (never disappears — no layout
- *  shift) where the overlay doesn't apply. */
+ *  shift) where the overlay doesn't apply. In the alpha VIEW the
+ *  whole column is absent (a different image is showing). */
 const lossyOverlayInactive = computed(
-  () => lossyView.value === 'residual' || showAlpha.value,
+  () => lossyView.value === 'residual' || activeRole.value === 'alpha',
 )
 /** The lossless overlay column's deactivation flag (same rule). */
 const overlayInactive = computed(() => showResidual.value || showAlpha.value)
@@ -296,7 +293,7 @@ const mainPixels = computed<Uint8Array>(() => {
   if (m.lossy) {
     const v = m.vp8!
     const views = lossyViews.value
-    if (showAlpha.value && m.alphaPlane) {
+    if (activeRole.value === 'alpha' && m.alphaPlane) {
       // The ALPH plane as grayscale. The reveal is per-row (the
       // alpha sub-decode's own rows, gated in `scanlines` below) —
       // the plane decodes before the VP8 image in file order.
@@ -491,7 +488,7 @@ const scanlines = computed(() => {
   // rows map 1:1 to display rows — color-indexing packs columns,
   // never rows).
   const m = model.value
-  if (m?.lossy && m.alphaPlane && showAlpha.value) {
+  if (m?.lossy && m.alphaPlane && activeRole.value === 'alpha') {
     return m.alphaRows.map((r) => ({
       pass: 0,
       rowIndex: r.rowIndex,
@@ -513,7 +510,7 @@ const scanlines = computed(() => {
 
 const completedCount = computed(() => {
   const current = timeline.current
-  const alphaView = model.value?.lossy && model.value.alphaPlane && showAlpha.value
+  const alphaView = model.value?.lossy && model.value.alphaPlane && activeRole.value === 'alpha'
   const rows = alphaView
     ? model.value.alphaRows
     : (activeSubImage.value?.rows ?? model.value?.rows ?? [])
@@ -542,6 +539,18 @@ const byteRange = computed<readonly [number, number] | null>(() => {
     // byte range [pos·4, (pos+len)·4) to exactly those pixels.
     if (current.image !== view.role) return null
     const pos = current.y * view.width + current.x
+    const len = current.type === 'webp:pixel:copy' ? current.length : 1
+    return [pos * 4, (pos + len) * 4]
+  }
+  if (current.image === 'alpha') {
+    // The alpha sub-image's steps: synthesize the range in the alpha
+    // view's display space (like the sub-image branch) — exact when
+    // the alpha stream isn't column-packed. Only while the alpha
+    // image is the view showing.
+    const m = model.value
+    if (!m?.alphaPlane || activeRole.value !== 'alpha') return null
+    if (m.alphaResidualWidth !== m.width) return null
+    const pos = current.y * m.width + current.x
     const len = current.type === 'webp:pixel:copy' ? current.length : 1
     return [pos * 4, (pos + len) * 4]
   }
@@ -744,7 +753,7 @@ const lossyHover = computed<
   const m = model.value
   const h = hovered.value
   if (!m || !m.lossy || !h) return null
-  if (activeSubImage.value) return null
+  if (activeSubImage.value || activeRole.value === 'alpha') return null
   if (h.x >= m.width || h.y >= m.height) return null
   const v = m.vp8!
   const mbRow = Math.floor(h.y / 16)
@@ -790,6 +799,85 @@ const lossyHover = computed<
     top: h.y > 0 ? at(h.x, h.y - 1) : null,
     topLeft: h.x > 0 && h.y > 0 ? at(h.x - 1, h.y - 1) : null,
   }
+})
+
+/** The alpha-image hover (the ALPH view): the alpha byte's
+ *  two-stage story. Stage 1 — the VP8L predictor transform: the mode,
+ *  the predicted GREEN from the reconstructed neighbors, and the coded
+ *  green residual (what the entropy coder actually produced). Stage 2
+ *  — the ALPH spatial filter: the predicted byte from the unfiltered
+ *  neighbors, and the stored byte. predicted + residual chains through
+ *  both stages to the final alpha byte. */
+const hoverAlpha = computed<
+  | {
+      rowIndex: number
+      /** The final, unfiltered alpha byte. */
+      alpha: number
+      /** The byte the spatial filter unfilters (green of the
+       *  reconstructed ARGB, or the raw file byte). */
+      stored: number
+      /** Stage 1: the VP8L predictor math (null without a predictor
+       *  transform, or at the image's top-left corner). */
+      vp8l: {
+        mode: number
+        predGreen: number
+        residual: number
+      } | null
+      /** Stage 2: the spatial filter's prediction. Null for 'none'. */
+      filter: number
+      filterPred: number | null
+    }
+  | null
+>(() => {
+  const m = model.value
+  const h = hovered.value
+  if (!m || !m.lossy || !h || activeRole.value !== 'alpha') return null
+  if (!m.alphaPlane || h.x >= m.width || h.y >= m.height) return null
+  const i = h.y * m.width + h.x
+  // The pixel's row must have decoded — the filter stage reads the
+  // row above's unfiltered bytes, the predictor stage its argb.
+  const row = m.alphaRows.find((r) => r.rowIndex === h.y)
+  if (!row || row.stepIndex > timeline.current) return null
+  const alpha = m.alphaPlane[i]!
+  const stored = m.alphaStored[i] ?? alpha
+
+  // Stage 1 — the VP8L predictor transform (the alpha sub-image's own).
+  let vp8l: { mode: number; predGreen: number; residual: number } | null = null
+  const pt = m.alphaTransforms.find((t) => t.type === 'predictor')
+  if (pt?.map && m.alphaArgb.length === m.width * m.height && (h.x > 0 || h.y > 0)) {
+    const mapW = pt.mapWidth ?? 1
+    const block = ((h.y >> (pt.sizeBits ?? 2)) * mapW + (h.x >> (pt.sizeBits ?? 2))) | 0
+    const mode = (pt.map[block]! >> 8) & 0xff
+    const argbAt = (x: number, y: number): number => m.alphaArgb[y * m.width + x]!
+    // The same edge rules as the main image's hover (TR wraps to the
+    // row start at the right edge).
+    const left = h.x > 0 ? argbAt(h.x - 1, h.y) : null
+    const up = h.y > 0 ? argbAt(h.x, h.y - 1) : null
+    const upRight =
+      h.y > 0 && h.x < m.width - 1
+        ? argbAt(h.x + 1, h.y - 1)
+        : h.y > 0 && h.x === m.width - 1
+          ? argbAt(0, h.y)
+          : null
+    const upLeft = h.x > 0 && h.y > 0 ? argbAt(h.x - 1, h.y - 1) : null
+    if (left !== null && up !== null && upRight !== null && upLeft !== null) {
+      const pred = predictWithMode(mode, left, up, upRight, upLeft)
+      const predGreen = (pred >>> 8) & 0xff
+      const storedGreen = (m.alphaArgb[i]! >>> 8) & 0xff
+      vp8l = {
+        mode,
+        predGreen,
+        residual: (storedGreen - predGreen + 256) % 256,
+      }
+    }
+  }
+
+  // Stage 2 — the ALPH spatial filter: the prediction the unfilter
+  // adds the stored byte to (the shared, unit-tested helper).
+  const filter = m.alphaFilter
+  const filterPred = filter === 0 ? null : alphaFilterPrediction(filter, m.alphaPlane, m.width, h.x, h.y)
+
+  return { rowIndex: h.y, alpha, stored, vp8l, filter, filterPred }
 })
 
 const hoverMain = computed(() => {
@@ -855,6 +943,8 @@ function roleCss(role: ViewRole): string {
       return 'bg-indigo-600 text-white'
     case 'palette':
       return 'bg-emerald-600 text-white'
+    case 'alpha':
+      return 'bg-teal-600 text-white'
   }
 }
 </script>
@@ -874,11 +964,24 @@ function roleCss(role: ViewRole): string {
       </button>
       <button
         type="button"
+        data-testid="main-view-chip"
         class="rounded-full border px-2 py-0.5 transition-colors"
         :class="viewMode !== 'auto' && activeRole === 'main' ? roleCss('main') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        :title="isLossy ? 'The VP8 keyframe — the lossy image' : 'The main image'"
         @click="viewMode = 'main'"
       >
-        main image
+        {{ isLossy ? 'VP8 image' : 'main image' }}
+      </button>
+      <button
+        v-if="model?.alphaPlane"
+        type="button"
+        data-testid="lossy-alpha-toggle"
+        class="rounded-full border px-2 py-0.5 transition-colors"
+        :class="viewMode !== 'auto' && activeRole === 'alpha' ? roleCss('alpha') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        title="The ALPH chunk's alpha image — a whole VP8L sub-image decoded before the VP8 keyframe (file order)"
+        @click="viewMode = 'alpha'"
+      >
+        alpha (VP8L)
       </button>
       <button
         v-for="view in subImages"
@@ -891,8 +994,16 @@ function roleCss(role: ViewRole): string {
       >
         {{ view.label }}
       </button>
-      <!-- The lossy pipeline switcher: the image at every stage. -->
-      <div v-if="activeRole === 'main' && isLossy" class="ml-auto flex items-center gap-1">
+      <!-- The lossy pipeline switcher: the image at every stage. Always
+           rendered for lossy files (no layout shift when the view
+           follows the alpha decode) — deactivated while another
+           image (the alpha) is showing. -->
+      <div
+        v-if="isLossy"
+        class="ml-auto flex items-center gap-1 transition-opacity"
+        :class="activeRole === 'main' ? '' : 'pointer-events-none opacity-30'"
+        :title="activeRole === 'main' ? undefined : 'the pipeline views show the VP8 image — switch to it first'"
+      >
         <template v-if="lossyView === 'residual' && lossyViews">
           <template v-if="residualMode === 'error'">
             <input
@@ -955,26 +1066,6 @@ function roleCss(role: ViewRole): string {
           @click="lossyView = view"
         >
           {{ label }}
-        </button>
-        <button
-          type="button"
-          data-testid="lossy-alpha-toggle"
-          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
-          :disabled="!lossyAlphaAvailable"
-          :class="[
-            showAlpha ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
-            !lossyAlphaAvailable ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
-          ]"
-          :title="
-            !model?.alphaPlane
-              ? 'this lossy file has no ALPH chunk — its alpha is 255 everywhere'
-              : lossyView !== 'final'
-                ? 'the alpha composites onto the final image only — the prediction/residual/iDCT stages are pre-alpha'
-                : 'Render the ALPH chunk\'s alpha channel alone as grayscale (decoded before the VP8 image, in file order)'
-          "
-          @click="showAlpha = !showAlpha"
-        >
-          alpha view
         </button>
       </div>
 
@@ -1090,6 +1181,11 @@ function roleCss(role: ViewRole): string {
               <span v-if="activeSubImage.role === 'predictor'">· color = prediction mode</span>
               <span v-else-if="activeSubImage.role === 'entropy'">· color = prefix code group</span>
             </template>
+            <template v-else-if="activeRole === 'alpha'">
+              alpha (ALPH) · {{ model.width }}×{{ model.height }} · the alpha image, a VP8L
+              sub-image decoded before the VP8 keyframe (file order) · spatial filter:
+              {{ ALPHA_FILTER_NAMES[model.alphaFilter] }}
+            </template>
             <template v-else>
               {{ showResidual ? model.residualWidth : model.width }}×{{ model.height }}
               {{
@@ -1121,15 +1217,15 @@ function roleCss(role: ViewRole): string {
       <!-- The lossy overlay column: the macroblock map over the image.
            Always rendered (no layout shift) — deactivated (dimmed)
            where the overlay doesn't apply (the residual stream has a
-           different geometry; the alpha view replaces RGB). -->
+           different geometry; the alpha image replaces RGB). -->
       <div
-        v-if="activeRole === 'main' && isLossy"
+        v-if="isLossy"
         class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
         :class="lossyOverlayInactive ? 'pointer-events-none opacity-30' : ''"
         :title="
           lossyOverlayInactive
-            ? showAlpha
-              ? 'the alpha view replaces RGB — switch back to the final image for the overlay'
+            ? activeRole === 'alpha'
+              ? 'the alpha image is showing — switch to the VP8 image for the macroblock map'
               : 'the residual stream has a different geometry — no macroblock map over it'
             : undefined
         "
@@ -1255,7 +1351,7 @@ function roleCss(role: ViewRole): string {
     <!-- Hover inspector: the cell's meaning on the sub-image views, the
          prediction math on the main image -->
     <div
-      v-if="hoverSub || hoverMain"
+      v-if="hoverSub || hoverMain || hoverAlpha"
       class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs"
       data-testid="predictor-math"
     >
@@ -1270,6 +1366,52 @@ function roleCss(role: ViewRole): string {
         </p>
         <p v-for="line in hoverSub.lines" :key="line" class="text-[11px] leading-relaxed text-slate-400">
           {{ line }}
+        </p>
+      </template>
+
+      <!-- The alpha image (ALPH): the byte's two-stage story -->
+      <template v-else-if="hoverAlpha">
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hovered!.x }}, {{ hovered!.y }}) — row {{ hoverAlpha.rowIndex }} — the alpha
+          image (ALPH)
+          <template v-if="hoverAlpha.vp8l">
+            — VP8L predictor
+            <span class="font-bold text-sky-300">{{ PREDICTOR_NAMES[hoverAlpha.vp8l.mode] }}</span>
+          </template>
+        </p>
+        <p class="mb-1 flex items-center gap-2 text-slate-400">
+          <span
+            class="inline-block size-3 rounded-sm border border-black/30"
+            :style="{ backgroundColor: `rgb(${hoverAlpha.alpha},${hoverAlpha.alpha},${hoverAlpha.alpha})` }"
+          />
+          alpha {{ hoverAlpha.alpha }}
+        </p>
+        <p
+          v-if="hoverAlpha.vp8l"
+          class="text-[11px] leading-relaxed text-slate-500"
+          data-testid="alpha-hover-vp8l"
+        >
+          VP8L stage: predicted green
+          <span class="text-sky-300">{{ hoverAlpha.vp8l.predGreen }}</span> + coded residual
+          <span :class="hoverAlpha.vp8l.residual > 127 ? 'text-sky-300' : 'text-amber-300'">
+            {{
+              hoverAlpha.vp8l.residual > 127
+                ? hoverAlpha.vp8l.residual - 256
+                : `+${hoverAlpha.vp8l.residual}`
+            }}
+          </span>
+          = stored green {{ hoverAlpha.stored }} (mod 256) — the entropy coder produced only the
+          residual
+        </p>
+        <p class="mt-1 text-[11px] leading-relaxed text-slate-500" data-testid="alpha-hover-filter">
+          <template v-if="hoverAlpha.filterPred !== null">
+            filter stage ({{ ALPHA_FILTER_NAMES[hoverAlpha.filter] }}): predicted
+            {{ hoverAlpha.filterPred }} from the unfiltered neighbors + stored
+            {{ hoverAlpha.stored }} = alpha {{ hoverAlpha.alpha }} (mod 256)
+          </template>
+          <template v-else>
+            filter stage: none — the stored byte {{ hoverAlpha.stored }} is the final alpha
+          </template>
         </p>
       </template>
 

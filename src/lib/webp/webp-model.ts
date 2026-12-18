@@ -168,6 +168,20 @@ export interface WebpFileModel {
   /** The alpha decode's row completions (residual-space rows, 1:1
    *  with display rows vertically) — gates the alpha view's reveal. */
   alphaRows: { rowIndex: number; stepIndex: number }[]
+  /** The alpha sub-image's reconstructed ARGB (green = the stored,
+   *  pre-unfilter bytes) — the hover's prediction math input. */
+  alphaArgb: Uint32Array
+  /** The alpha sub-image's own transforms (the predictor map for
+   *  the hover's mode lookup). */
+  alphaTransforms: WebpTransformInfo[]
+  /** The ALPH header's spatial filter id (0..3). */
+  alphaFilter: number
+  /** The bytes the spatial filter unfilters — the hover's
+   *  filter-stage math. */
+  alphaStored: Uint8Array
+  /** The alpha sub-image's pixel-loop width (packed when its
+   *  color-indexing bundles columns). */
+  alphaResidualWidth: number
   /** True for a lossy (VP8) file — fully decoded, pixels included. */
   lossy: boolean
   /** The lossy view (macroblocks, coefficients, planes). */
@@ -523,6 +537,11 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     residualArgb: result && !result.vp8 ? result.pixels : new Uint32Array(0),
     alphaPlane: result?.alphaPlane,
     alphaRows: roleRows.get('alpha') ?? [],
+    alphaArgb: result?.alphaArgb ?? new Uint32Array(0),
+    alphaTransforms: result?.alphaTransforms ?? [],
+    alphaFilter: result?.alphaFilter ?? 0,
+    alphaStored: result?.alphaStored ?? new Uint8Array(0),
+    alphaResidualWidth: result?.alphaResidualWidth ?? 0,
     lossy: result?.vp8 !== undefined,
     vp8,
     error: globalError,

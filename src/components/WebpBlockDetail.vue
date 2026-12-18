@@ -36,6 +36,7 @@ const IMAGE_LABELS: Record<string, string> = {
   color: 'the color map',
   entropy: 'the entropy image',
   palette: 'the palette',
+  alpha: 'the alpha image (ALPH)',
 }
 
 const currentStep = computed(() => timeline.currentStep)

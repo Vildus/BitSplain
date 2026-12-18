@@ -169,6 +169,11 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded WebP is lossy (a decoded VP8 keyframe). */
   const isLossyWebp = computed(() => isWebp.value && model.value?.kind === 'webp' && model.value.lossy)
+  /** True when the loaded WebP is lossy WITH an ALPH alpha channel —
+   *  it carries a whole VP8L sub-image (codes, pixels, rows). */
+  const isLossyWebpWithAlpha = computed(
+    () => isLossyWebp.value && model.value?.kind === 'webp' && !!model.value.alphaPlane,
+  )
 
   const activeZipEntry = computed<ZipEntryModel | null>(() => {
     const m = model.value
@@ -655,6 +660,7 @@ export const useFileStore = defineStore('file', () => {
     isLz4,
     isWebp,
     isLossyWebp,
+    isLossyWebpWithAlpha,
     flacSegmentSize,
     activeFlacSegment,
     openFlacSegmentAt,

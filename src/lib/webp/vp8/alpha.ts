@@ -16,7 +16,42 @@
 import type { DecodeStep } from '../../steps'
 import { BitReader } from '../../bit-reader'
 import { applyInverseTransforms, type TransformRecord } from '../transforms'
-import { decodeImageStream } from '../decode-vp8l'
+import { decodeImageStream, type WebpTransformInfo } from '../decode-vp8l'
+
+/** The spatial filter's prediction for pixel (x, y), reading the
+ *  FINAL (unfiltered) plane's neighbors — exactly the value the
+ *  unfilter adds the stored byte to. The filter-stage half of the
+ *  hover's math; also the identity the unfilter itself implements
+ *  (stored + this === the final byte, per pixel). */
+export function alphaFilterPrediction(
+  filter: number,
+  plane: Uint8Array,
+  width: number,
+  x: number,
+  y: number,
+): number {
+  const i = y * width + x
+  if (filter === 0) return 0
+  if (y === 0) {
+    // Row 0 unfilters horizontally for every filter: a running sum
+    // from the left.
+    return x > 0 ? plane[i - 1]! : 0
+  }
+  if (filter === 1) {
+    // Horizontal: the byte to the left (the column's first pixel
+    // predicts from the byte above).
+    return x > 0 ? plane[i - 1]! : plane[i - width]!
+  }
+  if (filter === 2) {
+    // Vertical: the byte above.
+    return plane[i - width]!
+  }
+  // Gradient: clip(left + top − top-left); the column's first pixel
+  // predicts from the byte above.
+  if (x === 0) return plane[i - width]!
+  const g = plane[i - 1]! + plane[i - width]! - plane[i - width - 1]!
+  return (g & ~0xff) === 0 ? g : g < 0 ? 0 : 255
+}
 
 /** The per-pixel prediction unfilters (libwebp filters.c — the
  *  stored bytes are residuals; the prediction comes from the
@@ -85,12 +120,28 @@ function unfilterAlpha(
   return out
 }
 
-/** The decode's outcome: the plane plus the pixel-loop width (the
- *  space the alpha sub-image's webp:pixel steps' x/y live in —
- *  packed when its color-indexing transform bundles columns). */
+/** The decode's outcome: the plane plus everything the Image tab's
+ *  hover needs to explain a pixel — the pixel-loop width (the space
+ *  the alpha sub-image's webp:pixel steps' x/y live in — packed when
+ *  its color-indexing transform bundles columns), the reconstructed
+ *  ARGB (post inverse transforms, pre green-extraction), the
+ *  stream's own transform records (the predictor map for the
+ *  prediction math), and the header's spatial filter id. */
 export interface AlphaChunkResult {
   plane: Uint8Array
   residualWidth: number
+  /** The reconstructed ARGB stream (green = the stored, pre-unfilter
+   *  alpha bytes; the neighbors feed the predictor math). Empty for
+   *  the raw method. */
+  argb: Uint32Array
+  /** The alpha sub-image's own transforms (bitstream read order). */
+  transforms: WebpTransformInfo[]
+  /** The ALPH header's spatial filter (0..3). */
+  filter: number
+  /** The bytes the spatial filter unfilters (for the raw method, the
+   *  file's own bytes; for the compressed method, the reconstructed
+   *  green channel). The hover's filter-stage math reads them. */
+  stored: Uint8Array
 }
 
 /** Decode an ALPH chunk payload into a W×H alpha plane. Emits the
@@ -132,9 +183,14 @@ export function* decodeAlphaChunk(
     if (payloadEnd - dataStart < needed) {
       throw new Error(`ALPH raw data too short (${payloadEnd - dataStart} B, need ${needed})`)
     }
+    const stored = bytes.slice(dataStart, dataStart + needed)
     return {
-      plane: unfilterAlpha(filter, bytes.subarray(dataStart, dataStart + needed), width, height),
+      plane: unfilterAlpha(filter, stored, width, height),
       residualWidth: width,
+      argb: new Uint32Array(0),
+      transforms: [],
+      filter,
+      stored,
     }
   }
 
@@ -153,5 +209,9 @@ export function* decodeAlphaChunk(
   return {
     plane: unfilterAlpha(filter, alpha, width, height),
     residualWidth: stream.residualWidth,
+    argb,
+    transforms: stream.transforms,
+    filter,
+    stored: alpha,
   }
 }

@@ -16,6 +16,7 @@ import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
+import { alphaFilterPrediction } from '@/lib/webp/vp8/alpha'
 
 function setup(sampleId = 'webp-photo') {
   const pinia = createPinia()
@@ -800,46 +801,133 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
     expect(transparent).toBeGreaterThan(0) // a real cut-out, not all-opaque
   })
 
-  it('the alpha view chip: grayscale render, gated off outside the final pipeline view', async () => {
+  it('the alpha view: a chip, auto-following the file order, grayscale', async () => {
     const { pinia, timeline } = setup('webp-lossy-alpha')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     await nextTick()
-    timeline.goTo(timeline.steps.length - 1)
-    await nextTick()
-    const toggle = wrapper.find('[data-testid="lossy-alpha-toggle"]')
-    expect((toggle.element as HTMLButtonElement).disabled).toBe(false)
-    await toggle.trigger('click')
-    await nextTick()
-    // Grayscale: every pixel's RGB equals its alpha byte.
-    const pixels: Uint8Array = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels')
-    const m = useFileStore().model
+    const fileStore = useFileStore()
+    const m = fileStore.model
     if (m?.kind !== 'webp') throw new Error('expected webp model')
     const plane = m.alphaPlane!
+    // The view chips: auto / VP8 image / alpha (VP8L).
+    const chips = wrapper.find('[data-testid="webp-view-chips"]')
+    expect(chips.text()).toContain('VP8 image')
+    expect(chips.text()).toContain('alpha (VP8L)')
+    // A file without ALPH: no chip at all.
+    const plain = setup('webp-lossy')
+    const wrapper2 = mount(WebpImagePanel, { global: { plugins: [plain.pinia] } })
+    await nextTick()
+    expect(wrapper2.find('[data-testid="lossy-alpha-toggle"]').exists()).toBe(false)
+
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+
+    // AUTO-FOLLOW: land where the alpha decode is half done — the
+    // alpha image shows, revealed per its OWN rows.
+    const mid = m.alphaRows[Math.floor(m.alphaRows.length / 2)]!
+    timeline.goTo(mid.stepIndex)
+    await nextTick()
+    let pixels: Uint8Array = canvas.props('pixels')
+    // Grayscale (the full buffer — the reveal is the canvas's job).
+    for (let i = 0; i < plane.length; i += 31) {
+      expect(pixels[i * 4]).toBe(plane[i])
+      expect(pixels[i * 4 + 1]).toBe(plane[i])
+      expect(pixels[i * 4 + 2]).toBe(plane[i])
+    }
+    // ...and the canvas is gated by the alpha rows, half revealed.
+    const scanlines = canvas.props('scanlines') as { stepIndex: number }[]
+    expect(scanlines.length).toBe(m.height)
+    expect(canvas.props('completedCount')).toBe(Math.floor(m.alphaRows.length / 2) + 1)
+
+    // Land on a VP8 row — auto switches to the VP8 image (composite).
+    const rowStep = timeline.steps.findIndex((s) => s.type === 'vp8:row')
+    timeline.goTo(rowStep)
+    await nextTick()
+    pixels = canvas.props('pixels')
+    expect(pixels.length).toBe(m.width * m.height * 4)
+    expect((canvas.props('scanlines') as unknown[]).length).toBe(m.height)
+    expect(canvas.props('completedCount')).toBe(16) // one MB row of 72
+
+    // MANUAL: the chip selects the alpha view and it sticks.
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
+    await nextTick()
+    pixels = canvas.props('pixels')
     for (let i = 0; i < plane.length; i += 17) {
       expect(pixels[i * 4]).toBe(plane[i])
       expect(pixels[i * 4 + 1]).toBe(plane[i])
       expect(pixels[i * 4 + 2]).toBe(plane[i])
       expect(pixels[i * 4 + 3]).toBe(255)
     }
-    // A file without ALPH: the chip deactivates.
+    // The info line names the alpha image; the pipeline toolbar
+    // deactivates (dimmed, not gone — no layout shift).
+    expect(wrapper.text()).toContain('alpha (ALPH)')
+    const toolbar = wrapper.find('[data-testid="vp8-pipeline-final"]').element.closest('div')
+    expect(toolbar).not.toBeNull()
+    expect(toolbar!.className).toContain('opacity-30')
+    expect(toolbar!.className).toContain('pointer-events-none')
+    // The alpha view survives a zoom (the canvas dims never change).
+    await wrapper.find('[data-testid="zoom-in"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="lossy-alpha-toggle"]').exists()).toBe(true)
+  })
+
+  it('the codes: the alpha group lists, selects, and renders in the Blocks & Codes view', async () => {
+    const { pinia, view, fileStore } = setup('webp-lossy-alpha')
+    // The tab gate: a lossy file WITH alpha carries VP8L codes.
+    expect(fileStore.isLossyWebp).toBe(true)
+    expect(fileStore.isLossyWebpWithAlpha).toBe(true)
     const plain = setup('webp-lossy')
-    const wrapper2 = mount(WebpImagePanel, { global: { plugins: [plain.pinia] } })
+    expect(plain.fileStore.isLossyWebpWithAlpha).toBe(false)
+    setActivePinia(pinia)
+
+    const sidebar = mount(WebpSidebar, { global: { plugins: [pinia] } })
     await nextTick()
-    const toggle2 = wrapper2.find('[data-testid="lossy-alpha-toggle"]')
-    expect((toggle2.element as HTMLButtonElement).disabled).toBe(true)
-    // Switching to the prediction pipeline view turns the alpha view
-    // off and deactivates the chip (the stages are pre-alpha).
-    await toggle.trigger('click') // back to the final view
+    const group = sidebar.find('[data-testid="sub-block-alpha"]')
+    expect(group.exists()).toBe(true)
+    expect(group.text()).toContain('alpha (ALPH) codes')
+    await group.trigger('click')
+    expect(view.activeTab).toBe('blocks')
+    // The selected block IS the alpha group; the detail renders it
+    // with the alpha image's label.
+    const block = view.selectedBlock as { kind?: string; image?: string } | null
+    expect(block?.kind).toBe('webpGroup')
+    expect(block?.image).toBe('alpha')
+    const detail = mount(WebpBlockDetail, {
+      props: { block: block as never },
+      global: { plugins: [pinia] },
+    })
+    expect(detail.text()).toContain('the alpha image (ALPH)')
+  })
+
+  it('the alpha hover: the two-stage prediction math chains to the byte', async () => {
+    const { pinia, timeline } = setup('webp-lossy-alpha')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     await nextTick()
-    await toggle.trigger('click') // alpha on
+    timeline.goTo(timeline.steps.length - 1)
     await nextTick()
-    await wrapper.find('[data-testid="vp8-pipeline-prediction"]').trigger('click')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await wrapper.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
     await nextTick()
-    const toggle3 = wrapper.find('[data-testid="lossy-alpha-toggle"]')
-    expect((toggle3.element as HTMLButtonElement).disabled).toBe(true)
-    // The alpha view state reset — the info line no longer claims it.
-    expect(wrapper.text()).not.toContain('alpha channel')
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    // Hover a decoded pixel with real content (inside the cut-out).
+    await wrapper.findComponent({ name: 'PixelCanvas' }).vm.$emit('hover', { x: 30, y: 20 })
+    await nextTick()
+    const box = wrapper.find('[data-testid="predictor-math"]')
+    expect(box.exists()).toBe(true)
+    expect(box.text()).toContain('the alpha image (ALPH)')
+    // The hover's numbers, checked against the model: the final byte...
+    const i = 20 * m.width + 30
+    expect(box.text()).toContain(`alpha ${m.alphaPlane![i]!}`)
+    // ...the two-stage chain the text claims, recomputed here from
+    // the model's own buffers (the identities alphaFilterPrediction
+    // implements; the corpus spec pins them per pixel).
+    const filterPred = alphaFilterPrediction(m.alphaFilter, m.alphaPlane!, m.width, 30, 20)
+    expect((filterPred + m.alphaStored[i]!) & 0xff).toBe(m.alphaPlane![i]!)
+    if (m.alphaArgb.length === m.width * m.height) {
+      const storedGreen = (m.alphaArgb[i]! >>> 8) & 0xff
+      expect(m.alphaStored[i]!).toBe(storedGreen)
+    }
   })
 })
 

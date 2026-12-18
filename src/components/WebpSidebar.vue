@@ -39,6 +39,7 @@ const SUB_IMAGE_LABELS: Record<string, string> = {
   color: 'color map codes',
   entropy: 'entropy image codes',
   palette: 'palette codes',
+  alpha: 'alpha (ALPH) codes',
 }
 
 const palette = computed(() => {
@@ -259,7 +260,7 @@ const vp8Totals = computed(() => {
       </ul>
     </section>
 
-    <section v-if="model.groups.length">
+    <section v-if="model.groups.some((g) => g.image === 'main')">
       <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">prefix code groups</h3>
       <ul class="space-y-0.5">
         <li v-for="g in model.groups.filter((g) => g.image === 'main')" :key="`g-${g.index}`">
@@ -281,7 +282,7 @@ const vp8Totals = computed(() => {
         sub-image codes
       </h3>
       <ul class="space-y-0.5">
-        <li v-for="g in model.groups.filter((g) => g.image !== 'main')" :key="`s-${g.image}`">
+        <li v-for="g in model.groups.filter((g) => g.image !== 'main')" :key="`s-${g.image}-${g.index}`">
           <button
             type="button"
             class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors hover:border-sky-700 hover:bg-sky-950/40"

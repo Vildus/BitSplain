@@ -77,6 +77,16 @@ export interface WebpDecodeResult extends StreamResult {
    *  color-indexing bundles columns) — the space its webp:pixel
    *  steps' x/y live in. */
   alphaResidualWidth: number
+  /** The alpha sub-image's reconstructed ARGB (green = the stored,
+   *  pre-unfilter bytes) — the hover's prediction math input. */
+  alphaArgb: Uint32Array
+  /** The alpha sub-image's own transforms (the predictor map). */
+  alphaTransforms: WebpTransformInfo[]
+  /** The ALPH header's spatial filter id (0..3). */
+  alphaFilter: number
+  /** The bytes the spatial filter unfilters (the hover's filter-stage
+   *  math). */
+  alphaStored: Uint8Array
   /** The composited RGBA when alpha was applied (else the keyframe's
    *  own pixels are the truth). */
   pixelsOverride?: Uint8Array
@@ -755,6 +765,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
   let canvas: { width: number; height: number } | null = null
   let alphaPlane: Uint8Array | undefined
   let alphaResidualWidth = 0
+  let alphaArgb: Uint32Array = new Uint32Array(0)
+  let alphaTransforms: WebpTransformInfo[] = []
+  let alphaFilter = 0
+  let alphaStored: Uint8Array = new Uint8Array(0)
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -874,6 +888,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       )
       alphaPlane = decoded.plane
       alphaResidualWidth = decoded.residualWidth
+      alphaArgb = decoded.argb
+      alphaTransforms = decoded.transforms
+      alphaFilter = decoded.filter
+      alphaStored = decoded.stored
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
@@ -930,6 +948,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
         vp8: kf,
         alphaPlane,
         alphaResidualWidth,
+        alphaArgb,
+        alphaTransforms,
+        alphaFilter,
+        alphaStored,
         ...(pixels !== kf.pixels ? { pixelsOverride: pixels } : {}),
       }
     }
@@ -1019,6 +1041,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     colorCacheBits: stream.colorCacheBits,
     pixels: stream.pixels,
     alphaResidualWidth: 0,
+    alphaArgb: new Uint32Array(0),
+    alphaTransforms: [],
+    alphaFilter: 0,
+    alphaStored: new Uint8Array(0),
     residualWidth: packedWidth,
   }
 }
