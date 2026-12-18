@@ -222,10 +222,11 @@ test.describe('WebP images', () => {
     await page.getByTestId('vp8-view-ymode').click()
     await expect(page.getByTestId('vp8-modes-panel')).toContainText('B_PRED (4×4)')
 
-    // The DCT tab: quant cards + (after scrubbing to a token step) the
-    // coefficient blocks.
+    // The DCT tab: the explainer, quant cards, the coefficient blocks
+    // filling in, and the block pipeline.
     await page.getByTestId('tab-vp8dct').click()
     await expect(page.getByTestId('vp8-dct-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-dct-panel')).toContainText('What you are looking at')
     await expect(page.getByTestId('vp8-segment-0')).toBeVisible()
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
@@ -237,6 +238,43 @@ test.describe('WebP images', () => {
     })
     await expect(page.getByTestId('vp8-y-blocks')).toBeVisible()
     await expect(page.getByTestId('vp8-uv-blocks')).toBeVisible()
+    await expect(page.getByTestId('vp8-pipeline')).toBeVisible()
+    await expect(page.getByTestId('vp8-pipeline-prediction')).toBeVisible()
+    await expect(page.getByTestId('vp8-pipeline-filtered')).toBeVisible()
+    await expect(page.getByTestId('vp8-minimap')).toBeVisible()
+
+    // The rows interleave with the tokens: at a mid-frame token, the
+    // image has already painted some rows (the honest order).
+    const paintedRows = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      // Jump to a token in the middle of the frame.
+      const tokens = timeline.steps
+        .map((s: { type: string }, i: number) => ({ type: s.type, i }))
+        .filter((s: { type: string }) => s.type === 'vp8:token')
+      timeline.goTo(tokens[Math.floor(tokens.length / 2)]!.i)
+      const rows = timeline.steps.filter(
+        (s: { type: string }) => s.type === 'vp8:row',
+      ).length
+      return rows
+    })
+    await page.getByTestId('tab-image').click()
+    await page.waitForTimeout(200)
+    const nonBlankMid = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return 0
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let painted = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i]! > 0 || data[i + 1]! > 0 || data[i + 2]! > 0) painted++
+      }
+      return painted
+    })
+    expect(paintedRows).toBeGreaterThanOrEqual(1)
+    expect(nonBlankMid).toBeGreaterThan(100)
   })
 
   test('a lossy WebP is rejected with a clear error', async ({ page }) => {

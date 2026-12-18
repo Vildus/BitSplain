@@ -570,12 +570,12 @@ export interface Vp8ReconstructInput {
   mbH: number
   /** Per-MB mode info, raster order. */
   modeInfo: Vp8MbModeInfo[]
-  /** Per-MB residual data, raster order (or null for skip MBs). */
+  /** Per-MB residual data, raster order (or null for skip MBs) —
+   *  FILLED PROGRESSIVELY: a row is reconstructable as soon as its
+   *  macroblocks' tokens have parsed (the decode interleaves). */
   residuals: (Vp8MbData | null)[]
   /** Per-MB bit-skip flags. */
   bitSkips: boolean[]
-  /** Filled with one record per reconstructed row (for steps). */
-  filterRecords?: { mbRow: number; filterType: number; filterLevel: number }[]
 }
 
 export interface Vp8Planes {
@@ -586,39 +586,162 @@ export interface Vp8Planes {
   uvStride: number
 }
 
-/**
- * Reconstruct the whole frame: per MB row, predict + add residuals
- * into the row cache, copy into the planes, then deblock. The
- * full-plane filtering is bit-identical to libwebp's cache
- * rotation (the previous row's bottom rows are already final when
- * the next row's top edge is filtered).
- */
-export function reconstructFrame(input: Vp8ReconstructInput): Vp8Planes {
-  const { header, mbW, mbH, modeInfo, residuals, bitSkips } = input
-  const yStride = 16 * mbW
-  const uvStride = 8 * mbW
-  const y = new Uint8Array(yStride * 16 * mbH)
-  const u = new Uint8Array(uvStride * 8 * mbH)
-  const v = new Uint8Array(uvStride * 8 * mbH)
-
-  // Per-MB-column top samples (the row above, pre-filter).
-  const topY = new Uint8Array(16 * mbW)
-  const topU = new Uint8Array(8 * mbW)
-  const topV = new Uint8Array(8 * mbW)
-
-  const yuvB = new Uint8Array(YUV_SIZE)
-  const yOff = Y_OFF
-  const uOff = U_OFF
-  const vOff = V_OFF
-
-  const filterType = header.filter.level === 0 ? 0 : header.filter.type === 1 ? 1 : 2
-  const strengths = computeFilterStrengths(header)
-
-  for (let mbY = 0; mbY < mbH; mbY++) {
-    if (input.filterRecords) {
-      input.filterRecords.push({ mbRow: mbY, filterType, filterLevel: header.filter.level })
+/** The block's reconstruction for its nz CODE (what the decoder
+ *  actually applies): 0 = no transform, 1 = the DC-only shortcut,
+ *  2 = the AC3 shortcut (≤ 3 coefficients), 3 = the full IDCT.
+ *  Shared by the DCT tab's pipeline view and its exactness test. */
+export function vp8TransformForCode(
+  code: number,
+  coeffs: readonly number[],
+  prediction: readonly number[],
+): number[] {
+  if (code === 0) return [...prediction]
+  if (code === 1) {
+    const add = (coeffs[0]! + 4) >> 3
+    return prediction.map((p) => clip8(p + add))
+  }
+  if (code === 2) {
+    // The AC3 shortcut: only coefficients 0, 1 and 4 can be non-zero.
+    const a = coeffs[0]! + 4
+    const c4 = mul2(coeffs[4]!)
+    const d4 = mul1(coeffs[4]!)
+    const c1 = mul2(coeffs[1]!)
+    const d1 = mul1(coeffs[1]!)
+    const rows = [a + d4, a + c4, a - c4, a - d4]
+    const out: number[] = []
+    for (let y = 0; y < 4; y++) {
+      const dc = rows[y]!
+      out.push(
+        clip8(prediction[y * 4]! + ((dc + d1) >> 3)),
+        clip8(prediction[y * 4 + 1]! + ((dc + c1) >> 3)),
+        clip8(prediction[y * 4 + 2]! + ((dc - c1) >> 3)),
+        clip8(prediction[y * 4 + 3]! + ((dc - d1) >> 3)),
+      )
     }
-    // ---- ReconstructRow ----
+    return out
+  }
+  return vp8IdctAdd(coeffs, prediction)
+}
+
+/** The IDCT of one 4×4 coefficient block, SIGNED and unclamped —
+ *  the residual view's engine (what the coefficients contribute
+ *  before the prediction is added and the sum is clamped). */
+export function vp8IdctResidual(coeffs: readonly number[]): number[] {
+  const c = new Int32Array(16)
+  const input = Int16Array.from(coeffs)
+  for (let i = 0; i < 4; ++i) {
+    const a = input[i]! + input[i + 8]!
+    const b = input[i]! - input[i + 8]!
+    const cc = mul2(input[i + 4]!) - mul1(input[i + 12]!)
+    const d = mul1(input[i + 4]!) + mul2(input[i + 12]!)
+    c[4 * i] = a + d
+    c[4 * i + 1] = b + cc
+    c[4 * i + 2] = b - cc
+    c[4 * i + 3] = a - d
+  }
+  const out: number[] = []
+  for (let i = 0; i < 4; ++i) {
+    const dc = c[i]! + 4
+    const a = dc + c[8 + i]!
+    const b = dc - c[8 + i]!
+    const cc = mul2(c[4 + i]!) - mul1(c[12 + i]!)
+    const d = mul1(c[4 + i]!) + mul2(c[12 + i]!)
+    out.push((a + d) >> 3, (b + cc) >> 3, (b - cc) >> 3, (a - d) >> 3)
+  }
+  return out
+}
+
+/** The IDCT of one 4×4 coefficient block ADDED to a prediction —
+ *  the partial-coefficient view's engine (JPEG's live IDCT analog):
+ *  pass zeros as the prediction to see the residual alone. The
+ *  coefficients are natural order (position 0 = DC). */
+export function vp8IdctAdd(coeffs: readonly number[], prediction: readonly number[]): number[] {
+  const buf = new Uint8Array(BPS * 4)
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) buf[y * BPS + x] = prediction[y * 4 + x] ?? 0
+  }
+  const input = Int16Array.from(coeffs)
+  transformOne(0, input, buf, 0)
+  const out: number[] = []
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) out.push(buf[y * BPS + x]!)
+  }
+  return out
+}
+
+/**
+ * The per-row frame reconstructor: predict + add residuals into the
+ * row cache, copy into BOTH plane sets (the pre-filter copy is the
+ * honest "what reconstruction produced" — the exact prediction
+ * input for the block views), then deblock the filtered set. The
+ * full-plane filtering is bit-identical to libwebp's cache rotation
+ * (the previous row's bottom rows are already final when the next
+ * row's top edge is filtered).
+ *
+ * Rows are reconstructed IN ORDER, interleaved with their token
+ * decodes (the real decoder's order): construct, then per row —
+ * parse its tokens into `residuals`, call reconstructRow(row).
+ */
+export class Vp8FrameReconstructor {
+  private readonly mbW: number
+  private readonly mbH: number
+  private readonly modeInfo: Vp8MbModeInfo[]
+  private readonly residuals: (Vp8MbData | null)[]
+  private readonly bitSkips: boolean[]
+  private readonly yStride: number
+  private readonly uvStride: number
+  private readonly filterType: number
+  private readonly strengths: ReturnType<typeof computeFilterStrengths>
+  /** The row cache's offsets (BPS-stride Y / interleaved U+V). */
+  private readonly yOff = Y_OFF
+  private readonly uOff = U_OFF
+  private readonly vOff = V_OFF
+  private readonly yuvB = new Uint8Array(YUV_SIZE)
+  /** Per-MB-column top samples (the row above, pre-filter). */
+  private topY: Uint8Array
+  private topU: Uint8Array
+  private topV: Uint8Array
+
+  /** The reconstruction output BEFORE the loop filter (the exact
+   *  prediction inputs; the block views verify against it). */
+  readonly preFilter: Vp8Planes
+  /** The reconstruction output AFTER the loop filter (the image). */
+  readonly planes: Vp8Planes
+
+  constructor(input: Vp8ReconstructInput) {
+    this.mbW = input.mbW
+    this.mbH = input.mbH
+    this.modeInfo = input.modeInfo
+    this.residuals = input.residuals
+    this.bitSkips = input.bitSkips
+    this.yStride = 16 * input.mbW
+    this.uvStride = 8 * input.mbW
+    this.filterType = input.header.filter.level === 0 ? 0 : input.header.filter.type === 1 ? 1 : 2
+    this.strengths = computeFilterStrengths(input.header)
+    this.topY = new Uint8Array(16 * input.mbW)
+    this.topU = new Uint8Array(8 * input.mbW)
+    this.topV = new Uint8Array(8 * input.mbW)
+    const mk = (): Vp8Planes => ({
+      y: new Uint8Array(this.yStride * 16 * input.mbH),
+      u: new Uint8Array(this.uvStride * 8 * input.mbH),
+      v: new Uint8Array(this.uvStride * 8 * input.mbH),
+      yStride: this.yStride,
+      uvStride: this.uvStride,
+    })
+    this.preFilter = mk()
+    this.planes = mk()
+  }
+
+  /** Reconstruct + deblock ONE macroblock row (in order). */
+  reconstructRow(mbY: number): void {
+    const { mbW, mbH, yuvB, yOff, uOff, vOff, modeInfo, residuals, bitSkips, strengths } = this
+    const yStride = this.yStride
+    const uvStride = this.uvStride
+    const topY = this.topY
+    const topU = this.topU
+    const topV = this.topV
+    const filterType = this.filterType
+    {
     // The left edge of the cache starts as 129 each row.
     for (let j = 0; j < 16; j++) yuvB[yOff + j * BPS - 1] = 129
     for (let j = 0; j < 8; j++) {
@@ -719,20 +842,27 @@ export function reconstructFrame(input: Vp8ReconstructInput): Vp8Planes {
         }
       }
 
-      // Copy the reconstructed samples to the planes.
+      // Copy the reconstructed samples to BOTH plane sets (the
+      // pre-filter copy is the prediction input; the filtered copy
+      // gets deblocked below).
       const yOut = mbY * 16 * yStride + mbX * 16
       const uvOut = mbY * 8 * uvStride + mbX * 8
-      for (let j = 0; j < 16; j++) {
-        y.set(yuvB.subarray(yOff + j * BPS, yOff + j * BPS + 16), yOut + j * yStride)
-      }
-      for (let j = 0; j < 8; j++) {
-        u.set(yuvB.subarray(uOff + j * BPS, uOff + j * BPS + 8), uvOut + j * uvStride)
-        v.set(yuvB.subarray(vOff + j * BPS, vOff + j * BPS + 8), uvOut + j * uvStride)
+      for (const target of [this.preFilter, this.planes]) {
+        for (let j = 0; j < 16; j++) {
+          target.y.set(yuvB.subarray(yOff + j * BPS, yOff + j * BPS + 16), yOut + j * yStride)
+        }
+        for (let j = 0; j < 8; j++) {
+          target.u.set(yuvB.subarray(uOff + j * BPS, uOff + j * BPS + 8), uvOut + j * uvStride)
+          target.v.set(yuvB.subarray(vOff + j * BPS, vOff + j *BPS + 8), uvOut + j * uvStride)
+        }
       }
     }
 
-    // ---- FilterRow: deblock this MB row on the planes ----
-    if (filterType > 0) {
+    // ---- FilterRow: deblock this MB row on the FILTERED planes ----
+    const y = this.planes.y
+    const u = this.planes.u
+    const v = this.planes.v
+    if (this.filterType > 0) {
       for (let mbX = 0; mbX < mbW; mbX++) {
         const mbIdx = mbY * mbW + mbX
         const mi = modeInfo[mbIdx]!
@@ -796,7 +926,7 @@ export function reconstructFrame(input: Vp8ReconstructInput): Vp8Planes {
     }
   }
 
-  return { y, u, v, yStride, uvStride }
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
 import { Vp8BoolDecoder, withBools, type Vp8BoolSnapshot } from './bool-decoder'
 import { buildBands, parseResiduals, type Vp8MbData, type Vp8NzState } from './tokens'
-import { planesToRgba, reconstructFrame, type Vp8Planes } from './reconstruct'
+import { planesToRgba, Vp8FrameReconstructor, type Vp8Planes } from './reconstruct'
 import {
   AC_QLOOKUP,
   BMODE_TREE,
@@ -98,6 +98,9 @@ export interface Vp8KeyframeResult {
   tokenBytesConsumed: number[]
   /** The reconstructed Y/U/V planes (post loop filter). */
   planes: Vp8Planes
+  /** The reconstruction output BEFORE the loop filter (the exact
+   *  prediction inputs — the block views' ground truth). */
+  preFilter: Vp8Planes
   /** The final RGBA pixels (fancy-upsamples chroma like dwebp). */
   pixels: Uint8Array
   /** Per-row EC replay snapshots (the EC tab re-derives token bools). */
@@ -282,6 +285,7 @@ export function* decodeVp8Keyframe(
     residuals: tokenResult.residuals,
     tokenBytesConsumed: tokenResult.tokenBytesConsumed,
     planes: tokenResult.planes,
+    preFilter: tokenResult.preFilter,
     pixels: tokenResult.pixels,
     rowSnapshots: tokenResult.rowSnapshots,
   }
@@ -302,7 +306,12 @@ function* decodeAndReconstruct(
   DecodeStep,
   Pick<
     Vp8KeyframeResult,
-    'residuals' | 'planes' | 'pixels' | 'tokenBytesConsumed' | 'rowSnapshots'
+    | 'residuals'
+    | 'planes'
+    | 'preFilter'
+    | 'pixels'
+    | 'tokenBytesConsumed'
+    | 'rowSnapshots'
   >
 > {
   const mbW = (header.width + 15) >> 4
@@ -333,8 +342,25 @@ function* decodeAndReconstruct(
   const rowSnapshots: Vp8RowSnapshot[] = []
 
   // The mode info the reconstructor wants, derived from the MB parse.
-  const residuals: (Vp8MbData | null)[] = []
-  const nzPerMb: number[] = []
+  const residuals: (Vp8MbData | null)[] = new Array(mbW * mbH).fill(null)
+  // The reconstructor, created up front: rows are reconstructed IN
+  // ORDER, interleaved with their token decodes (the real decoder's
+  // order — a row's pixels appear right after its coefficients).
+  const modeInfo = mbs.map((mb) => ({
+    isI4x4: mb.ymode === B_PRED,
+    imodes: mb.ymode === B_PRED ? mb.bmodes : [mb.ymode],
+    uvmode: mb.uvmode,
+    segment: mb.segmentId,
+  }))
+  const reconstructor = new Vp8FrameReconstructor({
+    header,
+    mbW,
+    mbH,
+    modeInfo,
+    residuals,
+    bitSkips: mbs.map((mb) => mb.skip),
+  })
+  const filterType = header.filter.level === 0 ? 0 : header.filter.type === 1 ? 1 : 2
   for (let row = 0; row < mbH; row++) {
     nz.left = 0
     nz.leftDc = 0
@@ -375,8 +401,7 @@ function* decodeAndReconstruct(
           nz.leftDc = 0
         }
       }
-      residuals.push(res)
-      nzPerMb.push(res ? res.nzTotal : 0)
+      residuals[row * mbW + col] = res
       // The tokens, one step per event (the JPEG per-coefficient
       // treatment): hot steps, descriptions derived on demand. The
       // events become the steps and are then dropped — the model's
@@ -401,43 +426,31 @@ function* decodeAndReconstruct(
         res.events.length = 0
       }
     }
-  }
 
-  // Reconstruction + deblocking + RGB conversion.
-  const modeInfo = mbs.map((mb) => ({
-    isI4x4: mb.ymode === B_PRED,
-    imodes: mb.ymode === B_PRED ? mb.bmodes : [mb.ymode],
-    uvmode: mb.uvmode,
-    segment: mb.segmentId,
-  }))
-  const filterRecords: { mbRow: number; filterType: number; filterLevel: number }[] = []
-  const planes = reconstructFrame({
-    header,
-    mbW,
-    mbH,
-    modeInfo,
-    residuals,
-    bitSkips: mbs.map((mb) => mb.skip),
-    filterRecords,
-  })
-  for (const rec of filterRecords) {
+    // This row's coefficients are in: reconstruct it (predict, add
+    // the IDCT of the residuals, deblock) — its 16 pixel rows appear
+    // on the Image tab right here.
+    reconstructor.reconstructRow(row)
     const step: Vp8RowStep = {
       type: 'vp8:row',
       category: 'vp8',
       bitStart: header.partition0End * 8,
       bitEnd: payloadEnd * 8,
       description:
-        `Reconstruct row ${rec.mbRow}: predict, add residuals, ` +
-        (rec.filterType === 0
-          ? 'no loop filter (level 0)'
-          : `deblock (${rec.filterType === 1 ? 'simple' : 'normal'} filter, level ${rec.filterLevel})`),
-      mbRow: rec.mbRow,
-      filterType: rec.filterType,
-      filterLevel: rec.filterLevel,
+        `Reconstruct row ${row}: each macroblock's prediction + the inverse DCT of its residuals, then ` +
+        (filterType === 0
+          ? 'no loop filter (level 0) — the rows are final'
+          : `the in-loop deblocking filter (${filterType === 1 ? 'simple' : 'normal'}, level ${header.filter.level}) smooths the block edges — rows 0–${(row + 1) * 16} are now final`),
+      mbRow: row,
+      filterType,
+      filterLevel: header.filter.level,
     }
     yield step
   }
 
+  // The deblocked planes → RGBA (the fancy chroma upsampling).
+  const planes = reconstructor.planes
+  const preFilter = reconstructor.preFilter
   const tokenBytesConsumed = partDecoders.map((d) => d.bytesConsumed)
   const pixels = planesToRgba(planes, header.width, header.height)
   yield {
@@ -448,5 +461,5 @@ function* decodeAndReconstruct(
     description: `Upsample chroma (fancy) and convert YUV → RGBA: ${header.width}×${header.height} pixels`,
     bools: [],
   }
-  return { residuals, planes, pixels, tokenBytesConsumed, rowSnapshots }
+  return { residuals, planes, preFilter, pixels, tokenBytesConsumed, rowSnapshots }
 }

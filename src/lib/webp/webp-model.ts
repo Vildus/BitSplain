@@ -60,6 +60,9 @@ export interface WebpVp8Model {
   residuals: (Vp8MbData | null)[]
   /** The reconstructed planes (post loop filter). */
   planes: Vp8Planes
+  /** The reconstruction output BEFORE the loop filter (the exact
+   *  prediction inputs — the block pipeline views' ground truth). */
+  preFilter: Vp8Planes
   /** Per-row EC replay snapshots (the EC tab re-derives token bools). */
   rowSnapshots: Vp8RowSnapshot[]
 }
@@ -478,6 +481,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
       })),
       residuals: kf.residuals,
       planes: kf.planes,
+      preFilter: kf.preFilter,
       rowSnapshots: kf.rowSnapshots,
     }
   }
