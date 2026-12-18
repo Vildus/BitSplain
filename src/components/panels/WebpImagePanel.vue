@@ -763,6 +763,17 @@ function onPixelClick(pixel: { x: number; y: number }): void {
     }
     return
   }
+  // The alpha view: jump to the ALPHA's own row (the VP8 image's
+  // rows reconstruct display row y too — clicking would otherwise
+  // teleport into the VP8 section).
+  if (alphaViewActive.value) {
+    const row = m.alphaRows[pixel.y]
+    if (row) {
+      timeline.pause()
+      timeline.goTo(row.stepIndex)
+    }
+    return
+  }
   const row = m.rows[pixel.y]
   if (row) {
     timeline.pause()

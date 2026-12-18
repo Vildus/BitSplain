@@ -988,6 +988,28 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
     expect(tinted).toBeGreaterThan(0)
   })
 
+  it('clicking a pixel in the alpha view jumps to the ALPHA\'s decode, not the VP8 row', async () => {
+    const { pinia, timeline } = setup('webp-lossy-alpha')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    const firstVp8 = timeline.steps.findIndex((s) => s.type.startsWith('vp8:'))
+    // Select the alpha view, then click a pixel mid-image.
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    canvas.vm.$emit('pixel-click', { x: 30, y: 20 })
+    await nextTick()
+    // The jump lands on the alpha's own row completion — inside the
+    // alpha section (before the first VP8 step) — not the VP8 row
+    // that reconstructs display row 20.
+    expect(timeline.current).toBeLessThan(firstVp8)
+    expect(timeline.current).toBe(m.alphaRows[20]!.stepIndex)
+  })
+
   it('the alpha hover: the two-stage prediction math chains to the byte', async () => {
     const { pinia, timeline } = setup('webp-lossy-alpha')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
