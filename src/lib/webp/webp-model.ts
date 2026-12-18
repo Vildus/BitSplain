@@ -160,6 +160,9 @@ export interface WebpFileModel {
   subImages: WebpSubImageView[]
   /** The entropy-decoded pixel stream (BGRA per pixel). */
   output: Uint8Array
+  /** The pre-transform ARGB residual stream (the transforms' input —
+   *  the prediction view replays them with zeroed residuals). */
+  residualArgb: Uint32Array
   /** True for a lossy (VP8) file — fully decoded, pixels included. */
   lossy: boolean
   /** The lossy view (macroblocks, coefficients, planes). */
@@ -508,6 +511,7 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     rows,
     subImages,
     output,
+    residualArgb: result && !result.vp8 ? result.pixels : new Uint32Array(0),
     lossy: result?.vp8 !== undefined,
     vp8,
     error: globalError,

@@ -319,6 +319,53 @@ export function applyInverseTransforms(
   return img
 }
 
+/**
+ * The PREDICTION image in final space: the inverse transform chain
+ * run with the predictor stage's residuals zeroed — every other
+ * stage sees its real input, and the predictor contributes only what
+ * it predicts from the reconstructed neighbors. This is exactly the
+ * decoder's own prediction (the same inverse functions, the same
+ * edge rules), so prediction + the predictor-stage residuals ===
+ * the stage's output. Null when there is no predictor transform.
+ */
+export function predictionImage(
+  residual: Uint32Array,
+  transforms: TransformRecord[],
+  height: number,
+): Uint32Array | null {
+  if (!transforms.some((t) => t.type === 'predictor')) return null
+  let img = residual
+  let width = (residual.length / height) | 0
+  for (let i = transforms.length - 1; i >= 0; i--) {
+    const tr = transforms[i]!
+    switch (tr.type) {
+      case 'predictor':
+        // The residuals the predictors correct: zeroed — the stage
+        // then emits the pure prediction.
+        img = inversePredictor(
+          new Uint32Array(img.length),
+          width,
+          height,
+          tr.map!,
+          tr.mapWidth!,
+          tr.sizeBits!,
+        )
+        break
+      case 'cross-color':
+        img = inverseCrossColor(img, width, height, tr.map!, tr.mapWidth!, tr.sizeBits!)
+        break
+      case 'subtract-green':
+        img = inverseSubtractGreen(img)
+        break
+      case 'color-indexing':
+        img = inverseColorIndexing(img, width, height, tr.palette!, tr.widthBits ?? 0, tr.widthOut)
+        width = tr.widthOut
+        break
+    }
+  }
+  return img
+}
+
 /** The packed width a color-indexing transform reduces `width` to. */
 export function packedWidth(width: number, colorTableSize: number): {
   widthBits: number

@@ -7,6 +7,7 @@ import ImagePanel from '@/components/panels/ImagePanel.vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
+import { channelsPerPixel } from '@/lib/png/pixels'
 import { useTimelineStore } from '@/stores/timeline-store'
 
 function setupPng(sampleId = 'png-photo') {
@@ -465,5 +466,66 @@ describe('ImagePanel residual and alpha views (PNG)', () => {
     const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
     const toggle = wrapper.find('[data-testid="residual-toggle"]')
     expect((toggle.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('the prediction view: final − residual per byte (the exact identity)', async () => {
+    const { pinia, timeline } = setupPng('png-photo')
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Jump to the end so every scanline is reconstructed.
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="prediction-toggle"]').trigger('click')
+    await nextTick()
+    // The PixelCanvas's pixels prop = the prediction buffer.
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels: Uint8Array = canvas.props('pixels')
+    const m = useFileStore().model
+    if (m?.kind !== 'png') throw new Error('expected png model')
+    // The identity: prediction + residual === final per channel for
+    // a sample of bytes (walkResidual's own definition — the
+    // prediction is exactly what the filters predicted).
+    let checked = 0
+    const width = m.info.width
+    for (const s of m.scanlines) {
+      if (s.stepIndex > timeline.current) continue
+      const data = m.filtered.subarray(s.filteredStart + 1, s.filteredEnd)
+      const channels = channelsPerPixel(m.info.colorType)
+      const rowPixels = Math.min(data.length / channels | 0, width)
+      for (let i = 0; i < rowPixels && checked < 500; i += 7) {
+        const o = (s.rowIndex * width + i) * 4
+        for (let c = 0; c < 3; c++) {
+          const residual = data[i * channels + c] ?? 0
+          const signed = residual > 127 ? residual - 256 : residual
+          const pred = pixels[o + c]!
+          const final = m.pixels[o + c]!
+          expect((pred + signed + 256) % 256, `byte ${o + c}`).toBe(final)
+        }
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
+
+  it('switching views keeps the zoom (the viewport-reset regression)', async () => {
+    const { pinia, timeline } = setupPng('png-photo')
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    // Zoom in via the toolbar's + button, read the zoom label.
+    await wrapper.find('[data-testid="zoom-in"]').trigger('click')
+    await nextTick()
+    const zoomed = wrapper.find('[data-testid="zoom-label"]').text()
+    expect(zoomed).not.toBe('×1.0')
+    // Toggle the residual view — the zoom must survive the buffer
+    // change (it used to re-fit on every new pixels array).
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="zoom-label"]').text()).toBe(zoomed)
+    // ...and the gain slider / raw-error mode (all buffer changes).
+    await wrapper.find('[data-testid="residual-gain"]').setValue(20)
+    await nextTick()
+    expect(wrapper.find('[data-testid="zoom-label"]').text()).toBe(zoomed)
   })
 })

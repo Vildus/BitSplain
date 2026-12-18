@@ -469,11 +469,14 @@ watch(() => props.completedCount, requestPaint)
 watch(() => props.byteRange, requestPaint)
 watch(hoveredPixel, requestPaint)
 // A new image (pixels or dimensions) invalidates the compose cache.
+// Only a GEOMETRY change re-fits: a new pixel buffer (a view switch,
+// an overlay, the gain slider) keeps the zoom — nothing is more
+// disorienting than the viewport snapping back on every toggle.
 watch(
-  () => [props.pixels, props.info.width, props.info.height],
-  () => {
+  () => [props.pixels, props.info.width, props.info.height] as const,
+  (next, prev) => {
     invalidateCompose()
-    applyFit()
+    if (next[1] !== prev[1] || next[2] !== prev[2]) applyFit()
     requestPaint()
   },
 )

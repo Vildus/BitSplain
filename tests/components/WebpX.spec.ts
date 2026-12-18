@@ -922,6 +922,62 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect(pred + res).toBe(actual)
   })
 
+  it('the VP8L prediction view: the chain with zeroed predictor residuals', async () => {
+    // A lossless sample WITH a predictor transform.
+    const { pinia, timeline } = setup('webp-photo')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    const toggle = wrapper.find('[data-testid="prediction-toggle"]')
+    expect((toggle.element as HTMLButtonElement).disabled).toBe(false)
+    await toggle.trigger('click')
+    await nextTick()
+    // The prediction buffer renders (the PixelCanvas's pixels prop)
+    // and differs from the final image (the residuals correct it).
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels: Uint8Array = canvas.props('pixels')
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    expect(pixels.length).toBe(m.width * m.height * 4)
+    let differs = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (
+        pixels[i] !== m.pixels[i] ||
+        pixels[i + 1] !== m.pixels[i + 1] ||
+        pixels[i + 2] !== m.pixels[i + 2]
+      )
+        differs++
+    }
+    expect(differs).toBeGreaterThan(0)
+    // A file without the predictor transform: the chip deactivates.
+    const noPred = setup('webp-tiny')
+    const wrapper2 = mount(WebpImagePanel, { global: { plugins: [noPred.pinia] } })
+    await nextTick()
+    const toggle2 = wrapper2.find('[data-testid="prediction-toggle"]')
+    expect((toggle2.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('the VP8 residual raw mode shows the delta bytes (no tint)', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-pipeline-residual"]').trigger('click')
+    await nextTick()
+    // The pipeline views compute in a setTimeout — flush it.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await nextTick()
+    // Switch to raw: the tint controls hide, the mode chips render.
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-gain"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="residual-mode-error"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-gain"]').exists()).toBe(true)
+  })
+
   it('a row step explains it has no bool decisions', async () => {
     const { pinia, timeline } = setup('webp-lossy')
     const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })

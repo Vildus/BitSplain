@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import GifImagePanel from '@/components/panels/GifImagePanel.vue'
@@ -23,6 +23,10 @@ const model = computed(() => {
 /** Show the filtered stream (pre-reconstruction) instead of the final
  *  pixels — PNG's analog of webp's pre-transform residual. */
 const showResidual = ref(false)
+/** Show the PREDICTION image: what the filters predicted (final −
+ *  residual per byte — the reconstruction is exactly prediction +
+ *  filtered, so this is exact). */
+const showPrediction = ref(false)
 /** Render the alpha channel as grayscale instead of RGB. */
 const showAlpha = ref(false)
 
@@ -95,6 +99,17 @@ const residualGainAuto = computed(() => {
   return gainFromSamples(samples)
 })
 
+// The thumb always shows the truth: while auto is active (including
+// on first opening a residual view — it used to sit at its default
+// middle position, lying), park it at the auto gain's position.
+watch(
+  residualGainAuto,
+  (auto) => {
+    if (gainIsAuto.value) gainSlider.value = gainToSlider(auto)
+  },
+  { immediate: true },
+)
+
 /** The effective gain; clicking auto also parks the slider thumb at
  *  the auto position, so the control always shows the truth. */
 const residualGain = computed(() =>
@@ -138,10 +153,29 @@ const residualDisplay = computed<Uint8Array>(() => {
   return out
 })
 
+/** The prediction view's bytes: final − residual per channel (the
+ *  reconstruction is prediction + filtered byte, so the subtraction
+ *  recovers the prediction exactly — per byte, per scanline). */
+const predictionDisplay = computed<Uint8Array>(() => {
+  const m = model.value
+  if (!m || !residualAvailable.value) return new Uint8Array(0)
+  const out = new Uint8Array(m.info.width * m.info.height * 4)
+  const final = m.pixels
+  walkResidual(m, (o, r, g, b) => {
+    // prediction = final − signed residual, per channel.
+    out[o] = (final[o]! - signedDelta(r)) & 0xff
+    out[o + 1] = (final[o + 1]! - signedDelta(g)) & 0xff
+    out[o + 2] = (final[o + 2]! - signedDelta(b)) & 0xff
+    out[o + 3] = final[o + 3]!
+  })
+  return out
+})
+
 /** The display bytes: final or residual base, then the alpha view. */
 const displayPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
+  if (showPrediction.value && residualAvailable.value) return predictionDisplay.value
   if (showResidual.value && residualAvailable.value) return residualDisplay.value
   if (!showAlpha.value) return m.pixels
   const out = new Uint8Array(m.pixels.length)
@@ -420,6 +454,21 @@ function passCellClass(pass: number, cell: number): string {
             </div>
             <button
               type="button"
+              data-testid="prediction-toggle"
+              class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+              :class="showPrediction ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              :disabled="!residualAvailable"
+              :title="
+                residualAvailable
+                  ? 'The image the filters predicted — final − filtered per byte (the reconstruction is exactly prediction + filtered)'
+                  : 'bit depths below 8 pack multiple pixels into each filtered byte — no per-pixel view'
+              "
+              @click="showPrediction = !showPrediction; if (showPrediction) showResidual = false"
+            >
+              prediction view
+            </button>
+            <button
+              type="button"
               data-testid="residual-toggle"
               class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
               :class="showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
@@ -429,7 +478,7 @@ function passCellClass(pass: number, cell: number): string {
                   ? 'Toggle between the final image and the filtered stream the DEFLATE output carries'
                   : 'bit depths below 8 pack multiple pixels into each filtered byte — no per-pixel view'
               "
-              @click="showResidual = !showResidual"
+              @click="showResidual = !showResidual; if (showResidual) showPrediction = false"
             >
               {{ showResidual ? 'residual' : 'final' }} view
             </button>
@@ -449,12 +498,14 @@ function passCellClass(pass: number, cell: number): string {
              don't shift the canvas below. -->
         <p class="text-[10px] text-slate-500" data-testid="png-view-caption">
           {{
-            showResidual || showAlpha
-              ? (showResidual
-                  ? residualMode === 'error'
-                    ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
-                    : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
-                  : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
+            showPrediction || showResidual || showAlpha
+              ? (showPrediction
+                  ? 'the predicted image — what the filters predicted, before any residual corrected it'
+                  : showResidual
+                    ? residualMode === 'error'
+                      ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
+                      : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
+                    : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
               : ''
           }}
         </p>

@@ -20,6 +20,7 @@
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { argbToRgba, predictionImage, type TransformRecord } from '@/lib/webp/transforms'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
 import { BMODE_COLORS, mbColor } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
@@ -101,6 +102,36 @@ const activeSubImage = computed(
 
 /** Show the pre-transform residual image instead of the final one (main). */
 const showResidual = ref(false)
+/** Show the PREDICTION image (what the transforms predicted, zero
+ *  residuals — VP8L's analog of the lossy prediction view). */
+const showPrediction = ref(false)
+/** Whether the file has a predictor transform (gates the
+ *  prediction view's chip). */
+const hasPredictorTransform = computed(() => {
+  const m = model.value
+  return !!(m && !m.lossy && m.transforms.some((t) => t.type === 'predictor'))
+})
+
+/** The VP8L prediction buffer — the inverse chain with the predictor
+ *  stage's residuals zeroed (the decoder's own prediction). Null when
+ *  the file has no predictor transform. */
+const vp8lPrediction = ref<Uint8Array | null>(null)
+watch(
+  showPrediction,
+  (on) => {
+    if (!on || vp8lPrediction.value !== null) return
+    const m = model.value
+    if (!m || m.lossy) return
+    const pt = m.transforms.find((t) => t.type === 'predictor')
+    if (!pt?.map) {
+      showPrediction.value = false
+      return
+    }
+    const predicted = predictionImage(m.residualArgb, m.transforms as TransformRecord[], m.height)
+    vp8lPrediction.value = predicted ? argbToRgba(predicted, m.width, m.height) : null
+    if (!vp8lPrediction.value) showPrediction.value = false
+  },
+)
 // ---- the lossy pipeline views (the Image tab's column for VP8) ----
 
 /** The active pipeline stage for a lossy file: the final image, the
@@ -175,6 +206,17 @@ const residualGainAuto = computed(() => {
   )
 })
 
+// The thumb always shows the truth: while auto is active (including
+// on first opening a residual view — it used to sit at its default
+// middle position, lying), park it at the auto gain's position.
+watch(
+  residualGainAuto,
+  (auto) => {
+    if (gainIsAuto.value) gainSlider.value = gainToSlider(auto)
+  },
+  { immediate: true },
+)
+
 /** The effective gain; clicking auto also parks the slider thumb at
  *  the auto position, so the control always shows the truth. */
 const residualGain = computed(() =>
@@ -203,7 +245,7 @@ const overlayOpacity = computed(() => Math.round(overlayOpacityPct.value / 5) * 
 // --- per-view pixels / geometry ---
 
 const info = computed<PngImageInfo>(() => ({
-  width: activeSubImage.value?.width ?? (showResidual.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)),
+  width: activeSubImage.value?.width ?? (showResidual.value && !showPrediction.value ? (model.value?.residualWidth ?? 0) : (model.value?.width ?? 0)),
   height: activeSubImage.value?.height ?? (model.value?.height ?? 0),
   bitDepth: 8,
   colorType: 6,
@@ -238,6 +280,14 @@ const mainPixels = computed<Uint8Array>(() => {
     if (lossyView.value === 'residual') {
       const base = views?.residualRgba ?? m.pixels
       if (base === m.pixels && !views) return base
+      // The raw mode: the delta bytes as-is (academic view — what is
+      // actually stored; alpha forced opaque like VP8L's raw mode).
+      if (residualMode.value === 'raw') {
+        const out = new Uint8Array(base.length)
+        out.set(base)
+        for (let i = 3; i < out.length; i += 4) out[i] = 255
+        return out
+      }
       // The error tint over the luma delta bytes.
       const out = new Uint8Array(base.length)
       const gain = residualGain.value
@@ -293,7 +343,11 @@ const mainPixels = computed<Uint8Array>(() => {
     }
     return out
   }
-  const base = showResidual.value ? m.residual : m.pixels
+  const base = showPrediction.value && vp8lPrediction.value
+    ? vp8lPrediction.value
+    : showResidual.value
+      ? m.residual
+      : m.pixels
   if (!showAlpha.value) {
     if (showResidual.value) {
       // The raw mode shows the ACTUAL encoded bytes — academic view
@@ -792,24 +846,48 @@ function roleCss(role: ViewRole): string {
       <!-- The lossy pipeline switcher: the image at every stage. -->
       <div v-if="activeRole === 'main' && isLossy" class="ml-auto flex items-center gap-1">
         <template v-if="lossyView === 'residual' && lossyViews">
-          <input
-            v-model.number="gainSlider"
-            type="range"
-            min="0"
-            max="100"
-            class="w-20"
-            data-testid="residual-gain"
-            :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
-            @input="gainIsAuto = false"
-          />
-          <button
-            type="button"
-            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 transition-colors hover:bg-slate-800"
-            data-testid="residual-gain-auto"
-            @click="useAutoGain()"
-          >
-            auto ×{{ residualGainAuto.toFixed(1) }}
-          </button>
+          <template v-if="residualMode === 'error'">
+            <input
+              v-model.number="gainSlider"
+              type="range"
+              min="0"
+              max="100"
+              class="w-20"
+              data-testid="residual-gain"
+              :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+              @input="gainIsAuto = false"
+            />
+            <button
+              type="button"
+              class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 transition-colors hover:bg-slate-800"
+              data-testid="residual-gain-auto"
+              @click="useAutoGain()"
+            >
+              auto ×{{ residualGainAuto.toFixed(1) }}
+            </button>
+          </template>
+          <div class="flex overflow-hidden rounded border border-slate-700" data-testid="residual-mode">
+            <button
+              type="button"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              data-testid="residual-mode-error"
+              title="How wrong the prediction was: the luma delta, amber +/sky −, amplified"
+              @click="residualMode = 'error'"
+            >
+              error
+            </button>
+            <button
+              type="button"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              data-testid="residual-mode-raw"
+              title="The delta bytes as stored — the academic view (near-black ≈ small +, near-white ≈ small −)"
+              @click="residualMode = 'raw'"
+            >
+              raw
+            </button>
+          </div>
         </template>
         <span v-if="lossyViewsLoading" class="text-[10px] text-slate-500" data-testid="vp8-views-computing">
           computing the pipeline views…
@@ -886,8 +964,28 @@ function roleCss(role: ViewRole): string {
         </div>
         <button
           type="button"
+          data-testid="prediction-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :disabled="isLossy || !hasPredictorTransform"
+          :class="[
+            showPrediction ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            isLossy || !hasPredictorTransform ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          :title="
+            isLossy
+              ? 'the prediction view is a lossless (VP8L) feature — the lossy pipeline has its own switcher'
+              : hasPredictorTransform
+                ? 'The image the predictors alone produce — the inverse transform chain with the predictor residuals zeroed (what the modes predict, before any correction)'
+                : 'this file has no predictor transform — nothing is predicted, the residuals are the pixels'
+          "
+          @click="showPrediction = !showPrediction; if (showPrediction) showResidual = false"
+        >
+          prediction view
+        </button>
+        <button
+          type="button"
           data-testid="residual-toggle"
-          class="rounded border border-slate-700 px-2 py-0.5 transition-colors"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
           :disabled="isLossy"
           :class="[
             showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
@@ -898,7 +996,7 @@ function roleCss(role: ViewRole): string {
               ? 'the residual view is a lossless (VP8L) feature — VP8 residuals are DCT coefficients, not pixels'
               : 'Toggle between the final image and the residual stream the entropy coder actually produced'
           "
-          @click="showResidual = !showResidual"
+          @click="showResidual = !showResidual; if (showResidual) showPrediction = false"
         >
           {{ showResidual ? 'residual' : 'final' }} view
         </button>
