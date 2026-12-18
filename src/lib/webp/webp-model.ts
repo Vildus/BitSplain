@@ -171,6 +171,10 @@ export interface WebpGroupModel {
   tableSteps: Partial<Record<WebpCodeWhich, number>>
   /** The image's color cache bits (sizes the green alphabet). */
   cacheBits: number
+  /** The code-length-code reads per code of this group (the Blocks &
+   *  Codes tab's cl stage — precomputed, so it never re-scans the
+   *  step range; the last group's spans the whole pixel data). */
+  clReads: Partial<Record<WebpCodeWhich, { total: number; lastReadStep: number }>>
 }
 
 export interface WebpRowModel {
@@ -314,6 +318,8 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
   const groupFirst = new Map<string, number>()
   const groupLast = new Map<string, number>()
   const tableSteps = new Map<string, number>()
+  // The code-length-code reads per (image, group, which code).
+  const clReads = new Map<string, { total: number; lastReadStep: number }>()
   // memberIndex encodes which image a group belongs to.
   const IMAGE_ORDINAL: Record<string, number> = {
     main: 0,
@@ -385,6 +391,18 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
         if (step.type === 'webp:code-table') {
           tableSteps.set(`${key}:${step.which}`, i)
         }
+        // Precomputed for the Blocks & Codes tab's cl stage: the
+        // read count and last read per code. Without this, the
+        // panel re-scanned the group's whole step range per timeline
+        // step — and the LAST main group's range extends over the
+        // entire pixel data (O(all steps) per step).
+        if (step.type === 'webp:cl-length') {
+          const clKey = `${key}:${step.which}`
+          const rec = clReads.get(clKey) ?? { total: 0, lastReadStep: i }
+          rec.total++
+          rec.lastReadStep = i
+          clReads.set(clKey, rec)
+        }
         break
       }
     }
@@ -407,6 +425,13 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
         dist: tableSteps.get(`${key}:dist`),
       },
       cacheBits: imageCacheBits.get(image) ?? 0,
+      clReads: {
+        green: clReads.get(`${key}:green`),
+        red: clReads.get(`${key}:red`),
+        blue: clReads.get(`${key}:blue`),
+        alpha: clReads.get(`${key}:alpha`),
+        dist: clReads.get(`${key}:dist`),
+      },
     })
   }
   // Partition the whole log between the groups (sorted by first step):

@@ -206,16 +206,13 @@ const clStage = computed(() => {
 
   // The read count is known up front (a 4-bit value precedes the reads),
   // so the grid can show every cell from the start — dark until read.
-  let total = 0
-  let lastReadStep = -1
-  for (let i = props.block.stepStart; i < props.block.stepEnd; i++) {
-    const s = m.steps[i]
-    if (s && matches(s)) {
-      total++
-      lastReadStep = i
-    }
-  }
-  if (total === 0) return null
+  // Precomputed by the model: scanning the group's step range HERE
+  // cost O(range) per timeline step, and the LAST main group's range
+  // extends over the whole pixel data (hundreds of thousands of steps).
+  const reads = props.block.clReads[which]
+  if (!reads || reads.total === 0) return null
+  const total = reads.total
+  const lastReadStep = reads.lastReadStep
 
   const clLengths = new Array<number>(19).fill(0)
   let read = 0
