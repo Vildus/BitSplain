@@ -24,6 +24,7 @@ import {
   UVMODE_COLORS,
   YMODE_COLORS,
   mbColor,
+  tokenBlockRect,
 } from '@/lib/webp/vp8/colors'
 import { vp8MbAtCursor, type WebpVp8MbModel } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
@@ -172,12 +173,22 @@ function paintContent(ctx: CanvasRenderingContext2D): void {
   const { rows, cols } = decodedExtent()
   if (rows > 0) ctx.drawImage(map, 0, 0, w, rows * 4, 0, 0, w, rows * 4)
   if (cols > 0) ctx.drawImage(map, 0, rows * 4, cols * 4, 4, 0, rows * 4, cols * 4, 4)
-  // The macroblock under the cursor.
+  // The macroblock under the cursor (the white context outline).
   const mb = currentMb.value
   if (mb) {
     ctx.strokeStyle = '#f8fafc'
     ctx.lineWidth = 0.6
     ctx.strokeRect(mb.mbCol * 4, mb.mbRow * 4, 4, 4)
+  }
+  // The token's block cursor (the blue sub-block / 2×2 chroma
+  // quadrant — mirrors the DCT mini-map's highlight).
+  const rect = tokenBlockRect(timeline.currentStep)
+  if (rect) {
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.45)'
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h)
+    ctx.strokeStyle = '#38bdf8'
+    ctx.lineWidth = 0.25
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
   }
 }
 

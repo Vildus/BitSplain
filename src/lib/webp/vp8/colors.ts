@@ -48,6 +48,29 @@ export const SEGMENT_COLORS: readonly (readonly [number, number, number])[] = [
 export const rgbCss = (c: readonly [number, number, number]): string =>
   `rgb(${c[0]}, ${c[1]}, ${c[2]})`
 
+/** A token step's block cursor in Macroblocks-map coordinates (one
+ *  4×4 sub-block = one pixel): a luma token lights its sub-block, a
+ *  chroma token its 2×2 quadrant (a chroma block covers a quarter of
+ *  the macroblock), Y2 the whole macroblock (it feeds all sixteen
+ *  blocks' DCs). Null on non-token steps. Shared by the Macroblocks
+ *  tab's cursor and the tests. */
+export function tokenBlockRect(
+  step:
+    | ({ type: string } & Partial<{ mbRow: number; mbCol: number; plane: number; block: number }>)
+    | null,
+): { x: number; y: number; w: number; h: number } | null {
+  if (!step || step.type !== 'vp8:token') return null
+  const mbRow = step.mbRow ?? 0
+  const mbCol = step.mbCol ?? 0
+  const plane = step.plane ?? 1
+  const block = step.block ?? 0
+  if (plane === 0) return { x: mbCol * 4, y: mbRow * 4, w: 4, h: 4 }
+  if (plane === 1) {
+    return { x: mbCol * 4 + (block % 4), y: mbRow * 4 + Math.floor(block / 4), w: 1, h: 1 }
+  }
+  return { x: mbCol * 4 + (block % 2) * 2, y: mbRow * 4 + Math.floor(block / 2) * 2, w: 2, h: 2 }
+}
+
 /** A macroblock's cell color for the given view ('skip' colors by the
  *  coefficient-skip bit). */
 export function mbColor(mb: Vp8Mb, view: 'ymode' | 'uvmode' | 'segment' | 'skip'): readonly [number, number, number] {

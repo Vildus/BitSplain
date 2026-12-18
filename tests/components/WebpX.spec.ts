@@ -9,6 +9,7 @@ import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import Vp8EcPanel from '@/components/panels/Vp8EcPanel.vue'
+import { tokenBlockRect } from '@/lib/webp/vp8/colors'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import { PREDICTOR_COLORS } from '@/lib/webp/constants'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -830,6 +831,28 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
       await nextTick()
       expect(wrapper.text()).toContain('binary decision')
     }
+  })
+
+  it('the token block cursor maps planes/blocks to map coordinates', () => {
+    // A luma token lights its one sub-block.
+    expect(
+      tokenBlockRect({ type: 'vp8:token', mbRow: 2, mbCol: 3, plane: 1, block: 5 }),
+    ).toEqual({ x: 3 * 4 + 1, y: 2 * 4 + 1, w: 1, h: 1 })
+    // A chroma token lights its 2×2 quadrant (block 3 = the
+    // bottom-right quarter of the macroblock).
+    expect(
+      tokenBlockRect({ type: 'vp8:token', mbRow: 0, mbCol: 1, plane: 2, block: 3 }),
+    ).toEqual({ x: 1 * 4 + 2, y: 0 * 4 + 2, w: 2, h: 2 })
+    expect(
+      tokenBlockRect({ type: 'vp8:token', mbRow: 1, mbCol: 0, plane: 3, block: 1 }),
+    ).toEqual({ x: 0 * 4 + 2, y: 1 * 4 + 0, w: 2, h: 2 })
+    // Y2 lights the whole macroblock (it feeds all sixteen DCs).
+    expect(
+      tokenBlockRect({ type: 'vp8:token', mbRow: 1, mbCol: 2, plane: 0, block: 0 }),
+    ).toEqual({ x: 2 * 4, y: 1 * 4, w: 4, h: 4 })
+    // Non-token steps: no cursor.
+    expect(tokenBlockRect({ type: 'vp8:mb', mbRow: 0, mbCol: 0, plane: 1, block: 0 })).toBeNull()
+    expect(tokenBlockRect(null)).toBeNull()
   })
 
   it('a row step explains it has no bool decisions', async () => {

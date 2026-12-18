@@ -290,6 +290,47 @@ test.describe('WebP images', () => {
     })
     expect(mapCoverage).toBeGreaterThan(0.9)
 
+    // The token's block cursor: at a Y-token step the map lights the
+    // sub-block in blue (the fill sits over the mode colors).
+    await page.getByTestId('tab-modes').click()
+    const cursorPos = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      // The first luma (plane 1) token of macroblock (0,0).
+      const idx = timeline.steps.findIndex(
+        (s: { type: string; plane: number }) => s.type === 'vp8:token' && s.plane === 1,
+      )
+      const step = timeline.steps[idx]
+      timeline.goTo(idx)
+      return { x: step.mbCol * 4 + (step.block % 4) + 0.5, y: step.mbRow * 4 + Math.floor(step.block / 4) + 0.5 }
+    })
+    await page.waitForTimeout(300)
+    // Read the map canvas through the zoomable canvas: the viewport
+    // fits at load, so the sub-block's cell is at its image
+    // coordinates scaled by the fit zoom. Find a BLUE-tinted pixel
+    // anywhere in the canvas (the fill is semi-transparent sky over
+    // any mode color → blue-dominant).
+    const blueFound = await page.evaluate((pos: { x: number; y: number }) => {
+      const canvas = document.querySelector('[data-testid="zoomable-canvas"] canvas') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return false
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      // Scan the quadrant of the canvas where the first macroblock
+      // renders (the top-left area) — the blue cursor lives there.
+      for (let y = 0; y < canvas.height / 2; y++) {
+        for (let x = 0; x < canvas.width / 2; x++) {
+          const o = (y * canvas.width + x) * 4
+          const r = data[o]!, g = data[o + 1]!, b = data[o + 2]!
+          if (b > 150 && b > r + 30 && b > g + 30) return true
+        }
+      }
+      void pos
+      return false
+    }, cursorPos)
+    expect(blueFound).toBe(true)
+
     // The rows interleave with the tokens: at a mid-frame token, the
     // image has already painted some rows (the honest order).
     const paintedRows = await page.evaluate(() => {
