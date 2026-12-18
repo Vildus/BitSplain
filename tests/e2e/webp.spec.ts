@@ -131,6 +131,41 @@ test.describe('WebP images', () => {
     })
     expect(nonBlank).toBeGreaterThan(100)
 
+    // The bit stream view tells the EC truth: for a bool-decoded step
+    // the range-coder caption shows (bytes, not bits) — the frame-tag
+    // step (a REAL bit layout) does not get it.
+    await page.getByTestId('tab-bitstream').click()
+    const firstUncompressed = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.steps.findIndex((s: { type: string }) => s.type === 'vp8:uncompressed')
+    })
+    await page.evaluate((idx: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(idx)
+    }, firstUncompressed)
+    await expect(page.getByTestId('bitstream-panel')).not.toContainText('renormalization pulled')
+    const firstEcField = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.steps.findIndex((s: { type: string }) => s.type === 'vp8:field')
+    })
+    await page.evaluate((idx: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(idx)
+    }, firstEcField)
+    await expect(page.getByTestId('bitstream-panel')).toContainText('renormalization pulled')
+
     // The step log tells the VP8 story: macroblocks and their tokens.
     await page.getByTestId('tab-bitstream').click()
     const mbSteps = await page.evaluate(() => {

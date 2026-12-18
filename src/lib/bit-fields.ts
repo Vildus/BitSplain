@@ -154,41 +154,6 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
         field('jpeg-ac', 'code', step.bitStart, step.bitEnd, `EOB code (the rest are zero)`),
       ]
 
-    // ---- VP8 (lossy WebP) ----
-    case 'vp8:mb': {
-      // The macroblock's mode bools, grouped by part (segment, skip,
-      // luma mode, 4×4 sub-block modes, chroma mode) from their
-      // recorded contexts — derived here, not stored (macroblock steps
-      // are hot on real files).
-      const bools = step.bools
-      if (!bools || bools.length === 0) return undefined
-      const partOf = (context: string): string => {
-        const c = context.replace(/^MB \(\d+,\d+\) /, '').replace(/, node \d+$/, '')
-        if (c === 'segment') return 'segment id'
-        if (c === 'coefficient skip') return 'skip bit'
-        if (c === 'luma mode') return 'luma mode'
-        if (c.startsWith('4×4 #')) return '4×4 sub-block modes'
-        if (c === 'chroma mode') return 'chroma mode'
-        return c
-      }
-      const fields: StepBitField[] = []
-      for (const b of bools) {
-        const part = partOf(b.context)
-        const last = fields[fields.length - 1]
-        if (last && last.label === part) {
-          last.bitEnd = Math.max(last.bitEnd, b.bitEnd)
-        } else {
-          fields.push({
-            group: `vp8-mb:${part}`,
-            role: 'code',
-            bitStart: b.bitStart,
-            bitEnd: Math.max(b.bitEnd, b.bitStart + 1),
-            label: part,
-          })
-        }
-      }
-      return fields
-    }
 
     // ---- FLAC (Rice residuals) ----
     case 'flac:sample': {

@@ -196,13 +196,16 @@ describe('VP8 reconstruction (S3+S4)', () => {
         expect(s.bitStart, 'MB span start').toBeGreaterThanOrEqual(p0Start)
         expect(s.bitEnd, 'MB span end').toBeLessThanOrEqual(p0End)
         if (s.bitEnd - s.bitStart < p0End - p0Start) mbSpans++
-      } else if (s.type === 'vp8:field' && s.fields) {
-        // The header fields carry per-part bit fields whose spans
-        // lie inside the step's own span.
-        for (const f of s.fields) {
+      } else if (s.type === 'vp8:uncompressed' && s.bitFields) {
+        // The REAL bit fields (frame tag, dimensions): LSB-first
+        // layouts whose spans lie inside the step, tiling it.
+        let covered = 0
+        for (const f of s.bitFields) {
           expect(f.bitStart, `field ${f.label} start`).toBeGreaterThanOrEqual(s.bitStart)
           expect(f.bitEnd, `field ${f.label} end`).toBeLessThanOrEqual(s.bitEnd)
+          covered += f.bitEnd - f.bitStart
         }
+        expect(covered, 'the uncompressed bit fields tile the step').toBe(s.bitEnd - s.bitStart)
       }
     }
     expect(mbSpans, 'macroblocks with their own (non-partition-wide) spans').toBe(mbW * mbH)

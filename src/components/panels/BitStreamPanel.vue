@@ -33,6 +33,15 @@ const REVERSE_STREAM_STEPS = new Set([
   'zstd:sequence',
 ])
 
+/** A lossy-webp step decoded through the bool decoder (everything
+ *  but the container steps and the uncompressed keyframe header,
+ *  which is a real bit layout). */
+const isEcStep = computed(() => {
+  if (!fileStore.isLossyWebp) return false
+  const t = currentStep.value?.type
+  return t === 'vp8:field' || t === 'vp8:mb' || t === 'vp8:token' || t === 'vp8:row'
+})
+
 const msbFirst = computed(() => {
   const kind = fileStore.scopeKind
   if (kind === 'zstd') {
@@ -109,8 +118,13 @@ const localColors = computed(
       <h3 class="mb-2 flex flex-wrap items-baseline gap-x-3 text-sm font-bold text-slate-200">
         Bit-level view
         <span class="ml-1 text-[11px] font-normal text-slate-500">
-          the exact bits the current step consumes, in
-          {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : "DEFLATE's read order" }}
+          <template v-if="isEcStep">
+            the bytes the current step's renormalization pulled — the VP8 bool decoder is not bit-aligned
+          </template>
+          <template v-else>
+            the exact bits the current step consumes, in
+            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : "DEFLATE's read order" }}
+          </template>
         </span>
         <span
           v-if="readsFromFrameEnd"
@@ -143,7 +157,7 @@ const localColors = computed(
           :bit-start="currentStep?.bitStart ?? 0"
           :bit-end="currentStep?.bitEnd ?? 0"
           :msb-first="msbFirst"
-          :range-coder="scopeKind === 'lzma' || scopeKind === 'xz'"
+          :range-coder="scopeKind === 'lzma' || scopeKind === 'xz' || isEcStep"
           :numbering="numbering"
           :fields="bitFields"
           :local-colors="localColors"

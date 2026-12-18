@@ -710,7 +710,7 @@ describe('lossy webp (VP8) UI', () => {
   })
 
   it('the DCT panel follows the decode: quant cards, coefficients, output', async () => {
-    const { pinia, timeline } = setup('webp-lossy')
+    const { pinia, fileStore, timeline } = setup('webp-lossy')
     const wrapper = mount(Vp8DctPanel, { global: { plugins: [pinia] } })
     await nextTick()
     expect(wrapper.text()).toContain('no macroblock decoded yet')
@@ -730,5 +730,25 @@ describe('lossy webp (VP8) UI', () => {
     // 16 luma blocks with values; the header shows the mode + segment.
     expect(wrapper.findAll('[data-testid="vp8-y-blocks"] > div')).toHaveLength(16)
     expect(wrapper.text()).toContain('segment')
+
+    // The coefficients fill in ONE AT A TIME (the JPEG behavior): at
+    // the macroblock's first token most cells are still pending (the
+    // dashed placeholders); after its last token none are.
+    const model = fileStore.model
+    const vp8Model = model?.kind === 'webp' ? model.vp8 : null
+    const mbIndex = (timeline.currentStep as { mbRow: number; mbCol: number } | null)
+    expect(vp8Model).not.toBeNull()
+    expect(mbIndex).not.toBeNull()
+    const i = mbIndex!.mbRow * vp8Model!.mbW + mbIndex!.mbCol
+    const firstToken = vp8Model!.mbs[i]!.tokenStepIndex
+    const lastToken = vp8Model!.mbs[i + 1]?.tokenStepIndex ?? vp8Model!.mbs[i]!.rowStepIndex
+    timeline.goTo(firstToken)
+    await nextTick()
+    const pendingAtStart = wrapper.findAll('[data-testid="vp8-y-blocks"] .text-transparent').length
+    expect(pendingAtStart).toBeGreaterThan(0)
+    timeline.goTo(lastToken - 1 >= firstToken ? lastToken - 1 : lastToken)
+    await nextTick()
+    const pendingAtEnd = wrapper.findAll('[data-testid="vp8-y-blocks"] .text-transparent').length
+    expect(pendingAtEnd).toBe(0)
   })
 })

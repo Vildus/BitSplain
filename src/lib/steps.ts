@@ -2508,9 +2508,6 @@ export interface Vp8FieldStep extends StepBase {
   type: 'vp8:field'
   /** The bool decisions this field consumed, in order. */
   bools: Vp8BoolRecord[]
-  /** The field's semantic parts (segment gates, values…), each its
-   *  own color in the Bit Stream view. */
-  fields?: StepBitField[]
 }
 
 /** One macroblock's mode decisions (segment, skip, luma/chroma modes). */

@@ -42,14 +42,89 @@ const mb = computed<WebpVp8MbModel | null>(() =>
   currentMbIndex.value >= 0 ? vp8.value?.mbs[currentMbIndex.value]! ?? null : null,
 )
 
-/** Whether the macroblock's coefficients have been read at the cursor. */
-const tokensRead = computed(
-  () => currentMbIndex.value >= 0 && timeline.current >= (mb.value?.tokenStepIndex ?? 0),
-)
+
 
 const residual = computed<Vp8MbData | null>(() =>
   currentMbIndex.value >= 0 ? vp8.value?.residuals[currentMbIndex.value] ?? null : null,
 )
+
+// ---- the token-phase progress (JPEG's fill-in-one-at-a-time) ----
+
+/** The macroblock's contiguous token-step range in the step log. */
+const tokenRange = computed<{ start: number; end: number } | null>(() => {
+  const v = vp8.value
+  const m = mb.value
+  if (!v || !m || currentMbIndex.value < 0) return null
+  const next = v.mbs[currentMbIndex.value + 1]?.tokenStepIndex
+  const end = next ?? (m.rowStepIndex || timeline.steps.length)
+  return { start: m.tokenStepIndex, end: Math.max(m.tokenStepIndex, end) }
+})
+
+/** Per-block progress from the token steps: which positions have
+ *  been read at the cursor (coeff → the value; zero/eob → null) and
+ *  the block's last event index (the completion gate). */
+interface BlockProgress {
+  values: Map<number, number | null>
+  lastIndex: number
+}
+
+const progress = computed<Map<string, BlockProgress> | null>(() => {
+  const range = tokenRange.value
+  if (!range) return null
+  const steps = timeline.steps
+  const cur = timeline.current
+  const map = new Map<string, BlockProgress>()
+  for (let i = range.start; i < range.end && i < steps.length; i++) {
+    const s = steps[i]!
+    if (s.type !== 'vp8:token') continue
+    const key = `${s.plane}:${s.block}`
+    let p = map.get(key)
+    if (!p) {
+      p = { values: new Map(), lastIndex: i }
+      map.set(key, p)
+    }
+    p.lastIndex = i
+    if (i > cur) continue
+    if (s.kind === 'coeff') {
+      p.values.set(s.position, s.value * (s.dequant ?? 1))
+    } else if (s.kind === 'zero') {
+      for (let k = 0; k < s.value; k++) p.values.set(s.position + k, null)
+    } else {
+      for (let k = s.position; k < 16; k++) p.values.set(k, null)
+    }
+  }
+  return map
+})
+
+/** Whether the macroblock's tokens have begun at the cursor. */
+const tokensStarted = computed(() => {
+  const range = tokenRange.value
+  return range !== null && timeline.current >= range.start
+})
+
+/** Whether ALL of the macroblock's tokens have passed (the output
+ *  views gate on it — showing final pixels before their tokens
+ *  would be a lie). */
+const tokensDone = computed(() => {
+  const p = progress.value
+  if (!p || p.size === 0) return true
+  let last = -1
+  for (const b of p.values()) last = Math.max(last, b.lastIndex)
+  return timeline.current >= last
+})
+
+/** A cell's decoded state: read → the value; pending → null. */
+function cellValue(key: string, position: number): { decoded: boolean; value: number | null } {
+  const p = progress.value?.get(key)
+  if (!p || !p.values.has(position)) return { decoded: false, value: null }
+  return { decoded: true, value: p.values.get(position) ?? null }
+}
+
+/** Whether a block's last event has passed (its label shows). */
+function blockDone(key: string): boolean {
+  const p = progress.value?.get(key)
+  return p !== undefined && timeline.current >= p.lastIndex
+}
 
 // ---- the per-segment quant view ----
 
@@ -114,7 +189,7 @@ const blocks = computed<{ y2: BlockView | null; y: BlockView[]; u: BlockView[]; 
   const yBlocks: BlockView[] = []
   for (let n = 0; n < 16; n++) {
     yBlocks.push({
-      key: `y${n}`,
+      key: `1:${n}`,
       label: `Y ${n}`,
       coeffs: res ? Array.from(res.coeffs.subarray(n * 16, n * 16 + 16)) : new Array(16).fill(0),
       code: (nzY >>> (30 - 2 * n)) & 3,
@@ -125,7 +200,7 @@ const blocks = computed<{ y2: BlockView | null; y: BlockView[]; u: BlockView[]; 
     const out: BlockView[] = []
     for (let k = 0; k < 4; k++) {
       out.push({
-        key: `${name}${k}`,
+        key: `${name === 'u' ? 2 : 3}:${k}`,
         label: `${name.toUpperCase()} ${k}`,
         coeffs: res ? Array.from(res.coeffs.subarray(offset + k * 16, offset + k * 16 + 16)) : new Array(16).fill(0),
         code: (bits >>> (6 - 2 * k)) & 3,
@@ -213,7 +288,7 @@ function drawOutput(): void {
   }
 }
 
-watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
+watch([currentMbIndex, tokensDone], () => void nextTick(drawOutput))
 </script>
 
 <template>
@@ -246,7 +321,7 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
             :key="s.id"
             class="rounded-lg border p-2 font-mono text-[11px]"
             :class="
-              mb && mb.segmentId === s.id && tokensRead
+              mb && mb.segmentId === s.id && tokensStarted
                 ? 'border-rose-600 bg-rose-950/40'
                 : 'border-slate-800 bg-slate-900/40'
             "
@@ -271,7 +346,7 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
 
       <template v-if="mb">
         <!-- The coefficient blocks: Y2, 16 luma, U, V. -->
-        <section v-if="tokensRead && residual">
+        <section v-if="tokensStarted && residual">
           <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
             dequantized coefficients (natural order)
           </p>
@@ -286,10 +361,10 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
                   v-for="(cv, i) in blocks.y2.coeffs"
                   :key="i"
                   class="flex items-center justify-center rounded-[1px]"
-                  :class="coeffClass(cv)"
+                  :class="cellValue('0:0', i).decoded ? coeffClass(cv) : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'"
                   :title="`block ${Math.floor(i / 4)},${i % 4}'s DC: ${cv}`"
                 >
-                  {{ cv === 0 ? '·' : cv }}
+                  {{ cellValue('0:0', i).decoded ? (cv === 0 ? '·' : cv) : '' }}
                 </div>
               </div>
               <p class="text-center text-[10px] text-slate-500">Y2 → luma DCs</p>
@@ -304,14 +379,14 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
                     v-for="(cv, i) in b.coeffs"
                     :key="i"
                     class="flex items-center justify-center rounded-[1px]"
-                    :class="coeffClass(cv)"
+                    :class="cellValue(b.key, i).decoded ? coeffClass(cv) : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'"
                     :title="`${b.label} natural (${i % 4}, ${Math.floor(i / 4)}): ${cv}`"
                   >
-                    {{ cv === 0 ? '·' : cv }}
+                    {{ cellValue(b.key, i).decoded ? (cv === 0 ? '·' : cv) : '' }}
                   </div>
                 </div>
                 <p class="text-center text-[9px] text-slate-500">
-                  {{ b.label }}<span v-if="b.code"> · {{ TRANSFORM_LABELS[b.code] }}</span>
+                  {{ b.label }}<span v-if="b.code && blockDone(b.key)"> · {{ TRANSFORM_LABELS[b.code] }}</span>
                 </p>
               </div>
             </div>
@@ -327,10 +402,10 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
                         v-for="(cv, i) in b.coeffs"
                         :key="i"
                         class="flex items-center justify-center rounded-[1px]"
-                        :class="coeffClass(cv)"
+                        :class="cellValue(b.key, i).decoded ? coeffClass(cv) : 'border border-dashed border-slate-800 bg-slate-950 text-transparent'"
                         :title="`${b.label} natural (${i % 4}, ${Math.floor(i / 4)}): ${cv}`"
                       >
-                        {{ cv === 0 ? '·' : cv }}
+                        {{ cellValue(b.key, i).decoded ? (cv === 0 ? '·' : cv) : '' }}
                       </div>
                     </div>
                   </div>
@@ -352,7 +427,7 @@ watch([currentMbIndex, tokensRead], () => void nextTick(drawOutput))
         </p>
 
         <!-- The reconstructed output. -->
-        <section v-if="tokensRead || mb.skip" class="flex flex-wrap items-start gap-4">
+        <section v-if="tokensDone || mb.skip" class="flex flex-wrap items-start gap-4">
           <div class="flex flex-col gap-1">
             <canvas
               ref="yCanvas"
