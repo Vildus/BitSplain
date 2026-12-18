@@ -17,10 +17,12 @@
  * over the checkerboard, with a grayscale alpha-channel view for close
  * inspection.
  */
-import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
+import { mbColor } from '@/lib/webp/vp8/colors'
+import { computed, ref, watch } from 'vue'
 import type { PngImageInfo } from '@/lib/png/pixels'
 import {
   PREDICTOR_COLORS,
@@ -91,6 +93,56 @@ const activeSubImage = computed(
 
 /** Show the pre-transform residual image instead of the final one (main). */
 const showResidual = ref(false)
+// ---- the lossy pipeline views (the Image tab's column for VP8) ----
+
+/** The active pipeline stage for a lossy file: the final image, the
+ *  prediction, the luma residual (the error tint), or the iDCT
+ *  output (the pre-filter reconstruction). */
+type LossyView = 'final' | 'prediction' | 'residual' | 'idct'
+const lossyView = ref<LossyView>('final')
+
+/** The lazily-computed full-frame pipeline buffers (a ~1 s pass on
+ *  big files — only paid when a non-final view is first chosen). */
+const lossyViews = ref<Vp8PipelineViews | null>(null)
+const lossyViewsLoading = ref(false)
+watch(
+  lossyView,
+  (view) => {
+    if (view === 'final' || lossyViews.value || lossyViewsLoading.value) return
+    const m = model.value
+    const v = m?.vp8
+    if (!m || !v) return
+    lossyViewsLoading.value = true
+    // Compute in a microtask so the "computing…" hint can paint.
+    setTimeout(() => {
+      try {
+        lossyViews.value = computeVp8PipelineViews(v.preFilter, v.mbs, v.mbW, m.width, m.height)
+      } finally {
+        lossyViewsLoading.value = false
+      }
+    }, 0)
+  },
+  { immediate: true },
+)
+
+/** The lossy overlay coloring (the macroblock map over the image). */
+type LossyOverlay = 'off' | 'ymode' | 'uvmode' | 'segment' | 'skip'
+const lossyOverlay = ref<LossyOverlay>('off')
+
+const LOSSY_OVERLAY_LABELS: Record<LossyOverlay, string> = {
+  off: 'off',
+  ymode: 'luma modes',
+  uvmode: 'chroma modes',
+  segment: 'segments',
+  skip: 'skip bit',
+}
+
+const LOSSY_VIEW_LABELS: Record<LossyView, string> = {
+  final: 'final',
+  prediction: 'prediction',
+  residual: 'residual',
+  idct: 'iDCT output',
+}
 /** Render the alpha channel as grayscale instead of RGB (main). */
 const showAlpha = ref(false)
 /** The residual display: the raw encoded bytes (academic — what is
@@ -106,7 +158,8 @@ const gainSlider = ref(50)
 const residualGainAuto = computed(() => {
   const m = model.value
   if (!m) return 1
-  const res = m.residual
+  // A lossy file's residual is the pipeline view's luma delta.
+  const res = m.lossy ? (lossyViews.value?.residualRgba ?? m.residual) : m.residual
   return residualAutoGain(res.length / 4, (i) =>
     showAlpha.value
       ? signedDelta(res[i * 4 + 3]!)
@@ -163,10 +216,58 @@ function roleColor(role: WebpSubImageView['role'], px: number): readonly [number
 }
 
 /** The main image's display bytes: final or residual, alpha or RGB,
- *  with the map overlay blended in when one is active. */
+ *  with the map overlay blended in when one is active. For a lossy
+ *  file the PIPELINE view picks the base (final / prediction / the
+ *  residual's tint / the iDCT output) and the macroblock map can
+ *  overlay the non-residual views. */
 const mainPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
+  // The lossy pipeline views.
+  if (m.lossy) {
+    const v = m.vp8!
+    const views = lossyViews.value
+    if (lossyView.value === 'residual') {
+      const base = views?.residualRgba ?? m.pixels
+      if (base === m.pixels && !views) return base
+      // The error tint over the luma delta bytes.
+      const out = new Uint8Array(base.length)
+      const gain = residualGain.value
+      for (let i = 0; i < out.length; i += 4) {
+        const [r, g, b] = tintFor(lumaDelta(base[i]!, base[i + 1]!, base[i + 2]!), gain)
+        out[i] = r
+        out[i + 1] = g
+        out[i + 2] = b
+        out[i + 3] = 255
+      }
+      return out
+    }
+    const base =
+      lossyView.value === 'prediction'
+        ? (views?.predictionRgba ?? m.pixels)
+        : lossyView.value === 'idct'
+          ? (views?.idctRgba ?? m.pixels)
+          : m.pixels
+    if (lossyOverlay.value === 'off') return base
+    // Blend each macroblock's coloring over its 16×16 area.
+    const t = overlayOpacity.value
+    const out = new Uint8Array(base.length)
+    out.set(base)
+    for (const mb of v.mbs) {
+      const color = mbColor(mb, lossyOverlay.value)
+      const x0 = mb.mbCol * 16
+      const y0 = mb.mbRow * 16
+      for (let y = y0; y < Math.min(y0 + 16, m.height); y++) {
+        for (let x = x0; x < Math.min(x0 + 16, m.width); x++) {
+          const o = (y * m.width + x) * 4
+          out[o] = base[o]! * (1 - t) + color[0] * t
+          out[o + 1] = base[o + 1]! * (1 - t) + color[1] * t
+          out[o + 2] = base[o + 2]! * (1 - t) + color[2] * t
+        }
+      }
+    }
+    return out
+  }
   const base = showResidual.value ? m.residual : m.pixels
   if (!showAlpha.value) {
     if (showResidual.value) {
@@ -588,10 +689,53 @@ function roleCss(role: ViewRole): string {
       >
         {{ view.label }}
       </button>
-      <!-- Main-image display toggles: one right-aligned group,
+      <!-- The lossy pipeline switcher: the image at every stage. -->
+      <div v-if="activeRole === 'main' && isLossy" class="ml-auto flex items-center gap-1">
+        <template v-if="lossyView === 'residual' && lossyViews">
+          <input
+            v-model.number="gainSlider"
+            type="range"
+            min="0"
+            max="100"
+            class="w-20"
+            data-testid="residual-gain"
+            :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+            @input="gainIsAuto = false"
+          />
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 transition-colors hover:bg-slate-800"
+            data-testid="residual-gain-auto"
+            @click="useAutoGain()"
+          >
+            auto ×{{ residualGainAuto.toFixed(1) }}
+          </button>
+        </template>
+        <span v-if="lossyViewsLoading" class="text-[10px] text-slate-500" data-testid="vp8-views-computing">
+          computing the pipeline views…
+        </span>
+        <button
+          v-for="(label, view) in LOSSY_VIEW_LABELS"
+          :key="view"
+          type="button"
+          class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+          :class="
+            lossyView === view
+              ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+              : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+          "
+          :data-testid="`vp8-pipeline-${view}`"
+          :title="`The image at this stage of the pipeline — ${label}${view === 'final' ? ' (post deblocking)' : view === 'prediction' ? ' — what the modes predict, zero residuals' : view === 'residual' ? ' — how wrong the predictions were (the luma delta, amber +/sky −)' : ' — prediction + residuals, before the deblocking filter'}${view !== 'final' && !lossyViews && !lossyViewsLoading ? ' (computes on first use)' : ''}`"
+          @click="lossyView = view"
+        >
+          {{ label }}
+        </button>
+      </div>
+
+      <!-- Main-image display toggles (lossless): one right-aligned group,
            ordered so appearing controls grow to the LEFT — the
            residual and alpha buttons never move under the mouse. -->
-      <div v-if="activeRole === 'main'" class="ml-auto flex items-center gap-1">
+      <div v-if="activeRole === 'main' && !isLossy" class="ml-auto flex items-center gap-1">
         <template v-if="showResidual && residualMode === 'error'">
           <input
             v-model.number="gainSlider"
@@ -700,9 +844,45 @@ function roleCss(role: ViewRole): string {
         <p v-else class="p-4 text-xs text-slate-500">No image data decoded (decode error).</p>
       </div>
 
-      <!-- Overlay column: superimpose the maps onto the final image -->
+      <!-- The lossy overlay column: the macroblock map over the image. -->
       <div
-        v-if="activeRole === 'main' && !showResidual && !showAlpha"
+        v-if="activeRole === 'main' && isLossy && lossyView !== 'residual'"
+        class="flex w-36 shrink-0 flex-col gap-2"
+        data-testid="overlay-panel"
+      >
+        <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
+        <div class="flex flex-col gap-1">
+          <button
+            v-for="(label, role) in LOSSY_OVERLAY_LABELS"
+            :key="role"
+            type="button"
+            class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+            :class="lossyOverlay === role ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+            :data-testid="`vp8-overlay-${role}`"
+            :title="role === 'off' ? 'No overlay' : `Superimpose the macroblocks' ${label} onto the image`"
+            @click="lossyOverlay = role"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+          opacity {{ overlayOpacityPct }}%
+          <input
+            v-model.number="overlayOpacityPct"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="accent-sky-500"
+            data-testid="overlay-opacity"
+            :disabled="lossyOverlay === 'off'"
+          />
+        </label>
+      </div>
+
+      <!-- Overlay column (lossless): superimpose the maps onto the final image -->
+      <div
+        v-if="activeRole === 'main' && !isLossy && !showResidual && !showAlpha"
         class="flex w-36 shrink-0 flex-col gap-2"
         data-testid="overlay-panel"
       >

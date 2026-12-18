@@ -243,6 +243,53 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('vp8-pipeline-filtered')).toBeVisible()
     await expect(page.getByTestId('vp8-minimap')).toBeVisible()
 
+    // The Image tab's pipeline switcher: the prediction and residual
+    // views render (computed on first use), the overlay tints.
+    await page.getByTestId('tab-image').click()
+    await page.getByTestId('vp8-pipeline-prediction').click()
+    await expect(page.getByTestId('image-canvas')).toBeVisible()
+    await page.waitForTimeout(300)
+    await page.getByTestId('vp8-pipeline-residual').click()
+    await page.waitForTimeout(200)
+    await expect(page.getByTestId('residual-gain')).toBeVisible()
+    await page.getByTestId('vp8-pipeline-final').click()
+    // The macroblock-map overlay over the final image.
+    await page.getByTestId('vp8-overlay-ymode').click()
+    await expect(page.getByTestId('overlay-panel')).toContainText('macroblock map')
+    await page.getByTestId('vp8-overlay-off').click()
+
+    // The Macroblocks map stays FULL during the token phase (the
+    // fill decoupled from the cursor): at a mid-frame token most of
+    // the map is colored, not just the raster prefix.
+    await page.getByTestId('tab-modes').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const tokens = timeline.steps
+        .map((s: { type: string }, i: number) => ({ type: s.type, i }))
+        .filter((s: { type: string }) => s.type === 'vp8:token')
+      timeline.goTo(tokens[Math.floor(tokens.length / 3)]!.i)
+    })
+    await page.waitForTimeout(300)
+    const mapCoverage = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="zoomable-canvas"] canvas') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return 0
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let colored = 0
+      let total = 0
+      for (let i = 0; i < data.length; i += 4) {
+        total++
+        // The undecoded placeholder is #0f172a (a dark slate); any
+        // other color = a decoded macroblock.
+        if (!(data[i] === 15 && data[i + 1] === 23 && data[i + 2] === 42)) colored++
+      }
+      return colored / total
+    })
+    expect(mapCoverage).toBeGreaterThan(0.9)
+
     // The rows interleave with the tokens: at a mid-frame token, the
     // image has already painted some rows (the honest order).
     const paintedRows = await page.evaluate(() => {

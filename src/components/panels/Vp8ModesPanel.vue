@@ -126,10 +126,31 @@ const currentMb = computed<WebpVp8MbModel | null>(() =>
   currentMbIndex.value >= 0 ? vp8.value?.mbs[currentMbIndex.value]! ?? null : null,
 )
 
+/** The fill extent: the MODE-decode raster prefix (the last vp8:mb
+ *  step at or before the cursor) — decoupled from the cursor outline,
+ *  so the full map stays on screen through the token and row phases
+ *  (the modes are all decoded once; tokens don't re-decode them). */
+const fillMb = computed<WebpVp8MbModel | null>(() => {
+  const v = vp8.value
+  if (!v) return null
+  const cur = timeline.current
+  let lo = 0
+  let hi = v.mbs.length - 1
+  let found = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (v.mbs[mid]!.modeStepIndex <= cur) {
+      found = mid
+      lo = mid + 1
+    } else hi = mid - 1
+  }
+  return found >= 0 ? v.mbs[found]! : null
+})
+
 /** The decoded extent (raster prefix) for the paint-time clipping. */
 function decodedExtent(): { rows: number; cols: number } {
   const v = vp8.value
-  const mb = currentMb.value
+  const mb = fillMb.value
   if (!v || !mb) return { rows: 0, cols: 0 }
   return { rows: mb.mbRow, cols: mb.mbCol + 1 }
 }
