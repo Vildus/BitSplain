@@ -1016,6 +1016,63 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
     expect(timeline.current).toBe(m.alphaRows[20]!.stepIndex)
   })
 
+  it('the macroblock map column: absent in the alpha view, disabled in the alpha\'s map views', async () => {
+    const { pinia, timeline } = setup('webp-lossy-alpha')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    // The VP8 image view: the macroblock column is active.
+    let cols = wrapper.findAll('[data-testid="overlay-panel"]')
+    expect(cols.length).toBe(1)
+    expect(cols[0]!.text()).toContain('macroblock map')
+    expect(cols[0]!.classes()).not.toContain('opacity-30')
+    // The alpha image view: the macroblock column is GONE — only the
+    // alpha's own maps column shows (same width, no layout shift).
+    await wrapper.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
+    await nextTick()
+    cols = wrapper.findAll('[data-testid="overlay-panel"]')
+    expect(cols.length).toBe(1)
+    expect(cols[0]!.text()).not.toContain('macroblock map')
+    expect(cols[0]!.text()).toContain('overlay')
+    // The alpha's predictor-map view: the macroblock column is back,
+    // but DISABLED — that view is not the VP8 image either.
+    const chips = wrapper.findAll('[data-testid="webp-view-chips"] button')
+    await chips.find((b) => b.text().includes('predictor map'))!.trigger('click')
+    await nextTick()
+    cols = wrapper.findAll('[data-testid="overlay-panel"]')
+    expect(cols.length).toBe(1)
+    expect(cols[0]!.text()).toContain('macroblock map')
+    expect(cols[0]!.classes()).toContain('opacity-30')
+    expect(cols[0]!.classes()).toContain('pointer-events-none')
+  })
+
+  it('the residual toggles keep their labels (residual view / prediction view)', async () => {
+    // The buttons are toggles with constant labels — highlighted when
+    // active — never saying "final view" (you are IN the final view
+    // when neither is lit).
+    const { pinia, timeline } = setup('webp-photo')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-toggle"]').text()).toBe('residual view')
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-toggle"]').text()).toBe('residual view')
+    expect(wrapper.find('[data-testid="prediction-toggle"]').text()).toBe('prediction view')
+    // The alpha toolbar's pair, same convention.
+    const { pinia: pinia2, timeline: timeline2 } = setup('webp-lossy-alpha')
+    const wrapper2 = mount(WebpImagePanel, { global: { plugins: [pinia2] } })
+    await nextTick()
+    timeline2.goTo(timeline2.steps.length - 1)
+    await nextTick()
+    await wrapper2.find('[data-testid="lossy-alpha-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper2.find('[data-testid="alpha-residual-toggle"]').text()).toBe('residual view')
+    expect(wrapper2.find('[data-testid="alpha-prediction-toggle"]').text()).toBe('prediction view')
+  })
+
   it('the alpha hover: the two-stage prediction math chains to the byte', async () => {
     const { pinia, timeline } = setup('webp-lossy-alpha')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })

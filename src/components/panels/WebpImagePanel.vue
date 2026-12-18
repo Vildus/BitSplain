@@ -269,7 +269,7 @@ const showAlpha = ref(false)
  *  shift) where the overlay doesn't apply. In the alpha VIEW the
  *  whole column is absent (a different image is showing). */
 const lossyOverlayInactive = computed(
-  () => lossyView.value === 'residual' || activeRole.value === 'alpha',
+  () => activeRole.value !== 'main' || lossyView.value === 'residual',
 )
 /** The overlay column's deactivation flag (same rule for the
  *  lossless main view and the alpha view). */
@@ -1242,7 +1242,7 @@ function roleCss(role: ViewRole): string {
           "
           @click="alphaShowResidual = !alphaShowResidual; if (alphaShowResidual) alphaShowPrediction = false"
         >
-          {{ alphaShowResidual ? 'residual' : 'alpha' }} view
+          residual view
         </button>
       </div>
 
@@ -1409,7 +1409,7 @@ function roleCss(role: ViewRole): string {
           "
           @click="showResidual = !showResidual; if (showResidual) showPrediction = false"
         >
-          {{ showResidual ? 'residual' : 'final' }} view
+          residual view
         </button>
         <button
           type="button"
@@ -1470,19 +1470,20 @@ function roleCss(role: ViewRole): string {
         <p v-else class="p-4 text-xs text-slate-500">No image data decoded (decode error).</p>
       </div>
 
-      <!-- The lossy overlay column: the macroblock map over the image.
-           Always rendered (no layout shift) — deactivated (dimmed)
-           where the overlay doesn't apply (the residual stream has a
-           different geometry; the alpha image replaces RGB). -->
+      <!-- The lossy overlay column: the macroblock map over the VP8
+           image. In the ALPHA image view it is absent entirely (the
+           alpha's own maps column takes its place — same width, no
+           layout shift); in the alpha's map views it shows disabled —
+           those aren't the VP8 image either. -->
       <div
-        v-if="isLossy"
+        v-if="isLossy && activeRole !== 'alpha'"
         class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
         :class="lossyOverlayInactive ? 'pointer-events-none opacity-30' : ''"
         :title="
           lossyOverlayInactive
-            ? activeRole === 'alpha'
-              ? 'the alpha image is showing — switch to the VP8 image for the macroblock map'
-              : 'the residual stream has a different geometry — no macroblock map over it'
+            ? activeRole === 'main'
+              ? 'the residual stream has a different geometry — no macroblock map over it'
+              : 'the alpha stream\'s map is showing — switch to the VP8 image for the macroblock map'
             : undefined
         "
         data-testid="overlay-panel"

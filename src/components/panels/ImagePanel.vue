@@ -480,7 +480,7 @@ function passCellClass(pass: number, cell: number): string {
               "
               @click="showResidual = !showResidual; if (showResidual) showPrediction = false"
             >
-              {{ showResidual ? 'residual' : 'final' }} view
+              residual view
             </button>
             <button
               type="button"
