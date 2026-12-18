@@ -166,6 +166,31 @@ test.describe('WebP images', () => {
     }, firstEcField)
     await expect(page.getByTestId('bitstream-panel')).toContainText('renormalization pulled')
 
+    // A step whose decisions renormalized NOTHING: no highlight at all
+    // (the old single-bit anchor was a lie) — the badge says why.
+    const emptyAnchor = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.steps.findIndex(
+        (s: { type: string; bitStart: number; bitEnd: number }) =>
+          (s.type === 'vp8:field' || s.type === 'vp8:mb' || s.type === 'vp8:token') &&
+          s.bitEnd === s.bitStart,
+      )
+    })
+    expect(emptyAnchor).toBeGreaterThan(0)
+    await page.evaluate((idx: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(idx)
+    }, emptyAnchor)
+    await expect(page.getByTestId('bitstream-panel')).toContainText(
+      'no renormalization — nothing consumed',
+    )
+
     // The EC tab: the bool-decoder walk (the LZMA EC treatment).
     await page.getByTestId('tab-ec').click()
     await expect(page.getByTestId('vp8-ec-panel')).toBeVisible()

@@ -238,6 +238,34 @@ describe('VP8 reconstruction (S3+S4)', () => {
     expect(mbSpans, 'macroblocks with their own (non-partition-wide) spans').toBe(mbW * mbH)
   })
 
+  it('range-coded anchors are whole bytes, empty when nothing renormalized', () => {
+    // The bool decoder pulls whole BYTES, only on renormalization —
+    // a step's highlight is exactly the bytes its decisions pulled,
+    // and NOTHING when they pulled none (the old single-bit anchor
+    // was a lie: no bit is ever individually loaded).
+    for (const name of FIXTURES) {
+      const { steps } = decode(name)
+      let empty = 0
+      for (const s of steps) {
+        if (s.type !== 'vp8:field' && s.type !== 'vp8:mb' && s.type !== 'vp8:token') continue
+        // Whole bytes only — a single-bit span can never appear.
+        expect((s.bitEnd - s.bitStart) % 8, `${name}: ${s.type} span is byte-aligned`).toBe(0)
+        expect(s.bitEnd).toBeGreaterThanOrEqual(s.bitStart)
+        if (s.bitEnd === s.bitStart) empty++
+        // The symbol steps that carry their bools: the span IS the
+        // consumption — the union of the renormalization bytes
+        // (contiguous within a symbol) equals their total.
+        if ((s.type === 'vp8:field' || s.type === 'vp8:mb') && s.bools.length > 0) {
+          const renorm = s.bools.reduce((sum, b) => sum + b.renormBytes, 0)
+          expect(s.bitEnd - s.bitStart, `${name}: ${s.type} span vs renorm bytes`).toBe(renorm * 8)
+        }
+      }
+      // Steps that consumed nothing exist (skip macroblocks, "no
+      // update" gates) — their anchors are empty, not invented.
+      expect(empty, `${name}: steps with empty anchors`).toBeGreaterThan(0)
+    }
+  })
+
   it('the flat image carries almost no coefficients, noise carries many', () => {
     const flat = decode('flat-q90.webp').keyframe
     const noise = decode('noise-q50.webp').keyframe

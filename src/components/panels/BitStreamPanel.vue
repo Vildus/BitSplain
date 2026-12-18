@@ -70,10 +70,15 @@ const readsFromFrameEnd = computed(() => {
 /** Opus range steps that consumed nothing — say so. */
 const noRenormalization = computed(() => {
   const step = currentStep.value
+  if (!step) return false
+  if (step.type === 'celt:ec' || step.type === 'silk:ec') {
+    return step.method !== 'raw-bits' && (step.renormBytes ?? 0) === 0
+  }
+  // A VP8 bool-decoded step whose span is empty: its decisions
+  // renormalized nothing, so the coder consumed no bytes.
   return (
-    (step?.type === 'celt:ec' || step?.type === 'silk:ec') &&
-    step.method !== 'raw-bits' &&
-    (step.renormBytes ?? 0) === 0
+    (step.type === 'vp8:field' || step.type === 'vp8:mb' || step.type === 'vp8:token') &&
+    step.bitEnd === step.bitStart
   )
 })
 

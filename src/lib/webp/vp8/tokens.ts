@@ -95,7 +95,9 @@ function getCoeffs(
 ): number {
   const pushEvent = (ev: Omit<Vp8TokenEvent, 'bitStart' | 'bitEnd'>, bitStart: number): void => {
     const end = dec.bytePos() * 8
-    events.push({ ...ev, bitStart, bitEnd: Math.max(end, bitStart + 1) })
+    // Empty when the token's decisions renormalized nothing — no
+    // invented single-bit anchor (the coder pulls whole bytes).
+    events.push({ ...ev, bitStart, bitEnd: end })
     onEvent?.(events[events.length - 1]!)
   }
   let p = probs[n]![ctx]!

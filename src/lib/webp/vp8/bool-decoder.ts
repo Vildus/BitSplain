@@ -97,7 +97,10 @@ export class Vp8BoolDecoder {
   private anchor(): { bitStart: number; bitEnd: number } {
     const start = this.anchorOffs
     this.anchorOffs = this.offs
-    if (this.offs === start) return { bitStart: start * 8, bitEnd: start * 8 + 1 }
+    // No renormalization since the last anchor: an EMPTY span — the
+    // decision consumed nothing, and a made-up single bit would lie
+    // (the coder pulls whole bytes, only on renormalization).
+    if (this.offs === start) return { bitStart: start * 8, bitEnd: start * 8 }
     return { bitStart: start * 8, bitEnd: this.offs * 8 }
   }
 
@@ -110,10 +113,12 @@ export class Vp8BoolDecoder {
 
   /** The bit span of the currently collected bools — the bytes their
    *  renormalization actually pulled (the honest anchor for a step:
-   *  "these are the bytes this field consumed"). */
+   *  "these are the bytes this field consumed"). Empty when nothing
+   *  was consumed: no highlight is the truth, and the view does not
+   *  move (the read position never advanced). */
   collectedSpan(): { bitStart: number; bitEnd: number } {
     const span = this.spanOf(this.bools)
-    return span ?? { bitStart: this.offs * 8, bitEnd: this.offs * 8 + 1 }
+    return span ?? { bitStart: this.offs * 8, bitEnd: this.offs * 8 }
   }
 
   /** The records collected for the current symbol (for per-part bit
@@ -130,7 +135,7 @@ export class Vp8BoolDecoder {
       if (b.bitStart < start) start = b.bitStart
       if (b.bitEnd > end) end = b.bitEnd
     }
-    return { bitStart: start, bitEnd: Math.max(end, start + 1) }
+    return { bitStart: start, bitEnd: end }
   }
 
   /** One context-coded boolean decision, recorded into the symbol. */
