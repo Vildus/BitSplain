@@ -17,7 +17,7 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
 import { alphaFilterPrediction } from '@/lib/webp/vp8/alpha'
-import { predictionImage, type TransformRecord } from '@/lib/webp/transforms'
+import { predictedImage } from '@/lib/webp/transforms'
 
 function setup(sampleId = 'webp-photo') {
   const pinia = createPinia()
@@ -957,13 +957,19 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
       expect(pixels[i * 4]).toBe(pixels[i * 4 + 1])
       expect(pixels[i * 4 + 1]).toBe(pixels[i * 4 + 2])
     }
-    // The chain identity, model-level: prediction green + green
-    // residual === stored green (per pixel, sampled).
-    const predicted = predictionImage(
-      m.alphaResidualArgb,
-      m.alphaTransforms as TransformRecord[],
+    // The prediction is the real-neighbor one (the hover's stage-1
+    // math, full-frame): the rendered pixels equal predictedImage's
+    // green over the alpha's reconstructed ARGB, and prediction +
+    // residual === the stored green (per pixel, sampled).
+    const pt = m.alphaTransforms.find((t) => t.type === 'predictor')!
+    const predicted = predictedImage(
+      m.alphaArgb,
+      m.width,
       m.height,
-    )!
+      pt.map!,
+      pt.mapWidth ?? 1,
+      pt.sizeBits ?? 2,
+    )
     for (let i = 0; i < m.width * m.height; i += 29) {
       const predGreen = (predicted[i]! >>> 8) & 0xff
       const storedGreen = (m.alphaArgb[i]! >>> 8) & 0xff
@@ -1201,7 +1207,7 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect(pred + res).toBe(actual)
   })
 
-  it('the VP8L prediction view: the chain with zeroed predictor residuals', async () => {
+  it('the VP8L prediction view: the real predictions from the reconstructed image', async () => {
     // A lossless sample WITH a predictor transform.
     const { pinia, timeline } = setup('webp-photo')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
@@ -1212,13 +1218,41 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect((toggle.element as HTMLButtonElement).disabled).toBe(false)
     await toggle.trigger('click')
     await nextTick()
-    // The prediction buffer renders (the PixelCanvas's pixels prop)
-    // and differs from the final image (the residuals correct it).
     const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
     const pixels: Uint8Array = canvas.props('pixels')
     const m = useFileStore().model
     if (m?.kind !== 'webp') throw new Error('expected webp model')
     expect(pixels.length).toBe(m.width * m.height * 4)
+    // The prediction is the real-neighbor one — the hover's per-pixel
+    // math, full-frame: sampled pixels equal predictedImage over the
+    // final image, and the view is NOT the black zero-residual
+    // propagation it used to render.
+    const pt = m.transforms.find((t) => t.type === 'predictor')!
+    const packed = new Uint32Array(m.width * m.height)
+    for (let i = 0; i < packed.length; i++) {
+      packed[i] =
+        (m.pixels[i * 4 + 3]! << 24) |
+        (m.pixels[i * 4]! << 16) |
+        (m.pixels[i * 4 + 1]! << 8) |
+        m.pixels[i * 4 + 2]!
+    }
+    const pred = predictedImage(
+      packed,
+      m.width,
+      m.height,
+      pt.map!,
+      pt.mapWidth ?? 1,
+      pt.sizeBits ?? 2,
+    )
+    let bright = 0
+    for (let i = 0; i < packed.length; i += 29) {
+      expect(pixels[i * 4]).toBe((pred[i]! >>> 16) & 0xff)
+      expect(pixels[i * 4 + 1]).toBe((pred[i]! >>> 8) & 0xff)
+      expect(pixels[i * 4 + 2]).toBe(pred[i]! & 0xff)
+      if (((pred[i]! >>> 8) & 0xff) > 8) bright++
+    }
+    expect(bright).toBeGreaterThan(10) // real structure, not black
+    // ...and it differs from the final image (the residuals correct it).
     let differs = 0
     for (let i = 0; i < pixels.length; i += 4) {
       if (

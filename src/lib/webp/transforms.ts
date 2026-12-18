@@ -320,50 +320,47 @@ export function applyInverseTransforms(
 }
 
 /**
- * The PREDICTION image in final space: the inverse transform chain
- * run with the predictor stage's residuals zeroed — every other
- * stage sees its real input, and the predictor contributes only what
- * it predicts from the reconstructed neighbors. This is exactly the
- * decoder's own prediction (the same inverse functions, the same
- * edge rules), so prediction + the predictor-stage residuals ===
- * the stage's output. Null when there is no predictor transform.
+ * The PREDICTION image: what the predictor map's modes would predict
+ * for every pixel, computed from the RECONSTRUCTED image's real
+ * neighbors — the same edge rules the decoder applies (the corner
+ * seed, left along row 0, above down column 0, TR wrapping to the
+ * row start at the right edge), but reading the completed image
+ * instead of the values being reconstructed. This is exactly the
+ * per-pixel math the Image tab's hover shows, and the PNG prediction
+ * view's semantics: prediction + residual === the image, per pixel,
+ * by construction (inversePredictor of (image − this) === image).
  */
-export function predictionImage(
-  residual: Uint32Array,
-  transforms: TransformRecord[],
+export function predictedImage(
+  img: Uint32Array,
+  width: number,
   height: number,
-): Uint32Array | null {
-  if (!transforms.some((t) => t.type === 'predictor')) return null
-  let img = residual
-  let width = (residual.length / height) | 0
-  for (let i = transforms.length - 1; i >= 0; i--) {
-    const tr = transforms[i]!
-    switch (tr.type) {
-      case 'predictor':
-        // The residuals the predictors correct: zeroed — the stage
-        // then emits the pure prediction.
-        img = inversePredictor(
-          new Uint32Array(img.length),
-          width,
-          height,
-          tr.map!,
-          tr.mapWidth!,
-          tr.sizeBits!,
-        )
-        break
-      case 'cross-color':
-        img = inverseCrossColor(img, width, height, tr.map!, tr.mapWidth!, tr.sizeBits!)
-        break
-      case 'subtract-green':
-        img = inverseSubtractGreen(img)
-        break
-      case 'color-indexing':
-        img = inverseColorIndexing(img, width, height, tr.palette!, tr.widthBits ?? 0, tr.widthOut)
-        width = tr.widthOut
-        break
+  map: Uint32Array,
+  mapWidth: number,
+  sizeBits: number,
+): Uint32Array {
+  const out = new Uint32Array(img.length)
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      if (y === 0 && x === 0) {
+        out[row] = 0xff000000
+      } else if (y === 0) {
+        out[row + x] = img[row + x - 1]!
+      } else if (x === 0) {
+        out[row + x] = img[row - width]!
+      } else {
+        const block = (y >> sizeBits) * mapWidth + (x >> sizeBits)
+        const mode = channel(map[block]!, 8)
+        const l = img[row + x - 1]!
+        const t = img[row - width + x]!
+        // Rightmost column: TR wraps to the row's leftmost pixel.
+        const tr = x === width - 1 ? img[row]! : img[row - width + x + 1]!
+        const tl = img[row - width + x - 1]!
+        out[row + x] = predictWithMode(mode, l, t, tr, tl)
+      }
     }
   }
-  return img
+  return out
 }
 
 /** The packed width a color-indexing transform reduces `width` to. */

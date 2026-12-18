@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeAlphaChunk, alphaFilterPrediction } from '@/lib/webp/vp8/alpha'
+import { inversePredictor, predictedImage } from '@/lib/webp/transforms'
 import type { DecodeStep } from '@/lib/steps'
 
 const dir = ensureCorpus('webp-lossy-corpus', () => {
@@ -73,6 +74,49 @@ function decodeAlpha(name: string) {
 const FIXTURES = readdirSync(dir).filter(
   (n) => n.startsWith('alphachan-alpha') && n.endsWith('.webp'),
 ).sort()
+
+describe('the VP8L prediction (the shared real-neighbor machinery)', () => {
+  it('prediction + residual reconstructs the image exactly (the round-trip identity)', () => {
+    // predictedImage computes what the modes predict from the REAL
+    // image's neighbors. The identity: residual := image − prediction
+    // (per channel, mod 256) makes inversePredictor — the decoder's
+    // own, dwebp-verified stage — reconstruct the image bit-exactly.
+    let seed = 12345
+    const rnd = (): number => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff)
+    for (const [w, h, bits] of [
+      [17, 9, 2],
+      [64, 48, 5],
+      [33, 4, 3],
+      [96, 72, 2],
+    ] as const) {
+      const img = new Uint32Array(w * h)
+      for (let i = 0; i < img.length; i++) {
+        img[i] =
+          (((rnd() * 256) | 0) << 24) |
+          (((rnd() * 256) | 0) << 16) |
+          (((rnd() * 256) | 0) << 8) |
+          ((rnd() * 256) | 0)
+      }
+      const mapW = Math.ceil(w / (1 << bits))
+      const mapH = Math.ceil(h / (1 << bits))
+      const map = new Uint32Array(mapW * mapH)
+      for (let i = 0; i < map.length; i++) map[i] = (((rnd() * 14) | 0) << 8) // modes 0..13, green channel
+      const pred = predictedImage(img, w, h, map, mapW, bits)
+      const residual = new Uint32Array(img.length)
+      for (let i = 0; i < img.length; i++) {
+        const sub = (a: number, b: number, s: number): number =>
+          (((a >>> s) & 0xff) - ((b >>> s) & 0xff)) & 0xff
+        residual[i] =
+          (sub(img[i]!, pred[i]!, 24) << 24) |
+          (sub(img[i]!, pred[i]!, 16) << 16) |
+          (sub(img[i]!, pred[i]!, 8) << 8) |
+          sub(img[i]!, pred[i]!, 0)
+      }
+      const recon = inversePredictor(residual, w, h, map, mapW, bits)
+      expect(Array.from(recon), `${w}x${h}: reconstructed`).toEqual(Array.from(img))
+    }
+  })
+})
 
 describe('the ALPH chunk (lossy alpha)', () => {
   it('has the alpha fixtures to test against', () => {

@@ -20,7 +20,7 @@
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
-import { argbToRgba, predictionImage, type TransformRecord } from '@/lib/webp/transforms'
+import { argbToRgba, predictedImage } from '@/lib/webp/transforms'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
 import { BMODE_COLORS, mbColor } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
@@ -114,9 +114,9 @@ const showPrediction = ref(false)
  *  toggling it must not leak into the VP8 view). */
 const alphaShowResidual = ref(false)
 const alphaShowPrediction = ref(false)
-/** The alpha's PREDICTION image (the inverse chain over the alpha's
- *  residual stream with its predictor stage's residuals zeroed) —
- *  grayscale green, lazy like the lossless prediction view. */
+/** The alpha's PREDICTION image — what the alpha stream's modes
+ *  predict from its reconstructed ARGB's real neighbors (grayscale
+ *  green, lazy like the lossless prediction view). */
 const alphaPrediction = ref<Uint8Array | null>(null)
 watch(alphaShowPrediction, (on) => {
   if (!on || alphaPrediction.value !== null) return
@@ -126,15 +126,21 @@ watch(alphaShowPrediction, (on) => {
     alphaShowPrediction.value = false
     return
   }
-  const predicted = predictionImage(
-    m.alphaResidualArgb,
-    m.alphaTransforms as TransformRecord[],
-    m.height,
-  )
-  if (!predicted) {
+  const pt = m.alphaTransforms.find((t) => t.type === 'predictor')
+  if (!pt?.map) {
     alphaShowPrediction.value = false
     return
   }
+  // The alpha stream's reconstructed ARGB — the prediction reads its
+  // real neighbors (the hover's stage-1 math, full-frame).
+  const predicted = predictedImage(
+    m.alphaArgb,
+    m.width,
+    m.height,
+    pt.map,
+    pt.mapWidth ?? 1,
+    pt.sizeBits ?? 2,
+  )
   const rgba = argbToRgba(predicted, m.width, m.height)
   // Grayscale: the predicted GREEN channel (everything in the alpha
   // view is grayscale — only green carries meaning).
@@ -167,9 +173,9 @@ const hasPredictorTransform = computed(() => {
   return !!(m && !m.lossy && m.transforms.some((t) => t.type === 'predictor'))
 })
 
-/** The VP8L prediction buffer — the inverse chain with the predictor
- *  stage's residuals zeroed (the decoder's own prediction). Null when
- *  the file has no predictor transform. */
+/** The VP8L prediction buffer — what the modes predict from the
+ *  RECONSTRUCTED image's real neighbors (the hover's per-pixel math,
+ *  full-frame; prediction + residual === the image, per pixel). */
 const vp8lPrediction = ref<Uint8Array | null>(null)
 watch(
   showPrediction,
@@ -182,8 +188,25 @@ watch(
       showPrediction.value = false
       return
     }
-    const predicted = predictionImage(m.residualArgb, m.transforms as TransformRecord[], m.height)
-    vp8lPrediction.value = predicted ? argbToRgba(predicted, m.width, m.height) : null
+  // The FINAL image, packed — the prediction reads the reconstructed
+  // neighbors (the hover's own per-pixel math, full-frame).
+  const packed = new Uint32Array(m.width * m.height)
+  for (let i = 0; i < packed.length; i++) {
+    packed[i] =
+      (m.pixels[i * 4 + 3]! << 24) |
+      (m.pixels[i * 4]! << 16) |
+      (m.pixels[i * 4 + 1]! << 8) |
+      m.pixels[i * 4 + 2]!
+  }
+  const predicted = predictedImage(
+    packed,
+    m.width,
+    m.height,
+    pt.map,
+    pt.mapWidth ?? 1,
+    pt.sizeBits ?? 2,
+  )
+    vp8lPrediction.value = argbToRgba(predicted, m.width, m.height)
     if (!vp8lPrediction.value) showPrediction.value = false
   },
 )
@@ -421,8 +444,8 @@ const mainPixels = computed<Uint8Array>(() => {
         }
         return out
       }
-      // The prediction view: the alpha's VP8L prediction (the chain
-      // with its predictor residuals zeroed) — grayscale green.
+      // The prediction view: the alpha's VP8L prediction (from the
+      // reconstructed ARGB's real neighbors) — grayscale green.
       if (alphaShowPrediction.value && alphaPrediction.value) return alphaPrediction.value
       // The alpha image itself: the ALPH plane as grayscale. The
       // reveal is per-row (the alpha sub-decode's own rows, gated in
@@ -1196,7 +1219,7 @@ function roleCss(role: ViewRole): string {
           ]"
           :title="
             alphaHasPredictorTransform
-              ? 'The alpha the VP8L predictors alone produce — the alpha stream\'s inverse transforms with its predictor residuals zeroed (pre the spatial filter)'
+              ? 'The alpha the VP8L predictors predict for every pixel — computed from the reconstructed alpha\'s real neighbors (prediction + residual = the stored green; pre the spatial filter)'
               : 'the alpha stream has no predictor transform — nothing is predicted'
           "
           @click="alphaShowPrediction = !alphaShowPrediction; if (alphaShowPrediction) alphaShowResidual = false"
@@ -1363,7 +1386,7 @@ function roleCss(role: ViewRole): string {
             isLossy
               ? 'the prediction view is a lossless (VP8L) feature — the lossy pipeline has its own switcher'
               : hasPredictorTransform
-                ? 'The image the predictors alone produce — the inverse transform chain with the predictor residuals zeroed (what the modes predict, before any correction)'
+                ? 'The image the predictors predict for every pixel — computed from the final image\'s real neighbors (the hover\'s per-pixel math, full-frame; prediction + residual = the image)'
                 : 'this file has no predictor transform — nothing is predicted, the residuals are the pixels'
           "
           @click="showPrediction = !showPrediction; if (showPrediction) showResidual = false"
@@ -1415,7 +1438,7 @@ function roleCss(role: ViewRole): string {
                 alphaShowResidual
                   ? `the alpha stream\'s residual (pre-transform) · ${model.alphaResidualWidth}×${model.height}`
                   : alphaShowPrediction
-                    ? 'the predicted alpha · what the VP8L predictors produce, zero residuals (pre the spatial filter)'
+                    ? 'the predicted alpha · what the VP8L predictors predict from the reconstructed alpha (pre the spatial filter)'
                     : `alpha (ALPH) · ${model.width}×${model.height} · a VP8L sub-image decoded before the VP8 keyframe (file order) · spatial filter: ${ALPHA_FILTER_NAMES[model.alphaFilter]}`
               }}
             </template>
