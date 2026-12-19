@@ -105,6 +105,41 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('bit-stream')).toContainText('MSB-first within each byte (big-endian)')
   })
 
+  test('the Image tab paints the reconstructed frame row by row', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-image-panel')).toContainText('96×64')
+    await expect(page.getByTestId('avc-image-panel')).toContainText('pre-deblocking samples')
+    // The canvas exists (the frame's compose target).
+    await expect(page.getByTestId('image-canvas')).toBeVisible()
+
+    // Scrub to the LAST row step: all rows painted — the canvas's
+    // data reflects 64 composed scanlines. Jump via the store and
+    // assert through the description of a row step on the timeline.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.map((s: { type: string }, i: number) => ({ s, i }))
+        .filter(({ s }: { s: { type: string } }) => s.type === 'avc:row')
+        .pop()!.i
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('step-description')).toContainText('row 3 reconstructed')
+
+    // The plane views switch.
+    await page.getByTestId('avc-view-y').click()
+    await expect(page.getByTestId('avc-view-y')).toHaveClass(/bg-cyan-950/)
+    await page.getByTestId('avc-view-image').click()
+    await expect(page.getByTestId('avc-view-image')).toHaveClass(/bg-cyan-950/)
+  })
+
   test('the Blocks & Codes tab walks the CAVLC codes of the open sample', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-baseline').click()

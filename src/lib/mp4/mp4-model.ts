@@ -8,6 +8,7 @@ import type { DecodeStep } from '../steps'
 import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
 import { splitNals, nalStep } from '../avc/nal'
 import { parseSlice } from '../avc/slice'
+import { reconstructIFrame, type AvcDecodedFrame, type AvcSliceMbs } from '../avc/reconstruct'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -99,15 +100,31 @@ export function decodeMp4(bytes: Uint8Array, fileName: string): Mp4FileModel {
   }
 }
 
-/** Open (decode) a video sample — its NAL units listed, the I-slice's
- *  header parsed field by field. The sample's steps splice after the
- *  container's (the GIF/WebP-anim scope pattern); the macroblock
- *  layer is the next stage and says so at the walk's end. */
+/** The decoded-frame side of an open AVC sample: the reconstructed
+ *  (pre-deblocking) picture plus the MB-row records the Image tab
+ *  reveals by. */
+export interface AvcFrameModel {
+  kind: 'avcFrame'
+  /** The display (cropped) size in pixels. */
+  width: number
+  height: number
+  frame: AvcDecodedFrame
+  /** One record per macroblock row: the timeline step index at which
+   *  the row's macroblocks are all constructed. */
+  rows: { mbRow: number; stepIndex: number }[]
+  /** The sample's index (which frame of the video this is). */
+  sampleIndex: number
+}
+
+/** Open (decode) a video sample — its NAL units listed, the I-slice
+ *  parsed field by field, the macroblocks walked, and the frame
+ *  RECONSTRUCTED (pre-deblocking): the steps plus the decoded-frame
+ *  model the Image tab paints row by row. */
 export function openAvcSample(
   container: Mp4FileModel,
   bytes: Uint8Array,
   sampleIndex: number,
-): DecodeStep[] {
+): { steps: DecodeStep[]; frame: AvcFrameModel } {
   const track = container.videoTrack
   if (!track?.avcC) throw new Error('no AVC video track to open samples of')
   const sample = track.samples[sampleIndex]
@@ -123,6 +140,7 @@ export function openAvcSample(
   if (nals.length === 0) throw new Error(`sample ${sampleIndex + 1} contains no NAL units`)
   const sps = track.avcC.parsedSps[0]!
   const pps = track.avcC.parsedPps[0]!
+  const slices: AvcSliceMbs[] = []
   for (const nal of nals) {
     steps.push(
       nalStep(
@@ -132,12 +150,68 @@ export function openAvcSample(
       ),
     )
     if (nal.type === 5 || nal.type === 1) {
-      for (const step of parseSlice(bytes, nal, sps, pps)) {
-        steps.push(step)
+      const gen = parseSlice(bytes, nal, sps, pps)
+      let r = gen.next()
+      while (!r.done) {
+        steps.push(r.value)
+        r = gen.next()
       }
+      slices.push({ qpDelta: r.value.qpDelta, mbs: r.value.mbs })
     }
   }
-  return steps
+
+  // ---- The reconstruction (S4): the frame as constructed prior to
+  //  the deblocking filter, plus one step per macroblock row placed
+  //  right after the row's last VLC code — the Image tab reveals the
+  //  rows with the timeline cursor.
+  const frame = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps)
+  // For each MB row: the LAST avc:mb of the row, then the end of its
+  // VLC children. Insert from the last row backwards so earlier
+  // insertions don't shift positions.
+  for (let mbRow = sps.picHeightInMapUnits - 1; mbRow >= 0; mbRow--) {
+    let last = -1
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const s = steps[i]!
+      if (s.type === 'avc:mb' && s.mbRow === mbRow) {
+        last = i
+        break
+      }
+      if (s.type === 'avc:mb' && s.mbRow < mbRow) break
+    }
+    if (last < 0) continue
+    let end = last + 1
+    while (end < steps.length && steps[end]!.type === 'avc:cavlc') end++
+    steps.splice(end, 0, {
+      type: 'avc:row',
+      category: 'avc',
+      bitStart: steps[last]!.bitStart,
+      bitEnd: steps[end - 1]!.bitEnd,
+      mbRow,
+      filter: false,
+      description:
+        `Macroblock row ${mbRow} reconstructed — its ${sps.picWidthInMbs} macroblocks are predicted, transformed, and summed; ` +
+        'the row appears on the Image tab here (the deblocking filter is the next stage — these are the pre-filter samples)',
+    })
+  }
+
+  // The rows' completion step indices (their own avc:row steps).
+  const rows: { mbRow: number; stepIndex: number }[] = []
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!
+    if (s.type === 'avc:row') rows.push({ mbRow: s.mbRow, stepIndex: i })
+  }
+
+  return {
+    steps,
+    frame: {
+      kind: 'avcFrame',
+      width: sps.picWidthInMbs * 16 - sps.frameCropLeft - sps.frameCropRight,
+      height: sps.picHeightInMapUnits * 16 - sps.frameCropTop - sps.frameCropBottom,
+      frame,
+      rows,
+      sampleIndex,
+    },
+  }
 }
 
 /** The track's samples, for the sidebar's list. */

@@ -20,7 +20,7 @@ describe('the IDR slice header (dec_ref_pic_marking regression)', () => {
       const track = m.videoTrack!
       const pps = track.avcC!.parsedPps[0]!
       const idx = track.samples.findIndex((s) => s.sync)
-      const steps = openAvcSample(m, bytes, idx)
+      const steps = openAvcSample(m, bytes, idx).steps
       const fields = steps.filter((s) => s.type === 'avc:field') as unknown as { field: string; value: number }[]
       // The two dec_ref_pic_marking fields are present.
       const names = fields.map((f) => f.field)
@@ -48,7 +48,7 @@ it('the phone file: the marking bits fix the quantizer (was −89, now in range)
     return
   }
   const m = decodeMp4(bytes, 'phone.mp4')
-  const steps = openAvcSample(m, bytes, 0)
+  const steps = openAvcSample(m, bytes, 0).steps
   const fields = steps.filter((s) => s.type === 'avc:field') as unknown as { field: string; value: number }[]
   const qpDelta = fields.find((f) => f.field === 'slice_qp_delta')!.value
   const pps = m.videoTrack!.avcC!.parsedPps[0]!

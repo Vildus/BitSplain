@@ -1,0 +1,76 @@
+/**
+ * The AVC Image panel: the reconstructed frame painted per macroblock
+ * row with the timeline cursor, the plane views, and the honest
+ * hover readout (raw Y/Cb/Cr samples).
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, beforeEach } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+
+import AvcImagePanel from '@/components/panels/AvcImagePanel.vue'
+import PixelCanvas from '@/components/PixelCanvas.vue'
+import { ensureCorpus, runScript } from '../helpers/corpus'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+
+const dir = ensureCorpus('mp4-corpus', () => {
+  runScript('make-mp4-corpus.py')
+})
+
+function openSample(): ReturnType<typeof useTimelineStore> {
+  const bytes = new Uint8Array(readFileSync(join(dir, 'baseline-cavlc.mp4')))
+  const fileStore = useFileStore()
+  fileStore.loadBytes(bytes, 'b.mp4')
+  fileStore.openAvcSampleAt(0)
+  return useTimelineStore()
+}
+
+function completedOf(wrapper: ReturnType<typeof mount>): number {
+  return wrapper.getComponent(PixelCanvas).props('completedCount') as number
+}
+
+describe('AvcImagePanel', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('renders the reconstructed frame with the row reveal', () => {
+    const timeline = openSample()
+    const wrapper = mount(AvcImagePanel)
+    expect(wrapper.find('[data-testid="avc-image-panel"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('96×64')
+    expect(wrapper.text()).toContain('6×4 macroblocks')
+    expect(wrapper.text()).toContain('pre-deblocking samples')
+
+    const rowSteps = timeline.steps
+      .map((s, i) => ({ s, i }))
+      .filter(({ s }) => s.type === 'avc:row')
+    expect(rowSteps.length).toBe(4)
+    // Before the first row step: nothing revealed.
+    timeline.goTo(rowSteps[0]!.i - 1)
+    expect(completedOf(mount(AvcImagePanel))).toBe(0)
+    // At the first row step: its 16 pixel rows.
+    timeline.goTo(rowSteps[0]!.i)
+    expect(completedOf(mount(AvcImagePanel))).toBe(16)
+    // At the last row step: all 64 pixel rows.
+    timeline.goTo(rowSteps[rowSteps.length - 1]!.i)
+    expect(completedOf(mount(AvcImagePanel))).toBe(64)
+  })
+
+  it('switches between the image and the plane views', async () => {
+    openSample()
+    const wrapper = mount(AvcImagePanel)
+    const activeClass = (testid: string): string =>
+      (wrapper.find(`[data-testid="${testid}"]`).element as HTMLElement).className
+    await wrapper.find('[data-testid="avc-view-y"]').trigger('click')
+    expect(activeClass('avc-view-y')).toContain('bg-cyan-950')
+    expect(activeClass('avc-view-image')).not.toContain('bg-cyan-950')
+    await wrapper.find('[data-testid="avc-view-cr"]').trigger('click')
+    expect(activeClass('avc-view-cr')).toContain('bg-cyan-950')
+    await wrapper.find('[data-testid="avc-view-image"]').trigger('click')
+    expect(activeClass('avc-view-image')).toContain('bg-cyan-950')
+    expect(activeClass('avc-view-cr')).not.toContain('bg-cyan-950')
+  })
+})

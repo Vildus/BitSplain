@@ -178,7 +178,7 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
     const m = decodeMp4(bytes, 'baseline-cavlc.mp4')
     const track = m.videoTrack!
     const idx = track.samples.findIndex((s) => s.sync)
-    const steps = openAvcSample(m, bytes, idx)
+    const steps = openAvcSample(m, bytes, idx).steps
     const mbCount = steps.filter((s) => s.type === 'avc:mb').length
     expect(mbCount).toBe(24)
     // Descriptions carry the qp (units and truth).
@@ -202,7 +202,7 @@ describe('the real-world phone file (bad-examples, gitignored)', () => {
     // Walk the first five keyframes: every one must consume its slice
     // exactly (multi-slice pictures stop per slice on more_rbsp_data).
     for (const { i } of syncSamples.slice(0, 5)) {
-      const steps = openAvcSample(m, bytes, i)
+      const steps = openAvcSample(m, bytes, i).steps
       const mbs = steps.filter((s) => s.type === 'avc:mb')
       expect(mbs.length, `phone keyframe ${i}: macroblocks walked`).toBeGreaterThan(0)
       for (const s of mbs as AvcMbStep[]) {

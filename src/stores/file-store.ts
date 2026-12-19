@@ -103,6 +103,7 @@ export const useFileStore = defineStore('file', () => {
   /** MP4 only: the open video sample's AVC steps (spliced after the
    *  container's — the WebP-anim scope pattern). */
   const activeAvcSample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
+  const activeAvcFrame = ref<import('@/lib/mp4/mp4-model').AvcFrameModel | null>(null)
   const activeAvcSampleIndex = ref(-1)
   /** Animated WebP only: the open frame's index. */
   const activeWebpFrameIndex = ref(0)
@@ -336,6 +337,7 @@ export const useFileStore = defineStore('file', () => {
     model.value = null
     webpContainer.value = null
     activeAvcSample.value = null
+    activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
     activeEntry.value = null
     fileName.value = name
@@ -609,6 +611,8 @@ export const useFileStore = defineStore('file', () => {
    */
   function closeAvcSample(): void {
     activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
     const m = model.value
     if (m?.kind === 'mp4' && m.error) {
@@ -626,11 +630,15 @@ export const useFileStore = defineStore('file', () => {
     const raw = bytes.value
     if (m?.kind !== 'mp4' || !raw) return
     try {
-      activeAvcSample.value = openAvcSample(m, raw, sampleIndex)
+      const opened = openAvcSample(m, raw, sampleIndex)
+      activeAvcSample.value = opened.steps
+      activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       activeAvcSample.value = null
+    activeAvcFrame.value = null
+      activeAvcFrame.value = null
       activeAvcSampleIndex.value = -1
       m.error = msg
       triggerRef(model)
@@ -800,6 +808,7 @@ export const useFileStore = defineStore('file', () => {
     activeWebpFrameIndex,
     openAvcSampleAt,
     closeAvcSample,
+    activeAvcFrame,
     activeAvcSampleIndex,
     avcSampleOk,
     openGifFrameAt,

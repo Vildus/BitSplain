@@ -30,7 +30,7 @@ describe('opening AVC samples (S3, act I)', () => {
       const track = m.videoTrack!
       const idx = track.samples.findIndex((s) => s.sync)
       expect(idx).toBeGreaterThanOrEqual(0)
-      const steps = openAvcSample(m, bytes, idx)
+      const steps = openAvcSample(m, bytes, idx).steps
       // The NAL listing (SEI + IDR) then the slice fields.
       const nals = steps.filter((s) => s.type === 'avc:nal')
       expect(nals.length, `${name}: NALs`).toBeGreaterThanOrEqual(1)
@@ -43,7 +43,7 @@ describe('opening AVC samples (S3, act I)', () => {
       const mbs = steps.filter((s) => s.type === 'avc:mb')
       const sps = track.avcC!.parsedSps[0]!
       expect(mbs.length, `${name}: macroblocks`).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
-      expect(steps.at(-1)?.type, `${name}: the walk ends in a VLC code`).toBe('avc:cavlc')
+      expect(steps.at(-1)?.type, `${name}: the walk ends in a reconstructed row`).toBe('avc:row')
       // The slice fields' bit layouts are real (non-empty, in the NAL).
       const nalEnd = (nals.at(-1) as { size: number }).size
       void nalEnd
@@ -61,7 +61,7 @@ describe('opening AVC samples (S3, act I)', () => {
     const track = m.videoTrack!
     const syncIdx = track.samples.map((s, i) => (s.sync ? i : -1)).filter((i) => i >= 0)
     expect(syncIdx.length).toBe(2)
-    const second = openAvcSample(m, bytes, syncIdx[1]!)
+    const second = openAvcSample(m, bytes, syncIdx[1]!).steps
     expect(second.length).toBeGreaterThan(5)
   })
 
