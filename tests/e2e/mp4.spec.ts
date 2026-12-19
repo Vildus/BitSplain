@@ -114,7 +114,7 @@ test.describe('MP4 files', () => {
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
     await expect(page.getByTestId('avc-image-panel')).toContainText('96×64')
-    await expect(page.getByTestId('avc-image-panel')).toContainText('pre-deblocking samples')
+    await expect(page.getByTestId('avc-image-panel')).toContainText('final picture')
     // The canvas exists (the frame's compose target).
     await expect(page.getByTestId('image-canvas')).toBeVisible()
 
@@ -133,11 +133,14 @@ test.describe('MP4 files', () => {
     })
     await expect(page.getByTestId('step-description')).toContainText('row 3 reconstructed')
 
+    // The final (deblocked) picture is the default view.
+    await expect(page.getByTestId('avc-view-filtered')).toHaveClass(/bg-sky-950/)
+
     // The plane views switch.
     await page.getByTestId('avc-view-y').click()
-    await expect(page.getByTestId('avc-view-y')).toHaveClass(/bg-cyan-950/)
+    await expect(page.getByTestId('avc-view-y')).toHaveClass(/bg-sky-950/)
     await page.getByTestId('avc-view-image').click()
-    await expect(page.getByTestId('avc-view-image')).toHaveClass(/bg-cyan-950/)
+    await expect(page.getByTestId('avc-view-image')).toHaveClass(/bg-sky-950/)
   })
 
   test('the Blocks & Codes tab walks the CAVLC codes of the open sample', async ({ page }) => {

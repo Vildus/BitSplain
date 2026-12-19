@@ -1,11 +1,13 @@
 <script setup lang="ts">
 /**
- * The AVC sample's Image tab: the reconstructed frame (pre-deblocking
- * samples), painted macroblock row by macroblock row as the timeline
- * cursor passes each row's avc:row step. The chroma views show the
- * actual Cb/Cr planes at their real half resolution (upsampled for
- * display, honestly labeled) — the hover readout always gives the
- * raw Y/Cb/Cr sample values, never the display RGB.
+ * The AVC sample's Image tab: the reconstructed frame painted
+ * macroblock row by macroblock row as the timeline cursor passes each
+ * row's avc:row step. The default view is the DEBLOCKED picture (the
+ * final image, like WebP's lossy panel); the pipeline views show the
+ * pre-filter samples and the Y / Cb / Cr planes (the real sample
+ * values, grayscale). The bottom toolbox explains the hovered pixel —
+ * the raw Y/Cb/Cr samples of the shown stage, never just the display
+ * RGB.
  */
 import { computed, ref } from 'vue'
 
@@ -18,8 +20,10 @@ const timeline = useTimelineStore()
 
 const model = computed(() => fileStore.activeAvcFrame)
 
-type ViewMode = 'image' | 'filtered' | 'y' | 'cb' | 'cr'
-const viewMode = ref<ViewMode>('image')
+type ViewMode = 'filtered' | 'image' | 'y' | 'cb' | 'cr'
+/** The final (post-loop-filter) picture by default — the WebP
+ *  convention: the image you actually get. */
+const viewMode = ref<ViewMode>('filtered')
 
 /** YCbCr → RGB, BT.601 limited range (the video-range conversion —
  *  the samples are studio-swing Y [16..235] and the display follows). */
@@ -47,6 +51,7 @@ const planes = computed(() => {
   const h = m.height
   const cw = frame.mbW * 8
   const image = new Uint8Array(w * h * 4)
+  const filtered = new Uint8Array(w * h * 4)
   const gray = (v: number) => Math.max(0, Math.min(255, Math.round((v - 16) * 255 / 219)))
   const yPlane = new Uint8Array(w * h * 4)
   const cbPlane = new Uint8Array(w * h * 4)
@@ -62,6 +67,11 @@ const planes = computed(() => {
       image[i + 1] = g
       image[i + 2] = b
       image[i + 3] = 255
+      const [fr, fg, fb] = ycbcrToRgb(frameFiltered.y[y * frameFiltered.mbW * 16 + x]!, frameFiltered.cb[(y >> 1) * cw + (x >> 1)]!, frameFiltered.cr[(y >> 1) * cw + (x >> 1)]!)
+      filtered[i] = fr
+      filtered[i + 1] = fg
+      filtered[i + 2] = fb
+      filtered[i + 3] = 255
       const gy = gray(Y)
       yPlane[i] = gy
       yPlane[i + 1] = gy
@@ -77,19 +87,6 @@ const planes = computed(() => {
       crPlane[i + 1] = gcr
       crPlane[i + 2] = gcr
       crPlane[i + 3] = 255
-    }
-  }
-  // The deblocked (final) picture — the same conversion over the
-  //  filtered samples.
-  const filtered = new Uint8Array(w * h * 4)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4
-      const [r, g, b] = ycbcrToRgb(frameFiltered.y[y * frameFiltered.mbW * 16 + x]!, frameFiltered.cb[(y >> 1) * cw + (x >> 1)]!, frameFiltered.cr[(y >> 1) * cw + (x >> 1)]!)
-      filtered[i] = r
-      filtered[i + 1] = g
-      filtered[i + 2] = b
-      filtered[i + 3] = 255
     }
   }
   const out = { image, filtered, y: yPlane, cb: cbPlane, cr: crPlane }
@@ -144,63 +141,101 @@ const completedCount = computed(() => {
   return count
 })
 
-/** The hover readout: the RAW sample values at the pixel. */
+/** The hovered pixel's raw samples, from the frame the active view
+ *  shows (the deblocked one in the final view, the constructed one
+ *  in the pipeline/plane views). */
 const hover = ref<{ x: number; y: number } | null>(null)
 const hoverSample = computed(() => {
   const m = model.value
   const h = hover.value
   if (!m || !h) return null
-  const { frame } = m
+  const frame = viewMode.value === 'filtered' ? m.frameFiltered : m.frame
   const cw = frame.mbW * 8
+  const y = frame.y[h.y * frame.mbW * 16 + h.x]!
+  const cb = frame.cb[(h.y >> 1) * cw + (h.x >> 1)]!
+  const cr = frame.cr[(h.y >> 1) * cw + (h.x >> 1)]!
   return {
-    y: frame.y[h.y * frame.mbW * 16 + h.x]!,
-    cb: frame.cb[(h.y >> 1) * cw + (h.x >> 1)]!,
-    cr: frame.cr[(h.y >> 1) * cw + (h.x >> 1)]!,
+    stage: viewMode.value === 'filtered' ? 'deblocked' : 'pre-deblocking',
+    y,
+    cb,
+    cr,
+    rgb: ycbcrToRgb(y, cb, cr),
+    mbRow: Math.floor(h.y / 16),
+    mbCol: Math.floor(h.x / 16),
   }
 })
 
 const VIEW_LABELS: Record<ViewMode, string> = {
+  filtered: 'final',
   image: 'pre-filter',
-  filtered: 'deblocked',
-  y: 'Y plane',
-  cb: 'Cb plane',
-  cr: 'Cr plane',
+  y: 'Y',
+  cb: 'Cb',
+  cr: 'Cr',
+}
+const VIEW_TITLES: Record<ViewMode, string> = {
+  filtered: 'The final picture — after the deblocking filter (what a decoder outputs)',
+  image: 'The constructed samples before the deblocking filter — the reconstruction stage',
+  y: 'The luma plane as grayscale (the real Y sample values)',
+  cb: 'The Cb plane as grayscale, upsampled for display (the real half-resolution samples)',
+  cr: 'The Cr plane as grayscale, upsampled for display (the real half-resolution samples)',
 }
 </script>
 
 <template>
   <div v-if="model" data-testid="avc-image-panel" class="flex h-full flex-col gap-3 p-4">
-    <div class="flex items-center gap-2 text-[11px] text-slate-500">
-      <span>
-        {{ model.width }}×{{ model.height }},
-        {{ model.frame.mbW }}×{{ model.frame.mbH }} macroblocks — video sample {{ model.sampleIndex + 1 }}
-      </span>
-      <span class="ml-auto">the reconstructed picture — switch to "deblocked" for the post-loop-filter final</span>
-    </div>
-    <div class="flex min-h-0 flex-1 gap-3">
-      <PixelCanvas
-        :pixels="pixels"
-        :info="info"
-        :scanlines="scanlines"
-        :completed-count="completedCount"
-        :byte-range="null"
-        @hover="(p) => (hover = p)"
-      />
-    </div>
-
-    <div class="flex items-center gap-2 text-[11px]">
-      <span class="text-slate-500">view:</span>
+    <!-- View chips: the final picture by default (the WebP convention),
+         the pre-filter stage and the planes beside it. -->
+    <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="avc-view-chips">
       <button
         v-for="(label, mode) in VIEW_LABELS"
         :key="mode"
-        class="rounded border px-2 py-0.5"
-        :class="viewMode === mode ? 'border-cyan-700 bg-cyan-950 text-cyan-300' : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800'"
+        type="button"
+        class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+        :class="
+          viewMode === mode
+            ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+        "
         :data-testid="`avc-view-${mode}`"
+        :title="VIEW_TITLES[mode as ViewMode]"
         @click="viewMode = mode as ViewMode"
       >{{ label }}</button>
-      <span v-if="hoverSample" class="ml-auto font-mono text-slate-400">
-        ({{ hover!.x }},{{ hover!.y }}) Y={{ hoverSample.y }} Cb={{ hoverSample.cb }} Cr={{ hoverSample.cr }}
+      <span class="ml-auto text-slate-500">
+        {{ viewMode === 'filtered' ? 'the final picture (post loop filter)' : viewMode === 'image' ? 'the reconstruction (pre loop filter)' : 'the raw plane (pre filter)' }}
       </span>
+    </div>
+
+    <div class="flex min-h-0 flex-1 gap-3">
+      <div class="flex min-w-0 flex-1 flex-col gap-2">
+        <div class="flex items-center gap-2 text-[11px] text-slate-500">
+          <span>
+            {{ model.width }}×{{ model.height }},
+            {{ model.frame.mbW }}×{{ model.frame.mbH }} macroblocks — video sample {{ model.sampleIndex + 1 }}
+          </span>
+        </div>
+        <PixelCanvas
+          :pixels="pixels"
+          :info="info"
+          :scanlines="scanlines"
+          :completed-count="completedCount"
+          :byte-range="null"
+          @hover="(p) => (hover = p)"
+        />
+      </div>
+    </div>
+
+    <!-- The bottom toolbox: the hovered pixel's raw samples. -->
+    <div
+      v-if="hoverSample"
+      class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs"
+      data-testid="avc-hover-toolbox"
+    >
+      <span class="font-bold text-slate-200">sample ({{ hover!.x }},{{ hover!.y }}) — {{ hoverSample.stage }}</span>
+      <p class="text-[11px] leading-relaxed text-slate-400">
+        macroblock ({{ hoverSample.mbRow }},{{ hoverSample.mbCol }}) ·
+        Y={{ hoverSample.y }} Cb={{ hoverSample.cb }} Cr={{ hoverSample.cr }} ·
+        display rgb({{ hoverSample.rgb.join(',') }}) — a BT.601 conversion of the samples, not the data itself
+      </p>
     </div>
   </div>
 </template>

@@ -42,7 +42,12 @@ describe('AvcImagePanel', () => {
     expect(wrapper.find('[data-testid="avc-image-panel"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('96×64')
     expect(wrapper.text()).toContain('6×4 macroblocks')
-    expect(wrapper.text()).toContain('reconstructed picture')
+    // The FINAL (deblocked) picture is the default view — the WebP
+    //  convention: the image you actually get.
+    expect(wrapper.text()).toContain('final picture')
+    expect(
+      (wrapper.find('[data-testid="avc-view-filtered"]').element as HTMLElement).className,
+    ).toContain('bg-sky-950')
 
     const rowSteps = timeline.steps
       .map((s, i) => ({ s, i }))
@@ -65,15 +70,15 @@ describe('AvcImagePanel', () => {
     const activeClass = (testid: string): string =>
       (wrapper.find(`[data-testid="${testid}"]`).element as HTMLElement).className
     await wrapper.find('[data-testid="avc-view-y"]').trigger('click')
-    expect(activeClass('avc-view-y')).toContain('bg-cyan-950')
-    expect(activeClass('avc-view-image')).not.toContain('bg-cyan-950')
+    expect(activeClass('avc-view-y')).toContain('bg-sky-950')
+    expect(activeClass('avc-view-filtered')).not.toContain('bg-sky-950')
     await wrapper.find('[data-testid="avc-view-cr"]').trigger('click')
-    expect(activeClass('avc-view-cr')).toContain('bg-cyan-950')
+    expect(activeClass('avc-view-cr')).toContain('bg-sky-950')
     await wrapper.find('[data-testid="avc-view-image"]').trigger('click')
-    expect(activeClass('avc-view-image')).toContain('bg-cyan-950')
-    expect(activeClass('avc-view-cr')).not.toContain('bg-cyan-950')
-    // The deblocked (final) view — the post-loop-filter picture.
+    expect(activeClass('avc-view-image')).toContain('bg-sky-950')
+    expect(activeClass('avc-view-cr')).not.toContain('bg-sky-950')
+    // The deblocked (final) view — the default, the post-loop-filter picture.
     await wrapper.find('[data-testid="avc-view-filtered"]').trigger('click')
-    expect(activeClass('avc-view-filtered')).toContain('bg-cyan-950')
+    expect(activeClass('avc-view-filtered')).toContain('bg-sky-950')
   })
 })
