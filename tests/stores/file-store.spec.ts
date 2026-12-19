@@ -132,7 +132,9 @@ describe('fileStore', () => {
                                     ? model.container.audioPackets.length
                                     : model?.kind === 'mp3'
                                       ? model.frames.length
-                                      : gzipModel(store).members.length
+                                      : model?.kind === 'mp4'
+                                        ? model.boxes.length
+                                        : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

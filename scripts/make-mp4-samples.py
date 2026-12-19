@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Generates the MP4 built-in sample with the reference ffmpeg CLI —
+deterministic (same input, same version). Files land in
+.corpus/mp4-samples/.
+"""
+import os
+import subprocess
+import sys
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "mp4-samples")
+os.makedirs(OUT, exist_ok=True)
+
+
+def main():
+    # A small baseline-profile video with a few frames and one I-frame —
+    # the S1 container sample (the AVC decode arrives in later stages).
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=1",
+            "-t", "4",
+            "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+            "-qp", "22",
+            f"{OUT}/mp4-sample.mp4",
+        ],
+        check=True,
+    )
+    print("mp4 samples done")
+
+
+if __name__ == "__main__":
+    main()

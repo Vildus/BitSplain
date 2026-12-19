@@ -81,6 +81,7 @@ describe('stepFields', () => {
         'vp8Header',
         'vp8',
         'mp3Container',
+        'mp4Container',
         'literal',
         'sequence',
       ]

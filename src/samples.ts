@@ -281,6 +281,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webp', 'vp8', 'vp8l', 'animation', 'alpha'],
   },
   {
+    id: 'mp4-baseline',
+    fileName: 'sample-mp4.mp4',
+    title: 'MP4: AVC video',
+    description:
+      'A four-frame baseline-profile video: the ISO-BMFF box tree walks box by box (moov, the tracks, the sample tables, the avcC record with the SPS and PPS), the sidebar\'s tree mirrors it and jumps anywhere, and the video track\'s samples — extracted byte-exactly, verified against ffmpeg\'s elementary stream — list with their I-frames marked. The AVC decode of the samples arrives in the next stages.',
+    tags: ['mp4', 'avc', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

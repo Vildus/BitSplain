@@ -49,7 +49,7 @@ const msbFirst = computed(() => {
     return step ? REVERSE_STREAM_STEPS.has(step.type) : false
   }
   if (kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' || kind === 'mp3') return true
-  return kind === 'lzma' || kind === 'xz'
+  return kind === 'lzma' || kind === 'xz' || kind === 'mp4'
 })
 
 /** FLAC, bzip2, JPEG & MP3 number bits by display cell (forward
@@ -58,7 +58,9 @@ const msbFirst = computed(() => {
  *  or every highlight mirrors within its byte). */
 const numbering = computed<'lsb' | 'msb'>(() => {
   const kind = fileStore.scopeKind
-  return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' || kind === 'mp3' ? 'msb' : 'lsb'
+  return kind === 'flac' || kind === 'bzip2' || kind === 'jpeg' || kind === 'mp3' || kind === 'mp4'
+    ? 'msb'
+    : 'lsb'
 })
 
 /** Opus raw-bit steps read from the frame's end — badge it. */
@@ -128,7 +130,7 @@ const localColors = computed(
           </template>
           <template v-else>
             the exact bits the current step consumes, in
-            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : "DEFLATE's read order" }}
+            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : scopeKind === 'mp4' ? 'the box stream, big-endian and byte-aligned' : "DEFLATE's read order" }}
           </template>
         </span>
         <span

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""The MP4/AVC corpus: ffmpeg-generated MP4s at several profiles
+(baseline/main/high, CAVLC and the default CABAC), classic and
+fragmented, with the elementary-stream oracle (ffmpeg's annex-B h264
+dump of the same file) — the container's sample extraction must match
+it NAL for NAL, byte-exact, minus the SPS/PPS the mp4toannexb filter
+inserts from avcC.
+
+ffmpeg and the lavfi testsrc2 source are required — a missing tool
+fails loudly. Files land in .corpus/mp4-corpus/ (gitignored).
+"""
+import os
+import subprocess
+import sys
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "mp4-corpus")
+os.makedirs(OUT, exist_ok=True)
+
+SRC = "testsrc2=size=96x64:rate=1"
+
+
+def make(name: str, args: list) -> None:
+    path = f"{OUT}/{name}.mp4"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", SRC, "-t", "4"] + args + [path]
+    subprocess.run(cmd, check=True)
+    # The elementary-stream oracle.
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-c", "copy",
+         "-bsf:v", "h264_mp4toannexb", "-f", "h264", f"{OUT}/{name}.h264"],
+        check=True,
+    )
+
+
+def main():
+    # Constrained Baseline, CAVLC (the first decode target).
+    make("baseline-cavlc", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "20"])
+    # Main, CAVLC.
+    make("main-cavlc", ["-c:v", "libx264", "-profile:v", "main", "-x264-params", "cabac=0", "-pix_fmt", "yuv420p", "-crf", "22"])
+    # High with the 8x8 transform, CAVLC.
+    make("high-cavlc", ["-c:v", "libx264", "-profile:v", "high", "-x264-params", "cabac=0", "-pix_fmt", "yuv420p", "-crf", "22"])
+    # High with CABAC (the real-world default — the later CABAC stage).
+    make("high-cabac", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "22"])
+    # Fragmented (moof/trun), classic sample tables absent.
+    make("fragmented", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "24",
+                        "-movflags", "frag_keyframe+empty_moov+default_base_moof"])
+    # Two sync samples (more I-frames to open).
+    make("multi-keyframe", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "26",
+                            "-g", "2", "-keyint_min", "2"])
+    # An audio track alongside (parsed, listed, not decoded).
+    make("with-audio", ["-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                        "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "20",
+                        "-c:a", "aac", "-shortest"])
+    print("mp4 corpus done")
+
+
+if __name__ == "__main__":
+    main()

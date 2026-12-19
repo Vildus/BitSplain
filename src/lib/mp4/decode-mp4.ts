@@ -1,0 +1,744 @@
+/**
+ * The MP4 container (ISO BMFF) — S1 of the AVC epic: the nested box
+ * tree parsed with field-level steps, the sample tables resolved into
+ * per-track samples (classic stsc/stco/stsz + fragmented moof/trun),
+ * and the avcC record extracted (the SPS/PPS NALs + the NAL length
+ * size) so the video track's samples can be handed to the AVC decoder.
+ *
+ * Boxes are BIG-endian and byte-aligned; fields render as REAL bit
+ * layouts in the bit stream view. The generator follows the project
+ * pattern: one step per box + one step per meaningful field.
+ */
+import type { DecodeStep, StepBitField } from '../steps'
+
+// ---------------------------------------------------------------------------
+// The container model types
+// ---------------------------------------------------------------------------
+
+/** One extracted sample of a track. */
+export interface Mp4Sample {
+  index: number
+  byteStart: number
+  size: number
+  /** Duration in the track's timescale. */
+  duration: number
+  /** Presentation time (in the track's timescale). */
+  timeStart: number
+  /** A sync sample (an I-frame, for video tracks). */
+  sync: boolean
+  /** From a fragmented track (moof/trun) rather than stsc/stco. */
+  fragmented: boolean
+}
+
+/** The avcC decoder configuration record (ISO 14496-15). */
+export interface Mp4AvcC {
+  /** The NAL length size minus one (usually 3 → 4-byte prefixes). */
+  lengthSizeMinusOne: number
+  /** The sequence parameter sets, as NAL byte ranges. */
+  sps: { byteStart: number; byteEnd: number }[]
+  /** The picture parameter sets. */
+  pps: { byteStart: number; byteEnd: number }[]
+  configurationVersion: number
+  profileIndication: number
+  profileCompat: number
+  levelIndication: number
+}
+
+export interface Mp4Track {
+  id: number
+  /** The hdlr handler type: 'vide', 'soun', … */
+  handler: string
+  /** The track's timescale (ticks per second). */
+  timescale: number
+  /** Presentation dimensions (tkhd, 16.16 fixed point), video only. */
+  width: number
+  height: number
+  /** The sample description fourcc ('avc1', 'mp4a', …). */
+  sampleType: string
+  /** The video track's decoder config, when the track is AVC. */
+  avcC?: Mp4AvcC
+  samples: Mp4Sample[]
+}
+
+export interface Mp4BoxNode {
+  type: string
+  /** Payload byte offset (after the header). */
+  byteStart: number
+  size: number
+  children: Mp4BoxNode[] | null
+  stepIndex: number
+}
+
+export interface Mp4Container {
+  /** The major brand from ftyp. */
+  brand: string
+  /** Movie timescale + duration (from mvhd). */
+  timescale: number
+  duration: number
+  boxes: Mp4BoxNode[]
+  tracks: Mp4Track[]
+}
+
+// ---------------------------------------------------------------------------
+// Reading helpers (big-endian, byte-aligned)
+// ---------------------------------------------------------------------------
+
+const fourCC = (bytes: Uint8Array, at: number): string =>
+  String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
+
+const be16 = (bytes: Uint8Array, at: number): number =>
+  (bytes[at]! << 8) | bytes[at + 1]!
+
+const be24 = (bytes: Uint8Array, at: number): number =>
+  (bytes[at]! << 16) | (bytes[at + 1]! << 8) | bytes[at + 2]!
+
+const be32 = (bytes: Uint8Array, at: number): number =>
+  ((bytes[at]! << 24) | (bytes[at + 1]! << 16) | (bytes[at + 2]! << 8) | bytes[at + 3]!) >>> 0
+
+const be64 = (bytes: Uint8Array, at: number): number =>
+  be32(bytes, at) * 0x1_0000_0000 + be32(bytes, at + 4)
+
+/** Boxes that contain other boxes (recursed into). */
+const CONTAINER_BOXES = new Set([
+  'moov', 'trak', 'edts', 'mdia', 'minf', 'dinf', 'stbl', 'mvex',
+  'moof', 'traf', 'udta', 'mfra', 'sinf', 'schi',
+])
+/** Full boxes (version + flags prefix) that are also containers. */
+const FULL_CONTAINER_BOXES = new Set(['meta'])
+
+/** A field step, with its real byte-aligned bit layout. */
+function field(
+  bytes: Uint8Array,
+  boxType: string,
+  at: number,
+  len: number,
+  field: string,
+  value: number | string,
+  meaning: string,
+  description?: string,
+): DecodeStep & { type: 'mp4:field' } {
+  void bytes
+  const bits: StepBitField[] = [{ group: 'mp4', role: 'structure', bitStart: at * 8, bitEnd: (at + len) * 8, label: `${field} = ${value}` }]
+  return {
+    type: 'mp4:field',
+    category: 'mp4Container',
+    bitStart: at * 8,
+    bitEnd: (at + len) * 8,
+    boxType,
+    field,
+    value: value as number,
+    meaning,
+    description: description ?? `${boxType}.${field}: ${value}`,
+    bitFields: bits,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The track builder (state threaded through the recursion)
+// ---------------------------------------------------------------------------
+
+interface TrackBuilder {
+  id: number
+  handler: string
+  timescale: number
+  width: number
+  height: number
+  sampleType: string
+  avcC?: Mp4AvcC
+  // Classic sample tables.
+  stts: { count: number; delta: number }[]
+  stss: number[] // 1-based sample numbers
+  stsc: { firstChunk: number; samplesPerChunk: number }[]
+  stsz: number[] // per-sample sizes (0 = uniform via sampleSize)
+  stszUniform: number
+  chunkOffsets: number[]
+  samples: Mp4Sample[]
+}
+
+const newTrack = (id: number): TrackBuilder => ({
+  id,
+  handler: '',
+  timescale: 0,
+  width: 0,
+  height: 0,
+  sampleType: '',
+  stts: [],
+  stss: [],
+  stsc: [],
+  stsz: [],
+  stszUniform: 0,
+  chunkOffsets: [],
+  samples: [],
+})
+
+/** Resolve the classic sample table (stsc + stco + stsz + stts + stss). */
+function resolveClassicSamples(t: TrackBuilder): void {
+  if (t.stsz.length === 0 && t.stszUniform > 0 && t.stts.length > 0) {
+    const total = t.stts.reduce((n, e) => n + e.count, 0)
+    for (let i = 0; i < total; i++) t.stsz.push(t.stszUniform)
+  }
+  if (t.chunkOffsets.length === 0 || t.stsz.length === 0) return
+  // stsc: which chunk holds which samples. Entries are (first_chunk,
+  // samples_per_chunk, description); sample i lives in the chunk whose
+  // range covers it.
+  const sizes = t.stsz.length > 0 ? t.stsz : []
+  let sample = 0
+  let time = 0
+  let sttsEntry = 0
+  let sttsLeft = t.stts.length > 0 ? t.stts[0]!.count : 0
+  const durationOf = (): number => {
+    while (sttsLeft === 0 && sttsEntry + 1 < t.stts.length) {
+      sttsEntry++
+      sttsLeft = t.stts[sttsEntry]!.count
+    }
+    if (sttsLeft > 0) {
+      sttsLeft--
+      return t.stts[sttsEntry]!.delta
+    }
+    return t.stts.length > 0 ? t.stts.at(-1)!.delta : 0
+  }
+  const syncSet = new Set(t.stss)
+  for (let chunk = 0; chunk < t.chunkOffsets.length; chunk++) {
+    // The stsc entry in effect for this chunk.
+    let perChunk = 0
+    for (let e = t.stsc.length - 1; e >= 0; e--) {
+      if (t.stsc[e]!.firstChunk <= chunk + 1) {
+        perChunk = t.stsc[e]!.samplesPerChunk
+        break
+      }
+    }
+    if (perChunk === 0) continue
+    let offset = t.chunkOffsets[chunk]!
+    for (let i = 0; i < perChunk && sample < sizes.length; i++) {
+      const size = sizes[sample]!
+      const duration = durationOf()
+      t.samples.push({
+        index: sample,
+        byteStart: offset,
+        size,
+        duration,
+        timeStart: time,
+        sync: syncSet.has(sample + 1),
+        fragmented: false,
+      })
+      offset += size
+      time += duration
+      sample++
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------
+
+export function* decodeMp4Steps(
+  bytes: Uint8Array,
+): Generator<DecodeStep, Mp4Container> {
+  if (bytes.length < 12 || fourCC(bytes, 4) !== 'ftyp') {
+    throw new Error('not an MP4 file (no ftyp box at the start)')
+  }
+
+  const trackList: TrackBuilder[] = []
+  const tracksById = new Map<number, TrackBuilder>()
+  let currentTrack: TrackBuilder | null = null
+  let brand = ''
+  let timescale = 0
+  let duration = 0
+  const boxes: Mp4BoxNode[] = []
+  // Fragmented state.
+  let moofBase = 0 // the current moof's start (default-base-is-moof)
+  let trafTrackId = 0
+  let trafBaseDataOffset: number | null = null
+  let trafDefaultDuration = 0
+  let trafDefaultSize = 0
+  let trafDefaultSync = true
+  let tfdtBase = 0
+  let trafHasTfdt = false
+
+  /** Parse one box (recursively); returns the box node. */
+  const parseBox = function* (
+    at: number,
+    end: number,
+    depth: number,
+  ): Generator<DecodeStep, Mp4BoxNode | null> {
+    if (at + 8 > end) return null
+    let size = be32(bytes, at)
+    const type = fourCC(bytes, at + 4)
+    let headerSize = 8
+    if (size === 1) {
+      size = be64(bytes, at + 8)
+      headerSize = 16
+    } else if (size === 0) {
+      size = end - at
+    }
+    if (size < headerSize || at + size > end) {
+      throw new Error(`box ${type} at byte ${at} has an invalid size (${size})`)
+    }
+    const payloadStart = at + headerSize
+    const payloadEnd = at + size
+    const isContainer = CONTAINER_BOXES.has(type) || FULL_CONTAINER_BOXES.has(type)
+    const step: DecodeStep = {
+      type: 'mp4:box',
+      category: 'mp4Container',
+      bitStart: at * 8,
+      bitEnd: payloadStart * 8,
+      boxType: type,
+      size,
+      byteStart: payloadStart,
+      depth,
+      container: isContainer,
+      description:
+        `Box ${type} (depth ${depth}): ${size.toLocaleString()} B` +
+        (type === 'mdat' ? ' — the media payload (the samples)' : isContainer ? ' — a container, recursed below' : ''),
+    }
+    yield step
+    const node: Mp4BoxNode = {
+      type,
+      byteStart: payloadStart,
+      size,
+      children: isContainer ? [] : null,
+      stepIndex: -1,
+    }
+
+    let cursor = payloadStart
+    if (type === 'ftyp') {
+      brand = fourCC(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'major_brand', brand, `the file's major brand: ${brand}`)
+      yield field(bytes, type, cursor + 4, 4, 'minor_version', be32(bytes, cursor + 4), "the brand's minor version")
+      const compatCount = Math.floor((payloadEnd - cursor - 8) / 4)
+      for (let i = 0; i < compatCount; i++) {
+        const b = fourCC(bytes, cursor + 8 + i * 4)
+        yield field(bytes, type, cursor + 8 + i * 4, 4, `compatible_brand`, b, `also compatible with ${b}`)
+      }
+    } else if (type === 'mdat') {
+      // The payload's byte range is the node's; nothing to parse.
+    } else if (type === 'mvhd') {
+      const version = bytes[cursor]!
+      cursor += 4
+      // After version+flags: v0 = creation(4) modification(4) then
+      // timescale(4) duration(4); v1 = creation(8) modification(8)
+      // then timescale(4) duration(8).
+      if (version === 1) {
+        yield field(bytes, type, cursor + 16, 4, 'timescale', be32(bytes, cursor + 16), 'movie ticks per second')
+        timescale = be32(bytes, cursor + 16)
+        yield field(bytes, type, cursor + 20, 8, 'duration', be64(bytes, cursor + 20), "the movie's duration in ticks")
+        duration = be64(bytes, cursor + 20)
+      } else {
+        yield field(bytes, type, cursor + 8, 4, 'timescale', be32(bytes, cursor + 8), 'movie ticks per second')
+        timescale = be32(bytes, cursor + 8)
+        yield field(bytes, type, cursor + 12, 4, 'duration', be32(bytes, cursor + 12), "the movie's duration in ticks")
+        duration = be32(bytes, cursor + 12)
+      }
+    } else if (type === 'trak') {
+      currentTrack = newTrack(trackList.length + 1)
+      trackList.push(currentTrack)
+    } else if (type === 'tkhd') {
+      const version = bytes[cursor]!
+      const trackIdAt = cursor + (version === 1 ? 20 : 12)
+      const id = be32(bytes, trackIdAt)
+      yield field(bytes, type, trackIdAt, 4, 'track_id', id, `track ${id}`)
+      if (currentTrack) {
+        currentTrack.id = id
+        tracksById.set(id, currentTrack)
+      }
+      const dimsAt = payloadEnd - 8
+      const w = be32(bytes, dimsAt) / 65536
+      const h = be32(bytes, dimsAt + 4) / 65536
+      yield field(bytes, type, dimsAt, 4, 'width', w, `presentation width ${w} (16.16 fixed point)`)
+      yield field(bytes, type, dimsAt + 4, 4, 'height', h, `presentation height ${h}`)
+      if (currentTrack) {
+        currentTrack.width = w
+        currentTrack.height = h
+      }
+    } else if (type === 'mdhd') {
+      // After version+flags: v0 = creation(4) modification(4) then
+      // timescale(4) duration(4); v1 = creation(8) modification(8)
+      // then timescale(4) duration(8).
+      const version = bytes[cursor]!
+      const tsAt = cursor + (version === 1 ? 20 : 12)
+      const ts = be32(bytes, tsAt)
+      yield field(bytes, type, tsAt, 4, 'timescale', ts, "this track's ticks per second")
+      if (currentTrack) currentTrack.timescale = ts
+    } else if (type === 'hdlr') {
+      const handler = fourCC(bytes, cursor + 8)
+      yield field(bytes, type, cursor + 8, 4, 'handler_type', handler, handler === 'vide' ? 'a video track' : handler === 'soun' ? 'an audio track' : `a ${handler} track`)
+      if (currentTrack) currentTrack.handler = handler
+    } else if (type === 'stsd') {
+      cursor += 4 // version+flags, entry_count
+      yield field(bytes, type, cursor, 4, 'entry_count', be32(bytes, cursor), 'how many sample descriptions follow')
+      cursor += 4
+      while (cursor + 8 <= payloadEnd) {
+        const entrySize = be32(bytes, cursor)
+        const entryType = fourCC(bytes, cursor + 4)
+        const entryEnd = cursor + entrySize
+        if (entryEnd > payloadEnd) break
+        yield {
+          type: 'mp4:box',
+          category: 'mp4Container',
+          bitStart: cursor * 8,
+          bitEnd: (cursor + 8) * 8,
+          boxType: entryType,
+          size: entrySize,
+          byteStart: cursor + 8,
+          depth: depth + 1,
+          container: true,
+          description: `Sample description: ${entryType}${entryType === 'avc1' ? ' — an AVC (H.264) video sample entry' : ''}`,
+        }
+        if (entryType === 'avc1') {
+          const w = be16(bytes, cursor + 32)
+          const h = be16(bytes, cursor + 34)
+          if (currentTrack) {
+            if (!currentTrack.width) currentTrack.width = w
+            if (!currentTrack.height) currentTrack.height = h
+            currentTrack.sampleType = 'avc1'
+          }
+          // Walk the entry's sub-boxes to find avcC.
+          let sub = cursor + 8 + 78
+          while (sub + 8 <= entryEnd) {
+            const subSize = be32(bytes, sub)
+            const subType = fourCC(bytes, sub + 4)
+            if (subSize < 8 || sub + subSize > entryEnd) break
+            yield {
+              type: 'mp4:box',
+              category: 'mp4Container',
+              bitStart: sub * 8,
+              bitEnd: (sub + 8) * 8,
+              boxType: subType,
+              size: subSize,
+              byteStart: sub + 8,
+              depth: depth + 2,
+              container: false,
+              description:
+                subType === 'avcC'
+                  ? 'The AVC decoder configuration record: the SPS and PPS NALs'
+                  : `Sample entry sub-box ${subType}`,
+            }
+            if (subType === 'avcC') {
+              const avcC = parseAvcC(bytes, sub + 8, sub + subSize, depth + 3)
+              for (const f of avcC.fields) yield f
+              if (currentTrack) currentTrack.avcC = avcC.avcC
+            }
+            sub += subSize
+          }
+        } else if (currentTrack) {
+          currentTrack.sampleType = currentTrack.sampleType || entryType
+        }
+        cursor = entryEnd
+      }
+    } else if (type === 'stts') {
+      cursor += 4
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} (run-length) duration entries`)
+      cursor += 4
+      for (let i = 0; i < count && cursor + 8 <= payloadEnd; i++) {
+        const cnt = be32(bytes, cursor)
+        const delta = be32(bytes, cursor + 4)
+        yield field(bytes, type, cursor, 8, `entry_${i}`, cnt, `${cnt} sample${cnt === 1 ? '' : 's'} of ${delta} ticks each`)
+        if (currentTrack) currentTrack.stts.push({ count: cnt, delta })
+        cursor += 8
+      }
+    } else if (type === 'stss') {
+      cursor += 4
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} sync samples (I-frames)`)
+      cursor += 4
+      for (let i = 0; i < count && cursor + 4 <= payloadEnd; i++) {
+        const n = be32(bytes, cursor)
+        if (i < 8 || i === count - 1) {
+          yield field(bytes, type, cursor, 4, `sync_sample_${i}`, n, `sample ${n} is a sync sample (an I-frame)`)
+        }
+        if (currentTrack) currentTrack.stss.push(n)
+        cursor += 4
+      }
+    } else if (type === 'stsc') {
+      cursor += 4
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} sample-to-chunk entries`)
+      cursor += 4
+      for (let i = 0; i < count && cursor + 12 <= payloadEnd; i++) {
+        const firstChunk = be32(bytes, cursor)
+        const per = be32(bytes, cursor + 4)
+        yield field(bytes, type, cursor, 12, `entry_${i}`, firstChunk, `chunks ${firstChunk}… hold ${per} samples each`)
+        if (currentTrack) currentTrack.stsc.push({ firstChunk, samplesPerChunk: per })
+        cursor += 12
+      }
+    } else if (type === 'stsz') {
+      cursor += 4
+      const uniform = be32(bytes, cursor)
+      const count = be32(bytes, cursor + 4)
+      yield field(bytes, type, cursor, 4, 'sample_size', uniform, uniform === 0 ? 'per-sample sizes follow' : `every sample is ${uniform} B`)
+      yield field(bytes, type, cursor + 4, 4, 'sample_count', count, `${count} samples`)
+      if (currentTrack) currentTrack.stszUniform = uniform
+      cursor += 8
+      if (uniform === 0) {
+        for (let i = 0; i < count && cursor + 4 <= payloadEnd; i++) {
+          const s = be32(bytes, cursor)
+          if (currentTrack) currentTrack.stsz.push(s)
+          if (i < 4 || i === count - 1) {
+            yield field(bytes, type, cursor, 4, `size_${i}`, s, `sample ${i + 1} is ${s} B`)
+          }
+          cursor += 4
+        }
+      }
+    } else if (type === 'stco' || type === 'co64') {
+      cursor += 4
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} chunk offsets`)
+      cursor += 4
+      for (let i = 0; i < count && cursor + (type === 'stco' ? 4 : 8) <= payloadEnd; i++) {
+        const off = type === 'stco' ? be32(bytes, cursor) : be64(bytes, cursor)
+        if (currentTrack) currentTrack.chunkOffsets.push(off)
+        if (i < 4 || i === count - 1) {
+          yield field(bytes, type, cursor, type === 'stco' ? 4 : 8, `chunk_${i}`, off, `chunk ${i + 1} starts at byte ${off}`)
+        }
+        cursor += type === 'stco' ? 4 : 8
+      }
+    } else if (type === 'moof') {
+      moofBase = at
+    } else if (type === 'mfhd') {
+      cursor += 4
+      yield field(bytes, type, cursor, 4, 'sequence_number', be32(bytes, cursor), "the movie fragment's sequence number")
+    } else if (type === 'tfhd') {
+      cursor += 4
+      const flags = be24(bytes, cursor - 3)
+      trafTrackId = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'track_id', trafTrackId, `fragment of track ${trafTrackId}`)
+      cursor += 4
+      trafBaseDataOffset = null
+      trafDefaultDuration = 0
+      trafDefaultSize = 0
+      trafHasTfdt = false
+      trafDefaultSync = false // without flags info, assume non-sync
+      if (flags & 0x000001) {
+        trafBaseDataOffset = be64(bytes, cursor)
+        yield field(bytes, type, cursor, 8, 'base_data_offset', trafBaseDataOffset, `the fragment's data starts at byte ${trafBaseDataOffset}`)
+        cursor += 8
+      }
+      if (flags & 0x000008) {
+        trafDefaultDuration = be32(bytes, cursor)
+        yield field(bytes, type, cursor, 4, 'default_sample_duration', trafDefaultDuration, `${trafDefaultDuration} ticks per sample by default`)
+        cursor += 4
+      }
+      if (flags & 0x000010) {
+        trafDefaultSize = be32(bytes, cursor)
+        yield field(bytes, type, cursor, 4, 'default_sample_size', trafDefaultSize, `${trafDefaultSize} B per sample by default`)
+        cursor += 4
+      }
+      if (flags & 0x000020) {
+        const f = be32(bytes, cursor)
+        trafDefaultSync = (f & 0x01000000) === 0 // sample_is_non_sync_sample bit
+        yield field(bytes, type, cursor, 4, 'default_sample_flags', f, trafDefaultSync ? 'sync samples by default' : 'non-sync samples by default')
+        cursor += 4
+      }
+    } else if (type === 'tfdt') {
+      const version = bytes[cursor]!
+      cursor += 4
+      trafHasTfdt = true
+      tfdtBase = version === 1 ? be64(bytes, cursor) : be32(bytes, cursor)
+      yield field(bytes, type, cursor, version === 1 ? 8 : 4, 'baseMediaDecodeTime', tfdtBase, `the fragment's first sample decodes at tick ${tfdtBase}`)
+    } else if (type === 'trun') {
+      cursor += 4
+      const flags = be24(bytes, cursor - 3)
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'sample_count', count, `${count} samples in this fragment`)
+      cursor += 4
+      let dataOffset = 0
+      if (flags & 0x000001) {
+        dataOffset = be32(bytes, cursor) | 0
+        yield field(bytes, type, cursor, 4, 'data_offset', dataOffset, `the samples start ${dataOffset} B from the fragment's base`)
+        cursor += 4
+      }
+      // first_sample_flags (0x000004) is a SINGLE u32 after
+      // data_offset (the first sample's flags); per-sample flags
+      // are 0x000400.
+      let firstSampleSync: boolean | null = null
+      if (flags & 0x000004) {
+        const f = be32(bytes, cursor)
+        firstSampleSync = (f & 0x01000000) === 0
+        yield field(bytes, type, cursor, 4, 'first_sample_flags', f, firstSampleSync ? 'the first sample is a sync sample' : 'the first sample is not a sync sample')
+        cursor += 4
+      }
+      const perDuration = flags & 0x000100
+      const perSize = flags & 0x000200
+      const perFlags = flags & 0x000400
+      const perCts = flags & 0x000800
+      // Base: default-base-is-moof, or tfhd's base_data_offset.
+      const base = trafBaseDataOffset !== null ? trafBaseDataOffset : moofBase
+      const track = tracksById.get(trafTrackId) ?? (() => {
+        const t = newTrack(trafTrackId)
+        tracksById.set(trafTrackId, t)
+        trackList.push(t)
+        return t
+      })()
+      let offset = base + dataOffset
+      let time = trafHasTfdt ? tfdtBase : 0
+      const fragIndex = track.samples.length
+      for (let i = 0; i < count; i++) {
+        let dur = trafDefaultDuration
+        let size = trafDefaultSize
+        let sync = trafDefaultSync
+        if (i === 0 && firstSampleSync !== null) sync = firstSampleSync
+        if (perDuration) {
+          dur = be32(bytes, cursor)
+          cursor += 4
+        }
+        if (perSize) {
+          size = be32(bytes, cursor)
+          cursor += 4
+        }
+        if (perFlags) {
+          const f = be32(bytes, cursor)
+          sync = (f & 0x01000000) === 0
+          cursor += 4
+        }
+        if (perCts) cursor += 4
+        track.samples.push({
+          index: fragIndex + i,
+          byteStart: offset,
+          size,
+          duration: dur,
+          timeStart: time,
+          sync,
+          fragmented: true,
+        })
+        offset += size
+        time += dur
+      }
+    }
+
+    if (isContainer) {
+      // 'meta' carries a version+flags before its children.
+      let childStart = payloadStart
+      if (FULL_CONTAINER_BOXES.has(type) && type === 'meta') childStart += 4
+      cursor = childStart
+      while (cursor + 8 <= payloadEnd) {
+        const childStart = cursor
+        const child = yield* parseBox(cursor, payloadEnd, depth + 1)
+        if (!child) break
+        node.children!.push(child)
+        cursor = nextBoxEnd(childStart, bytes, payloadEnd)
+      }
+      // A trak's builder must not outlive its box (a later udta/meta
+      // hdlr would otherwise clobber the track's handler).
+      if (type === 'trak') currentTrack = null
+    }
+    return node
+  }
+
+  let at = 0
+  while (at + 8 <= bytes.length) {
+    const node = yield* parseBox(at, bytes.length, 0)
+    if (!node) break
+    boxes.push(node)
+    at = nextBoxEnd(at, bytes, bytes.length)
+  }
+
+  // Finish the classic sample tables.
+  for (const t of trackList) resolveClassicSamples(t)
+  // Sort each track's samples chronologically (fragmented files mix
+  // classic prologue samples and fragments).
+  for (const t of trackList) {
+    t.samples.sort((a, b) => a.timeStart - b.timeStart)
+    t.samples.forEach((s, i) => (s.index = i))
+  }
+
+  return {
+    brand,
+    timescale,
+    duration,
+    boxes,
+    tracks: [...trackList]
+      .sort((a, b) => a.id - b.id)
+      .map((t) => ({
+        id: t.id,
+        handler: t.handler,
+        timescale: t.timescale,
+        width: t.width,
+        height: t.height,
+        sampleType: t.sampleType,
+        avcC: t.avcC,
+        samples: t.samples,
+      })),
+  }
+}
+
+/** The byte after the box starting at `at` (size + header). */
+function nextBoxEnd(at: number, bytes: Uint8Array, limit: number): number {
+  let size = be32(bytes, at)
+  if (size === 1) {
+    size = be64(bytes, at + 8)
+  } else if (size === 0) {
+    return limit
+  }
+  return at + size
+}
+
+/** The avcC record: the AVC configuration (SPS/PPS NALs). */
+function parseAvcC(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  depth: number,
+): { avcC: Mp4AvcC; fields: (DecodeStep & { type: 'mp4:field' })[] } {
+  const fields: (DecodeStep & { type: 'mp4:field' })[] = []
+  const push = (
+    at: number,
+    len: number,
+    field: string,
+    value: number | string,
+    meaning: string,
+  ): void => {
+    fields.push({
+      type: 'mp4:field',
+      category: 'mp4Container',
+      bitStart: at * 8,
+      bitEnd: (at + len) * 8,
+      boxType: 'avcC',
+      field,
+      value: value as number,
+      meaning,
+      description: `avcC.${field}: ${value}`,
+      bitFields: [{ group: 'mp4', role: 'structure', bitStart: at * 8, bitEnd: (at + len) * 8, label: `${field} = ${value}` }],
+    })
+  }
+  void depth
+  let at = start
+  const configurationVersion = bytes[at]!
+  push(at, 1, 'configurationVersion', configurationVersion, 'must be 1')
+  const profileIndication = bytes[at + 1]!
+  push(at + 1, 1, 'AVCProfileIndication', profileIndication, `the profile (${profileIndication === 66 ? 'baseline' : profileIndication === 77 ? 'main' : profileIndication === 100 ? 'high' : profileIndication})`)
+  const profileCompat = bytes[at + 2]!
+  push(at + 2, 1, 'profile_compatibility', profileCompat, "the profile's constraint flags")
+  const levelIndication = bytes[at + 3]!
+  push(at + 3, 1, 'levelIndication', levelIndication, `level ${levelIndication / 10}`)
+  const lengthSizeMinusOne = bytes[at + 4]! & 0x03
+  push(at + 4, 1, 'lengthSizeMinusOne', lengthSizeMinusOne, `each NAL is prefixed with ${lengthSizeMinusOne + 1} length bytes`)
+  at += 5
+  const numSps = bytes[at]! & 0x1f
+  push(at, 1, 'numOfSequenceParameterSets', numSps, `${numSps} sequence parameter set${numSps === 1 ? '' : 's'}`)
+  at += 1
+  const sps: { byteStart: number; byteEnd: number }[] = []
+  for (let i = 0; i < numSps && at + 2 <= end; i++) {
+    const len = be16(bytes, at)
+    const nalStart = at + 2
+    sps.push({ byteStart: nalStart, byteEnd: nalStart + len })
+    push(at, 2 + len, `sps_${i}`, len, `sequence parameter set ${i}: ${len} B — parsed by the AVC decoder`)
+    at = nalStart + len
+  }
+  const numPps = bytes[at]!
+  push(at, 1, 'numOfPictureParameterSets', numPps, `${numPps} picture parameter set${numPps === 1 ? '' : 's'}`)
+  at += 1
+  const pps: { byteStart: number; byteEnd: number }[] = []
+  for (let i = 0; i < numPps && at + 2 <= end; i++) {
+    const len = be16(bytes, at)
+    const nalStart = at + 2
+    pps.push({ byteStart: nalStart, byteEnd: nalStart + len })
+    push(at, 2 + len, `pps_${i}`, len, `picture parameter set ${i}: ${len} B`)
+    at = nalStart + len
+  }
+  return {
+    avcC: { lengthSizeMinusOne, sps, pps, configurationVersion, profileIndication, profileCompat, levelIndication },
+    fields,
+  }
+}

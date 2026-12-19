@@ -30,6 +30,7 @@ export type StepCategory =
   | 'brContainer'
   | 'lz4Container'
   | 'webpContainer'
+  | 'mp4Container'
   | 'vp8Header'
   | 'vp8'
   | 'mp3Container'
@@ -2565,6 +2566,33 @@ export interface WebpFrameStep extends StepBase {
   isKey: boolean
 }
 
+/** One MP4 box (ISOBMFF): the container's nested structure unit. */
+export interface Mp4BoxStep extends StepBase {
+  type: 'mp4:box'
+  /** The four-character box type, e.g. 'moov' or 'stbl'. */
+  boxType: string
+  /** Total box size in bytes (header included). */
+  size: number
+  /** Payload byte offset (after the size+type header). */
+  byteStart: number
+  /** Nesting depth (0 = top level). */
+  depth: number
+  /** Whether the parser recursed into this box. */
+  container: boolean
+}
+
+/** One field of an MP4 box — a REAL byte-aligned big-endian layout. */
+export interface Mp4FieldStep extends StepBase {
+  type: 'mp4:field'
+  /** The owning box's type. */
+  boxType: string
+  field: string
+  value: number | string
+  /** The human meaning of the value. */
+  meaning: string
+  bitFields?: StepBitField[]
+}
+
 /** One macroblock's mode decisions (segment, skip, luma/chroma modes). */
 export interface Vp8MbStep extends StepBase {
   type: 'vp8:mb'
@@ -3224,6 +3252,8 @@ export type DecodeStep =
   | WebpAnimStep
   | WebpAnmfStep
   | WebpFrameStep
+  | Mp4BoxStep
+  | Mp4FieldStep
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep
@@ -3286,6 +3316,7 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   brContainer: 'brotli container',
   lz4Container: 'lz4 container',
   webpContainer: 'webp container',
+  mp4Container: 'mp4 container',
   vp8Header: 'vp8 header',
   vp8: 'vp8 decode',
   mp3Container: 'mp3 container',

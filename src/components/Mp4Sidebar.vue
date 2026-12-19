@@ -1,0 +1,112 @@
+<script setup lang="ts">
+/**
+ * The MP4 sidebar: the nested box tree (expandable, the zip-folder
+ * pattern) and the video track's sample list — sync samples (I-frames)
+ * marked. The AVC decode of a sample comes in the later stages; for
+ * now the list is the map of what the file contains.
+ */
+import { computed, ref } from 'vue'
+
+import Mp4BoxRow from '@/components/Mp4BoxRow.vue'
+import type { Mp4BoxNode } from '@/lib/mp4/decode-mp4'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+
+const model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mp4' ? m : null
+})
+
+/** Which boxes are expanded (by "depth:path" key; top level open). */
+const expanded = ref(new Set<string>())
+function toggle(key: string): void {
+  const next = new Set(expanded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expanded.value = next
+}
+
+/** Clicking a box jumps the timeline to its step. */
+function goToBox(box: Mp4BoxNode): void {
+  if (box.stepIndex >= 0) {
+    timeline.pause()
+    timeline.goTo(box.stepIndex)
+  }
+}
+
+function fmtTime(ticks: number, timescale: number): string {
+  if (timescale <= 0) return `${ticks}`
+  return (ticks / timescale).toFixed(2)
+}
+
+const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
+const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
+</script>
+
+<template>
+  <nav data-testid="mp4-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
+    <template v-if="model">
+      <section>
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">file</h3>
+        <p class="text-slate-300">
+          MP4 · brand {{ model.brand || '?' }}
+          <span class="text-slate-500">· {{ model.tracks.length }} track{{ model.tracks.length === 1 ? '' : 's' }} ·
+            {{ model.durationSec.toFixed(2) }} s</span>
+        </p>
+        <p v-if="model.error" class="text-rose-400">{{ model.error }}</p>
+      </section>
+
+      <section>
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">box tree</h3>
+        <ul class="space-y-0.5 font-mono text-[11px]">
+          <template v-for="box in model.boxes" :key="box.type + box.byteStart">
+            <Mp4BoxRow
+              :box="box"
+              :parent-key="''"
+              :expanded="expanded"
+              :depth="0"
+              @toggle="toggle"
+              @go-to="goToBox"
+            />
+          </template>
+        </ul>
+      </section>
+
+      <section v-if="model.tracks.length">
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">tracks</h3>
+        <ul class="space-y-0.5">
+          <li v-for="t in model.tracks" :key="t.id" class="font-mono text-[11px] text-slate-400">
+            {{ t.handler }} ({{ t.sampleType || '?' }}) · {{ t.samples.length }} samples ·
+            {{ t.timescale }} ticks/s
+            <span v-if="t.width"> · {{ t.width }}×{{ t.height }}</span>
+            <span v-if="t.avcC"> · avcC ({{ t.avcC.sps.length }} SPS, {{ t.avcC.pps.length }} PPS)</span>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="videoSamples.length">
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">video samples</h3>
+        <p class="mb-1 text-slate-500">
+          {{ videoSamples.length }} samples · {{ syncCount }} sync (I-frame{{ syncCount === 1 ? '' : 's' }})
+        </p>
+        <ul class="max-h-72 space-y-0.5 overflow-y-auto">
+          <li v-for="s in videoSamples" :key="s.index">
+            <span
+              class="block rounded border px-2 py-1 font-mono text-[11px]"
+              :class="s.sync ? 'border-sky-800 bg-sky-950/30 text-sky-300' : 'border-slate-800 text-slate-500'"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s${s.sync ? ' — a sync sample (I-frame)' : ''}`"
+            >
+              {{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
+              {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s
+              <span v-if="s.sync" class="text-sky-400">· I</span>
+              <span v-if="s.fragmented" class="text-slate-600">· frag</span>
+            </span>
+          </li>
+        </ul>
+      </section>
+    </template>
+  </nav>
+</template>

@@ -27,6 +27,10 @@ import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
 import { decodeWebp } from '@/lib/webp/webp-model'
 import { decodeMp3 } from '@/lib/mp3/mp3-model'
 import { hdrValid } from '@/lib/mp3/decode-mp3-container'
+import { decodeMp4 } from '@/lib/mp4/mp4-model'
+
+const fourCCAt = (bytes: Uint8Array, at: number): string =>
+  String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
 
 export interface FormatPlugin {
   id: string
@@ -122,6 +126,17 @@ export const lzmaFormat: FormatPlugin = {
       bytes[1] === 0x4c &&
       bytes[2] === 0x61 &&
       bytes[3] === 0x43
+    ) {
+      return false
+    }
+    // MP4 files: a 0x00 first byte (the box size's high byte) is a
+    // valid properties byte and byte 13 is routinely zero.
+    if (
+      bytes.length >= 8 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
     ) {
       return false
     }
@@ -398,6 +413,20 @@ export const mp3Format: FormatPlugin = {
   },
 }
 
+export const mp4Format: FormatPlugin = {
+  id: 'mp4',
+  name: 'MP4 (ISO BMFF / AVC)',
+  extensions: ['mp4', 'm4v'],
+  detect(bytes) {
+    // An MP4 file starts with a box whose type is 'ftyp'. (A size-0 or
+    // 64-bit first box is not ftyp in practice.)
+    return bytes.length >= 8 && fourCCAt(bytes, 4) === 'ftyp'
+  },
+  decode(bytes, fileName) {
+    return decodeMp4(bytes, fileName)
+  },
+}
+
 export const registry: FormatPlugin[] = [
   gzipFormat,
   zipFormat,
@@ -415,6 +444,7 @@ export const registry: FormatPlugin[] = [
   lz4Format,
   opusFormat,
   mp3Format,
+  mp4Format,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

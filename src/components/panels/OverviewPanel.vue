@@ -133,6 +133,11 @@ const mp3Model = computed(() => {
   return m?.kind === 'mp3' ? m : null
 })
 
+const mp4Model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mp4' ? m : null
+})
+
 // ---- mp3 summary stats ----
 const mp3Stats = computed(() => {
   const m = mp3Model.value
@@ -828,6 +833,65 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             </span>
           </button>
         </div>
+      </section>
+    </template>
+
+    <template v-else-if="mp4Model">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">container</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎬 {{ mp4Model.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            MP4 (ISO BMFF) · brand {{ mp4Model.brand || '?' }} ·
+            {{ mp4Model.fileSize.toLocaleString() }} bytes ·
+            {{ mp4Model.boxes.length }} top-level box{{ mp4Model.boxes.length === 1 ? '' : 'es' }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">tracks</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ mp4Model.tracks.length }} track{{ mp4Model.tracks.length === 1 ? '' : 's' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            <template v-for="(t, i) in mp4Model.tracks" :key="t.id">
+              <template v-if="i > 0"> · </template>
+              {{ t.handler }} ({{ t.sampleType || '?' }}),
+              {{ t.samples.length }} samples
+            </template>
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">video</p>
+          <p v-if="mp4Model.videoTrack" class="mt-1 font-mono text-sm text-emerald-300">
+            {{ mp4Model.videoTrack.width }}×{{ mp4Model.videoTrack.height }}
+          </p>
+          <p v-else class="mt-1 font-mono text-sm text-rose-400">no AVC video track</p>
+          <p class="text-xs text-slate-500">
+            <template v-if="mp4Model.videoTrack">
+              {{
+                mp4Model.videoTrack.samples.filter((s) => s.sync).length
+              }}
+              sync samples (I-frames) ·
+              {{ mp4Model.videoTrack.samples.length }} total ·
+              {{ mp4Model.durationSec.toFixed(2) }} s
+            </template>
+            <template v-else>the AVC decoder arrives in the next stages</template>
+          </p>
+        </div>
+      </section>
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          An MP4 file is a tree of <span class="text-slate-200">boxes</span> (ISO BMFF): each is a
+          4-character type, a size, and a payload — some containing others. The
+          <span class="text-slate-200">moov</span> box holds the movie: tracks, their sample
+          tables (which bytes of <span class="text-slate-200">mdat</span> belong to which
+          sample, in what order, for how long), and the decoder configuration — for AVC video,
+          the <span class="text-slate-200">avcC</span> record with the SPS and PPS. The step
+          log walks the tree box by box, field by field; the sidebar's tree mirrors it and
+          jumps to any box. Sample decoding (the AVC bitstream inside
+          <span class="text-slate-200">mdat</span>) arrives in the next stages.
+        </p>
       </section>
     </template>
 

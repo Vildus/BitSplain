@@ -176,6 +176,8 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded WebP is lossy (a decoded VP8 keyframe). */
   const isLossyWebp = computed(() => isWebp.value && model.value?.kind === 'webp' && model.value.lossy)
+  /** True when the loaded file is an MP4 container. */
+  const isMp4 = computed(() => model.value?.kind === 'mp4')
   /** True when the loaded WebP is lossy WITH an ALPH alpha channel —
    *  it carries a whole VP8L sub-image (codes, pixels, rows). */
   const isLossyWebpWithAlpha = computed(
@@ -215,7 +217,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp' || m.kind === 'mp4') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -248,6 +250,7 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') return m.output
+    if (m.kind === 'mp4') return new Uint8Array(0)
     if (m.kind === 'opus') {
       const seg = activeOpusSegment.value
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
@@ -700,6 +703,7 @@ export const useFileStore = defineStore('file', () => {
     isLz4,
     isWebp,
     isLossyWebp,
+    isMp4,
     isLossyWebpWithAlpha,
     flacSegmentSize,
     activeFlacSegment,

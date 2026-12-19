@@ -20,6 +20,7 @@ import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
 import OpusSidebar from '@/components/OpusSidebar.vue'
+import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
 import WebpSidebar from '@/components/WebpSidebar.vue'
 import Mp3Sidebar from '@/components/Mp3Sidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
@@ -228,6 +229,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <Lz4Sidebar v-else-if="fileStore.isLz4" />
         <OpusSidebar v-else-if="scopeKind === 'opus'" />
         <Mp3Sidebar v-else-if="scopeKind === 'mp3'" />
+        <Mp4Sidebar v-else-if="fileStore.isMp4" />
         <MemberTree
           v-else
           :members="gzipMembers"

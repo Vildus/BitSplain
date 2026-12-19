@@ -109,6 +109,7 @@ export type LoadedFileModel =
   | import('./opus/opus-model').OpusFileModel
   | import('./webp/webp-model').WebpFileModel
   | import('./mp3/mp3-model').Mp3FileModel
+  | import('./mp4/mp4-model').Mp4FileModel
 
 export interface OutputMeta {
   /** Index of the step that produced each output byte. */

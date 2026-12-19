@@ -154,6 +154,17 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'mp4') {
+    const samples = model.videoTrack?.samples.length ?? 0
+    return {
+      compressed: model.fileSize,
+      output: 0,
+      members: model.tracks.length,
+      membersLabel: `${model.tracks.length} track${model.tracks.length === 1 ? '' : 's'} · ${samples.toLocaleString()} video samples`,
+      blocks: model.boxes.length,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   if (model.kind === 'mp3') {
     const frames = model.frames.length
     let samples = 0
