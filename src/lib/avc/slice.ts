@@ -87,6 +87,17 @@ export function* parseSlice(
     picOrderCntLsb = read.value
     yield fieldStep(read, origin, 'pic_order_cnt_lsb', picOrderCntLsb, `the display-order counter (${picOrderCntLsb})`)
   }
+  // dec_ref_pic_marking (present when nal_ref_idc != 0 — parameter
+  // sets and reference pictures). For IDR: two flags; the non-IDR
+  // forms are the inter epic.
+  if (nal.refIdc !== 0) {
+    if (isIdr) {
+      const noOutput = reader.readBit()
+      yield fieldStep(noOutput, origin, 'no_output_of_prior_pics_flag', noOutput.value, noOutput.value ? 'prior pictures are not output — rare' : 'prior pictures stay in the output buffer (the usual)')
+      const longTerm = reader.readBit()
+      yield fieldStep(longTerm, origin, 'long_term_reference_flag', longTerm.value, longTerm.value ? 'this IDR becomes a long-term reference' : 'references stay short-term (the usual)')
+    }
+  }
   let qpDelta = 0
   let deblockDisabled: boolean | null = null
   let deblockAlphaOffset = 0
