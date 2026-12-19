@@ -37,10 +37,13 @@ describe('opening AVC samples (S3, act I)', () => {
       expect((nals.at(-1) as { nalType: number }).nalType, `${name}: the IDR`).toBe(5)
       const fields = steps.filter((s) => s.type === 'avc:field')
       expect(fields.length, `${name}: slice fields`).toBeGreaterThanOrEqual(8)
-      // The walk's end states the macroblock layer honestly.
-      const last = steps.at(-1) as { field?: string; description?: string }
-      expect(last.field).toBe('macroblock_layer')
-      expect(last.description).toContain('next stage')
+      // The macroblock layer walks: one step per MB, one per residual
+      // block, ending on the slice's trailing bits (the JM-verified
+      // values are pinned in avc-mb-layer.spec.ts).
+      const mbs = steps.filter((s) => s.type === 'avc:mb')
+      const sps = track.avcC!.parsedSps[0]!
+      expect(mbs.length, `${name}: macroblocks`).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
+      expect((steps.at(-1) as { field?: string }).field, `${name}: the walk ends in residuals`).toBe('residual')
       // The slice fields' bit layouts are real (non-empty, in the NAL).
       const nalEnd = (nals.at(-1) as { size: number }).size
       void nalEnd

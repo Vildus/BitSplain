@@ -10,6 +10,7 @@ import os
 import sys
 
 SPEC = "9.2_CAVLC_parsing_process_for_transform_coefficient_levels.md"
+SPEC_EG = "9.1_Parsing_process_for_Exp-Golomb_codes.md"
 
 
 def clean(s: str) -> str:
@@ -35,7 +36,7 @@ def main() -> None:
 
     token: dict[str, list[tuple[int, int, int, int]]] = {}
     tz: dict[int, list[tuple[int, int, int]]] = {k: [] for k in range(1, 16)}
-    tz_chroma2: dict[int, tuple[int, int]] = {}
+    tz_chroma2: dict[int, list[tuple[int, int, int]]] = {k: [] for k in range(1, 4)}
     run: dict[int, list[tuple[int, int, int]]] = {k: [] for k in range(1, 8)}
 
     section: str | None = None
@@ -85,12 +86,13 @@ def main() -> None:
                     tz[7 + k].append((value, length, z))
 
         elif section == "chroma2" and len(cells) == 4 and cells[0].isdigit():
-            # (a) 2x2: [totalZeros, code(idx1..3)].
+            # (a) 2x2: [totalZeros, code(idx1..3)] — tzVlcIndex is
+            # totalCoeff 1..3; each column is a VLC.
             z = int(cells[0])
             for k in (1, 2, 3):
                 if is_code(cells[k]):
                     value, length = parse_bits(cells[k])
-                    tz_chroma2.setdefault(z, (value, length))
+                    tz_chroma2[k].append((value, length, z))
 
         elif section == "run" and len(cells) == 8 and cells[0].isdigit():
             # [runBefore, code(zerosLeft1) … code(zerosLeft7)]; '-' = NA.
@@ -130,14 +132,14 @@ def main() -> None:
         out.append(f"  [{body}], // totalCoeff {k}")
     out.append("]")
     out.append("")
-    out.append("/** Chroma-DC 2×2 total_zeros (Table 9-9a): totalCoeff → [code, bits]. */")
-    out.append("export const TOTAL_ZEROS_CHROMA_DC_2X2: readonly (readonly [number, number] | undefined)[] = [")
-    for total in range(0, 4):
-        v = tz_chroma2.get(total)
-        if v:
-            out.append(f"  [{v[0]}, {v[1]}], // totalCoeff {total}")
-        else:
-            out.append(f"  undefined, // totalCoeff {total}")
+    out.append("/** Chroma-DC 2×2 total_zeros (Table 9-9a), by totalCoeff 1-3:")
+    out.append(" *  [code, codeBits, totalZeros]. */")
+    out.append("export const TOTAL_ZEROS_CHROMA_DC: readonly (readonly (readonly [number, number, number])[])[] = [")
+    out.append("  [], // totalCoeff 0 — no total_zeros read")
+    for k in range(1, 4):
+        entries = tz_chroma2.get(k, [])
+        body = ", ".join(f"[{v}, {l}, {z}]" for v, l, z in entries)
+        out.append(f"  [{body}], // totalCoeff {k}")
     out.append("]")
     out.append("")
     out.append("/** run_before (Table 9-10) by zerosLeft 1..6, >6: [code, codeBits, runBefore]. */")
@@ -147,12 +149,44 @@ def main() -> None:
         body = ", ".join(f"[{v}, {l}, {r}]" for v, l, r in entries)
         out.append(f"  [{body}], // zerosLeft {k if k <= 6 else '>6'}")
     out.append("]")
+    # ---- Table 9-4(a): coded_block_pattern — codeNum -> intra CBP
+    # (chromaArrayType 1/2). The CBP packs luma (bits 0-3) + chroma
+    # (bits 4-5).
+    cbp: list[tuple[int, int]] = []
+    eg_text = open(os.path.join(spec_dir, SPEC_EG)).read()
+    section = None
+    for raw in eg_text.split("\n"):
+        line = raw.strip()
+        if line.startswith("**Table 9-4"):
+            if section == "cbp":
+                break  # the (b) variant (monochrome/4:4:4) — not needed
+            section = "cbp"
+            continue
+        if section == "cbp" and line.startswith("|"):
+            cells = [c.strip().replace("**", "") for c in line.strip("|").split("|")]
+            if len(cells) == 3 and cells[0].isdigit():
+                cbp.append((int(cells[0]), int(cells[1])))
+    # Dedup in FILE order (Table (a) precedes (b); a sort-then-dedup
+    # would let (b)'s smaller values win the duplicate codeNums).
+    deduped: dict[int, int] = {}
+    for code, value in cbp:
+        deduped.setdefault(code, value)
+    cbp = sorted(deduped.items())
+    out.append("")
+    out.append("/** Table 9-4(a), me(v): codeNum -> CBP for Intra_4x4/8x8.")
+    out.append(" *  CBP packs luma (bits 0-3) + chroma (bits 4-5). */")
+    out.append("export const CBP_INTRA: readonly number[] = [")
+    for code, value in cbp:
+        out.append(f"  {value}, // codeNum {code}")
+    out.append("]")
+
     dst = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "lib", "avc", "cavlc-tables.ts")
     open(dst, "w").write("\n".join(out))
     print(
         f"wrote {dst}: tokens "
         + ", ".join(f"{name}={len(token.get(name, []))}" for name in ["01", "23", "4p", "8p", "m1", "m2"])
         + f"; tz {[len(tz[k]) for k in range(1, 16)]}; chroma2 {sorted(tz_chroma2)}; run {[len(run[k]) for k in range(1, 8)]}"
+        + f"; cbp {len(cbp)} entries"
     )
 
 

@@ -340,12 +340,13 @@ export const TOTAL_ZEROS: readonly (readonly (readonly [number, number, number])
   [[0, 1, 0], [1, 1, 1]], // totalCoeff 15
 ]
 
-/** Chroma-DC 2×2 total_zeros (Table 9-9a): totalCoeff → [code, bits]. */
-export const TOTAL_ZEROS_CHROMA_DC_2X2: readonly (readonly [number, number] | undefined)[] = [
-  [1, 1], // totalCoeff 0
-  [1, 2], // totalCoeff 1
-  [1, 3], // totalCoeff 2
-  [0, 3], // totalCoeff 3
+/** Chroma-DC 2×2 total_zeros (Table 9-9a), by totalCoeff 1-3:
+ *  [code, codeBits, totalZeros]. */
+export const TOTAL_ZEROS_CHROMA_DC: readonly (readonly (readonly [number, number, number])[])[] = [
+  [], // totalCoeff 0 — no total_zeros read
+  [[1, 1, 0], [1, 2, 1], [1, 3, 2], [0, 3, 3]], // totalCoeff 1
+  [[1, 1, 0], [1, 2, 1], [0, 2, 2]], // totalCoeff 2
+  [[1, 1, 0], [0, 1, 1]], // totalCoeff 3
 ]
 
 /** run_before (Table 9-10) by zerosLeft 1..6, >6: [code, codeBits, runBefore]. */
@@ -358,4 +359,57 @@ export const RUN_BEFORE: readonly (readonly (readonly [number, number, number])[
   [[3, 2, 0], [2, 2, 1], [3, 3, 2], [2, 3, 3], [1, 3, 4], [0, 3, 5]], // zerosLeft 5
   [[3, 2, 0], [0, 3, 1], [1, 3, 2], [3, 3, 3], [2, 3, 4], [5, 3, 5], [4, 3, 6]], // zerosLeft 6
   [[7, 3, 0], [6, 3, 1], [5, 3, 2], [4, 3, 3], [3, 3, 4], [2, 3, 5], [1, 3, 6], [1, 4, 7], [1, 5, 8], [1, 6, 9], [1, 7, 10], [1, 8, 11], [1, 9, 12], [1, 10, 13], [1, 11, 14]], // zerosLeft >6
+]
+
+/** Table 9-4(a), me(v): codeNum -> CBP for Intra_4x4/8x8.
+ *  CBP packs luma (bits 0-3) + chroma (bits 4-5). */
+export const CBP_INTRA: readonly number[] = [
+  47, // codeNum 0
+  31, // codeNum 1
+  15, // codeNum 2
+  0, // codeNum 3
+  23, // codeNum 4
+  27, // codeNum 5
+  29, // codeNum 6
+  30, // codeNum 7
+  7, // codeNum 8
+  11, // codeNum 9
+  13, // codeNum 10
+  14, // codeNum 11
+  39, // codeNum 12
+  43, // codeNum 13
+  45, // codeNum 14
+  46, // codeNum 15
+  16, // codeNum 16
+  3, // codeNum 17
+  5, // codeNum 18
+  10, // codeNum 19
+  12, // codeNum 20
+  19, // codeNum 21
+  21, // codeNum 22
+  26, // codeNum 23
+  28, // codeNum 24
+  35, // codeNum 25
+  37, // codeNum 26
+  42, // codeNum 27
+  44, // codeNum 28
+  1, // codeNum 29
+  2, // codeNum 30
+  4, // codeNum 31
+  8, // codeNum 32
+  17, // codeNum 33
+  18, // codeNum 34
+  20, // codeNum 35
+  24, // codeNum 36
+  6, // codeNum 37
+  9, // codeNum 38
+  22, // codeNum 39
+  25, // codeNum 40
+  32, // codeNum 41
+  33, // codeNum 42
+  34, // codeNum 43
+  36, // codeNum 44
+  40, // codeNum 45
+  38, // codeNum 46
+  41, // codeNum 47
 ]

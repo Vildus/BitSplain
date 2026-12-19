@@ -18,6 +18,8 @@ export interface AvcSps {
   bitDepthLumaMinus8: number
   bitDepthChromaMinus8: number
   log2MaxFrameNumMinus4: number
+  /** The pic_order_cnt_lsb width − 4 (present iff picOrderCntType 0). */
+  log2MaxPicOrderCntLsbMinus4: number
   picOrderCntType: number
   maxNumRefFrames: number
   picWidthInMbs: number
@@ -153,8 +155,9 @@ export function* parseSps(
   }
   const log2MaxFrameNumMinus4 = yield* ue('log2_max_frame_num_minus4', (v) => `frame numbers are ${v + 4} bits wide (${1 << (v + 4)} values)`)
   const picOrderCntType = yield* ue('pic_order_cnt_type', (v) => `how picture order is counted: ${v === 0 ? 'an explicit counter per frame' : v === 1 ? 'a formula from frame numbers' : 'the display order IS the decode order'}`)
+  let log2MaxPicOrderCntLsbMinus4 = 0
   if (picOrderCntType === 0) {
-    yield* ue('log2_max_pic_order_cnt_lsb_minus4', (v) => `the picture-order counter is ${v + 4} bits wide`)
+    log2MaxPicOrderCntLsbMinus4 = yield* ue('log2_max_pic_order_cnt_lsb_minus4', (v) => `the picture-order counter is ${v + 4} bits wide`)
   } else if (picOrderCntType === 1) {
     yield* u(1, 'delta_pic_order_always_zero_flag', (v) => (v ? 'the offset is always zero' : 'an offset is coded per picture'))
     yield* se('offset_for_non_ref_pic', (v) => `a constant in the order formula (${v})`)
@@ -211,6 +214,7 @@ export function* parseSps(
     bitDepthLumaMinus8,
     bitDepthChromaMinus8,
     log2MaxFrameNumMinus4,
+    log2MaxPicOrderCntLsbMinus4,
     picOrderCntType,
     maxNumRefFrames,
     picWidthInMbs: picWidthInMbsMinus1 + 1,

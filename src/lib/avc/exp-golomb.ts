@@ -59,7 +59,8 @@ export class ExpGolombReader {
   readSe(): AvcRead {
     const ue = this.readUe()
     const k = ue.value
-    const value = k % 2 === 0 ? -(k / 2) : (k + 1) / 2
+    // (0 - k/2) avoids -(0/2) === -0 — se(0) must be +0.
+    const value = k % 2 === 0 ? 0 - k / 2 : (k + 1) / 2
     return { value, bitStart: ue.bitStart, bitEnd: ue.bitEnd }
   }
 }

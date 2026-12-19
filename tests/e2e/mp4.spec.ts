@@ -60,8 +60,9 @@ test.describe('MP4 files', () => {
         types: [...new Set(timeline.steps.map((s: { type: string }) => s.type))],
       }
     })
-    expect(steps.count).toBeLessThan(20) // the sample's own steps only
+    expect(steps.count).toBeGreaterThan(400) // NALs + header + the macroblock walk
     expect(steps.types).toContain('avc:field')
+    expect(steps.types).toContain('avc:mb') // the macroblock layer walks
     expect(steps.types).not.toContain('mp4:box') // the container is gone
     // The breadcrumb returns to the container scope.
     await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()

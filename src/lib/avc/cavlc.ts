@@ -6,7 +6,9 @@
  * is §9.2.2's eleven steps, verbatim.
  */
 import { MsbBitReader } from '../msb-bit-reader'
-import { TOKEN_01, TOKEN_23, TOKEN_4p, TOKEN_8p, TOTAL_ZEROS, RUN_BEFORE } from './cavlc-tables'
+import { TOKEN_01, TOKEN_23, TOKEN_4p, TOKEN_8p, TOKEN_m1, TOTAL_ZEROS, RUN_BEFORE, TOTAL_ZEROS_CHROMA_DC, CBP_INTRA } from './cavlc-tables'
+import type { AvcRead } from './exp-golomb'
+import { RESIDUAL_PARAMS, type ResidualKind } from './mb-layer'
 
 export interface CavlcBlock {
   /** The coefficients in natural (raster) order, [-16..15]. */
@@ -51,13 +53,21 @@ export function readResidualBlock(
   maxNumCoeff: number,
   startIdx = 0,
   endIdx = maxNumCoeff,
+  chromaDc = false,
 ): CavlcBlock {
   const bitStart = r.position
   const coeff = new Int16Array(maxNumCoeff)
 
   // ---- coeff_token (§9.2.1). The table by nC.
+  // Chroma DC (4:2:0): nC = −1 for BOTH Cb and Cr (Table 9-5's
+  // −1/−2 columns split by CHROMA FORMAT — 4:2:0 vs 4:2:2 — not by
+  // component; we support 4:2:0).
   const table =
-    nC >= 8 ? TOKEN_8p : nC >= 4 ? TOKEN_4p : nC >= 2 ? TOKEN_23 : TOKEN_01
+    chromaDc ? TOKEN_m1
+      : nC >= 8 ? TOKEN_8p
+        : nC >= 4 ? TOKEN_4p
+          : nC >= 2 ? TOKEN_23
+            : TOKEN_01
   const token = readFromTable(r, table).entry as readonly [number, number, number, number]
   const trailingOnes = token[2]
   const totalCoeff = token[3]
@@ -94,9 +104,14 @@ export function readResidualBlock(
 
   // ---- The runs (§9.2.3).
   let zerosLeft = 0
-  if (totalCoeff < endIdx - startIdx) {
-    // total_zeros by totalCoeff (= tzVlcIndex).
-    const tz = readFromTable(r, TOTAL_ZEROS[totalCoeff]!).entry as readonly [number, number, number]
+  // §7.3.5.3.4: total_zeros is present iff TotalCoeff < endIdx −
+  // startIdx + 1 (a fully-packed block leaves no room for zeros).
+  if (totalCoeff < endIdx - startIdx + 1) {
+    // total_zeros by totalCoeff (= tzVlcIndex); the chroma DC blocks
+    // have their own table.
+    const tz = chromaDc
+      ? (readFromTable(r, TOTAL_ZEROS_CHROMA_DC[totalCoeff]!).entry as readonly [number, number, number])
+      : (readFromTable(r, TOTAL_ZEROS[totalCoeff]!).entry as readonly [number, number, number])
     zerosLeft = tz[2]
   }
   const runs: number[] = new Array(totalCoeff).fill(0)
@@ -118,4 +133,85 @@ export function readResidualBlock(
     coeff[coeffNum] = levels[i]!
   }
   return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position }
+}
+
+
+/** The CAVLC EntropyReader: Exp-Golomb codes + the residual block
+ *  parser + byte alignment, all over ONE shared bit reader (the
+ *  macroblock layer's entropy seam — CABAC implements the same
+ *  interface in stage S5). `startBit` is where the macroblock data
+ *  begins (after the slice header). */
+export class CavlcReader {
+  private readonly r: MsbBitReader
+  /** The rbsp's last 1 bit — the trailing stop bit. */
+  private readonly stopBit: number
+
+  constructor(private readonly rbsp: Uint8Array, startBit: number) {
+    this.r = new MsbBitReader(rbsp, 0, rbsp.length)
+    this.r.pos = startBit
+    // §7.3.2: the RBSP ends with a stop bit (a 1) + zeros; find it.
+    let last = rbsp.length * 8 - 1
+    while (last >= 0 && ((rbsp[last >> 3]! >>> (7 - (last & 7))) & 1) === 0) last--
+    this.stopBit = Math.max(last, 0)
+  }
+
+  get position(): number {
+    return this.r.position
+  }
+
+  readBit(): AvcRead {
+    const bitStart = this.r.position
+    const value = this.r.readBit()
+    return { value, bitStart, bitEnd: this.r.position }
+  }
+
+  readBits(n: number): AvcRead {
+    const bitStart = this.r.position
+    let value = 0
+    for (let i = 0; i < n; i++) value = (value << 1) | this.r.readBit()
+    return { value, bitStart, bitEnd: this.r.position }
+  }
+
+  readUe(): AvcRead {
+    const bitStart = this.r.position
+    let zeros = 0
+    while (this.r.readBit() === 0) {
+      zeros++
+      if (zeros > 31) throw new Error('Exp-Golomb code longer than 32 bits — corrupt stream?')
+    }
+    let info = 0
+    for (let i = 0; i < zeros; i++) info = (info << 1) | this.r.readBit()
+    return { value: (1 << zeros) - 1 + info, bitStart, bitEnd: this.r.position }
+  }
+
+  readSe(): AvcRead {
+    const ue = this.readUe()
+    const k = ue.value
+    // (0 - k/2) avoids the -0 of -(0/2) — se(0) must be +0.
+    return { value: k % 2 === 0 ? 0 - k / 2 : (k + 1) / 2, bitStart: ue.bitStart, bitEnd: ue.bitEnd }
+  }
+
+  byteAlign(): void {
+    while (this.r.position % 8 !== 0) this.r.readBit()
+  }
+
+  moreData(): boolean {
+    // more_rbsp_data(): data remains iff any 1 bit sits between the
+    // reader and the stop bit (the trailing zeros are not data).
+    for (let b = this.r.position; b < this.stopBit; b++) {
+      if ((this.rbsp[b >> 3]! >>> (7 - (b & 7))) & 1) return true
+    }
+    return false
+  }
+
+  residualBlock(nC: number, kind: ResidualKind): CavlcBlock {
+    const [start, end, max] = RESIDUAL_PARAMS[kind]
+    return readResidualBlock(this.r, nC, max, start, end, kind === 'chromaDc')
+  }
+}
+
+/** Table 9-4(a): the me(v) codeNum → CBP for Intra_4x4/8x8 (luma
+ *  bits 0-3, chroma bits 4-5). */
+export function intraCbp(codeNum: number): number {
+  return CBP_INTRA[codeNum] ?? -1
 }

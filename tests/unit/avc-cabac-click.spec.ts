@@ -60,9 +60,12 @@ describe('opening a CABAC sample', () => {
     fileStore.openAvcSampleAt(0)
     expect(m.error).toBeUndefined()
     expect(fileStore.activeAvcSampleIndex).toBe(0)
-    // REPLACED: the scope is only the sample's steps.
-    expect(timeline.steps.length).toBeLessThan(containerSteps)
-    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field')).toBe(true)
+    // REPLACED: the scope is only the sample's steps — NALs, slice
+    // fields, and the macroblock walk (MB + residual steps). No
+    // container boxes remain.
+    expect(timeline.steps.some((s) => s.type === 'mp4:box')).toBe(false)
+    expect(timeline.steps.some((s) => s.type === 'avc:mb')).toBe(true)
+    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb')).toBe(true)
 
     // The breadcrumb returns to the container.
     fileStore.closeAvcSample()

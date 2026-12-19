@@ -32,6 +32,7 @@ export type StepCategory =
   | 'webpContainer'
   | 'mp4Container'
   | 'avcHeader'
+  | 'avc'
   | 'vp8Header'
   | 'vp8'
   | 'mp3Container'
@@ -3382,6 +3383,7 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   webpContainer: 'webp container',
   mp4Container: 'mp4 container',
   avcHeader: 'avc header',
+  avc: 'avc macroblocks',
   vp8Header: 'vp8 header',
   vp8: 'vp8 decode',
   mp3Container: 'mp3 container',

@@ -8,6 +8,9 @@ import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
 import { K_ZIGZAG } from '@/lib/webp/vp8/tokens'
 import type { DecodeStep } from '@/lib/steps'
 
+const INTRA_16x16 = ['DC', 'vertical', 'horizontal', 'plane'] as const
+const INTRA_CHROMA = ['DC', 'horizontal', 'vertical', 'plane'] as const
+
 export interface StepField {
   label: string
   value: string
@@ -1357,10 +1360,33 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('ref idc', step.refIdc)
       push('size', `${step.size} B`)
       break
-    case 'avc:field':
-      push(step.nal === 'sps' ? 'in SPS' : 'in PPS', step.field)
+    case 'avc:field': {
+      const where = step.nal === 'sps' ? 'in SPS' : step.nal === 'pps' ? 'in PPS' : 'in slice'
+      push(where, step.field)
       push('value', typeof step.value === 'number' ? step.value.toLocaleString() : step.value)
+      if (step.meaning) push('meaning', step.meaning)
       break
+    }
+    case 'avc:mb': {
+      push('macroblock', `(${step.mbRow},${step.mbCol}) — index ${step.mbIndex}`)
+      push(
+        'mb_type',
+        step.mbType === 25
+          ? '25 — I_PCM (raw samples)'
+          : step.mbType === 0
+            ? '0 — I_NxN'
+            : `${step.mbType} — I_16x16 (mode ${INTRA_16x16[step.predMode]}, chroma CBP ${step.cbpChroma}, AC ${step.mbType >= 13 ? 'coded' : 'skipped'})`,
+      )
+      if (step.subModes) {
+        const predicted = step.subModes.filter((m) => m < 0).length
+        push('luma modes', `${step.subModes.length} blocks — ${predicted} use the predicted mode`)
+        push('mode values', step.subModes.map((m) => (m < 0 ? 'P' : String(m))).join(' '))
+      }
+      push('chroma mode', `${step.chromaMode} — ${INTRA_CHROMA[step.chromaMode]}`)
+      push('coded blocks', `luma AC 0x${step.cbpLuma.toString(16)}, chroma ${step.cbpChroma === 0 ? 'none' : step.cbpChroma === 1 ? 'DC only' : 'DC + AC'}`)
+      push('mb_qp_delta', `${step.qpDelta >= 0 ? '+' : '−'}${Math.abs(step.qpDelta)}`)
+      break
+    }
     case 'mp4:box':
       push('box', step.boxType)
       push('size', `${step.size.toLocaleString()} B`)

@@ -30,6 +30,7 @@ const categoryColors: Record<StepCategory, string> = {
   webpContainer: 'bg-cyan-400',
   mp4Container: 'bg-cyan-400',
   avcHeader: 'bg-cyan-400',
+  avc: 'bg-cyan-400',
   vp8Header: 'bg-orange-400',
   vp8: 'bg-orange-400',
   mp3Container: 'bg-teal-400',

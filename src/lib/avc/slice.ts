@@ -8,6 +8,8 @@ import type { DecodeStep, StepBitField } from '../steps'
 import { ExpGolombReader, type AvcRead } from './exp-golomb'
 import { removeEmulationPrevention, type AvcNal } from './nal'
 import type { AvcSps, AvcPps } from './param-sets'
+import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES } from './mb-layer'
+import { CavlcReader } from './cavlc'
 
 export interface AvcSliceHeader {
   firstMbInSlice: number
@@ -22,6 +24,11 @@ export interface AvcSliceHeader {
   deblockBetaOffset: number
   /** The picture this slice belongs to (for the row bookkeeping). */
   isIdr: boolean
+  /** How many macroblocks the slice data walk parsed. */
+  mbCount: number
+  /** True when the walk ended exactly on the RBSP trailing bits —
+   *  the slice's macroblocks were consumed bit-exactly. */
+  sliceDataConsumed: boolean
 }
 
 function fieldStep(
@@ -83,7 +90,7 @@ export function* parseSlice(
   }
   let picOrderCntLsb = 0
   if (sps.picOrderCntType === 0) {
-    const read = reader.readBits(sps.log2MaxFrameNumMinus4 + 4)
+    const read = reader.readBits(sps.log2MaxPicOrderCntLsbMinus4 + 4)
     picOrderCntLsb = read.value
     yield fieldStep(read, origin, 'pic_order_cnt_lsb', picOrderCntLsb, `the display-order counter (${picOrderCntLsb})`)
   }
@@ -107,40 +114,108 @@ export function* parseSlice(
   yield fieldStep(qpRead, origin, 'slice_qp_delta', qpDelta, `this slice's quantizer: ${(pps.picInitQpMinus26 + 26) + qpDelta} (the picture base ${pps.picInitQpMinus26 + 26} ${qpDelta >= 0 ? '+' : '−'} ${Math.abs(qpDelta)})`)
   if (pps.deblockingFilterControlPresent) {
     const mode = reader.readUe()
-    if (mode.value === 0) {
-      deblockDisabled = false
-      yield fieldStep(mode, origin, 'disable_deblocking_filter_idc', mode.value, 'the deblocking filter runs over this slice')
-    } else if (mode.value === 1) {
+    if (mode.value === 1) {
       deblockDisabled = true
       yield fieldStep(mode, origin, 'disable_deblocking_filter_idc', mode.value, 'the deblocking filter is OFF for this slice')
     } else {
+      // §7.4.3: the offsets are read whenever idc != 1 — including the
+      // default-strength idc 0 (a 0/0 pair still occupies two se(v)
+      // codes; skipping them desyncs the whole macroblock layer).
       deblockDisabled = false
       const alpha = reader.readSe()
       const beta = reader.readSe()
       deblockAlphaOffset = alpha.value
       deblockBetaOffset = beta.value
-      yield fieldStep(mode, origin, 'disable_deblocking_filter_idc', mode.value, 'the deblocking filter runs with custom strengths')
+      yield fieldStep(mode, origin, 'disable_deblocking_filter_idc', mode.value,
+        mode.value === 0
+          ? 'the deblocking filter runs over this slice with default strengths'
+          : 'the deblocking filter runs over this slice with custom strengths')
       yield fieldStep(alpha, origin, 'slice_alpha_c0_offset_div2', alpha.value, `the filter's alpha threshold shift (${alpha.value * 2})`)
       yield fieldStep(beta, origin, 'slice_beta_offset_div2', beta.value, `the filter's beta threshold shift (${beta.value * 2})`)
     }
   }
 
-  // The macroblock layer — the next stage (S3/S4: the modes, CAVLC
-  // residuals, reconstruction). State it honestly at the walk's end.
-  yield {
-    type: 'avc:field',
-    category: 'avcHeader',
-    bitStart: nal.byteEnd * 8,
-    bitEnd: nal.byteEnd * 8,
-    nal: 'slice',
-    field: 'macroblock_layer',
-    value: 'next stage',
-    meaning: 'the walk continues here in the next stage',
-    description:
-      "The macroblock layer starts here — each macroblock's type, prediction modes, and CAVLC-coded " +
-      'residuals, then the reconstruction (intra prediction + the inverse transform + the deblocking ' +
-      'filter) painting the image row by row. This layer is the next stage of the AVC epic.',
-  }
+  // ---- The macroblock layer (§7.3.4) — one step per macroblock, one
+  // per residual block. The reconstruction (intra prediction + the
+  // inverse transform + the deblocking filter) is act III; the walk
+  // records everything it needs. The CAVLC reader works in the same
+  // RBSP-copy bit space as the header reader; positions map back to
+  // file space through the origin table.
+  const mbW = sps.picWidthInMbs
+  const mbH = sps.picHeightInMapUnits // frame_mbs_only — I-slices only
+  const cavlc = new CavlcReader(rbsp, reader.position)
+  const map = (copyBit: number): number =>
+    origin[Math.min(copyBit >> 3, origin.length - 1)]! * 8 + (copyBit & 7)
+
+  const mbSteps: DecodeStep[] = []
+  let mbCount = 0
+  parseMbLayer(
+    cavlc,
+    firstMb.value,
+    mbW,
+    mbH,
+    pps,
+    sps,
+    (mb, mbTypeRead, mbEndBit) => {
+      mbCount++
+      const mbBitStart = map(mbTypeRead.bitStart)
+      const mbBitEnd = map(mbEndBit - 1) + 1
+      const qp = pps.picInitQpMinus26 + 26 + qpDelta + mb.qpDelta
+      mbSteps.push({
+        type: 'avc:mb',
+        category: 'avc',
+        bitStart: mbBitStart,
+        bitEnd: mbBitEnd,
+        bitFields: [
+          { group: 'avc', role: 'structure', bitStart: mbBitStart, bitEnd: mbBitEnd, label: `macroblock (${mb.mbRow},${mb.mbCol})` },
+        ],
+        mbIndex: mb.mbIndex,
+        mbRow: mb.mbRow,
+        mbCol: mb.mbCol,
+        mbType: mb.mbType,
+        predMode: mb.predMode,
+        subModes: mb.subModes,
+        chromaMode: mb.chromaMode,
+        cbpLuma: mb.cbpLuma,
+        cbpChroma: mb.cbpChroma,
+        qpDelta: mb.qpDelta,
+        description:
+          `Macroblock (${mb.mbRow},${mb.mbCol}): ` +
+          (mb.pcm
+            ? 'I_PCM — raw sample bytes'
+            : mb.isI16x16
+              ? `I_16x16, ${INTRA_16x16_MODES[mb.predMode]} prediction, chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`
+              : `I_NxN (${mb.transform8x8 ? '8×8' : '4×4'} blocks), chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`) +
+          `, ${mb.blocks.length} residual block${mb.blocks.length === 1 ? '' : 's'}` +
+          `, qp ${qp}`,
+      })
+      // One step per residual block, at its real bit range.
+      for (const b of mb.blocks) {
+        const bStart = map(b.result.bitStart)
+        const bEnd = map(b.result.bitEnd - 1) + 1
+        const planeName = b.plane === 0 ? 'luma' : b.plane === 1 ? 'Cb' : 'Cr'
+        mbSteps.push({
+          type: 'avc:field',
+          category: 'avc',
+          bitStart: bStart,
+          bitEnd: bEnd,
+          bitFields: [
+            { group: 'avc', role: 'structure', bitStart: bStart, bitEnd: bEnd, label: `${planeName} block ${b.block}${b.isDc ? ' DC' : ''} residual` },
+          ],
+          nal: 'slice',
+          field: 'residual',
+          value: `${planeName} ${b.block}${b.isDc ? ' DC' : ''}: ${b.result.totalCoeff} coefficients`,
+          meaning: `${b.result.totalCoeff} non-zero coefficients`,
+          description:
+            `Residual ${planeName} block ${b.block}${b.isDc ? ' (DC)' : ''} of macroblock (${mb.mbRow},${mb.mbCol}): ` +
+            `${b.result.totalCoeff} non-zero coefficient${b.result.totalCoeff === 1 ? '' : 's'} — the transform's ` +
+            'levels and zero runs, CAVLC-coded against the neighbor context',
+        })
+      }
+    },
+  )
+  for (const s of mbSteps) yield s
+  const sliceDataConsumed = !cavlc.moreData()
 
   return {
     firstMbInSlice: firstMb.value,
@@ -154,5 +229,7 @@ export function* parseSlice(
     deblockAlphaOffset,
     deblockBetaOffset,
     isIdr,
+    mbCount,
+    sliceDataConsumed,
   }
 }
