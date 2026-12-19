@@ -49,7 +49,7 @@ describe('the pre-deblocking reconstruction (ffmpeg-verified, byte-exact)', () =
     const bytes = new Uint8Array(readFileSync(join(dir, `${name}.mp4`)))
     const track = decodeMp4(bytes, `${name}.mp4`).videoTrack!
     const idx = track.samples.findIndex((s) => s.sync)
-    const { frame, frameFiltered, mbW, mbH } = reconstructSample(bytes, `${name}.mp4`, idx)
+    const { frame, frameFiltered, prediction, residual, mbW, mbH } = reconstructSample(bytes, `${name}.mp4`, idx)
 
     // The oracle: ffmpeg's decode with the loop filter skipped. The
     // frame's ordinal = its sample index (all samples, sync or not).
@@ -88,6 +88,24 @@ describe('the pre-deblocking reconstruction (ffmpeg-verified, byte-exact)', () =
     expect(cbF, `${name}: filtered Cb first mismatch`).toBe(-1)
     const crF = firstBad(frameFiltered.cr, (i) => fullOracle[w * h + cw * ch + i]!, cw * ch)
     expect(crF, `${name}: filtered Cr first mismatch`).toBe(-1)
+
+    // ---- The pipeline-view identity: the reconstruction is exactly
+    //  clip255(prediction + residual), per sample, luma and chroma —
+    //  the prediction and residual views the Image tab shows can
+    //  never disagree with the oracle-verified picture above.
+    const clip255 = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v)
+    let identityBad = -1
+    for (let i = 0; i < w * h; i++) {
+      if (clip255(prediction.y[i]! + residual.y[i]!) !== frame.y[i]!) {
+        identityBad = i
+        break
+      }
+    }
+    expect(identityBad, `${name}: prediction+residual luma identity first mismatch`).toBe(-1)
+    for (let i = 0; i < cw * ch; i++) {
+      expect(clip255(prediction.cb[i]! + residual.cb[i]!), `${name}: Cb identity at ${i}`).toBe(frame.cb[i]!)
+      expect(clip255(prediction.cr[i]! + residual.cr[i]!), `${name}: Cr identity at ${i}`).toBe(frame.cr[i]!)
+    }
   })
 
   it('the second keyframe of multi-keyframe reconstructs exactly too', () => {

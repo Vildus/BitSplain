@@ -111,6 +111,12 @@ export interface AvcFrameModel {
   frame: AvcDecodedFrame
   /** After the deblocking filter — the final picture. */
   frameFiltered: AvcDecodedFrame
+  /** What the intra modes predict with zero residuals (the Image
+   *  tab's prediction pipeline view). */
+  prediction: AvcDecodedFrame
+  /** The dequantized, inverse-transformed residual signal — the
+   *  signed delta the transform coding carried (the residual view). */
+  residual: { y: Int16Array; cb: Int16Array; cr: Int16Array }
   /** One record per macroblock row: the timeline step index at which
    *  the row's macroblocks are all constructed. */
   rows: { mbRow: number; stepIndex: number }[]
@@ -166,7 +172,13 @@ export function openAvcSample(
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
-  const { frame: framePre, frameFiltered } = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps)
+  const { frame: framePre, frameFiltered, prediction, residual } = reconstructIFrame(
+    slices,
+    sps.picWidthInMbs,
+    sps.picHeightInMapUnits,
+    pps,
+    sps,
+  )
   // For each MB row: the LAST avc:mb of the row, then the end of its
   // VLC children. Insert from the last row backwards so earlier
   // insertions don't shift positions.
@@ -211,6 +223,8 @@ export function openAvcSample(
       height: sps.picHeightInMapUnits * 16 - sps.frameCropTop - sps.frameCropBottom,
       frame: framePre,
       frameFiltered,
+      prediction,
+      residual,
       rows,
       sampleIndex,
     },

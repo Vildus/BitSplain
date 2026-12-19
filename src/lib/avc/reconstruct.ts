@@ -239,12 +239,22 @@ export interface AvcDecodedFrame {
 
 /** Both reconstruction stages: the samples as constructed and after
  *  the deblocking filter — the model keeps both, the Image tab shows
- *  either. */
+ *  either. The prediction and residual pictures ride along: the
+ *  reconstruction is exactly clip255(prediction + residual), by
+ *  construction — the Image tab's pipeline views show the two
+ *  components separately. */
 export interface AvcDecodedFrames {
   /** Pre-deblocking (§8.5's output). */
   frame: AvcDecodedFrame
   /** After the deblocking filter (§8.7) — the final picture. */
   frameFiltered: AvcDecodedFrame
+  /** What the intra modes predict with zero residuals (I_PCM
+   *  macroblocks carry their raw samples — no prediction exists —
+   *  and their residual is zero). */
+  prediction: AvcDecodedFrame
+  /** The dequantized, inverse-transformed residual signal: the true
+   *  signed delta the transform coding carried, unclipped. */
+  residual: { y: Int16Array; cb: Int16Array; cr: Int16Array }
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +574,15 @@ export function reconstructIFrame(
   const yPlane: Plane = { data: new Uint8Array(mbW * 16 * mbH * 16), w: mbW * 16, h: mbH * 16 }
   const cbPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
   const crPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
+  // The prediction and residual pictures (the Image tab's pipeline
+  //  views): clip255(prediction + residual) is the frame above, per
+  //  sample, by construction.
+  const predY = new Uint8Array(yPlane.data.length)
+  const predCb = new Uint8Array(cbPlane.data.length)
+  const predCr = new Uint8Array(crPlane.data.length)
+  const resY = new Int16Array(yPlane.data.length)
+  const resCb = new Int16Array(cbPlane.data.length)
+  const resCr = new Int16Array(crPlane.data.length)
 
   // Merge the slices' macroblocks in decode order, carrying each
   // slice's running QP: mb_qp_delta is CUMULATIVE within the slice
@@ -593,8 +612,13 @@ export function reconstructIFrame(
 
     const x0 = mbCol * 16
     const y0 = mbRow * 16
-    const putY = (x: number, y: number, v: number): void => {
-      yPlane.data[(y0 + y) * yPlane.w + x0 + x] = clip255(v)
+    /** Write one luma sample's three views: the prediction, the
+     *  residual delta, and the reconstruction (its clip). */
+    const putY = (x: number, y: number, pv: number, rv: number): void => {
+      const i = (y0 + y) * yPlane.w + x0 + x
+      predY[i] = clip255(pv)
+      resY[i] = rv
+      yPlane.data[i] = clip255(pv + rv)
     }
 
     /** The scan-ordered coefficients of luma block `raster` (the
@@ -602,18 +626,26 @@ export function reconstructIFrame(
     const lumaCoeff = (block: number): Int16Array | undefined =>
       mb.blocks.find((b) => b.plane === 0 && b.block === block)?.result.coeff
 
-    // ---- I_PCM: the samples are raw. ----
+    // ---- I_PCM: the samples are raw — no prediction exists, so the
+    //  prediction view carries the samples themselves and the
+    //  residual is zero (the hover readout says so). ----
     if (mb.mbType === 25) {
       mbState.set(mb.mbIndex, { kind: 'pcm' })
       const pcm = mb.pcm!
       for (let j = 0; j < 16; j++) {
-        for (let i = 0; i < 16; i++) yPlane.data[(y0 + j) * yPlane.w + x0 + i] = pcm[j * 16 + i]!
+        for (let i = 0; i < 16; i++) {
+          const idx = (y0 + j) * yPlane.w + x0 + i
+          predY[idx] = pcm[j * 16 + i]!
+          yPlane.data[idx] = pcm[j * 16 + i]!
+        }
       }
       for (let c = 0; c < 128; c++) {
         const plane = c < 64 ? cbPlane : crPlane
+        const predPlane = c < 64 ? predCb : predCr
         const px = mbCol * 8 + (c % 8)
         const py = mbRow * 8 + Math.floor(c / 8) % 8
         plane.data[py * plane.w + px] = pcm[256 + c]!
+        predPlane[py * plane.w + px] = pcm[256 + c]!
       }
       built.finishMb(mb.mbIndex)
       continue
@@ -645,7 +677,7 @@ export function reconstructIFrame(
           const r = inverseTransform4x4(scale4x4(c, qpY, true))
           for (let y = 0; y < 4; y++) {
             for (let x = 0; x < 4; x++) {
-              putY(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 16 + bi * 4 + x]! + r[y * 4 + x]!)
+              putY(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 16 + bi * 4 + x]!, r[y * 4 + x]!)
             }
           }
         }
@@ -679,7 +711,7 @@ export function reconstructIFrame(
         const r = inverseTransform8x8(scale8x8(c, qpY))
         for (let y = 0; y < 8; y++) {
           for (let x = 0; x < 8; x++) {
-            putY(b8x * 8 + x, b8y * 8 + y, pred[y * 8 + x]! + r[y * 8 + x]!)
+            putY(b8x * 8 + x, b8y * 8 + y, pred[y * 8 + x]!, r[y * 8 + x]!)
           }
         }
         built.mb8x8Done(b8)
@@ -710,7 +742,7 @@ export function reconstructIFrame(
         }
         for (let y = 0; y < 4; y++) {
           for (let x = 0; x < 4; x++) {
-            putY(bx * 4 + x, by * 4 + y, pred[y * 4 + x]! + r[y * 4 + x]!)
+            putY(bx * 4 + x, by * 4 + y, pred[y * 4 + x]!, r[y * 4 + x]!)
           }
         }
         built.blockDone(raster)
@@ -719,9 +751,16 @@ export function reconstructIFrame(
 
     // ---- Chroma (§8.3.4 + §8.5.4). ----
     for (const [plane, p] of [[cbPlane, 1], [crPlane, 2]] as const) {
+      const predPlane = p === 1 ? predCb : predCr
+      const resPlane = p === 1 ? resCb : resCr
       const pred = predictChroma(plane, mbCol, mbRow, mb.chromaMode, mbW, built)
-      const putC = (x: number, y: number, v: number): void => {
-        plane.data[(mbRow * 8 + y) * plane.w + mbCol * 8 + x] = clip255(v)
+      /** The chroma sibling of putY: prediction, residual,
+       *  reconstruction. */
+      const putC = (x: number, y: number, pv: number, rv: number): void => {
+        const i = (mbRow * 8 + y) * plane.w + mbCol * 8 + x
+        predPlane[i] = clip255(pv)
+        resPlane[i] = rv
+        plane.data[i] = clip255(pv + rv)
       }
       if (mb.cbpChroma > 0) {
         const dcBlock = mb.blocks.find((b) => b.plane === p && b.isDc)!.result.coeff
@@ -742,14 +781,14 @@ export function reconstructIFrame(
             const r = inverseTransform4x4(scale4x4(c, qpC, true))
             for (let y = 0; y < 4; y++) {
               for (let x = 0; x < 4; x++) {
-                putC(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 8 + bi * 4 + x]! + r[y * 4 + x]!)
+                putC(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 8 + bi * 4 + x]!, r[y * 4 + x]!)
               }
             }
           }
         }
       } else {
         for (let y = 0; y < 8; y++) {
-          for (let x = 0; x < 8; x++) putC(x, y, pred[y * 8 + x]!)
+          for (let x = 0; x < 8; x++) putC(x, y, pred[y * 8 + x]!, 0)
         }
       }
     }
@@ -777,6 +816,8 @@ export function reconstructIFrame(
   return {
     frame: { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },
     frameFiltered,
+    prediction: { mbW, mbH, y: predY, cb: predCb, cr: predCr },
+    residual: { y: resY, cb: resCb, cr: resCr },
   }
 }
 

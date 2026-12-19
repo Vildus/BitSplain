@@ -139,6 +139,18 @@ test.describe('MP4 files', () => {
     // The final (deblocked) picture is the default view.
     await expect(page.getByTestId('avc-view-filtered')).toHaveClass(/bg-sky-950/)
 
+    // The pipeline views: prediction, then the residual with its
+    // controls (the gain slider + the error/raw switcher).
+    await page.getByTestId('avc-view-prediction').click()
+    await expect(page.getByTestId('avc-view-prediction')).toHaveClass(/bg-sky-950/)
+    await expect(page.getByTestId('avc-view-caption')).toContainText('the prediction')
+    await page.getByTestId('avc-view-residual').click()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('luma delta')
+    await expect(page.getByTestId('residual-mode')).toBeVisible()
+    await expect(page.getByTestId('residual-gain')).toBeVisible()
+    await page.getByTestId('residual-mode-raw').click()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('luma delta')
+
     // The plane views switch.
     await page.getByTestId('avc-view-y').click()
     await expect(page.getByTestId('avc-view-y')).toHaveClass(/bg-sky-950/)

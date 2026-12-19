@@ -88,4 +88,44 @@ describe('AvcImagePanel', () => {
     await wrapper.find('[data-testid="avc-view-filtered"]').trigger('click')
     expect(activeClass('avc-view-filtered')).toContain('bg-sky-950')
   })
+
+  it('the pipeline views: prediction, and the residual with its controls', async () => {
+    openSample()
+    const wrapper = mount(AvcImagePanel)
+    const find = (testid: string) => wrapper.find(`[data-testid="${testid}"]`)
+    // No residual controls outside the residual view.
+    expect(find('residual-mode').exists()).toBe(false)
+    expect(find('residual-gain').exists()).toBe(false)
+
+    // The prediction view: the modes' zero-residual picture.
+    await find('avc-view-prediction').trigger('click')
+    expect((find('avc-view-prediction').element as HTMLElement).className).toContain('bg-sky-950')
+    expect(wrapper.find('[data-testid="avc-view-caption"]').text()).toContain('the prediction')
+
+    // The residual view: the error/raw switcher and the gain slider
+    // (error mode) appear to the LEFT of the stable chips.
+    await find('avc-view-residual').trigger('click')
+    expect(find('residual-mode').exists()).toBe(true)
+    expect(find('residual-gain').exists()).toBe(true)
+    expect(find('residual-gain-auto').exists()).toBe(true)
+    expect(find('residual-mode-error').exists()).toBe(true)
+    expect(find('residual-mode-raw').exists()).toBe(true)
+    // The auto-gain parks the slider thumb at the truth (not the
+    // default middle).
+    const slider = (find('residual-gain').element as HTMLInputElement).value
+    const auto = Number.parseFloat(
+      (find('residual-gain-auto').element as HTMLElement).textContent!.replace('auto ×', ''),
+    )
+    expect(Number(slider)).toBeGreaterThan(0)
+    expect(Number(slider)).toBeLessThan(100)
+    expect(auto).toBeGreaterThan(0)
+
+    // The raw mode hides the gain slider (no tint to amplify) without
+    // moving the chips.
+    await find('residual-mode-raw').trigger('click')
+    expect(find('residual-gain').exists()).toBe(false)
+    expect(find('residual-mode').exists()).toBe(true)
+    // The caption names the luma delta.
+    expect(wrapper.find('[data-testid="avc-view-caption"]').text()).toContain('luma delta')
+  })
 })
