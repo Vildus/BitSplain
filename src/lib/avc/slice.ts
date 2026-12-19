@@ -8,7 +8,7 @@ import type { DecodeStep, StepBitField } from '../steps'
 import { ExpGolombReader, type AvcRead } from './exp-golomb'
 import { removeEmulationPrevention, type AvcNal } from './nal'
 import type { AvcSps, AvcPps } from './param-sets'
-import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES } from './mb-layer'
+import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES, type AvcMb } from './mb-layer'
 import { CavlcReader } from './cavlc'
 
 export interface AvcSliceHeader {
@@ -29,6 +29,8 @@ export interface AvcSliceHeader {
   /** True when the walk ended exactly on the RBSP trailing bits —
    *  the slice's macroblocks were consumed bit-exactly. */
   sliceDataConsumed: boolean
+  /** The parsed macroblocks (the reconstruction's input — S4). */
+  mbs: AvcMb[]
 }
 
 function fieldStep(
@@ -157,6 +159,7 @@ export function* parseSlice(
   }
 
   const mbSteps: DecodeStep[] = []
+  const mbs: AvcMb[] = []
   let mbCount = 0
   parseMbLayer(
     cavlc,
@@ -167,6 +170,7 @@ export function* parseSlice(
     sps,
     (mb, mbTypeRead, mbEndBit) => {
       mbCount++
+      mbs.push(mb)
       const mbBitStart = map(mbTypeRead.bitStart)
       const mbBitEnd = map(mbEndBit - 1) + 1
       const qp = pps.picInitQpMinus26 + 26 + qpDelta + mb.qpDelta
@@ -255,5 +259,6 @@ export function* parseSlice(
     isIdr,
     mbCount,
     sliceDataConsumed,
+    mbs,
   }
 }

@@ -1,0 +1,980 @@
+/**
+ * AVC I-frame reconstruction (§8.3 + §8.5, pre-deblocking): intra
+ * prediction, dequantization, the integer transforms and DC
+ * Hadamards, assembling the macroblocks into a frame — the math that
+ * must produce EXACTLY what a conformant decoder constructs before
+ * its loop filter runs.
+ *
+ * Verification: the corpus carries ffmpeg's yuv420p decode of every
+ * fixture, once with the deblocking filter skipped (`-skip_loop_filter
+ * all`) — that pre-filter reconstruction is what this module is
+ * pinned against, byte for byte.
+ *
+ * The constants (the norm-adjust tables, the chroma QP table, the
+ * zig-zag scans) are taken from the JM reference decoder (ITU-T
+ * H.264.2's own source); the formulas follow the spec clauses cited
+ * at each function.
+ *
+ * Block ordering: the spec predicts and constructs luma 4x4 blocks
+ * in the 8x8-GROUPED order (i8x8*4 + i4x4 — 8x8 #0 covers raster
+ * {0,1,4,5}, ...), the same order the coefficients are read in. The
+ * I_16x16 AC and chroma AC blocks carry 15 coefficients whose scan
+ * positions start at 1 (position 0 is the DC's slot).
+ */
+import type { AvcMb } from './mb-layer'
+import type { AvcPps, AvcSps } from './param-sets'
+
+/** LevelScale4x4 = normAdjust x weightScale (8.5.12.1): JM's
+ *  dequant_coef x the default flat scaling list (16). */
+const LEVEL_SCALE_4X4: readonly (readonly number[])[] = [
+  [160, 208, 160, 208, 208, 256, 208, 256, 160, 208, 160, 208, 208, 256, 208, 256],
+  [176, 224, 176, 224, 224, 288, 224, 288, 176, 224, 176, 224, 224, 288, 224, 288],
+  [208, 256, 208, 256, 256, 320, 256, 320, 208, 256, 208, 256, 256, 320, 256, 320],
+  [224, 288, 224, 288, 288, 368, 288, 368, 224, 288, 224, 288, 288, 368, 288, 368],
+  [256, 320, 256, 320, 320, 400, 320, 400, 256, 320, 256, 320, 320, 400, 320, 400],
+  [288, 368, 288, 368, 368, 464, 368, 464, 288, 368, 288, 368, 368, 464, 368, 464],
+]
+
+/** LevelScale8x8 = normAdjust8x8 x weightScale (16 flat). */
+const LEVEL_SCALE_8X8: readonly (readonly number[])[] = [
+  [320, 304, 400, 304, 320, 304, 400, 304, 304, 288, 384, 288, 304, 288, 384, 288, 400, 384, 512, 384, 400, 384, 512, 384, 304, 288, 384, 288, 304, 288, 384, 288, 320, 304, 400, 304, 320, 304, 400, 304, 304, 288, 384, 288, 304, 288, 384, 288, 400, 384, 512, 384, 400, 384, 512, 384, 304, 288, 384, 288, 304, 288, 384, 288],
+  [352, 336, 448, 336, 352, 336, 448, 336, 336, 304, 416, 304, 336, 304, 416, 304, 448, 416, 560, 416, 448, 416, 560, 416, 336, 304, 416, 304, 336, 304, 416, 304, 352, 336, 448, 336, 352, 336, 448, 336, 336, 304, 416, 304, 336, 304, 416, 304, 448, 416, 560, 416, 448, 416, 560, 416, 336, 304, 416, 304, 336, 304, 416, 304],
+  [416, 384, 528, 384, 416, 384, 528, 384, 384, 368, 496, 368, 384, 368, 496, 368, 528, 496, 672, 496, 528, 496, 672, 496, 384, 368, 496, 368, 384, 368, 496, 368, 416, 384, 528, 384, 416, 384, 528, 384, 384, 368, 496, 368, 384, 368, 496, 368, 528, 496, 672, 496, 528, 496, 672, 496, 384, 368, 496, 368, 384, 368, 496, 368],
+  [448, 416, 560, 416, 448, 416, 560, 416, 416, 400, 528, 400, 416, 400, 528, 400, 560, 528, 704, 528, 560, 528, 704, 528, 416, 400, 528, 400, 416, 400, 528, 400, 448, 416, 560, 416, 448, 416, 560, 416, 416, 400, 528, 400, 416, 400, 528, 400, 560, 528, 704, 528, 560, 528, 704, 528, 416, 400, 528, 400, 416, 400, 528, 400],
+  [512, 480, 640, 480, 512, 480, 640, 480, 480, 448, 608, 448, 480, 448, 608, 448, 640, 608, 816, 608, 640, 608, 816, 608, 480, 448, 608, 448, 480, 448, 608, 448, 512, 480, 640, 480, 512, 480, 640, 480, 480, 448, 608, 448, 480, 448, 608, 448, 640, 608, 816, 608, 640, 608, 816, 608, 480, 448, 608, 448, 480, 448, 608, 448],
+  [576, 544, 736, 544, 576, 544, 736, 544, 544, 512, 672, 512, 544, 512, 672, 512, 736, 672, 896, 672, 736, 672, 896, 672, 544, 512, 672, 512, 544, 512, 672, 512, 576, 544, 736, 544, 576, 544, 736, 544, 544, 512, 672, 512, 544, 512, 672, 512, 736, 672, 896, 672, 736, 672, 896, 672, 544, 512, 672, 512, 544, 512, 672, 512],
+]
+
+/** The chroma QP table (qPc from QP′Y + chroma_qp_index_offset). */
+const QP_SCALE_CR: readonly number[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+  12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+  28, 29, 29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37,
+  37, 38, 38, 38, 39, 39, 39, 39,
+]
+
+/** The zig-zag scan, scan index → (x, y) — JM's SNGL_SCAN. */
+const SCAN_4X4: readonly (readonly [number, number])[] = [
+  [0, 0], [1, 0], [0, 1], [0, 2], [1, 1], [2, 0], [3, 0], [2, 1],
+  [1, 2], [0, 3], [1, 3], [2, 2], [3, 1], [3, 2], [2, 3], [3, 3],
+]
+/** The 8×8 zig-zag — JM's SNGL_SCAN8x8. */
+const SCAN_8X8: readonly (readonly [number, number])[] = [
+  [0, 0], [1, 0], [0, 1], [0, 2], [1, 1], [2, 0], [3, 0], [2, 1], [1, 2], [0, 3], [0, 4], [1, 3], [2, 2], [3, 1], [4, 0], [5, 0],
+  [4, 1], [3, 2], [2, 3], [1, 4], [0, 5], [0, 6], [1, 5], [2, 4], [3, 3], [4, 2], [5, 1], [6, 0], [7, 0], [6, 1], [5, 2], [4, 3],
+  [3, 4], [2, 5], [1, 6], [0, 7], [1, 7], [2, 6], [3, 5], [4, 4], [5, 3], [6, 2], [7, 1], [7, 2], [6, 3], [5, 4], [4, 5], [3, 6],
+  [2, 7], [3, 7], [4, 6], [5, 5], [6, 4], [7, 3], [7, 4], [6, 5], [5, 6], [4, 7], [5, 7], [6, 6], [7, 5], [7, 6], [6, 7], [7, 7],
+]
+
+/** The 4×4 blocks' raster order within the MB (the prediction and
+ *  coefficient read order — 8x8-grouped). */
+const BLOCK_ORDER: readonly number[] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15]
+
+// ---------------------------------------------------------------------------
+// Transforms and scaling.
+// ---------------------------------------------------------------------------
+
+/** The residual 4×4 inverse transform (8-338..8-354), bit-exact. */
+function inverseTransform4x4(d: readonly number[]): number[] {
+  const f = new Array<number>(16)
+  for (let i = 0; i < 4; i++) {
+    const d0 = d[i * 4]!, d1 = d[i * 4 + 1]!, d2 = d[i * 4 + 2]!, d3 = d[i * 4 + 3]!
+    const e0 = d0 + d2
+    const e1 = d0 - d2
+    const e2 = (d1 >> 1) - d3
+    const e3 = d1 + (d3 >> 1)
+    f[i * 4] = e0 + e3
+    f[i * 4 + 1] = e1 + e2
+    f[i * 4 + 2] = e1 - e2
+    f[i * 4 + 3] = e0 - e3
+  }
+  const r = new Array<number>(16)
+  for (let j = 0; j < 4; j++) {
+    const g0 = f[j]! + f[8 + j]!
+    const g1 = f[j]! - f[8 + j]!
+    const g2 = (f[4 + j]! >> 1) - f[12 + j]!
+    const g3 = f[4 + j]! + (f[12 + j]! >> 1)
+    r[j] = (g0 + g3 + 32) >> 6
+    r[4 + j] = (g1 + g2 + 32) >> 6
+    r[8 + j] = (g1 - g2 + 32) >> 6
+    r[12 + j] = (g0 - g3 + 32) >> 6
+  }
+  return r
+}
+
+/** Dequantize one 4×4 coefficient block (8-335..8-337). `dcPrescaled`
+ *  marks the I_16x16 / chroma blocks whose (0,0) arrives already
+ *  scaled by the DC Hadamard process (d00 = c00). */
+function scale4x4(c: ArrayLike<number>, qP: number, dcPrescaled: boolean): number[] {
+  const scale = LEVEL_SCALE_4X4[qP % 6]!
+  const d = new Array<number>(16)
+  for (let i = 0; i < 16; i++) {
+    if (i === 0 && dcPrescaled) {
+      d[0] = c[0]!
+      continue
+    }
+    const pp = Math.floor(qP / 6)
+    d[i] = (((c[i]! * scale[i]!) << pp) + 8) >> 4
+  }
+  return d
+}
+
+/** The luma-16x16 DC Hadamard + scaling (§8.5.10). */
+function dequant16x16Dc(c: ArrayLike<number>, qP: number): number[] {
+  // The ±1 Hadamard butterfly (JM's ihadamard4x4): horizontal pass
+  // then vertical, no scaling inside.
+  const t = new Array<number>(16)
+  for (let j = 0; j < 4; j++) {
+    const c0 = c[j * 4]!, c1 = c[j * 4 + 1]!, c2 = c[j * 4 + 2]!, c3 = c[j * 4 + 3]!
+    const p0 = c0 + c2
+    const p1 = c0 - c2
+    const p2 = c1 - c3
+    const p3 = c1 + c3
+    t[j * 4] = p0 + p3
+    t[j * 4 + 1] = p1 + p2
+    t[j * 4 + 2] = p1 - p2
+    t[j * 4 + 3] = p0 - p3
+  }
+  const out = new Array<number>(16)
+  for (let i = 0; i < 4; i++) {
+    const t0 = t[i]!, t1 = t[4 + i]!, t2 = t[8 + i]!, t3 = t[12 + i]!
+    const p0 = t0 + t2
+    const p1 = t0 - t2
+    const p2 = t1 - t3
+    const p3 = t1 + t3
+    out[i] = p0 + p3
+    out[4 + i] = p1 + p2
+    out[8 + i] = p1 - p2
+    out[12 + i] = p0 - p3
+  }
+  const scale = LEVEL_SCALE_4X4[qP % 6]![0]!
+  const qpPer = Math.floor(qP / 6)
+  return out.map((v) => (((v * scale) << qpPer) + 32) >> 6)
+}
+
+/** The chroma 2×2 DC Hadamard + scaling (§8.5.11, 8-326). */
+/** The chroma 2×2 DC Hadamard + scaling (§8.5.11, 8-326). The
+ *  coefficients arrive scan-ordered: c00, c10, c01, c11 (§8.5.5's
+ *  2x2 mapping is column-major). */
+function dequantChromaDc(scan: ArrayLike<number>, qP: number): number[] {
+  const c00 = scan[0]!, c10 = scan[1]!, c01 = scan[2]!, c11 = scan[3]!
+  const f = [
+    c00 + c01 + c10 + c11,
+    c00 + c01 - c10 - c11,
+    c00 - c01 + c10 - c11,
+    c00 - c01 - c10 + c11,
+  ]
+  const scale = LEVEL_SCALE_4X4[qP % 6]![0]!
+  const qpPer = Math.floor(qP / 6)
+  return f.map((v) => ((v * scale) << qpPer) >> 5)
+}
+
+/** The 8×8 scaling (§8.5.13.1). */
+function scale8x8(c: ArrayLike<number>, qP: number): number[] {
+  const scale = LEVEL_SCALE_8X8[qP % 6]!
+  const pp = Math.floor(qP / 6)
+  const d = new Array<number>(64)
+  for (let i = 0; i < 64; i++) {
+    d[i] = (((c[i]! * scale[i]!) << pp) + 32) >> 6
+  }
+  return d
+}
+
+/** The 8×8 inverse transform (§8.5.13.2) — JM's inverse8x8, an exact
+ *  port: the 8-point butterfly's even half is the 4x4-style even/odd
+ *  split, the odd half carries the specific coefficient mix; run
+ *  horizontally per row, then vertically per column, with the >> 6
+ *  rounding at the end (DQ_BITS_8). */
+function inverseTransform8x8(d: readonly number[]): number[] {
+  const pass = (p: readonly number[]): number[] => {
+    const p0 = p[0]!, p1 = p[1]!, p2 = p[2]!, p3 = p[3]!, p4 = p[4]!, p5 = p[5]!, p6 = p[6]!, p7 = p[7]!
+    let a0 = p0 + p4
+    let a1 = p0 - p4
+    let a2 = p6 - (p2 >> 1)
+    let a3 = p2 + (p6 >> 1)
+    const b0 = a0 + a3
+    const b2 = a1 - a2
+    const b4 = a1 + a2
+    const b6 = a0 - a3
+    a0 = -p3 + p5 - p7 - (p7 >> 1)
+    a1 = p1 + p7 - p3 - (p3 >> 1)
+    a2 = -p1 + p7 + p5 + (p5 >> 1)
+    a3 = p3 + p5 + p1 + (p1 >> 1)
+    const b1 = a0 + (a3 >> 2)
+    const b3 = a1 + (a2 >> 2)
+    const b5 = a2 - (a1 >> 2)
+    const b7 = a3 - (a0 >> 2)
+    return [b0 + b7, b2 - b5, b4 + b3, b6 + b1, b6 - b1, b4 - b3, b2 + b5, b0 - b7]
+  }
+  // Horizontal.
+  const tmp = new Array<number>(64)
+  for (let i = 0; i < 8; i++) {
+    const out = pass(d.slice(i * 8, i * 8 + 8))
+    for (let j = 0; j < 8; j++) tmp[i * 8 + j] = out[j]!
+  }
+  // Vertical + the (h + 32) >> 6.
+  const r = new Array<number>(64)
+  for (let j = 0; j < 8; j++) {
+    const col = [tmp[j]!, tmp[8 + j]!, tmp[16 + j]!, tmp[24 + j]!, tmp[32 + j]!, tmp[40 + j]!, tmp[48 + j]!, tmp[56 + j]!]
+    const out = pass(col)
+    for (let i = 0; i < 8; i++) r[i * 8 + j] = (out[i]! + 32) >> 6
+  }
+  return r
+}
+
+// ---------------------------------------------------------------------------
+// The frame under construction.
+// ---------------------------------------------------------------------------
+
+/** The reconstructed frame (pre-deblocking), full MB-aligned size. */
+export interface AvcDecodedFrame {
+  mbW: number
+  mbH: number
+  /** Luma plane, row-major, (mbW*16) × (mbH*16). */
+  y: Uint8Array
+  /** Chroma planes, (mbW*8) × (mbH*8). */
+  cb: Uint8Array
+  cr: Uint8Array
+}
+
+interface Plane {
+  data: Uint8Array
+  w: number
+  h: number
+}
+
+function clip255(v: number): number {
+  return v < 0 ? 0 : v > 255 ? 255 : v
+}
+
+/** One slice's parsed macroblocks + the slice's qp delta. */
+export interface AvcSliceMbs {
+  qpDelta: number
+  mbs: AvcMb[]
+}
+
+/** The prediction-state bookkeeping the mode derivation reads. */
+interface MbState {
+  kind: '4x4' | '8x8' | '16x16' | 'pcm'
+  /** Derived 4x4 modes by raster (I_NxN 4x4). */
+  modes4?: number[]
+  /** Derived 8x8 modes (I_NxN 8x8). */
+  modes8?: number[]
+}
+
+/** Is the sample at (gx, gy) constructed yet? Owner-MB decoded, and
+ *  for the current MB itself, the owning block finished. */
+class Construction {
+  private readonly decoded = new Set<number>()
+  /** The current MB's finished raster blocks. */
+  private currentMb = -1
+  private currentBlocks = new Set<number>()
+
+  startMb(mbIndex: number): void {
+    this.currentMb = mbIndex
+    this.currentBlocks = new Set()
+  }
+
+  finishMb(mbIndex: number): void {
+    this.decoded.add(mbIndex)
+  }
+
+  blockDone(raster: number): void {
+    this.currentBlocks.add(raster)
+  }
+
+  mb8x8Done(b8: number): void {
+    for (const raster of BLOCK_ORDER.slice(b8 * 4, b8 * 4 + 4)) this.currentBlocks.add(raster)
+  }
+
+  /** The sample at absolute (gx, gy) — is it constructed? */
+  available(mbW: number, gx: number, gy: number, planeW: number, planeH: number, isChroma: boolean): boolean {
+    if (gx < 0 || gy < 0 || gx >= planeW || gy >= planeH) return false
+    const unit = isChroma ? 8 : 16
+    const blocks = isChroma ? 2 : 4
+    const ownerX = Math.floor(gx / unit)
+    const ownerY = Math.floor(gy / unit)
+    const owner = ownerY * mbW + ownerX
+    if (owner === this.currentMb) {
+      // Within the current MB: the owning block must be finished.
+      const bx = Math.floor((gx % unit) / 4)
+      const by = Math.floor((gy % unit) / 4)
+      const raster = isChroma ? by * blocks + bx : by * 4 + bx
+      return this.currentBlocks.has(raster)
+    }
+    return this.decoded.has(owner)
+  }
+}
+
+export function reconstructIFrame(
+  slices: AvcSliceMbs[],
+  mbW: number,
+  mbH: number,
+  pps: AvcPps,
+  sps: AvcSps,
+): AvcDecodedFrame {
+  const yPlane: Plane = { data: new Uint8Array(mbW * 16 * mbH * 16), w: mbW * 16, h: mbH * 16 }
+  const cbPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
+  const crPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
+
+  // Merge the slices' macroblocks in decode order, carrying each
+  // slice's running QP: mb_qp_delta is CUMULATIVE within the slice
+  // (each MB's quantizer carries forward from the previous one —
+  // §7.4.9's QPy derivation, not a fresh delta from the slice's).
+  const merged: { mb: AvcMb; qpY: number }[] = []
+  for (const s of slices) {
+    let qpRun = Math.min(51, Math.max(0, 26 + pps.picInitQpMinus26 + s.qpDelta))
+    for (const mb of s.mbs) {
+      qpRun = Math.min(51, Math.max(0, qpRun + mb.qpDelta))
+      merged.push({ mb, qpY: qpRun })
+    }
+  }
+  merged.sort((a, b) => a.mb.mbIndex - b.mb.mbIndex)
+
+  const mbState = new Map<number, MbState>()
+  const built = new Construction()
+
+  for (const { mb, qpY } of merged) {
+    const { mbRow, mbCol } = mb
+    const qpC = QP_SCALE_CR[Math.min(51, Math.max(0, qpY + pps.chromaQpIndexOffset))]!
+    built.startMb(mb.mbIndex)
+
+    const x0 = mbCol * 16
+    const y0 = mbRow * 16
+    const putY = (x: number, y: number, v: number): void => {
+      yPlane.data[(y0 + y) * yPlane.w + x0 + x] = clip255(v)
+    }
+
+    /** The scan-ordered coefficients of luma block `raster` (the
+     *  I_16x16 AC blocks are stored one-based: block = raster + 1). */
+    const lumaCoeff = (block: number): Int16Array | undefined =>
+      mb.blocks.find((b) => b.plane === 0 && b.block === block)?.result.coeff
+
+    // ---- I_PCM: the samples are raw. ----
+    if (mb.mbType === 25) {
+      mbState.set(mb.mbIndex, { kind: 'pcm' })
+      const pcm = mb.pcm!
+      for (let j = 0; j < 16; j++) {
+        for (let i = 0; i < 16; i++) yPlane.data[(y0 + j) * yPlane.w + x0 + i] = pcm[j * 16 + i]!
+      }
+      for (let c = 0; c < 128; c++) {
+        const plane = c < 64 ? cbPlane : crPlane
+        const px = mbCol * 8 + (c % 8)
+        const py = mbRow * 8 + Math.floor(c / 8) % 8
+        plane.data[py * plane.w + px] = pcm[256 + c]!
+      }
+      built.finishMb(mb.mbIndex)
+      continue
+    }
+
+    if (mb.isI16x16) {
+      mbState.set(mb.mbIndex, { kind: '16x16' })
+      const pred = predict16x16(yPlane, x0, y0, mb.predMode, mbW, built)
+      // The DC Hadamard (§8.5.10) → one DC per 4x4 block. The DC
+      // block's 16 coefficients are scan-ordered — natural first.
+      const dcScan = mb.blocks.find((b) => b.plane === 0 && b.isDc)!.result.coeff
+      const dcNatural = new Array<number>(16).fill(0)
+      for (let s = 0; s < 16; s++) {
+        const [x, y] = SCAN_4X4[s]!
+        dcNatural[y * 4 + x] = dcScan[s]!
+      }
+      const dc = dequant16x16Dc(dcNatural, qpY)
+      for (let bj = 0; bj < 4; bj++) {
+        for (let bi = 0; bi < 4; bi++) {
+          const block = bj * 4 + bi
+          // AC coefficients: scan positions 1..15 (0 is the DC's).
+          const ac = mb.cbpLuma > 0 ? lumaCoeff(block + 1) : undefined
+          const c = new Array<number>(16).fill(0)
+          if (ac) for (let s = 0; s < 15; s++) {
+            const [x, y] = SCAN_4X4[s + 1]!
+            c[y * 4 + x] = ac[s]!
+          }
+          c[0] = dc[block]!
+          const r = inverseTransform4x4(scale4x4(c, qpY, true))
+          for (let y = 0; y < 4; y++) {
+            for (let x = 0; x < 4; x++) {
+              putY(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 16 + bi * 4 + x]! + r[y * 4 + x]!)
+            }
+          }
+        }
+      }
+    } else if (mb.transform8x8) {
+      const state: MbState = { kind: '8x8', modes8: [] }
+      mbState.set(mb.mbIndex, state)
+      for (let b8 = 0; b8 < 4; b8++) {
+        const b8x = b8 % 2
+        const b8y = Math.floor(b8 / 2)
+        // The 8x8's four 4x4 sub-blocks merge through the INTERLEAVED
+        // list (§7.3.5.3.1's scatter): sub-block `sub`'s zigzag index
+        // `s` lands at list position 4*s + sub, and Table 8-14 (the
+        // 8x8 zig-zag) maps the list to the natural position.
+        const c = new Array<number>(64).fill(0)
+        if (mb.cbpLuma & (1 << b8)) {
+          for (let sub = 0; sub < 4; sub++) {
+            const raster = BLOCK_ORDER[b8 * 4 + sub]!
+            const ac = lumaCoeff(raster)
+            if (!ac) continue
+            for (let s = 0; s < 16; s++) {
+              const [x, y] = SCAN_8X8[4 * s + sub]!
+              c[y * 8 + x] = ac[s]!
+            }
+          }
+        }
+        const rem = mb.subModes![b8]!
+        const mode = derive8x8Mode(rem, b8, mb.mbIndex, mbW, mbState)
+        state.modes8![b8] = mode
+        const pred = predict8x8(yPlane, x0 + b8x * 8, y0 + b8y * 8, mode, mbW, built)
+        const r = inverseTransform8x8(scale8x8(c, qpY))
+        for (let y = 0; y < 8; y++) {
+          for (let x = 0; x < 8; x++) {
+            putY(b8x * 8 + x, b8y * 8 + y, pred[y * 8 + x]! + r[y * 8 + x]!)
+          }
+        }
+        built.mb8x8Done(b8)
+      }
+    } else {
+      const state: MbState = { kind: '4x4', modes4: [] }
+      mbState.set(mb.mbIndex, state)
+      for (let bi = 0; bi < 16; bi++) {
+        const raster = BLOCK_ORDER[bi]!
+        const bx = raster % 4
+        const by = Math.floor(raster / 4)
+        // subModes is indexed by the spec's luma4x4BlkIdx — the
+        // GROUPED order (the read order), not raster.
+        const mode = derive4x4Mode(mb.subModes![bi]!, raster, mb.mbIndex, mbW, mbState)
+        state.modes4![raster] = mode
+        const pred = predict4x4(yPlane, x0 + bx * 4, y0 + by * 4, mode, mbW, built)
+        const ac = mb.cbpLuma & (1 << Math.floor(bi / 4)) ? lumaCoeff(raster) : undefined
+        let r: number[]
+        if (ac) {
+          const c = new Array<number>(16).fill(0)
+          for (let s = 0; s < 16; s++) {
+            const [x, y] = SCAN_4X4[s]!
+            c[y * 4 + x] = ac[s]!
+          }
+          r = inverseTransform4x4(scale4x4(c, qpY, false))
+        } else {
+          r = new Array<number>(16).fill(0)
+        }
+        for (let y = 0; y < 4; y++) {
+          for (let x = 0; x < 4; x++) {
+            putY(bx * 4 + x, by * 4 + y, pred[y * 4 + x]! + r[y * 4 + x]!)
+          }
+        }
+        built.blockDone(raster)
+      }
+    }
+
+    // ---- Chroma (§8.3.4 + §8.5.4). ----
+    for (const [plane, p] of [[cbPlane, 1], [crPlane, 2]] as const) {
+      const pred = predictChroma(plane, mbCol, mbRow, mb.chromaMode, mbW, built)
+      const putC = (x: number, y: number, v: number): void => {
+        plane.data[(mbRow * 8 + y) * plane.w + mbCol * 8 + x] = clip255(v)
+      }
+      if (mb.cbpChroma > 0) {
+        const dcBlock = mb.blocks.find((b) => b.plane === p && b.isDc)!.result.coeff
+        const dc = dequantChromaDc(dcBlock, qpC)
+        for (let bj = 0; bj < 2; bj++) {
+          for (let bi = 0; bi < 2; bi++) {
+            const block = bj * 2 + bi
+            // Chroma AC blocks: 2x2 of 4x4 blocks, raster order.
+            const ac = mb.cbpChroma === 2
+              ? mb.blocks.find((b) => b.plane === p && !b.isDc && b.block === block + 1)?.result.coeff
+              : undefined
+            const c = new Array<number>(16).fill(0)
+            if (ac) for (let s = 0; s < 15; s++) {
+              const [x, y] = SCAN_4X4[s + 1]!
+              c[y * 4 + x] = ac[s]!
+            }
+            c[0] = dc[block]!
+            const r = inverseTransform4x4(scale4x4(c, qpC, true))
+            for (let y = 0; y < 4; y++) {
+              for (let x = 0; x < 4; x++) {
+                putC(bi * 4 + x, bj * 4 + y, pred[(bj * 4 + y) * 8 + bi * 4 + x]! + r[y * 4 + x]!)
+              }
+            }
+          }
+        }
+      } else {
+        for (let y = 0; y < 8; y++) {
+          for (let x = 0; x < 8; x++) putC(x, y, pred[y * 8 + x]!)
+        }
+      }
+    }
+
+    built.finishMb(mb.mbIndex)
+  }
+
+  void sps
+  return { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data }
+}
+
+// ---------------------------------------------------------------------------
+// Mode derivation (§8.3.1.1 / §8.3.2.1). A neighbor contributes its
+// mode when its MB is decoded AND coded 4x4/8x8 (else DC, mode 2);
+// the prediction is min(A, B), and rem selects around it.
+// ---------------------------------------------------------------------------
+
+/** The left neighbor's mode contribution for block `raster`. */
+function modeContributionA(raster: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+  const col = raster % 4
+  const leftRaster = col > 0 ? raster - 1 : raster + 3
+  const leftMb = col > 0 ? mbIndex : mbIndex - 1
+  // Column 0 of column 0 of the MB: no left neighbor at all.
+  if (col === 0 && mbIndex % mbW === 0) return 2
+  const s = mbState.get(leftMb)
+  if (s?.kind === '4x4') return s.modes4![leftRaster]!
+  if (s?.kind === '8x8') return s.modes8![Math.floor(leftRaster / 4)]!
+  return 2
+}
+
+function modeContributionB(raster: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+  const row = Math.floor(raster / 4)
+  const topRaster = row > 0 ? raster - 4 : raster + 12
+  const topMb = row > 0 ? mbIndex : mbIndex - mbW
+  if (row === 0 && mbIndex < mbW) return 2
+  const s = mbState.get(topMb)
+  if (s?.kind === '4x4') return s.modes4![topRaster]!
+  if (s?.kind === '8x8') return s.modes8![Math.floor(topRaster / 4)]!
+  return 2
+}
+
+function derive4x4Mode(rem: number, raster: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+  // §8.3.1.1: when EITHER neighbor's macroblock is unavailable,
+  // dcPredModePredictedFlag forces BOTH contributions to 2 (DC) —
+  // there is no "one side stands" shortcut at the MB level.
+  const col = raster % 4
+  const row = Math.floor(raster / 4)
+  // The left MB exists only when the MB is not in column 0 (the
+  // index mbIndex-1 would otherwise be the row above's right edge).
+  const mbCol = mbIndex % mbW
+  const aMbAvail = col > 0 || (mbCol > 0 && mbState.has(mbIndex - 1))
+  const bMbAvail = row > 0 || (mbIndex >= mbW && mbState.has(mbIndex - mbW))
+  const pred =
+    aMbAvail && bMbAvail
+      ? Math.min(modeContributionA(raster, mbIndex, mbW, mbState), modeContributionB(raster, mbIndex, mbW, mbState))
+      : 2
+  if (rem < 0) return pred
+  return rem < pred ? rem : rem + 1
+}
+
+function derive8x8Mode(rem: number, b8: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+  // A: the 8x8 to the left (crossing the MB border for column 0).
+  const col = b8 % 2
+  const leftB8 = col > 0 ? b8 - 1 : b8 + 1
+  const leftMb = col > 0 ? mbIndex : mbIndex - 1
+  const a = col > 0 || mbState.has(leftMb) ? mbState.get(leftMb)?.kind === '8x8' ? mbState.get(leftMb)!.modes8![leftB8]! : 2 : 2
+  // B: the 8x8 above (crossing for row 0).
+  const row = Math.floor(b8 / 2)
+  const topB8 = row > 0 ? b8 - 2 : b8 + 2
+  const topMb = row > 0 ? mbIndex : mbIndex - mbW
+  const b = row > 0 || mbState.has(topMb) ? mbState.get(topMb)?.kind === '8x8' ? mbState.get(topMb)!.modes8![topB8]! : 2 : 2
+  const aAvail = col > 0 || (mbIndex % mbW > 0 && mbState.has(leftMb))
+  const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb))
+  const pred = aAvail && bAvail ? Math.min(a, b) : 2
+  if (rem < 0) return pred
+  return rem < pred ? rem : rem + 1
+}
+
+// ---------------------------------------------------------------------------
+// The prediction modes.
+// ---------------------------------------------------------------------------
+
+/** Gather one 4x4 block's neighbor samples (§8.3.1.2): the top row
+ *  (x = 0..7 — top-right included, substituted per the spec when
+ *  unavailable), the left column, and the corner. */
+function gather4x4Neighbors(
+  plane: Plane,
+  x0: number,
+  y0: number,
+  mbW: number,
+  built: Construction,
+): { top: (number | null)[]; left: (number | null)[]; topLeft: number | null } {
+  const avail = (gx: number, gy: number): boolean => built.available(mbW, gx, gy, plane.w, plane.h, false)
+  const sample = (gx: number, gy: number): number => plane.data[gy * plane.w + gx]!
+  const top: (number | null)[] = []
+  for (let x = 0; x < 8; x++) {
+    const gx = x0 + x
+    const gy = y0 - 1
+    top.push(gy >= 0 && avail(gx, gy) ? sample(gx, gy) : null)
+  }
+  // The substitution (8.3.1.2's tail): unavailable top-right samples
+  // take p[3,-1] when it is available.
+  if (top[4] === null && top[3] !== null) {
+    for (let x = 4; x < 8; x++) top[x] = top[3]
+  }
+  const left: (number | null)[] = []
+  for (let y = 0; y < 4; y++) {
+    const gx = x0 - 1
+    const gy = y0 + y
+    left.push(avail(gx, gy) ? sample(gx, gy) : null)
+  }
+  const topLeft = avail(x0 - 1, y0 - 1) ? sample(x0 - 1, y0 - 1) : null
+  return { top, left, topLeft }
+}
+
+/** The nine Intra_4x4 modes (§8.3.1.2.1..9). */
+function predict4x4(plane: Plane, x0: number, y0: number, mode: number, mbW: number, built: Construction): number[] {
+  const n = gather4x4Neighbors(plane, x0, y0, mbW, built)
+  const pred = new Array<number>(16).fill(128)
+  // A sample accessor with the DC fallback for unavailable edges
+  // (only DC is legal with unavailable samples; the directional
+  // modes' "shall be used only when available" means encoders never
+  // emit them otherwise — the fallback keeps us total).
+  const t = (x: number, y: number): number => {
+    if (y === -1) return x >= 0 ? n.top[x] ?? 128 : n.topLeft ?? n.top[0] ?? 128
+    return x >= 0 ? 128 : n.left[y] ?? 128
+  }
+  if (mode === 0) {
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) pred[y * 4 + x] = t(x, -1)
+  } else if (mode === 1) {
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) pred[y * 4 + x] = t(-1, y)
+  } else if (mode === 2) {
+    const topOk = [0, 1, 2, 3].every((x) => n.top[x] !== null)
+    const leftOk = [0, 1, 2, 3].every((y) => n.left[y] !== null)
+    let v: number
+    if (topOk && leftOk) {
+      v = (n.top[0]! + n.top[1]! + n.top[2]! + n.top[3]! + n.left[0]! + n.left[1]! + n.left[2]! + n.left[3]! + 4) >> 3
+    } else if (leftOk) {
+      v = (n.left[0]! + n.left[1]! + n.left[2]! + n.left[3]! + 2) >> 2
+    } else if (topOk) {
+      v = (n.top[0]! + n.top[1]! + n.top[2]! + n.top[3]! + 2) >> 2
+    } else {
+      v = 128
+    }
+    pred.fill(v)
+  } else if (mode === 3) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        pred[y * 4 + x] =
+          x === 3 && y === 3
+            ? (t(6, -1) + 3 * t(7, -1) + 2) >> 2
+            : (t(x + y, -1) + 2 * t(x + y + 1, -1) + t(x + y + 2, -1) + 2) >> 2
+      }
+    }
+  } else if (mode === 4) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        pred[y * 4 + x] =
+          x > y
+            ? (t(x - y - 2, -1) + 2 * t(x - y - 1, -1) + t(x - y, -1) + 2) >> 2
+            : x < y
+              ? (t(-1, y - x - 2) + 2 * t(-1, y - x - 1) + t(-1, y - x) + 2) >> 2
+              : (t(0, -1) + 2 * t(-1, -1) + t(-1, 0) + 2) >> 2
+      }
+    }
+  } else if (mode === 5) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const z = 2 * x - y
+        pred[y * 4 + x] =
+          z === 0 || z === 2 || z === 4 || z === 6
+            ? (t(x - (y >> 1) - 1, -1) + t(x - (y >> 1), -1) + 1) >> 1
+            : z === 1 || z === 3 || z === 5
+              ? (t(x - (y >> 1) - 2, -1) + 2 * t(x - (y >> 1) - 1, -1) + t(x - (y >> 1), -1) + 2) >> 2
+              : z === -1
+                ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
+                : (t(-1, y - 1) + 2 * t(-1, y - 2) + t(-1, y - 3) + 2) >> 2
+      }
+    }
+  } else if (mode === 6) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const z = 2 * y - x
+        pred[y * 4 + x] =
+          z === 0 || z === 2 || z === 4 || z === 6
+            ? (t(-1, y - (x >> 1) - 1) + t(-1, y - (x >> 1)) + 1) >> 1
+            : z === 1 || z === 3 || z === 5
+              ? (t(-1, y - (x >> 1) - 2) + 2 * t(-1, y - (x >> 1) - 1) + t(-1, y - (x >> 1)) + 2) >> 2
+              : z === -1
+                ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
+                : (t(x - 1, -1) + 2 * t(x - 2, -1) + t(x - 3, -1) + 2) >> 2
+      }
+    }
+  } else if (mode === 7) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        pred[y * 4 + x] =
+          y === 0 || y === 2
+            ? (t(x + (y >> 1), -1) + t(x + (y >> 1) + 1, -1) + 1) >> 1
+            : (t(x + (y >> 1), -1) + 2 * t(x + (y >> 1) + 1, -1) + t(x + (y >> 1) + 2, -1) + 2) >> 2
+      }
+    }
+  } else {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const z = x + 2 * y
+        pred[y * 4 + x] =
+          z === 0 || z === 2 || z === 4
+            ? (t(-1, y + (x >> 1)) + t(-1, y + (x >> 1) + 1) + 1) >> 1
+            : z === 1 || z === 3
+              ? (t(-1, y + (x >> 1)) + 2 * t(-1, y + (x >> 1) + 1) + t(-1, y + (x >> 1) + 2) + 2) >> 2
+              : z === 5
+                ? (t(-1, 2) + 3 * t(-1, 3) + 2) >> 2
+                : t(-1, 3)
+      }
+    }
+  }
+  return pred
+}
+
+/** The four Intra_16x16 modes (§8.3.3) — the boundary is used raw
+ *  (no smoothing; JM confirms). */
+function predict16x16(plane: Plane, x0: number, y0: number, mode: number, mbW: number, built: Construction): number[] {
+  const avail = (gx: number, gy: number): boolean => built.available(mbW, gx, gy, plane.w, plane.h, false)
+  const sample = (gx: number, gy: number): number => plane.data[gy * plane.w + gx]!
+  const topAvail = Array.from({ length: 16 }, (_, x) => avail(x0 + x, y0 - 1))
+  const leftAvail = Array.from({ length: 16 }, (_, y) => avail(x0 - 1, y0 + y))
+  const top = (x: number): number => sample(x0 + x, y0 - 1)
+  const left = (y: number): number => sample(x0 - 1, y0 + y)
+  const pred = new Array<number>(256).fill(128)
+  const topOk = topAvail.every(Boolean)
+  const leftOk = leftAvail.every(Boolean)
+
+  if (mode === 0) {
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) pred[y * 16 + x] = top(x)
+  } else if (mode === 1) {
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) pred[y * 16 + x] = left(y)
+  } else if (mode === 2) {
+    let v: number
+    if (topOk && leftOk) {
+      let sum = 0
+      for (let i = 0; i < 16; i++) sum += top(i) + left(i)
+      v = (sum + 16) >> 5
+    } else if (leftOk) {
+      let sum = 0
+      for (let i = 0; i < 16; i++) sum += left(i)
+      v = (sum + 8) >> 4
+    } else if (topOk) {
+      let sum = 0
+      for (let i = 0; i < 16; i++) sum += top(i)
+      v = (sum + 8) >> 4
+    } else {
+      v = 128
+    }
+    pred.fill(v)
+  } else {
+    const pv = (x: number, y: number): number => (y === -1 ? top(x) : left(y))
+    let h = 0
+    for (let i = 0; i < 8; i++) h += (i + 1) * (pv(8 + i, -1) - pv(6 - i, -1))
+    let v = 0
+    for (let i = 0; i < 8; i++) v += (i + 1) * (pv(-1, 8 + i) - pv(-1, 6 - i))
+    const a = 16 * (pv(-1, 15) + pv(15, -1))
+    const b = (5 * h + 32) >> 6
+    const c = (5 * v + 32) >> 6
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        pred[y * 16 + x] = clip255((a + b * (x - 7) + c * (y - 7) + 16) >> 5)
+      }
+    }
+  }
+  return pred
+}
+
+/** The four chroma modes (§8.3.4) over the MB's 8x8. The DC mode
+ *  is PER 4x4 BLOCK (§8.3.4.1): each block averages its own four
+ *  top and four left samples — not the whole 8-wide edges. */
+function predictChroma(plane: Plane, mbCol: number, mbRow: number, mode: number, mbW: number, built: Construction): number[] {
+  const x0 = mbCol * 8
+  const y0 = mbRow * 8
+  const avail = (gx: number, gy: number): boolean => built.available(mbW, gx, gy, plane.w, plane.h, true)
+  const sample = (gx: number, gy: number): number => plane.data[gy * plane.w + gx]!
+  const top = (x: number): number => sample(x0 + x, y0 - 1)
+  const left = (y: number): number => sample(x0 - 1, y0 + y)
+  const pred = new Array<number>(64).fill(128)
+  if (mode === 1) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = left(y)
+  } else if (mode === 2) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = top(x)
+  } else if (mode === 3) {
+    const topOk = Array.from({ length: 8 }, (_, x) => avail(x0 + x, y0 - 1)).every(Boolean)
+    const leftOk = Array.from({ length: 8 }, (_, y) => avail(x0 - 1, y0 + y)).every(Boolean)
+    const pv = (x: number, y: number): number => (y === -1 ? top(x) : left(y))
+    // The chroma plane's sums match the luma shape, but the slopes
+    // scale differently: b,c = (17·H + 16) >> 5 (JM's constants for
+    // the 8-wide plane — the 5/>>6 pair is the 16-wide luma one).
+    let h = 0
+    for (let i = 0; i < 4; i++) h += (i + 1) * (pv(4 + i, -1) - pv(2 - i, -1))
+    let v = 0
+    for (let i = 0; i < 4; i++) v += (i + 1) * (pv(-1, 4 + i) - pv(-1, 2 - i))
+    const a = 16 * (pv(-1, 7) + pv(7, -1))
+    const b = (17 * h + 16) >> 5
+    const c = (17 * v + 16) >> 5
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        pred[y * 8 + x] = clip255((a + b * (x - 3) + c * (y - 3) + 16) >> 5)
+      }
+    }
+    void topOk
+    void leftOk
+  } else {
+    // DC, per 4x4 block (8-132..8-135) — and POSITION-DEPENDENT:
+    // the diagonal blocks ((0,0) and (1,1)) average both edges with
+    // the usual fallbacks; (1,0) prefers its top; (0,1) its left.
+    const blockPred = (bi: number, bj: number): number => {
+      const topOk = Array.from({ length: 4 }, (_, i) => avail(x0 + bi * 4 + i, y0 - 1)).every(Boolean)
+      const leftOk = Array.from({ length: 4 }, (_, i) => avail(x0 - 1, y0 + bj * 4 + i)).every(Boolean)
+      const topSum = (): number => {
+        let sum = 0
+        for (let i = 0; i < 4; i++) sum += top(bi * 4 + i)
+        return sum
+      }
+      const leftSum = (): number => {
+        let sum = 0
+        for (let i = 0; i < 4; i++) sum += left(bj * 4 + i)
+        return sum
+      }
+      const diagonal = (bi === 0 && bj === 0) || (bi > 0 && bj > 0)
+      if (diagonal) {
+        if (topOk && leftOk) return (topSum() + leftSum() + 4) >> 3
+        if (leftOk) return (leftSum() + 2) >> 2
+        if (topOk) return (topSum() + 2) >> 2
+        return 128
+      }
+      // The off-diagonal blocks: their own edge first.
+      const own = bi > 0 ? topOk : leftOk
+      const other = bi > 0 ? leftOk : topOk
+      if (own) return ((bi > 0 ? topSum() : leftSum()) + 2) >> 2
+      if (other) return ((bi > 0 ? leftSum() : topSum()) + 2) >> 2
+      return 128
+    }
+    for (let bj = 0; bj < 2; bj++) {
+      for (let bi = 0; bi < 2; bi++) {
+        const v = blockPred(bi, bj)
+        for (let y = 0; y < 4; y++) {
+          for (let x = 0; x < 4; x++) pred[(bj * 4 + y) * 8 + bi * 4 + x] = v
+        }
+      }
+    }
+  }
+  return pred
+}
+
+/** The Intra_8x8 modes (§8.3.2.2) with the reference sample
+ *  filtering (§8.3.2.2.1, 8-78..8-91): the vertical mode filters only
+ *  the top edge, horizontal only the left, the diagonals both, DC
+ *  neither. */
+function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: number, built: Construction): number[] {
+  const avail = (gx: number, gy: number): boolean => built.available(mbW, gx, gy, plane.w, plane.h, false)
+  const sample = (gx: number, gy: number): number => plane.data[gy * plane.w + gx]!
+  // The 16 top samples, 8 left, and the corner.
+  const topRaw: (number | null)[] = []
+  for (let x = 0; x < 16; x++) {
+    const gx = x0 + x
+    const gy = y0 - 1
+    topRaw.push(gy >= 0 && avail(gx, gy) ? sample(gx, gy) : null)
+  }
+  const leftRaw: (number | null)[] = []
+  for (let y = -1; y < 8; y++) {
+    const gx = x0 - 1
+    const gy = y0 + y
+    leftRaw.push(gx >= 0 && gy >= 0 && avail(gx, gy) ? sample(gx, gy) : null)
+  }
+  const topAvail = topRaw.every((v) => v !== null)
+  const leftAvail = leftRaw.slice(1).every((v) => v !== null)
+  const cornerAvail = leftRaw[0] !== null
+
+  // The filtering, per the corner rules.
+  const top = topRaw.slice() as (number | null)[]
+  const left = leftRaw.slice() as (number | null)[]
+  if (topAvail) {
+    const filtered = new Array<number>(16)
+    // (8-78): the corner p[-1,-1] weights the first top sample.
+    filtered[0] = cornerAvail
+      ? (leftRaw[0]! + 2 * topRaw[0]! + topRaw[1]! + 2) >> 2
+      : (3 * topRaw[0]! + topRaw[1]! + 2) >> 2
+    for (let x = 1; x < 15; x++) {
+      filtered[x] = (topRaw[x - 1]! + 2 * topRaw[x]! + topRaw[x + 1]! + 2) >> 2
+    }
+    filtered[15] = (topRaw[14]! + 3 * topRaw[15]! + 2) >> 2
+    for (let x = 0; x < 16; x++) top[x] = filtered[x]
+  }
+  if (leftAvail) {
+    const filtered = new Array<number>(8)
+    filtered[0] = cornerAvail
+      ? (leftRaw[0]! + 2 * leftRaw[1]! + leftRaw[2]! + 2) >> 2
+      : (3 * leftRaw[1]! + leftRaw[2]! + 2) >> 2
+    for (let y = 1; y < 7; y++) {
+      filtered[y] = (leftRaw[y]! + 2 * leftRaw[y + 1]! + leftRaw[y + 2]! + 2) >> 2
+    }
+    filtered[7] = (leftRaw[7]! + 3 * leftRaw[8]! + 2) >> 2
+    for (let y = 0; y < 8; y++) left[y + 1] = filtered[y]
+  }
+
+  const t = (x: number, y: number): number => {
+    if (y === -1) return x >= 0 && x < 16 ? top[x] ?? 128 : leftRaw[0] ?? 128
+    return x === -1 ? (y >= 0 ? left[y + 1] ?? 128 : leftRaw[0] ?? 128) : 128
+  }
+  const pred = new Array<number>(64).fill(128)
+  if (mode === 0) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = t(x, -1)
+  } else if (mode === 1) {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = t(-1, y)
+  } else if (mode === 2) {
+    let sum = 0
+    for (let i = 0; i < 8; i++) sum += t(i, -1) + t(-1, i)
+    pred.fill((sum + 8) >> 4)
+  } else if (mode === 3) {
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        pred[y * 8 + x] =
+          x === 7 && y === 7
+            ? (t(14, -1) + 3 * t(15, -1) + 2) >> 2
+            : (t(x + y, -1) + 2 * t(x + y + 1, -1) + t(x + y + 2, -1) + 2) >> 2
+      }
+    }
+  } else if (mode === 4) {
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        pred[y * 8 + x] =
+          x > y
+            ? (t(x - y - 2, -1) + 2 * t(x - y - 1, -1) + t(x - y, -1) + 2) >> 2
+            : x < y
+              ? (t(-1, y - x - 2) + 2 * t(-1, y - x - 1) + t(-1, y - x) + 2) >> 2
+              : (t(0, -1) + 2 * t(-1, -1) + t(-1, 0) + 2) >> 2
+      }
+    }
+  } else if (mode === 5 || mode === 6 || mode === 7 || mode === 8) {
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        if (mode === 5) {
+          const z = 2 * x - y
+          pred[y * 8 + x] =
+            z >= 0 && z % 2 === 0
+              ? (t(x - (y >> 1) - 1, -1) + t(x - (y >> 1), -1) + 1) >> 1
+              : z >= 0 && z % 2 === 1
+                ? (t(x - (y >> 1) - 2, -1) + 2 * t(x - (y >> 1) - 1, -1) + t(x - (y >> 1), -1) + 2) >> 2
+                : z === -1
+                  ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
+                  : (t(-1, y - 1) + 2 * t(-1, y - 2) + t(-1, y - 3) + 2) >> 2
+        } else if (mode === 6) {
+          const z = 2 * y - x
+          pred[y * 8 + x] =
+            z >= 0 && z % 2 === 0
+              ? (t(-1, y - (x >> 1) - 1) + t(-1, y - (x >> 1)) + 1) >> 1
+              : z >= 0 && z % 2 === 1
+                ? (t(-1, y - (x >> 1) - 2) + 2 * t(-1, y - (x >> 1) - 1) + t(-1, y - (x >> 1)) + 2) >> 2
+                : z === -1
+                  ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
+                  : (t(x - 1, -1) + 2 * t(x - 2, -1) + t(x - 3, -1) + 2) >> 2
+        } else if (mode === 7) {
+          pred[y * 8 + x] =
+            y % 2 === 0
+              ? (t(x + (y >> 1), -1) + t(x + (y >> 1) + 1, -1) + 1) >> 1
+              : (t(x + (y >> 1), -1) + 2 * t(x + (y >> 1) + 1, -1) + t(x + (y >> 1) + 2, -1) + 2) >> 2
+        } else {
+          const z = x + 2 * y
+          pred[y * 8 + x] =
+            z === 12
+              ? (t(-1, 6) + 3 * t(-1, 7) + 2) >> 2
+              : z > 12
+                ? t(-1, 7)
+                : z % 2 === 0
+                  ? (t(-1, y + (x >> 1)) + t(-1, y + (x >> 1) + 1) + 1) >> 1
+                  : (t(-1, y + (x >> 1)) + 2 * t(-1, y + (x >> 1) + 1) + t(-1, y + (x >> 1) + 2) + 2) >> 2
+        }
+      }
+    }
+  }
+  return pred
+}

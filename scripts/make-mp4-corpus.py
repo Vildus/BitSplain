@@ -30,6 +30,16 @@ def make(name: str, args: list) -> None:
          "-bsf:v", "h264_mp4toannexb", "-f", "h264", f"{OUT}/{name}.h264"],
         check=True,
     )
+    # The reconstruction oracle: every frame as raw yuv420p, twice —
+    # once with the deblocking filter skipped (the PRE-filter
+    # reconstruction the MB-layer math must match first) and once
+    # fully decoded (the post-filter target for the deblocking stage).
+    for suffix, extra in [("yuv", []), ("nofilter-yuv", ["-skip_loop_filter", "all"])]:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error"] + extra + ["-i", path,
+             "-f", "rawvideo", "-pix_fmt", "yuv420p", f"{OUT}/{name}.{suffix}"],
+            check=True,
+        )
 
 
 def main():
