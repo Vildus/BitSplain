@@ -115,6 +115,9 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
     await expect(page.getByTestId('avc-image-panel')).toContainText('96×64')
     await expect(page.getByTestId('avc-image-panel')).toContainText('final picture')
+    // The view switcher sits RIGHT-aligned in the caption line (the
+    // standard single-image layout).
+    await expect(page.getByTestId('avc-view-chips')).toHaveClass(/ml-auto/)
     // The canvas exists (the frame's compose target).
     await expect(page.getByTestId('image-canvas')).toBeVisible()
 

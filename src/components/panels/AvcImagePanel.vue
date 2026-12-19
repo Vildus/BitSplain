@@ -179,32 +179,21 @@ const VIEW_TITLES: Record<ViewMode, string> = {
   cb: 'The Cb plane as grayscale, upsampled for display (the real half-resolution samples)',
   cr: 'The Cr plane as grayscale, upsampled for display (the real half-resolution samples)',
 }
+/** The caption line under the canvas: what the current view shows. */
+const VIEW_CAPTIONS: Record<ViewMode, string> = {
+  filtered: 'the final picture — after the deblocking filter',
+  image: 'the reconstructed samples — before the deblocking filter',
+  y: 'the luma plane (grayscale, the real Y sample values)',
+  cb: 'the Cb plane (grayscale, the real half-resolution samples)',
+  cr: 'the Cr plane (grayscale, the real half-resolution samples)',
+}
 </script>
 
 <template>
   <div v-if="model" data-testid="avc-image-panel" class="flex h-full flex-col gap-3 p-4">
-    <!-- View chips: the final picture by default (the WebP convention),
-         the pre-filter stage and the planes beside it. -->
-    <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="avc-view-chips">
-      <button
-        v-for="(label, mode) in VIEW_LABELS"
-        :key="mode"
-        type="button"
-        class="rounded border px-2 py-0.5 text-[11px] transition-colors"
-        :class="
-          viewMode === mode
-            ? 'border-sky-500 bg-sky-950/40 text-sky-200'
-            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
-        "
-        :data-testid="`avc-view-${mode}`"
-        :title="VIEW_TITLES[mode as ViewMode]"
-        @click="viewMode = mode as ViewMode"
-      >{{ label }}</button>
-      <span class="ml-auto text-slate-500">
-        {{ viewMode === 'filtered' ? 'the final picture (post loop filter)' : viewMode === 'image' ? 'the reconstruction (pre loop filter)' : 'the raw plane (pre filter)' }}
-      </span>
-    </div>
-
+    <!-- A single image: the size info on the left of the caption line,
+         the view switcher RIGHT-aligned beside it (the standard image
+         panel layout — a left chip row is for multi-image files). -->
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">
         <div class="flex items-center gap-2 text-[11px] text-slate-500">
@@ -212,6 +201,22 @@ const VIEW_TITLES: Record<ViewMode, string> = {
             {{ model.width }}×{{ model.height }},
             {{ model.frame.mbW }}×{{ model.frame.mbH }} macroblocks — video sample {{ model.sampleIndex + 1 }}
           </span>
+          <div class="ml-auto flex items-center gap-1" data-testid="avc-view-chips">
+            <button
+              v-for="(label, mode) in VIEW_LABELS"
+              :key="mode"
+              type="button"
+              class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+              :class="
+                viewMode === mode
+                  ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+                  : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+              "
+              :data-testid="`avc-view-${mode}`"
+              :title="VIEW_TITLES[mode as ViewMode]"
+              @click="viewMode = mode as ViewMode"
+            >{{ label }}</button>
+          </div>
         </div>
         <PixelCanvas
           :pixels="pixels"
@@ -221,6 +226,11 @@ const VIEW_TITLES: Record<ViewMode, string> = {
           :byte-range="null"
           @hover="(p) => (hover = p)"
         />
+        <!-- The caption line: what the current view shows (always
+             rendered — an appearing caption must not push anything). -->
+        <p class="text-[11px] text-slate-500" data-testid="avc-view-caption">
+          {{ VIEW_CAPTIONS[viewMode] }}
+        </p>
       </div>
     </div>
 

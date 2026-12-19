@@ -48,6 +48,13 @@ describe('AvcImagePanel', () => {
     expect(
       (wrapper.find('[data-testid="avc-view-filtered"]').element as HTMLElement).className,
     ).toContain('bg-sky-950')
+    // The switcher is a RIGHT-aligned group in the caption line (the
+    //  standard single-image layout — no left chip row).
+    expect(
+      (wrapper.find('[data-testid="avc-view-chips"]').element as HTMLElement).className,
+    ).toContain('ml-auto')
+    // The caption line under the canvas states what the view shows.
+    expect(wrapper.find('[data-testid="avc-view-caption"]').exists()).toBe(true)
 
     const rowSteps = timeline.steps
       .map((s, i) => ({ s, i }))

@@ -147,10 +147,6 @@ default view.
 
 Remaining, in order:
 
-- **UI fix owed (user-reported):** the AVC Image tab's view switcher sits
-  on the LEFT of its own chip row — it belongs in a RIGHT-aligned
-  (`ml-auto`) group per the AGENTS.md image-tab template (a single image
-  gets no left chip row).
 - **S5 CABAC** (promoted ahead of inter-prediction by the user): the
   arithmetic engine, ~460 contexts as living grids, bins as timeline
   steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
