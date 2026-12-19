@@ -625,9 +625,21 @@ export function* decodeMp4Steps(
     }
 
     if (isContainer) {
-      // 'meta' carries a version+flags before its children.
+      // 'meta' exists in TWO variants: the ISO full box (version+flags
+      // before its children) and the QuickTime one (children directly —
+      // Android phones write the latter into moov). Discriminate by
+      // peeking: if the bytes 4 into the payload look like a box TYPE
+      // (printable ASCII), the children start at the payload itself.
       let childStart = payloadStart
-      if (FULL_CONTAINER_BOXES.has(type) && type === 'meta') childStart += 4
+      if (type === 'meta' && payloadStart + 8 <= payloadEnd) {
+        const peek = bytes.subarray(payloadStart + 4, payloadStart + 8)
+        const looksLikeType =
+          peek[0]! >= 0x20 && peek[0]! < 0x7f &&
+          peek[1]! >= 0x20 && peek[1]! < 0x7f &&
+          peek[2]! >= 0x20 && peek[2]! < 0x7f &&
+          peek[3]! >= 0x20 && peek[3]! < 0x7f
+        if (!looksLikeType) childStart += 4
+      }
       cursor = childStart
       while (cursor + 8 <= payloadEnd) {
         const childStart = cursor

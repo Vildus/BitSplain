@@ -104,6 +104,65 @@ describe('the MP4 container (S1)', () => {
     }
   })
 
+  it('the QuickTime-style meta box parses (the Android-phone variant)', () => {
+    // A real phone's moov carries a QuickTime-style meta — children
+    // directly, NO version+flags (an mdta handler for the camera
+    // metadata). Splice one into a corpus file and verify the walk
+    // survives it; also the ISO variant (with version+flags) for both
+    // sides of the discrimination.
+    const buildMeta = (quickTime: boolean): Uint8Array => {
+      // hdlr: size, 'hdlr', version+flags, pre_defined, 'mdta',
+      // reserved ×3, name.
+      const name = 'x'
+      const hdlr = new Uint8Array(8 + 4 + 4 + 4 + 12 + name.length + 1)
+      const dv = new DataView(hdlr.buffer)
+      dv.setUint32(0, hdlr.length)
+      hdlr.set([0x68, 0x64, 0x6c, 0x72], 4) // 'hdlr'
+      hdlr.set([0x6d, 0x64, 0x74, 0x61], 8 + 4 + 4) // 'mdta'
+      hdlr[8 + 4 + 4 + 4 + 12] = name.charCodeAt(0)
+      const body = quickTime ? hdlr : new Uint8Array(4 + hdlr.length) // version+flags first
+      if (!quickTime) body.set(hdlr, 4)
+      const meta = new Uint8Array(8 + body.length)
+      const mdv = new DataView(meta.buffer)
+      mdv.setUint32(0, meta.length)
+      meta.set([0x6d, 0x65, 0x74, 0x61], 4) // 'meta'
+      meta.set(body, 8)
+      return meta
+    }
+    for (const quickTime of [true, false]) {
+      const src = readFixture('baseline-cavlc.mp4')
+      // Find moov, splice the meta in after its header.
+      let at = 0
+      let moovAt = -1
+      while (at + 8 <= src.length) {
+        const size = (src[at]! << 24) | (src[at + 1]! << 16) | (src[at + 2]! << 8) | src[at + 3]!
+        const type = String.fromCharCode(src[at + 4]!, src[at + 5]!, src[at + 6]!, src[at + 7]!)
+        if (type === 'moov') {
+          moovAt = at
+          break
+        }
+        at += size
+      }
+      expect(moovAt).toBeGreaterThanOrEqual(0)
+      const meta = buildMeta(quickTime)
+      const out = new Uint8Array(src.length + meta.length)
+      out.set(src)
+      out.set(src.subarray(moovAt + 8), moovAt + 8 + meta.length) // shift moov's payload
+      out.set(meta, moovAt + 8)
+      // Grow moov's size (and the file's boxes after it are within it).
+      const moovSize = ((src[moovAt]! << 24) | (src[moovAt + 1]! << 16) | (src[moovAt + 2]! << 8) | src[moovAt + 3]!) + meta.length
+      out[moovAt] = moovSize >>> 24
+      out[moovAt + 1] = (moovSize >>> 16) & 0xff
+      out[moovAt + 2] = (moovSize >>> 8) & 0xff
+      out[moovAt + 3] = moovSize & 0xff
+      const m = decodeMp4(out, 'meta.mp4')
+      expect(m.error, `QuickTime=${quickTime}: decode`).toBeUndefined()
+      expect(m.videoTrack!.samples.length, `QuickTime=${quickTime}: samples`).toBe(4)
+      // The meta's hdlr child parsed as a box.
+      expect(m.steps.some((s) => s.type === 'mp4:box' && s.boxType === 'hdlr')).toBe(true)
+    }
+  })
+
   it('the audio track rides along: parsed and listed, not decoded', () => {
     const bytes = readFixture('with-audio.mp4')
     const m = decodeMp4(bytes, 'with-audio.mp4')
