@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 
 import HuffmanTableView from '@/components/HuffmanTableView.vue'
+import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 import { ZIGZAG } from '@/lib/jpeg/markers'
 import { replayJpegCursor } from '@/lib/jpeg/replay'
@@ -278,7 +279,7 @@ const activeHighlight = computed<number | undefined>(() => {
 const activeReason = computed(() => {
   const step = timeline.currentStep
   if (!step || !activeTable.value) return ''
-  if (pinnedKey.value) return 'pinned — click the step-selected chip to follow the decode again'
+  if (pinnedKey.value) return 'pinned — click auto to follow the decode again'
   if (step.type === 'jpeg:huffman-symbol' || step.type === 'jpeg:huffman-table') {
     return 'being defined by the current DHT step'
   }
@@ -491,6 +492,12 @@ function dequantClass(v: number, q: number): string {
                  step the table it builds). Chips pin another table. -->
             <div v-if="activeTable" class="min-w-[22rem] flex-1" data-testid="dct-huffman">
               <div class="mb-2 flex flex-wrap items-center gap-1">
+                <AutoFollowChip
+                  :active="pinnedKey === null"
+                  :label="activeTable.info.alphabet"
+                  title="Follow whichever Huffman table the timeline is currently decoding"
+                  @select="pinnedKey = null"
+                />
                 <button
                   v-for="t of huffmanTables"
                   :key="t.key"
@@ -504,8 +511,8 @@ function dequantClass(v: number, q: number): string {
                       : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
                   "
                   :data-testid="`dct-huffman-chip-${t.key}`"
-                  :title="pinnedKey === t.key ? 'unpin — follow the decode again' : 'show this table'"
-                  @click="pinnedKey = pinnedKey === t.key ? null : t.key"
+                  :title="pinnedKey === t.key ? 'pinned — click auto to follow the decode again' : 'show this table'"
+                  @click="pinnedKey = t.key"
                 >
                   {{ t.info.alphabet }}
                 </button>

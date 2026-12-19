@@ -32,6 +32,7 @@ import { computed, ref, watch } from 'vue'
 import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import SubstepScrubber from '@/components/SubstepScrubber.vue'
+import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import { useTimelineStore } from '@/stores/timeline-store'
 import type { AvcCavlcStep, AvcMbStep, DecodeStep } from '@/lib/steps'
 import { CBP_INTRA } from '@/lib/avc/cavlc-tables'
@@ -223,10 +224,17 @@ const activeVariant = computed<CavlcVariant | null>(() => {
   return CAVLC_VARIANTS.find((v) => v.key === key) ?? CAVLC_VARIANTS[0]!
 })
 
+/** Auto's label: what it follows right now (the family + variant). */
+const autoLabel = computed(() => {
+  const v = activeVariant.value
+  if (!v) return ''
+  return v.family === 'token' ? `${FAMILY_LABELS[v.family]} (${v.label})` : `${FAMILY_LABELS[v.family]}, ${v.label}`
+})
+
 /** Why this table is shown — the caption spells out the rule. */
 const activeReason = computed(() => {
   const step = cavlcStep.value
-  if (pinnedKey.value) return 'pinned — click the amber chip to follow the decode again'
+  if (pinnedKey.value) return 'pinned — click auto to follow the decode again'
   if (!step) return mbStep.value ? 'the macroblock codes are Exp-Golomb, not table reads — the last table stays' : 'no table context at this step'
   if (!stepVariant.value) {
     return step.kind === 't1'
@@ -242,12 +250,7 @@ const familyVariants = computed(() =>
 )
 
 function selectFamily(family: CavlcFamily): void {
-  // Same family + pinned → unpin (follow again); else pin that
-  // family's last-followed variant (or its first).
-  if (activeVariant.value?.family === family && pinnedKey.value) {
-    pinnedKey.value = null
-    return
-  }
+  // Pin that family (its last-followed variant, or its first).
   const inFamily = CAVLC_VARIANTS.filter((v) => v.family === family)
   const target =
     inFamily.find((v) => v.key === lastVariantKey.value) ?? inFamily[0] ?? null
@@ -255,7 +258,7 @@ function selectFamily(family: CavlcFamily): void {
 }
 
 function selectVariant(key: string): void {
-  pinnedKey.value = pinnedKey.value === key ? null : key
+  pinnedKey.value = key
 }
 
 /** The active family's alphabet (the shared view's meaning column). */
@@ -580,6 +583,12 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
          why). -->
     <section v-if="activeVariant" class="space-y-2" data-testid="avc-vlc-table">
       <div class="flex flex-wrap items-center gap-1">
+        <AutoFollowChip
+          :active="pinnedKey === null"
+          :label="autoLabel"
+          title="Follow whichever table the timeline is currently decoding"
+          @select="pinnedKey = null"
+        />
         <button
           v-for="(label, family) in FAMILY_LABELS"
           :key="family"
@@ -593,7 +602,7 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
               : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           "
           :data-testid="`avc-family-${family}`"
-          :title="pinnedKey && family === activeVariant.family ? 'unpin — follow the decode again' : `show the ${label} tables`"
+          :title="`show the ${label} tables`"
           @click="selectFamily(family as CavlcFamily)"
         >
           {{ label }}
@@ -617,7 +626,7 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
               : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
           "
           :data-testid="`avc-variant-${v.key}`"
-          :title="pinnedKey === v.key ? 'unpin — follow the decode again' : `show ${v.spec}, ${v.label}`"
+          :title="pinnedKey === v.key ? 'pinned — click auto to follow the decode again' : `show ${v.spec}, ${v.label}`"
           @click="selectVariant(v.key)"
         >
           {{ v.label }}

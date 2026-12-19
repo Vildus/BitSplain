@@ -137,14 +137,21 @@ describe('AvcCavlcDetail', () => {
     expect(table.find('svg').exists()).toBe(true)
   })
 
-  it('the table is sticky and pinnable (the JPEG treatment)', async () => {
+  it('the table is sticky and pinnable (auto by default, auto is the way back)', async () => {
     const timeline = openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'coeff-token')
     const wrapper = mount(AvcCavlcDetail)
     // The reason: the current read decodes from it.
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('the current read decodes from it')
 
-    // Jump to an avc:mb step: the table STAYS, the reason explains
-    // (the macroblock codes are Exp-Golomb, not table reads).
+    // The auto chip is there, selected by default, and its label
+    // shows WHAT it follows (the family + the variant).
+    const auto = wrapper.find('[data-testid="auto-follow-chip"]')
+    expect(auto.exists()).toBe(true)
+    expect(auto.classes()).toContain('border-sky-400')
+    expect(auto.text()).toMatch(/^auto · coeff_token \(/)
+
+    // Jump to an avc:mb step: the table STAYS (auto's sticky
+    // fallback), the reason explains.
     const mbIdx = timeline.steps.findIndex((s) => s.type === 'avc:mb')
     timeline.goTo(mbIdx)
     await nextTick()
@@ -152,16 +159,23 @@ describe('AvcCavlcDetail', () => {
     expect(table.exists()).toBe(true)
     expect(table.text()).toContain('not table reads')
 
-    // Pin another variant: the chip goes slate-pinned, the reason
-    // says so; the amber chip un-pins back to following.
+    // Pin a variant: the chip goes slate-pinned, auto deactivates,
+    // the reason says so. Clicking the pinned chip AGAIN does
+    // nothing (pins never toggle-unpin).
     await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('pinned')
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('chroma DC')
+    expect(auto.classes()).not.toContain('border-sky-400')
     await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
     await nextTick()
-    // Un-pinned: back to the sticky last-used (no longer the m1 column).
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('pinned')
+
+    // Auto is the only way back: following again.
+    await auto.trigger('click')
+    await nextTick()
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).not.toContain('pinned —')
+    expect(auto.classes()).toContain('border-sky-400')
   })
 
   it('shows the level code\'s structured decomposition (why there is no table)', () => {

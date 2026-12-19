@@ -206,15 +206,26 @@ describe('DctPanel', () => {
     // The block pipeline also appears on this step.
     expect(wrapper.find('[data-testid="dct-coefficients"]').exists()).toBe(true)
 
-    // Pinning a chip shows that table instead; unpinning returns
-    // control to the step.
+    // Pinning a chip shows that table instead; clicking the pinned
+    // chip again does nothing (pins never toggle-unpin) — auto is the
+    // only way back to following the step.
     const chip = wrapper.findAll('[data-testid^="dct-huffman-chip-"]')[1]!
     await chip.trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('pinned')
     await chip.trigger('click')
     await nextTick()
+    expect(wrapper.text()).toContain('pinned')
+    // The auto chip (selected by default, showing what it follows)
+    // returns control to the step.
+    const auto = wrapper.find('[data-testid="auto-follow-chip"]')
+    expect(auto.exists()).toBe(true)
+    expect(auto.classes()).not.toContain('border-sky-400')
+    await auto.trigger('click')
+    await nextTick()
     expect(wrapper.text()).not.toContain('pinned')
+    expect(auto.classes()).toContain('border-sky-400')
+    expect(auto.text()).toMatch(/^auto · /)
   })
 
   it('chroma steps select the "1" tables (the SOS selectors)', async () => {

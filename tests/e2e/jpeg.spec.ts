@@ -73,13 +73,16 @@ test.describe('JPEG', () => {
     await expect(page.getByTestId('dct-huffman')).toContainText(/extra bits|EOB|difference/)
 
     // Pinning a chip shows that table instead; the caption says so.
+    // Clicking the pinned chip again does nothing — auto (selected
+    // by default, leftmost) is the only way back.
     const otherChip = page
       .locator('[data-testid^="dct-huffman-chip-"]')
       .nth(1)
     await otherChip.click()
     await expect(page.getByTestId('dct-huffman')).toContainText('pinned')
-    // Unpinning returns control to the step.
     await otherChip.click()
+    await expect(page.getByTestId('dct-huffman')).toContainText('pinned')
+    await page.getByTestId('dct-huffman').getByTestId('auto-follow-chip').click()
     await expect(page.getByTestId('dct-huffman')).not.toContainText('pinned')
 
     // Clicking the image jumps EXACTLY to the clicked pixel's block DC step.

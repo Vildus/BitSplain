@@ -274,6 +274,12 @@ test.describe('MP4 files', () => {
     // The table stays (sticky) with the reason explaining why the MB
     // codes have no VLC table.
     await expect(page.getByTestId('avc-vlc-table')).toContainText('not table reads')
+    // Pin a variant: the auto chip (selected by default) deactivates;
+    // auto is the only way back.
+    await page.getByTestId('avc-variant-token:m1').click()
+    await expect(page.getByTestId('avc-vlc-table')).toContainText('pinned')
+    await page.getByTestId('avc-vlc-table').getByTestId('auto-follow-chip').click()
+    await expect(page.getByTestId('avc-vlc-table')).not.toContainText('pinned —')
     // The substep scrubber follows the code cursor.
     const slider = page.getByTestId('avc-mb-codes').locator('input[type="range"]')
     await expect(slider).toBeVisible()

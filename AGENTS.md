@@ -248,6 +248,7 @@ The rules that were violated and must not be again:
 | Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
 | Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
 | A substep scrubber (a panel-local cursor's slider) | `SubstepScrubber.vue` | the main-timeline-style range slider + counter, right of the prev/next buttons; stateless — the parent owns the cursor; every substep walk (EC bits, MB codes, future CABAC bins) uses it |
+| A follow/pin selector (tables, images, views) | `AutoFollowChip.vue` + `DctPanel.vue` / `AvcCavlcDetail.vue` / `WebpImagePanel.vue` | the VP8L pattern: the auto chip is leftmost and selected by default, its label showing what it follows (`auto · nC 4–7`); concrete chips ALWAYS pin (never toggle-unpin) — clicking auto is the only way back; the step's own selection shows amber while auto is active |
 | Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
 
 ---

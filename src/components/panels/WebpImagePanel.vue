@@ -19,6 +19,7 @@
  */
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
+import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import { argbToRgba, predictedImage } from '@/lib/webp/transforms'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
@@ -1341,15 +1342,12 @@ function roleCss(role: ViewRole): string {
 
     <!-- View chips: the main image, the sub-images, auto-follow -->
     <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="webp-view-chips">
-      <button
-        type="button"
-        class="rounded-full border px-2 py-0.5 transition-colors"
-        :class="viewMode === 'auto' ? 'border-sky-400 bg-slate-800 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
-        title="Follow whichever image the timeline is currently decoding"
-        @click="viewMode = 'auto'"
-      >
-        auto{{ viewMode === 'auto' ? ` · ${activeRole === 'main' ? 'main' : activeRole}` : '' }}
-      </button>
+        <AutoFollowChip
+          :active="viewMode === 'auto'"
+          :label="activeRole"
+          title="Follow whichever image the timeline is currently decoding"
+          @select="viewMode = 'auto'"
+        />
       <template v-if="model?.animated">
         <button
           type="button"
