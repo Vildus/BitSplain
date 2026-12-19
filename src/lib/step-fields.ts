@@ -1388,16 +1388,21 @@ export function stepFields(step: DecodeStep): StepField[] {
       if (step.preProcessing) push('pre-processing', `level reduction (${step.preProcessing})`)
       break
     case 'vp8:mb':
-      push('macroblock', `${step.mbCol},${step.mbRow}`)
-      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : ['DC', 'vertical', 'horizontal', 'TM'][step.ymode] ?? step.ymode)
-      push('chroma mode', ['DC', 'vertical', 'horizontal', 'TM'][step.uvmode] ?? step.uvmode)
-      if (step.segmentId) push('segment', step.segmentId)
-      if (step.skip) push('skip', 'no residual tokens')
+      push('macroblock', `(${step.mbRow},${step.mbCol})`)
+      push('segment', String(step.segmentId))
+      push('coefficients', step.skip ? 'none (skipped)' : 'present')
+      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : YMODE_NAMES[step.ymode]!)
+      if (step.bmodes) push('4×4 modes', step.bmodes.map((m) => BMODE_NAMES[m]!).join(' '))
+      push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
+      push('bool decisions', `${step.bools.length}`)
       break
     case 'vp8:row':
-      push('macroblock row', step.mbRow)
+      push('macroblock row', String(step.mbRow))
       push('reconstructs', `pixel rows ${step.mbRow * 16}–${step.mbRow * 16 + 15}`)
-      push('loop filter', step.filterType === 0 ? 'off (level 0)' : `${step.filterType === 1 ? 'simple' : 'normal'}, level ${step.filterLevel}`)
+      push(
+        'loop filter',
+        step.filterType === 0 ? 'off (level 0)' : `${step.filterType === 1 ? 'simple' : 'normal'}, level ${step.filterLevel}`,
+      )
       break
     case 'webp:chunk':
       push('chunk', step.fourCC)
@@ -1522,19 +1527,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('row', step.rowIndex)
       push('residual range', `bytes ${step.residualStart}–${step.residualEnd}`)
       break
-    case 'vp8:uncompressed':
-      if (step.width !== undefined) push('dimensions', `${step.width}×${step.height}`)
-      break
     case 'vp8:field':
-      push('bool decisions', `${step.bools.length}`)
-      break
-    case 'vp8:mb':
-      push('macroblock', `(${step.mbRow},${step.mbCol})`)
-      push('segment', String(step.segmentId))
-      push('coefficients', step.skip ? 'none (skipped)' : 'present')
-      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : YMODE_NAMES[step.ymode]!)
-      if (step.bmodes) push('4×4 modes', step.bmodes.map((m) => BMODE_NAMES[m]!).join(' '))
-      push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
       push('bool decisions', `${step.bools.length}`)
       break
     case 'vp8:token': {
@@ -1558,13 +1551,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       }
       break
     }
-    case 'vp8:row':
-      push('macroblock row', String(step.mbRow))
-      push(
-        'loop filter',
-        step.filterType === 0 ? 'off (level 0)' : `${step.filterType === 1 ? 'simple' : 'normal'}, level ${step.filterLevel}`,
-      )
-      break
   }
   return rows
 }
