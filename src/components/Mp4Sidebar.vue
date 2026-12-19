@@ -42,6 +42,15 @@ function fmtTime(ticks: number, timescale: number): string {
   return (ticks / timescale).toFixed(2)
 }
 
+/** Open a sync sample's AVC decode (the scope becomes its steps). */
+function openSample(index: number): void {
+  timeline.pause()
+  fileStore.openAvcSampleAt(index)
+  // Jump to the sample's first step (right after the container's).
+  const containerSteps = model.value?.steps.length ?? 0
+  timeline.goTo(containerSteps)
+}
+
 const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 </script>
@@ -91,17 +100,31 @@ const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">video samples</h3>
         <p class="mb-1 text-slate-500">
           {{ videoSamples.length }} samples · {{ syncCount }} sync (I-frame{{ syncCount === 1 ? '' : 's' }})
+          — click a sync sample to open its decode
         </p>
         <ul class="max-h-72 space-y-0.5 overflow-y-auto">
           <li v-for="s in videoSamples" :key="s.index">
-            <span
-              class="block rounded border px-2 py-1 font-mono text-[11px]"
-              :class="s.sync ? 'border-sky-800 bg-sky-950/30 text-sky-300' : 'border-slate-800 text-slate-500'"
-              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s${s.sync ? ' — a sync sample (I-frame)' : ''}`"
+            <button
+              v-if="s.sync"
+              type="button"
+              class="block w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors hover:border-sky-600 hover:bg-sky-950/40"
+              :class="s.index === fileStore.activeAvcSampleIndex ? 'border-sky-600 bg-sky-950/40 text-sky-300' : 'border-sky-800 bg-sky-950/30 text-sky-300'"
+              :data-testid="`mp4-sample-${s.index}`"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — a sync sample (I-frame); click to open its AVC decode`"
+              @click="openSample(s.index)"
             >
               {{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
               {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s
-              <span v-if="s.sync" class="text-sky-400">· I</span>
+              <span class="text-sky-400">· I</span>
+              <span v-if="s.fragmented" class="text-slate-600">· frag</span>
+            </button>
+            <span
+              v-else
+              class="block rounded border px-2 py-1 font-mono text-[11px] border-slate-800 text-slate-500"
+              :title="`sample ${s.index + 1}: ${s.size} B — not a sync sample (inter-coded; the inter-prediction epic decodes it)`"
+            >
+              {{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
+              {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s
               <span v-if="s.fragmented" class="text-slate-600">· frag</span>
             </span>
           </li>

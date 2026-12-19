@@ -2599,13 +2599,46 @@ export interface AvcNalStep extends StepBase {
  *  with its exact bits (a REAL bit layout, MSB-first). */
 export interface AvcFieldStep extends StepBase {
   type: 'avc:field'
-  /** 'sps' or 'pps'. */
-  nal: 'sps' | 'pps'
+  /** Which NAL the field belongs to. */
+  nal: 'sps' | 'pps' | 'slice'
   field: string
   value: number | string
   /** The human meaning of the value. */
   meaning: string
   bitFields?: StepBitField[]
+}
+
+/** One macroblock of an AVC I-slice: its type, prediction modes,
+ *  coded pattern, and quantizer. */
+export interface AvcMbStep extends StepBase {
+  type: 'avc:mb'
+  /** First macroblock index in the picture. */
+  mbIndex: number
+  mbRow: number
+  mbCol: number
+  /** 0 = I_NxN (4×4 or 8×8), 1..24 = I_16x16 variants, 25 = I_PCM. */
+  mbType: number
+  /** The luma prediction mode (0 DC, 1 vertical, 2 horizontal, 3 plane
+   *  for 16×16; the 4×4 sub-modes for I_NxN). */
+  predMode: number
+  /** The 16 luma 4×4 sub-block modes (I_NxN with 4×4 transform). */
+  subModes?: number[]
+  /** The chroma prediction mode. */
+  chromaMode: number
+  /** The coded block pattern (luma ac, chroma). */
+  cbpLuma: number
+  cbpChroma: number
+  /** The quantizer delta this MB applies (its qp = pic_init + this). */
+  qpDelta: number
+}
+
+/** One macroblock row finished reconstructing — its pixel rows
+ *  appear on the Image tab right here. */
+export interface AvcRowStep extends StepBase {
+  type: 'avc:row'
+  mbRow: number
+  /** The deblocking filter state at this row. */
+  filter: boolean
 }
 
 /** One field of an MP4 box — a REAL byte-aligned big-endian layout. */
@@ -3283,6 +3316,8 @@ export type DecodeStep =
   | Mp4FieldStep
   | AvcNalStep
   | AvcFieldStep
+  | AvcMbStep
+  | AvcRowStep
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep

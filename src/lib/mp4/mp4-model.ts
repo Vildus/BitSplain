@@ -6,6 +6,8 @@
  */
 import type { DecodeStep } from '../steps'
 import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
+import { splitNals, nalStep } from '../avc/nal'
+import { parseSlice } from '../avc/slice'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -95,6 +97,47 @@ export function decodeMp4(bytes: Uint8Array, fileName: string): Mp4FileModel {
     videoTrack,
     error: globalError,
   }
+}
+
+/** Open (decode) a video sample — its NAL units listed, the I-slice's
+ *  header parsed field by field. The sample's steps splice after the
+ *  container's (the GIF/WebP-anim scope pattern); the macroblock
+ *  layer is the next stage and says so at the walk's end. */
+export function openAvcSample(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+): DecodeStep[] {
+  const track = container.videoTrack
+  if (!track?.avcC) throw new Error('no AVC video track to open samples of')
+  const sample = track.samples[sampleIndex]
+  if (!sample) throw new Error(`sample ${sampleIndex} does not exist (${track.samples.length} samples)`)
+  if (!sample.sync) {
+    throw new Error(
+      `sample ${sampleIndex + 1} is not a sync sample — inter (P/B) frames are the inter-prediction epic`,
+    )
+  }
+  const steps: DecodeStep[] = []
+  const lengthSize = track.avcC.lengthSizeMinusOne + 1
+  const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
+  if (nals.length === 0) throw new Error(`sample ${sampleIndex + 1} contains no NAL units`)
+  const sps = track.avcC.parsedSps[0]!
+  const pps = track.avcC.parsedPps[0]!
+  for (const nal of nals) {
+    steps.push(
+      nalStep(
+        nal,
+        `video sample ${sampleIndex + 1} of ${track.samples.length} — ${nal.type === 5 ? 'the keyframe (IDR)' : 'a slice'}`,
+        lengthSize,
+      ),
+    )
+    if (nal.type === 5 || nal.type === 1) {
+      for (const step of parseSlice(bytes, nal, sps, pps)) {
+        steps.push(step)
+      }
+    }
+  }
+  return steps
 }
 
 /** The track's samples, for the sidebar's list. */

@@ -18,6 +18,7 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
+import { openAvcSample } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -98,6 +99,11 @@ export const useFileStore = defineStore('file', () => {
    *  the store's model IS the open frame's, GIF-inverted: every webp
    *  panel reads the frame's still data unchanged). */
   const webpContainer = ref<WebpFileModel | null>(null)
+
+  /** MP4 only: the open video sample's AVC steps (spliced after the
+   *  container's — the WebP-anim scope pattern). */
+  const activeAvcSample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
+  const activeAvcSampleIndex = ref(-1)
   /** Animated WebP only: the open frame's index. */
   const activeWebpFrameIndex = ref(0)
 
@@ -229,7 +235,7 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp' || m.kind === 'mp4') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') {
       return m.steps
     }
     if (m.kind === 'flac') {
@@ -240,6 +246,9 @@ export const useFileStore = defineStore('file', () => {
     }
     if (m.kind === 'gif') {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
+    }
+    if (m.kind === 'mp4') {
+      return activeAvcSample.value ? [...m.steps, ...activeAvcSample.value] : m.steps
     }
     if (m.kind === '7z') {
       return activeSevenzFolder.value ? [...m.steps, ...activeSevenzFolder.value.steps] : m.steps
@@ -322,6 +331,8 @@ export const useFileStore = defineStore('file', () => {
     warning.value = null
     model.value = null
     webpContainer.value = null
+    activeAvcSample.value = null
+    activeAvcSampleIndex.value = -1
     activeEntry.value = null
     fileName.value = name
 
@@ -589,6 +600,26 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * MP4 only: decode (open) the given video sample's AVC data and
+   * make it the timeline scope (spliced after the container steps).
+   */
+  function openAvcSampleAt(sampleIndex: number): void {
+    const m = model.value
+    const raw = bytes.value
+    if (m?.kind !== 'mp4' || !raw) return
+    try {
+      activeAvcSample.value = openAvcSample(m, raw, sampleIndex)
+      activeAvcSampleIndex.value = sampleIndex
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      activeAvcSample.value = null
+      activeAvcSampleIndex.value = -1
+      m.error = msg
+      triggerRef(model)
+    }
+  }
+
+  /**
    * Animated WebP only: decode (or fetch from cache) the given frame
    * and make it the model (and so the timeline scope).
    */
@@ -746,6 +777,8 @@ export const useFileStore = defineStore('file', () => {
     activeGifFrame,
     openWebpFrameAt,
     activeWebpFrameIndex,
+    openAvcSampleAt,
+    activeAvcSampleIndex,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,

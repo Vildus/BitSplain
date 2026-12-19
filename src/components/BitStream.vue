@@ -11,6 +11,10 @@ const props = defineProps<{
   bitEnd: number
   /** Bit order within each byte: DEFLATE reads LSB-first, zstd MSB-first. */
   msbFirst?: boolean
+  /** The stream is read BACKWARDS from its end (zstd's Huffman
+   *  streams); forward MSB-first formats (FLAC, JPEG, MP3, MP4/AVC)
+   * leave this off. */
+  reverse?: boolean
   /** Caption override for range-coded streams (lzma/xz). */
   rangeCoder?: boolean
   /**
@@ -47,8 +51,11 @@ const caption = computed(() => {
   if (props.rangeCoder) {
     return 'bytes feed the range coder — individual bits are not addressable; input is consumed only at renormalization'
   }
-  if (props.msbFirst) {
+  if (props.reverse) {
     return 'this stream is read BACKWARDS from the end of its section — within each byte, bits are read MSB-first; the highlighted cells are this step\u2019s exact bits'
+  }
+  if (props.msbFirst) {
+    return 'this stream is read forward, MSB-first within each byte (big-endian) — the highlighted cells are this step\u2019s exact bits'
   }
   return 'bits are read LSB-first within each byte — highlighted bits belong to the current step'
 })

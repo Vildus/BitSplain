@@ -33,6 +33,15 @@ const REVERSE_STREAM_STEPS = new Set([
   'zstd:sequence',
 ])
 
+/** zstd's Huffman streams read BACKWARDS from their end; everything
+ *  else MSB-first (FLAC, JPEG, MP3, MP4/AVC) reads forward. */
+const isReverseStream = computed(() => {
+  const kind = fileStore.scopeKind
+  if (kind !== 'zstd') return false
+  const step = currentStep.value
+  return step ? REVERSE_STREAM_STEPS.has(step.type) : false
+})
+
 /** A lossy-webp step decoded through the bool decoder (everything
  *  but the container steps and the uncompressed keyframe header,
  *  which is a real bit layout). */
@@ -165,6 +174,7 @@ const localColors = computed(
           :bit-end="currentStep?.bitEnd ?? 0"
           :msb-first="msbFirst"
           :range-coder="scopeKind === 'lzma' || scopeKind === 'xz' || isEcStep"
+          :reverse="isReverseStream"
           :numbering="numbering"
           :fields="bitFields"
           :local-colors="localColors"

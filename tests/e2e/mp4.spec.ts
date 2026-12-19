@@ -40,4 +40,46 @@ test.describe('MP4 files', () => {
     })
     await expect(page.getByTestId('bitstream-panel')).toContainText('isom')
   })
+
+  test('clicking the I-frame opens its AVC decode (the slice header walks)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The sidebar's sync sample is a button; click it.
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+    // The timeline now walks the sample: the step count grew, and the
+    // slice header's fields are inspectable.
+    const steps = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return timeline.steps.length
+    })
+    expect(steps).toBeGreaterThan(30) // container + the sample's AVC steps
+    // The step inspector shows a slice field with its meaning.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string; field?: string }) => s.type === 'avc:field' && s.field === 'slice_type')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('step-description')).toContainText('slice')
+    // The bit stream view annotates the sample's bytes: the forward
+    // big-endian caption (not the backwards one) and highlighted bits.
+    await page.getByTestId('tab-bitstream').click()
+    await expect(page.getByTestId('bitstream-panel')).toBeVisible()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:field' && (s as { field?: string }).field === 'slice_type')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('bit-stream')).toContainText('MSB-first within each byte (big-endian)')
+  })
 })
