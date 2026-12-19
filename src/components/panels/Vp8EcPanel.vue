@@ -15,6 +15,7 @@
  */
 import { computed, ref, watch } from 'vue'
 
+import SubstepScrubber from '@/components/SubstepScrubber.vue'
 import { stepDescription } from '@/lib/step-description'
 import type { DecodeStep, Vp8BoolRecord } from '@/lib/steps'
 import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
@@ -270,9 +271,12 @@ const PLANE_LABELS = ['Y2', 'Y', 'U', 'V'] as const
         >
           bit →
         </button>
-        <span class="font-mono text-[11px] text-slate-500">
-          decision {{ selected + 1 }} / {{ bools.length }}
-        </span>
+        <SubstepScrubber
+          :count="bools.length"
+          :current="selected"
+          noun="decision"
+          @select="selected = $event"
+        />
       </div>
 
       <!-- The state strip: range shrinking across the walk. -->

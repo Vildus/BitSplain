@@ -249,10 +249,15 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-codes-panel')).toBeVisible()
     await expect(page.getByTestId('avc-code-anatomy')).toBeVisible()
     await expect(page.getByTestId('avc-vlc-table')).toContainText('Table 9-5')
-    // The matched entry is highlighted (the first block's token code).
-    await expect(page.getByTestId('avc-vlc-table').locator('tr.bg-cyan-950')).toHaveCount(1)
+    // The matched entry is highlighted in the shared table view (the
+    // first block's token code) and the tree shows its path.
+    await expect(page.getByTestId('avc-vlc-table').locator('tr.bg-sky-900\\/60')).toHaveCount(1)
+    expect(await page.getByTestId('avc-vlc-table').locator('svg').count()).toBeGreaterThan(0)
+    // The nC derivation explains where the context came from.
+    await expect(page.getByTestId('avc-code-anatomy')).toContainText('no neighbors available → 0')
 
-    // An avc:mb step scrubs the macroblock's own codes.
+    // An avc:mb step scrubs the macroblock's own codes — with the
+    // substep scrubber and the per-code anatomy.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
@@ -264,5 +269,13 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-mb-codes')).toBeVisible()
     await expect(page.getByTestId('avc-mb-codes')).toContainText('mb_type')
     await expect(page.getByTestId('avc-mb-codes')).toContainText('Table 9-4')
+    await expect(page.getByTestId('avc-mb-code-anatomy')).toBeVisible()
+    await expect(page.getByTestId('avc-mbtype-table')).toBeVisible()
+    // The table stays (sticky) with the reason explaining why the MB
+    // codes have no VLC table.
+    await expect(page.getByTestId('avc-vlc-table')).toContainText('not table reads')
+    // The substep scrubber follows the code cursor.
+    const slider = page.getByTestId('avc-mb-codes').locator('input[type="range"]')
+    await expect(slider).toBeVisible()
   })
 })

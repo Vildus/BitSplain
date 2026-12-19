@@ -8,6 +8,7 @@
  */
 import { computed, ref, watch } from 'vue'
 
+import SubstepScrubber from '@/components/SubstepScrubber.vue'
 import { stepDescription } from '@/lib/step-description'
 import type { LzmaRcBitRecord } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
@@ -131,9 +132,12 @@ function go(delta: number): void {
         >
           bit →
         </button>
-        <span class="font-mono text-[11px] text-slate-500">
-          decision {{ selected + 1 }} / {{ bits.length }}
-        </span>
+        <SubstepScrubber
+          :count="bits.length"
+          :current="selected"
+          noun="decision"
+          @select="selected = $event"
+        />
       </div>
 
       <!-- The selected decision's interval. -->

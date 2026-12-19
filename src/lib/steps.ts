@@ -2648,6 +2648,31 @@ export interface AvcMbCode {
   bits: string
   value: number
   meaning: string
+  /** How the read was coded — the anatomy's mechanics (the ue/se/me
+   *  Exp-Golomb split, the u(1)/u(3) fixed bits). */
+  kind?: 'ue' | 'se' | 'me' | 'u'
+  /** ue/se/me: the Exp-Golomb codeNum (se: pre-mapping). */
+  codeNum?: number
+  /** The intra-pred-mode derivations (the flag+rem codes): the
+   *  neighbors and the skip arithmetic, captured where the
+   *  reconstruction actually derives the mode. */
+  derivation?: AvcModeDerivation
+}
+
+/** One intra-pred-mode code's derivation: rem enumerates the modes
+ *  that are NOT the predicted one (§8.3.1.1) — pred = min(A, B) of the
+ *  left/top neighbor blocks (2 = DC when a side is unavailable or
+ *  coded another way), mode = rem < pred ? rem : rem + 1. */
+export interface AvcModeDerivation {
+  /** The coded rem (−1 = "use the predicted mode" — the flag was 1). */
+  rem: number
+  /** The left (A) and top (B) neighbor blocks' modes. */
+  a: number | null
+  b: number | null
+  /** min(A, B) — the predicted mode. */
+  pred: number
+  /** The derived mode. */
+  mode: number
 }
 
 /** One VLC read of a residual block — a hot step (per read, millions
@@ -2684,6 +2709,12 @@ export interface AvcCavlcStep extends StepBase {
   suffixLength?: number
   /** level: the level_prefix (leading zeros + the terminating 1). */
   levelPrefix?: number
+  /** level: the level_suffix bits' value (the anatomy's third field). */
+  levelSuffix?: number
+  /** coeff-token: WHERE nC came from — the left/top neighbor blocks'
+   *  totalCoeff counts (null when the neighbor is unavailable). */
+  nCLeft?: number | null
+  nCTop?: number | null
   /** total-zeros: the decoded zero count. */
   totalZeros?: number
   /** run-before: zerosLeft before this read, the decoded run, and the

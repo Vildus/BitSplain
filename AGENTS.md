@@ -247,6 +247,7 @@ The rules that were violated and must not be again:
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
 | Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
 | Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
+| A substep scrubber (a panel-local cursor's slider) | `SubstepScrubber.vue` | the main-timeline-style range slider + counter, right of the prev/next buttons; stateless — the parent owns the cursor; every substep walk (EC bits, MB codes, future CABAC bins) uses it |
 | Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
 
 ---

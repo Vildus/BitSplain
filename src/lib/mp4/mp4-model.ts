@@ -181,13 +181,35 @@ export function openAvcSample(
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
-  const { frame: framePre, frameFiltered, prediction, residual, modes } = reconstructIFrame(
+  const { frame: framePre, frameFiltered, prediction, residual, modes, derivations } = reconstructIFrame(
     slices,
     sps.picWidthInMbs,
     sps.picHeightInMapUnits,
     pps,
     sps,
   )
+
+  // ---- The intra-mode codes' honest meanings: the derivation (the
+  //  neighbors, the predicted min, the skip arithmetic) is captured
+  //  where the reconstruction actually derives the mode — merge it
+  //  into the avc:mb steps' code records now.
+  for (const s of steps) {
+    if (s.type !== 'avc:mb') continue
+    for (const c of s.codes) {
+      const m4 = /^intra4x4_pred_mode\[(\d+)\]$/.exec(c.field)
+      const m8 = /^intra8x8_pred_mode\[(\d+)\]$/.exec(c.field)
+      const key = m4 ? `${s.mbIndex}:4:${m4[1]}` : m8 ? `${s.mbIndex}:8:${m8[1]}` : null
+      if (key === null) continue
+      const d = derivations.get(key)
+      if (!d) continue
+      c.derivation = d
+      const total = m4 ? 9 : 34
+      c.meaning =
+        d.rem < 0
+          ? `the flag alone — uses the predicted mode, min(A,B) = ${d.pred}`
+          : `rem ${d.rem} → mode ${d.mode} of ${total} (the ${d.rem}-th of the ${total - 1} that aren't the predicted ${d.pred})`
+    }
+  }
   // For each MB row: the LAST avc:mb of the row, then the end of its
   // VLC children. Insert from the last row backwards so earlier
   // insertions don't shift positions.

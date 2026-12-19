@@ -24,6 +24,13 @@ export interface AvcMbCodeRead {
   bitEnd: number
   value: number
   meaning: string
+  /** How the read was coded (the anatomy's mechanics). */
+  kind?: 'ue' | 'se' | 'me' | 'u'
+  /** ue/se/me: the Exp-Golomb codeNum. */
+  codeNum?: number
+  /** The intra-mode derivations, merged at reconstruction time
+   *  (mp4-model rewrites the meaning to the honest derivation). */
+  derivation?: import('../steps').AvcModeDerivation
 }
 
 /** The coefficient parse of one residual block. */
@@ -55,10 +62,12 @@ export interface EntropyReader {
    *  condition at S5 additionally weighs the cabac_zero_words.) */
   moreData(): boolean
   /** One residual block. `nC` is the neighbor context (−1/−2 for
-   *  the chroma DC blocks, carried by the kind). The kind carries
-   *  the spec's (startIdx, endIdx, maxNumCoeff) — the endIdx gates
-   *  total_zeros. */
-  residualBlock(nC: number, kind: ResidualKind): ResidualBlockResult
+   *  the chroma DC blocks, carried by the kind); `nCLeft`/`nCTop`
+   *  carry the neighbor totalCoeffs it was averaged from (the codes
+   *  tab's nC derivation — null when a neighbor is unavailable). The
+   *  kind carries the spec's (startIdx, endIdx, maxNumCoeff) — the
+   *  endIdx gates total_zeros. */
+  residualBlock(nC: number, kind: ResidualKind, nCLeft?: number | null, nCTop?: number | null): ResidualBlockResult
 }
 
 /** The residual block kinds (spec §7.3.5.3's call sites). */
@@ -168,6 +177,8 @@ export function parseMbLayer(
           field: 'mb_type',
           bitStart: mbTypeRead.bitStart, bitEnd: mbTypeRead.bitEnd,
           value: mbType,
+          kind: 'ue',
+          codeNum: mbType,
           meaning:
             mbType === 25 ? 'I_PCM — the samples follow raw'
               : mbType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction'
@@ -196,7 +207,7 @@ export function parseMbLayer(
       if (pps.transform8x8Mode) {
         const flag = reader.readBit()
         mb.transform8x8 = flag.value === 1
-        mb.codes.push({ field: 'transform_size_8x8_flag', bitStart: flag.bitStart, bitEnd: flag.bitEnd, value: flag.value, meaning: mb.transform8x8 ? '8×8 transforms this macroblock' : '4×4 transforms this macroblock' })
+        mb.codes.push({ field: 'transform_size_8x8_flag', bitStart: flag.bitStart, bitEnd: flag.bitEnd, value: flag.value, kind: 'u', meaning: mb.transform8x8 ? '8×8 transforms this macroblock' : '4×4 transforms this macroblock' })
       }
       if (mb.transform8x8) {
         // One mode signal per 8x8 block (34 candidates — the value
@@ -207,9 +218,9 @@ export function parseMbLayer(
           if (prev.value === 0) {
             const rem = reader.readBits(3) // rem_intra8x8_pred_mode, u(3)
             mb.subModes[i8x8] = rem.value
-            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, meaning: `rem ${rem.value} → mode ${rem.value + 1} of 34 candidates` })
+            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, kind: 'u', meaning: `rem ${rem.value} — one of the 33 modes that aren't the predicted (see the derivation below)` })
           } else {
-            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, meaning: 'uses the predicted mode' })
+            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, kind: 'u', meaning: 'the flag alone — uses the predicted mode, no rem bits' })
           }
         }
       } else {
@@ -221,16 +232,16 @@ export function parseMbLayer(
             // (§7.3.5.1), not an Exp-Golomb code.
             const rem = reader.readBits(3)
             mb.subModes[i4x4] = rem.value
-            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, meaning: `rem ${rem.value} → mode ${rem.value + 1} of 9 candidates` })
+            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, kind: 'u', meaning: `rem ${rem.value} — one of the 8 modes that aren't the predicted (see the derivation below)` })
           } else {
-            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, meaning: 'uses the predicted mode' })
+            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, kind: 'u', meaning: 'the flag alone — uses the predicted mode, no rem bits' })
           }
         }
       }
       const chroma = reader.readUe()
       if (chroma.value > 3) throw new Error(`intra_chroma_pred_mode ${chroma.value} out of range`)
       mb.chromaMode = chroma.value
-      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
+      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, kind: 'ue', codeNum: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
       // coded_block_pattern: me(v) — a ue codeNum that maps through
       // Table 9-4 to the CBP (luma bits 0-3, chroma bits 4-5).
       const cbpCodeNum = reader.readUe()
@@ -242,6 +253,8 @@ export function parseMbLayer(
         field: 'coded_block_pattern',
         bitStart: cbpCodeNum.bitStart, bitEnd: cbpCodeNum.bitEnd,
         value: cbp,
+        kind: 'me',
+        codeNum: cbpCodeNum.value,
         meaning: `codeNum ${cbpCodeNum.value} → Table 9-4 → CBP ${cbp} (luma AC 0x${(cbp & 0x0f).toString(16)}, chroma ${cbp >> 4})`,
       })
     } else {
@@ -253,13 +266,13 @@ export function parseMbLayer(
       const chroma = reader.readUe()
       if (chroma.value > 3) throw new Error(`intra_chroma_pred_mode ${chroma.value} out of range`)
       mb.chromaMode = chroma.value
-      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
+      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, kind: 'ue', codeNum: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
     }
 
     if (mb.cbpLuma > 0 || mb.cbpChroma > 0 || mb.isI16x16) {
       const qpRead = reader.readSe()
       mb.qpDelta = qpRead.value
-      mb.codes.push({ field: 'mb_qp_delta', bitStart: qpRead.bitStart, bitEnd: qpRead.bitEnd, value: qpRead.value, meaning: `${qpRead.value >= 0 ? '+' : '−'}${Math.abs(qpRead.value)} from the slice's quantizer` })
+      mb.codes.push({ field: 'mb_qp_delta', bitStart: qpRead.bitStart, bitEnd: qpRead.bitEnd, value: qpRead.value, kind: 'se', codeNum: qpRead.value > 0 ? 2 * qpRead.value - 1 : -2 * qpRead.value, meaning: `${qpRead.value >= 0 ? '+' : '−'}${Math.abs(qpRead.value)} from the slice's quantizer` })
     }
 
     // ---- residual() (§7.3.5.3). The spec indexes luma blocks as
@@ -274,13 +287,13 @@ export function parseMbLayer(
       // AC block 0, or zeroed when no AC is coded).
       const dcLeft = hasLeft ? leftRes?.luma4[3]! ?? 0 : null
       const dcTop = hasTop ? topRes?.luma4[12]! ?? 0 : null
-      const dc = reader.residualBlock(nC(dcLeft, dcTop), 'lumaDc16')
+      const dc = reader.residualBlock(nC(dcLeft, dcTop), 'lumaDc16', dcLeft, dcTop)
       mb.blocks.push({ plane: 0, block: 0, isDc: true, result: dc })
       if (mb.cbpLuma > 0) {
         for (const raster of LUMA_BLOCK_ORDER) {
           const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : hasLeft ? leftRes?.luma4[raster + 3]! ?? 0 : null
           const topVal = raster >= 4 ? res.luma4[raster - 4]! : hasTop ? topRes?.luma4[raster + 12]! ?? 0 : null
-          const r = reader.residualBlock(nC(leftVal, topVal), 'lumaAc16')
+          const r = reader.residualBlock(nC(leftVal, topVal), 'lumaAc16', leftVal, topVal)
           res.luma4[raster] = r.totalCoeff
           mb.blocks.push({ plane: 0, block: raster + 1, result: r })
         }
@@ -298,7 +311,7 @@ export function parseMbLayer(
           const raster = LUMA_BLOCK_ORDER[i8 * 4 + sub]!
           const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : hasLeft ? leftRes?.luma4[raster + 3]! ?? 0 : null
           const topVal = raster >= 4 ? res.luma4[raster - 4]! : hasTop ? topRes?.luma4[raster + 12]! ?? 0 : null
-          const r = reader.residualBlock(nC(leftVal, topVal), 'luma4')
+          const r = reader.residualBlock(nC(leftVal, topVal), 'luma4', leftVal, topVal)
           res.luma4[raster] = r.totalCoeff
           mb.blocks.push({ plane: 0, block: raster, result: r })
         }
@@ -318,7 +331,7 @@ export function parseMbLayer(
           // The chroma AC blocks form a 2x2 grid.
           const leftVal = b % 2 === 1 ? res.chromaAc[plane - 1]![b - 1]! : hasLeft ? leftRes?.chromaAc[plane - 1]![b + 1]! ?? 0 : null
           const topVal = b >= 2 ? res.chromaAc[plane - 1]![b - 2]! : hasTop ? topRes?.chromaAc[plane - 1]![b + 2]! ?? 0 : null
-          const r = reader.residualBlock(nC(leftVal, topVal), 'chromaAc')
+          const r = reader.residualBlock(nC(leftVal, topVal), 'chromaAc', leftVal, topVal)
           res.chromaAc[plane - 1]![b] = r.totalCoeff
           mb.blocks.push({ plane, block: b + 1, result: r })
         }

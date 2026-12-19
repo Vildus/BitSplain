@@ -48,6 +48,12 @@ export interface CavlcElement {
   suffixLength?: number
   /** level: the level_prefix (leading zeros + the terminating 1). */
   levelPrefix?: number
+  /** level: the level_suffix bits' value (the anatomy's third field). */
+  levelSuffix?: number
+  /** coeff-token: WHERE nC came from — the left/top neighbor blocks'
+   *  totalCoeff counts (null when the neighbor is unavailable). */
+  nCLeft?: number | null
+  nCTop?: number | null
   /** total-zeros: the decoded zero count. */
   totalZeros?: number
   /** run-before: zerosLeft before this read; run: the decoded run;
@@ -92,6 +98,8 @@ export function readResidualBlock(
   startIdx = 0,
   endIdx = maxNumCoeff,
   chromaDc = false,
+  nCLeft: number | null = null,
+  nCTop: number | null = null,
 ): CavlcBlock {
   const bitStart = r.position
   const coeff = new Int16Array(maxNumCoeff)
@@ -114,7 +122,7 @@ export function readResidualBlock(
   elements.push({
     kind: 'coeff-token', bitStart, bitEnd: r.position,
     code: token[0], codeLen: token[1],
-    nC, table: tableId, trailingOnes, totalCoeff,
+    nC, table: tableId, trailingOnes, totalCoeff, nCLeft, nCTop,
   })
   if (totalCoeff === 0) return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position, elements }
 
@@ -152,7 +160,7 @@ export function readResidualBlock(
       elements.push({
         kind: 'level', bitStart: levelStart, bitEnd: r.position,
         codeLen: r.position - levelStart,
-        k: i, value: levelVal, suffixLength: suffixLengthAtRead, levelPrefix,
+        k: i, value: levelVal, suffixLength: suffixLengthAtRead, levelPrefix, levelSuffix,
       })
       if (suffixLength === 0) suffixLength = 1
       if (Math.abs(levelVal) > (3 << (suffixLength - 1)) && suffixLength < 6) suffixLength++
@@ -283,9 +291,9 @@ export class CavlcReader {
     return false
   }
 
-  residualBlock(nC: number, kind: ResidualKind): CavlcBlock {
+  residualBlock(nC: number, kind: ResidualKind, nCLeft?: number | null, nCTop?: number | null): CavlcBlock {
     const [start, end, max] = RESIDUAL_PARAMS[kind]
-    return readResidualBlock(this.r, nC, max, start, end, kind === 'chromaDc')
+    return readResidualBlock(this.r, nC, max, start, end, kind === 'chromaDc', nCLeft, nCTop)
   }
 }
 

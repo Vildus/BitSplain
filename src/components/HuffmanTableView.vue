@@ -17,6 +17,9 @@ const props = defineProps<{
     | 'webp-dist'
     | 'jpeg-dc'
     | 'jpeg-ac'
+    | 'avc-token'
+    | 'avc-total-zeros'
+    | 'avc-run-before'
   highlightSymbol?: number
 }>()
 
@@ -98,6 +101,18 @@ function meaning(symbol: number): string {
     if (size === 0)
       return `EOB${run} — end-of-band run: the next 1–${1 << run} blocks have an all-zero band (progressive)`
     return `run of ${run} zero${run === 1 ? '' : 's'}, then a size-${size} value (${size} extra bits)`
+  }
+  if (props.alphabet === 'avc-token') {
+    // symbol = (totalCoeff << 2) | trailingOnes.
+    const t1s = symbol & 3
+    const total = symbol >> 2
+    return `${t1s} trailing ±1${t1s === 1 ? '' : 's'}, ${total} non-zero coefficient${total === 1 ? '' : 's'}`
+  }
+  if (props.alphabet === 'avc-total-zeros') {
+    return `${symbol} zero${symbol === 1 ? '' : 's'} in the block — the run_befores distribute them`
+  }
+  if (props.alphabet === 'avc-run-before') {
+    return `${symbol} zero${symbol === 1 ? '' : 's'} before the next coefficient in scan order`
   }
   if (symbol < 16) return `write code length ${symbol}`
   if (symbol === 16) return 'copy previous length ×3–6'

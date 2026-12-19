@@ -1,18 +1,23 @@
 /**
  * The AVC codes view (Blocks & Codes tab): the macroblock's own codes
- * as a scrub, and a VLC step's anatomy with the matched table entry.
+ * as a scrub with per-code ANATOMY (the bit decomposition, the
+ * mappings, the intra-mode derivation), a VLC step's anatomy with the
+ * nC derivation and the level code's decomposition, and the VLC
+ * table system — the JPEG treatment (chips to pin, the sticky
+ * last-used table, the shared HuffmanTableView + tree).
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 import AvcCavlcDetail from '@/components/panels/AvcCavlcDetail.vue'
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import type { AvcCavlcStep } from '@/lib/steps'
+import type { AvcCavlcStep, DecodeStep } from '@/lib/steps'
 
 const dir = ensureCorpus('mp4-corpus', () => {
   runScript('make-mp4-corpus.py')
@@ -20,7 +25,7 @@ const dir = ensureCorpus('mp4-corpus', () => {
 
 /** The sample opened, with the timeline cursor at the first step of
  * the given kind (or type prefix). */
-function openAt(find: (s: import('@/lib/steps').DecodeStep) => boolean): ReturnType<typeof useTimelineStore> {
+function openAt(find: (s: DecodeStep) => boolean): ReturnType<typeof useTimelineStore> {
   const bytes = new Uint8Array(readFileSync(join(dir, 'baseline-cavlc.mp4')))
   const fileStore = useFileStore()
   fileStore.loadBytes(bytes, 'b.mp4')
@@ -39,7 +44,7 @@ describe('AvcCavlcDetail', () => {
     setActivePinia(createPinia())
   })
 
-  it('scrubs the macroblock codes of an avc:mb step', async () => {
+  it('scrubs the macroblock codes with the substep scrubber', async () => {
     openAt((s) => s.type === 'avc:mb')
     const wrapper = mount(AvcCavlcDetail)
     expect(wrapper.find('[data-testid="avc-codes-panel"]').exists()).toBe(true)
@@ -54,34 +59,126 @@ describe('AvcCavlcDetail', () => {
     expect(rows[0]!.text()).toContain('I_NxN')
     expect(rows.some((r) => r.text().includes('intra_chroma_pred_mode'))).toBe(true)
     expect(rows.some((r) => r.text().includes('coded_block_pattern'))).toBe(true)
-    expect(rows.some((r) => r.text().includes('Table 9-4'))).toBe(true)
+    // The substep scrubber (the main-timeline-style slider): its max
+    // is the last code index, its value follows the cursor.
+    const slider = scrub.find('input[type="range"]')
+    expect(slider.exists()).toBe(true)
+    expect((slider.element as HTMLInputElement).max).toBe('19')
+    expect((slider.element as HTMLInputElement).value).toBe('0')
     // The cursor moves: click the next button, the highlight advances.
     expect(rows[0]!.classes()).toContain('bg-cyan-950')
     await scrub.findAll('button')[1]!.trigger('click')
     expect(wrapper.findAll('li')[1]!.classes()).toContain('bg-cyan-950')
+    expect((slider.element as HTMLInputElement).value).toBe('1')
   })
 
-  it('shows the coeff_token anatomy with the matched table entry', () => {
+  it('the selected MB code has an anatomy: the bits, the mapping, the derivation', async () => {
+    const timeline = openAt((s) => s.type === 'avc:mb')
+    const wrapper = mount(AvcCavlcDetail)
+    // mb_type (code 0): the Exp-Golomb decomposition + Table 7-11
+    // with the matched row highlighted.
+    let anatomy = wrapper.find('[data-testid="avc-mb-code-anatomy"]')
+    expect(anatomy.exists()).toBe(true)
+    expect(anatomy.text()).toContain('codeNum')
+    const mbTypeTable = wrapper.find('[data-testid="avc-mbtype-table"]')
+    expect(mbTypeTable.exists()).toBe(true)
+    expect(mbTypeTable.text()).toContain('I_PCM')
+    const matched = mbTypeTable.findAll('tr').filter((tr) => tr.classes().includes('bg-cyan-950'))
+    expect(matched.length).toBe(1)
+    expect(matched[0]!.text()).toContain('I_NxN')
+
+    // A mode code (row 1 = intra4x4_pred_mode[0]): the flag+rem
+    // decomposition and the DERIVATION from the neighbors — MB0 is
+    // the picture's corner, so the neighbors are unavailable and the
+    // predicted mode falls back to DC (2).
+    await wrapper.findAll('li')[1]!.trigger('click')
+    await nextTick()
+    anatomy = wrapper.find('[data-testid="avc-mb-code-anatomy"]')
+    expect(anatomy.text()).toContain('the prev_intra_pred_mode flag')
+    const derivation = wrapper.find('[data-testid="avc-mode-derivation"]')
+    expect(derivation.exists()).toBe(true)
+    expect(derivation.text()).toContain('min(A, B)')
+    expect(derivation.text()).toContain('unavailable')
+    // The meanings are the honest derivation: the flag-only case or
+    // the rem→mode arithmetic (mode = rem < pred ? rem : rem + 1).
+    const meanings = wrapper.findAll('li').map((r) => r.text())
+    expect(meanings.some((t) => /rem \d+ → mode \d+ of 9/.test(t))).toBe(true)
+    expect(meanings.some((t) => t.includes('uses the predicted mode, min(A,B)'))).toBe(true)
+
+    // A MB with real neighbors: MB (0,1) — its block 0 has a left
+    // neighbor, so the derivation names its mode.
+    const mb1 = timeline.steps.findIndex((s) => s.type === 'avc:mb' && (s as { mbCol?: number }).mbCol === 1)
+    timeline.goTo(mb1)
+    await nextTick()
+    await wrapper.findAll('li')[1]!.trigger('click')
+    await nextTick()
+    const derived = wrapper.find('[data-testid="avc-mode-derivation"]').text()
+    expect(derived).toMatch(/mode \d+/)
+  })
+
+  it('shows the coeff_token anatomy, the nC derivation, and the matched table entry', () => {
     openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'coeff-token')
     const wrapper = mount(AvcCavlcDetail)
     const anatomy = wrapper.find('[data-testid="avc-code-anatomy"]')
     expect(anatomy.exists()).toBe(true)
     expect(anatomy.text()).toContain('nC')
-    // The table the code came from, with the matched entry highlighted.
+    // The nC derivation: where the context number came from (the
+    // first block of the picture has no neighbors).
+    expect(anatomy.text()).toContain('no neighbors available → 0')
+    // The table the code came from, with the matched entry
+    // highlighted (the shared view's sky highlight).
     const table = wrapper.find('[data-testid="avc-vlc-table"]')
     expect(table.exists()).toBe(true)
     expect(table.text()).toContain('Table 9-5')
-    const matched = table.findAll('tr').filter((tr) => tr.classes().includes('bg-cyan-950'))
+    const matched = table.findAll('tr').filter((tr) => tr.classes().some((c) => c.startsWith('bg-sky-900')))
     expect(matched.length).toBe(1)
     expect(matched[0]!.text()).toContain('00000000001110')
+    // The tree is there too, with the matched code's path.
+    expect(table.find('svg').exists()).toBe(true)
   })
 
-  it('shows the level-code anatomy (prefix + suffix)', () => {
+  it('the table is sticky and pinnable (the JPEG treatment)', async () => {
+    const timeline = openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'coeff-token')
+    const wrapper = mount(AvcCavlcDetail)
+    // The reason: the current read decodes from it.
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('the current read decodes from it')
+
+    // Jump to an avc:mb step: the table STAYS, the reason explains
+    // (the macroblock codes are Exp-Golomb, not table reads).
+    const mbIdx = timeline.steps.findIndex((s) => s.type === 'avc:mb')
+    timeline.goTo(mbIdx)
+    await nextTick()
+    const table = wrapper.find('[data-testid="avc-vlc-table"]')
+    expect(table.exists()).toBe(true)
+    expect(table.text()).toContain('not table reads')
+
+    // Pin another variant: the chip goes slate-pinned, the reason
+    // says so; the amber chip un-pins back to following.
+    await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('pinned')
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('chroma DC')
+    await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
+    await nextTick()
+    // Un-pinned: back to the sticky last-used (no longer the m1 column).
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).not.toContain('pinned —')
+  })
+
+  it('shows the level code\'s structured decomposition (why there is no table)', () => {
     openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'level')
     const wrapper = mount(AvcCavlcDetail)
-    const text = wrapper.find('[data-testid="avc-code-anatomy"]').text()
-    expect(text).toContain('level_prefix')
-    expect(text).toContain('suffix')
+    const anatomy = wrapper.find('[data-testid="avc-level-anatomy"]')
+    expect(anatomy.exists()).toBe(true)
+    expect(anatomy.text()).toContain('NOT table-coded')
+    expect(anatomy.text()).toContain('leading zero')
+    expect(anatomy.text()).toContain('suffixLength')
+  })
+
+  it('shows the t1 sign bit\'s explanation (a raw bit, no code)', () => {
+    openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 't1')
+    const wrapper = mount(AvcCavlcDetail)
+    expect(wrapper.find('[data-testid="avc-t1-anatomy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="avc-t1-anatomy"]').text()).toContain('RAW SIGN BIT')
   })
 
   it('shows the run_before column of Table 9-10', () => {

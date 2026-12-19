@@ -201,6 +201,8 @@ export function* parseSlice(
           bits: bitsOf(c.bitStart, c.bitEnd),
           value: c.value,
           meaning: c.meaning,
+          kind: c.kind,
+          codeNum: c.codeNum,
         })),
         description:
           `Macroblock (${mb.mbRow},${mb.mbCol}): ` +
@@ -238,6 +240,9 @@ export function* parseSlice(
             value: el.value,
             suffixLength: el.suffixLength,
             levelPrefix: el.levelPrefix,
+            levelSuffix: el.levelSuffix,
+            nCLeft: el.nCLeft,
+            nCTop: el.nCTop,
             totalZeros: el.totalZeros,
             zerosLeft: el.zerosLeft,
             run: el.run,

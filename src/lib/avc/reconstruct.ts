@@ -318,6 +318,10 @@ export interface AvcDecodedFrames {
    *  what the reconstruction actually predicted with — the derived
    *  modes, not the coded rem values. */
   modes: AvcMbModes[]
+  /** The intra-mode derivations, keyed `${mbIndex}:4|8:${readOrder}` —
+   *  the codes tab merges them into the avc:mb step's code records
+   *  (the flag+rem codes' honest meanings). */
+  derivations: Map<string, AvcModeDerivationCapture>
 }
 
 /** One macroblock's derived prediction structure, in raster order by
@@ -689,6 +693,7 @@ export function reconstructIFrame(
 
   const mbState = new Map<number, MbState>()
   const built = new Construction()
+  const derivations = new Map<string, AvcModeDerivationCapture>()
 
   for (const { mb, qpY, qpC } of merged) {
     const { mbRow, mbCol } = mb
@@ -790,7 +795,9 @@ export function reconstructIFrame(
           }
         }
         const rem = mb.subModes![b8]!
-        const mode = derive8x8Mode(rem, b8, mb.mbIndex, mbW, mbState)
+        const derived = derive8x8Mode(rem, b8, mb.mbIndex, mbW, mbState)
+        derivations.set(`${mb.mbIndex}:8:${b8}`, derived)
+        const mode = derived.mode
         state.modes8![b8] = mode
         const pred = predict8x8(yPlane, x0 + b8x * 8, y0 + b8y * 8, mode, mbW, built)
         const r = inverseTransform8x8(scale8x8(c, qpY))
@@ -810,7 +817,9 @@ export function reconstructIFrame(
         const by = Math.floor(raster / 4)
         // subModes is indexed by the spec's luma4x4BlkIdx — the
         // GROUPED order (the read order), not raster.
-        const mode = derive4x4Mode(mb.subModes![bi]!, raster, mb.mbIndex, mbW, mbState)
+        const derived = derive4x4Mode(mb.subModes![bi]!, raster, mb.mbIndex, mbW, mbState)
+        derivations.set(`${mb.mbIndex}:4:${bi}`, derived)
+        const mode = derived.mode
         state.modes4![raster] = mode
         const pred = predict4x4(yPlane, x0 + bx * 4, y0 + by * 4, mode, mbW, built)
         const ac = mb.cbpLuma & (1 << Math.floor(bi / 4)) ? lumaCoeff(raster) : undefined
@@ -920,6 +929,7 @@ export function reconstructIFrame(
     prediction: { mbW, mbH, y: predY, cb: predCb, cr: predCr },
     residual: { y: resY, cb: resCb, cr: resCr },
     modes,
+    derivations,
   }
 }
 
@@ -953,7 +963,24 @@ function modeContributionB(raster: number, mbIndex: number, mbW: number, mbState
   return 2
 }
 
-function derive4x4Mode(rem: number, raster: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+/** A mode derivation, captured for the codes tab (the AvcMbCode
+ *  derivation records): the neighbor contributions, the predicted
+ *  min, and the skip arithmetic. */
+export interface AvcModeDerivationCapture {
+  rem: number
+  a: number | null
+  b: number | null
+  pred: number
+  mode: number
+}
+
+function derive4x4Mode(
+  rem: number,
+  raster: number,
+  mbIndex: number,
+  mbW: number,
+  mbState: Map<number, MbState>,
+): AvcModeDerivationCapture {
   // §8.3.1.1: when EITHER neighbor's macroblock is unavailable,
   // dcPredModePredictedFlag forces BOTH contributions to 2 (DC) —
   // there is no "one side stands" shortcut at the MB level.
@@ -964,30 +991,35 @@ function derive4x4Mode(rem: number, raster: number, mbIndex: number, mbW: number
   const mbCol = mbIndex % mbW
   const aMbAvail = col > 0 || (mbCol > 0 && mbState.has(mbIndex - 1))
   const bMbAvail = row > 0 || (mbIndex >= mbW && mbState.has(mbIndex - mbW))
-  const pred =
-    aMbAvail && bMbAvail
-      ? Math.min(modeContributionA(raster, mbIndex, mbW, mbState), modeContributionB(raster, mbIndex, mbW, mbState))
-      : 2
-  if (rem < 0) return pred
-  return rem < pred ? rem : rem + 1
+  const a = aMbAvail && bMbAvail ? modeContributionA(raster, mbIndex, mbW, mbState) : null
+  const b = aMbAvail && bMbAvail ? modeContributionB(raster, mbIndex, mbW, mbState) : null
+  const pred = a !== null && b !== null ? Math.min(a, b) : 2
+  const mode = rem < 0 ? pred : rem < pred ? rem : rem + 1
+  return { rem, a, b, pred, mode }
 }
 
-function derive8x8Mode(rem: number, b8: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
+function derive8x8Mode(
+  rem: number,
+  b8: number,
+  mbIndex: number,
+  mbW: number,
+  mbState: Map<number, MbState>,
+): AvcModeDerivationCapture {
   // A: the 8x8 to the left (crossing the MB border for column 0).
   const col = b8 % 2
   const leftB8 = col > 0 ? b8 - 1 : b8 + 1
   const leftMb = col > 0 ? mbIndex : mbIndex - 1
-  const a = col > 0 || mbState.has(leftMb) ? mbState.get(leftMb)?.kind === '8x8' ? mbState.get(leftMb)!.modes8![leftB8]! : 2 : 2
   // B: the 8x8 above (crossing for row 0).
   const row = Math.floor(b8 / 2)
   const topB8 = row > 0 ? b8 - 2 : b8 + 2
   const topMb = row > 0 ? mbIndex : mbIndex - mbW
-  const b = row > 0 || mbState.has(topMb) ? mbState.get(topMb)?.kind === '8x8' ? mbState.get(topMb)!.modes8![topB8]! : 2 : 2
   const aAvail = col > 0 || (mbIndex % mbW > 0 && mbState.has(leftMb))
   const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb))
-  const pred = aAvail && bAvail ? Math.min(a, b) : 2
-  if (rem < 0) return pred
-  return rem < pred ? rem : rem + 1
+  const a = aAvail && bAvail ? (mbState.get(leftMb)?.kind === '8x8' ? mbState.get(leftMb)!.modes8![leftB8]! : 2) : null
+  const b = aAvail && bAvail ? (mbState.get(topMb)?.kind === '8x8' ? mbState.get(topMb)!.modes8![topB8]! : 2) : null
+  const pred = a !== null && b !== null ? Math.min(a, b) : 2
+  const mode = rem < 0 ? pred : rem < pred ? rem : rem + 1
+  return { rem, a, b, pred, mode }
 }
 
 // ---------------------------------------------------------------------------
