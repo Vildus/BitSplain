@@ -8,7 +8,7 @@ import type { DecodeStep } from '../steps'
 import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
 import { splitNals, nalStep } from '../avc/nal'
 import { parseSlice } from '../avc/slice'
-import { reconstructIFrame, type AvcDecodedFrame, type AvcSliceMbs } from '../avc/reconstruct'
+import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSliceMbs } from '../avc/reconstruct'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -117,6 +117,11 @@ export interface AvcFrameModel {
   /** The dequantized, inverse-transformed residual signal — the
    *  signed delta the transform coding carried (the residual view). */
   residual: { y: Int16Array; cb: Int16Array; cr: Int16Array }
+  /** Per-MB derived prediction structure (the Macroblocks tab). */
+  modes: AvcMbModes[]
+  /** The avc:mb steps, in decode order — the Macroblocks tab's fill
+   *  extent and click-to-jump targets. */
+  mbSteps: { mbIndex: number; stepIndex: number }[]
   /** One record per macroblock row: the timeline step index at which
    *  the row's macroblocks are all constructed. */
   rows: { mbRow: number; stepIndex: number }[]
@@ -172,7 +177,7 @@ export function openAvcSample(
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
-  const { frame: framePre, frameFiltered, prediction, residual } = reconstructIFrame(
+  const { frame: framePre, frameFiltered, prediction, residual, modes } = reconstructIFrame(
     slices,
     sps.picWidthInMbs,
     sps.picHeightInMapUnits,
@@ -214,6 +219,12 @@ export function openAvcSample(
     const s = steps[i]!
     if (s.type === 'avc:row') rows.push({ mbRow: s.mbRow, stepIndex: i })
   }
+  // The macroblock steps, in decode order.
+  const mbSteps: { mbIndex: number; stepIndex: number }[] = []
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!
+    if (s.type === 'avc:mb') mbSteps.push({ mbIndex: s.mbIndex, stepIndex: i })
+  }
 
   return {
     steps,
@@ -225,6 +236,8 @@ export function openAvcSample(
       frameFiltered,
       prediction,
       residual,
+      modes,
+      mbSteps,
       rows,
       sampleIndex,
     },

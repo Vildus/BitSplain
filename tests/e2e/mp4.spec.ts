@@ -158,6 +158,37 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-view-image')).toHaveClass(/bg-sky-950/)
   })
 
+  test('the Macroblocks tab maps the prediction modes', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('avc-modes-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('6×4 macroblocks')
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('no macroblocks decoded yet')
+    // The legend names the mode families.
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('I_16x16 plane')
+
+    // Scrub into the macroblock walk: the readout follows the cursor.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-modes-readout')).toContainText('decoding MB (0,0)')
+
+    // The view switcher: chroma modes, then the quantizer.
+    await page.getByTestId('avc-modes-view-chroma').click()
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('chroma plane')
+    await page.getByTestId('avc-modes-view-qp').click()
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('each cell shaded by its running quantizer')
+  })
+
   test('the Blocks & Codes tab walks the CAVLC codes of the open sample', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-baseline').click()

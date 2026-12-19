@@ -255,6 +255,29 @@ export interface AvcDecodedFrames {
   /** The dequantized, inverse-transformed residual signal: the true
    *  signed delta the transform coding carried, unclipped. */
   residual: { y: Int16Array; cb: Int16Array; cr: Int16Array }
+  /** Per-MB derived prediction structure (the Macroblocks tab's map):
+   *  what the reconstruction actually predicted with — the derived
+   *  modes, not the coded rem values. */
+  modes: AvcMbModes[]
+}
+
+/** One macroblock's derived prediction structure, in raster order by
+ *  mbIndex. */
+export interface AvcMbModes {
+  mbIndex: number
+  mbRow: number
+  mbCol: number
+  kind: 'pcm' | '4x4' | '8x8' | '16x16'
+  /** Derived luma modes: 16 by raster 4×4 block (kind '4x4'), 4 by
+   *  8×8 block (kind '8x8'), or the single 16×16 mode. Empty for
+   *  I_PCM (no prediction exists). */
+  luma: number[]
+  /** The chroma prediction mode (−1 for I_PCM). */
+  chroma: number
+  /** The MB's running luma quantizer. */
+  qpY: number
+  cbpLuma: number
+  cbpChroma: number
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +614,7 @@ export function reconstructIFrame(
   const merged: { mb: AvcMb; qpY: number; qpC: number }[] = []
   const mbQpRecords: { mb: AvcMb; qpY: number; qpC: number }[] = []
   const owningSlice = new Map<number, AvcSliceMbs>()
+  const modes: AvcMbModes[] = []
   for (const s of slices) {
     let qpRun = Math.min(51, Math.max(0, 26 + pps.picInitQpMinus26 + s.qpDelta))
     for (const mb of s.mbs) {
@@ -647,6 +671,7 @@ export function reconstructIFrame(
         plane.data[py * plane.w + px] = pcm[256 + c]!
         predPlane[py * plane.w + px] = pcm[256 + c]!
       }
+      modes.push({ mbIndex: mb.mbIndex, mbRow, mbCol, kind: 'pcm', luma: [], chroma: -1, qpY, cbpLuma: 0, cbpChroma: 0 })
       built.finishMb(mb.mbIndex)
       continue
     }
@@ -793,6 +818,21 @@ export function reconstructIFrame(
       }
     }
 
+    // The derived-mode record (the Macroblocks tab's map): the modes
+    // the reconstruction actually predicted with.
+    const state = mbState.get(mb.mbIndex)!
+    modes.push({
+      mbIndex: mb.mbIndex,
+      mbRow,
+      mbCol,
+      kind: state.kind,
+      luma: state.kind === '4x4' ? state.modes4! : state.kind === '8x8' ? state.modes8! : [mb.predMode],
+      chroma: mb.chromaMode,
+      qpY,
+      cbpLuma: mb.cbpLuma,
+      cbpChroma: mb.cbpChroma,
+    })
+
     built.finishMb(mb.mbIndex)
   }
 
@@ -818,6 +858,7 @@ export function reconstructIFrame(
     frameFiltered,
     prediction: { mbW, mbH, y: predY, cb: predCb, cr: predCr },
     residual: { y: resY, cb: resCb, cr: resCr },
+    modes,
   }
 }
 

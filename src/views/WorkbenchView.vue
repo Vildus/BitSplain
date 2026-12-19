@@ -43,6 +43,7 @@ import LzwPanel from '@/components/panels/LzwPanel.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
 import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
+import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import BrotliPanel from '@/components/panels/BrotliPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
@@ -84,6 +85,7 @@ const panels = {
 const activePanel = computed(() => {
   if (effectiveTab.value === 'audio' && fileStore.isOpus) return OpusAudioPanel
   if (effectiveTab.value === 'audio' && fileStore.isMp3) return Mp3AudioPanel
+  if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
   return panels[effectiveTab.value]
 })
 
@@ -137,7 +139,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      ((tab.id !== 'modes' && tab.id !== 'vp8dct') || fileStore.isLossyWebp) &&
+      ((tab.id !== 'modes' && tab.id !== 'vp8dct') || fileStore.isLossyWebp || fileStore.avcSampleOk) &&
       (tab.id !== 'contexts' || fileStore.isBrotli),
   ),
 )
