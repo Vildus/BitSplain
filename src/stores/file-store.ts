@@ -40,6 +40,18 @@ import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 /** FLAC & GIF decode lazily per segment/frame — same generous limit. */
 const FLAC_MAX_BYTES = 64 * 1024 * 1024
 const GIF_MAX_BYTES = FLAC_MAX_BYTES
+
+/** Whether a WebP is an animation (VP8X with the animation flag) —
+ *  its frames then decode lazily, so no size refusal applies. */
+function isAnimatedWebp(bytes: Uint8Array): boolean {
+  // RIFF....WEBP then the VP8X chunk (animated files always carry it
+  // first): type at 12+4, flags at its payload start (20).
+  return (
+    bytes.length >= 21 &&
+    bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58 &&
+    (bytes[20]! & 0x02) !== 0
+  )
+}
 import type { DecodeStep } from '@/lib/steps'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
@@ -319,14 +331,32 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     const format = detectFormat(input)
-    // FLAC decodes lazily per segment, GIF per frame and MP3 per segment
-    // too, so much larger files fit — the eager parts (metadata + index
-    // scan) are cheap.
-    const lazy = format?.id === 'flac' || format?.id === 'gif' || format?.id === '7z' || format?.id === 'jpeg' || format?.id === 'mp3'
-    const limit = lazy ? GIF_MAX_BYTES : MAX_COMPRESSED_BYTES
-    if (input.length > limit) {
+    // FLAC decodes lazily per segment, GIF/WebP-animations per frame,
+    // MP3 per segment, 7z per folder, JPEG per scan, MP4 per sample —
+    // for these the eager part (metadata + index scan) is cheap, so
+    // there is NO size refusal: only what you open decodes. Everything
+    // else decodes the whole stream up front, and stays guarded.
+    const lazy =
+      format?.id === 'flac' ||
+      format?.id === 'gif' ||
+      format?.id === '7z' ||
+      format?.id === 'jpeg' ||
+      format?.id === 'mp3' ||
+      format?.id === 'mp4' ||
+      (format?.id === 'webp' && isAnimatedWebp(input))
+    if (lazy && input.length > GIF_MAX_BYTES) {
+      // Big but fine — the decode cost is what you open, not the file.
+      // A dismissible note says so.
+      warning.value =
+        `Large file (${(input.length / (1024 * 1024)).toFixed(1)} MiB) — decoding is lazy: ` +
+        'only the parts you open (frames, samples, scans) decode; the rest is just bytes.'
+    }
+    if (!lazy && input.length > MAX_COMPRESSED_BYTES) {
       status.value = 'error'
-      error.value = `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). The current limit is ${limit / (1024 * 1024)} MiB — streaming decode is planned.`
+      error.value =
+        `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
+        `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
+        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, MP4, 7z) have no limit.'
       return
     }
     if (!format) {

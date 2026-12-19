@@ -106,7 +106,9 @@ const CONTAINER_BOXES = new Set([
 /** Full boxes (version + flags prefix) that are also containers. */
 const FULL_CONTAINER_BOXES = new Set(['meta'])
 
-/** A field step, with its real byte-aligned bit layout. */
+/** A field step, with its real byte-aligned bit layout. The
+ *  description IS the meaning — a full sentence with units — never a
+ *  bare `box.field: value` (the "68785 of what?" lesson). */
 function field(
   bytes: Uint8Array,
   boxType: string,
@@ -128,7 +130,7 @@ function field(
     field,
     value: value as number,
     meaning,
-    description: description ?? `${boxType}.${field}: ${value}`,
+    description: description ?? meaning,
     bitFields: bits,
   }
 }
@@ -288,9 +290,7 @@ export function* decodeMp4Steps(
       byteStart: payloadStart,
       depth,
       container: isContainer,
-      description:
-        `Box ${type} (depth ${depth}): ${size.toLocaleString()} B` +
-        (type === 'mdat' ? ' — the media payload (the samples)' : isContainer ? ' — a container, recursed below' : ''),
+      description: `Box ${type} (depth ${depth}): ${size.toLocaleString()} B`,
     }
     yield step
     const node: Mp4BoxNode = {
@@ -320,15 +320,15 @@ export function* decodeMp4Steps(
       // timescale(4) duration(4); v1 = creation(8) modification(8)
       // then timescale(4) duration(8).
       if (version === 1) {
-        yield field(bytes, type, cursor + 16, 4, 'timescale', be32(bytes, cursor + 16), 'movie ticks per second')
         timescale = be32(bytes, cursor + 16)
-        yield field(bytes, type, cursor + 20, 8, 'duration', be64(bytes, cursor + 20), "the movie's duration in ticks")
         duration = be64(bytes, cursor + 20)
+        yield field(bytes, type, cursor + 16, 4, 'timescale', timescale, `the movie's clock ticks ${timescale.toLocaleString()} times per second — every duration below is in these ticks`)
+        yield field(bytes, type, cursor + 20, 8, 'duration', duration, `the whole movie lasts ${(duration / timescale).toFixed(3)} s (${duration.toLocaleString()} ticks)`)
       } else {
-        yield field(bytes, type, cursor + 8, 4, 'timescale', be32(bytes, cursor + 8), 'movie ticks per second')
         timescale = be32(bytes, cursor + 8)
-        yield field(bytes, type, cursor + 12, 4, 'duration', be32(bytes, cursor + 12), "the movie's duration in ticks")
         duration = be32(bytes, cursor + 12)
+        yield field(bytes, type, cursor + 8, 4, 'timescale', timescale, `the movie's clock ticks ${timescale.toLocaleString()} times per second — every duration below is in these ticks`)
+        yield field(bytes, type, cursor + 12, 4, 'duration', duration, `the whole movie lasts ${(duration / timescale).toFixed(3)} s (${duration.toLocaleString()} ticks)`)
       }
     } else if (type === 'trak') {
       currentTrack = newTrack(trackList.length + 1)
@@ -345,8 +345,8 @@ export function* decodeMp4Steps(
       const dimsAt = payloadEnd - 8
       const w = be32(bytes, dimsAt) / 65536
       const h = be32(bytes, dimsAt + 4) / 65536
-      yield field(bytes, type, dimsAt, 4, 'width', w, `presentation width ${w} (16.16 fixed point)`)
-      yield field(bytes, type, dimsAt + 4, 4, 'height', h, `presentation height ${h}`)
+      yield field(bytes, type, dimsAt, 4, 'width', w, `this track is displayed ${w} pixels wide (16.16 fixed point)`)
+      yield field(bytes, type, dimsAt + 4, 4, 'height', h, `this track is displayed ${h} pixels tall`)
       if (currentTrack) {
         currentTrack.width = w
         currentTrack.height = h
@@ -357,8 +357,11 @@ export function* decodeMp4Steps(
       // then timescale(4) duration(8).
       const version = bytes[cursor]!
       const tsAt = cursor + (version === 1 ? 20 : 12)
+      const durAt = tsAt + 4
       const ts = be32(bytes, tsAt)
-      yield field(bytes, type, tsAt, 4, 'timescale', ts, "this track's ticks per second")
+      const dur = version === 1 ? be64(bytes, durAt) : be32(bytes, durAt)
+      yield field(bytes, type, tsAt, 4, 'timescale', ts, `this track's clock ticks ${ts.toLocaleString()} times per second — its samples' durations are in these ticks`)
+      yield field(bytes, type, durAt, version === 1 ? 8 : 4, 'duration', dur, `this track's media lasts ${(dur / ts).toFixed(3)} s (${dur.toLocaleString()} ticks)`)
       if (currentTrack) currentTrack.timescale = ts
     } else if (type === 'hdlr') {
       const handler = fourCC(bytes, cursor + 8)
@@ -429,12 +432,19 @@ export function* decodeMp4Steps(
     } else if (type === 'stts') {
       cursor += 4
       const count = be32(bytes, cursor)
-      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} (run-length) duration entries`)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `the samples' durations, run-length compressed: ${count} entries of the form "N samples last D ticks each"`)
       cursor += 4
+      let sampleBase = 0
       for (let i = 0; i < count && cursor + 8 <= payloadEnd; i++) {
         const cnt = be32(bytes, cursor)
         const delta = be32(bytes, cursor + 4)
-        yield field(bytes, type, cursor, 8, `entry_${i}`, cnt, `${cnt} sample${cnt === 1 ? '' : 's'} of ${delta} ticks each`)
+        const ts = currentTrack?.timescale ?? 0
+        const secs = ts > 0 ? ` (${(delta / ts).toFixed(3)} s each)` : ''
+        yield field(
+          bytes, type, cursor, 8, `entry_${i}`, cnt,
+          `samples ${sampleBase.toLocaleString()}–${(sampleBase + cnt - 1).toLocaleString()} each last ${delta.toLocaleString()} ticks${secs}`,
+        )
+        sampleBase += cnt
         if (currentTrack) currentTrack.stts.push({ count: cnt, delta })
         cursor += 8
       }
@@ -446,7 +456,10 @@ export function* decodeMp4Steps(
       for (let i = 0; i < count && cursor + 4 <= payloadEnd; i++) {
         const n = be32(bytes, cursor)
         if (i < 8 || i === count - 1) {
-          yield field(bytes, type, cursor, 4, `sync_sample_${i}`, n, `sample ${n} is a sync sample (an I-frame)`)
+          yield field(
+            bytes, type, cursor, 4, `sync_sample_${i}`, n,
+            `sample ${n} is a sync sample — an I-frame, decodable without any other (the AVC decode target)`,
+          )
         }
         if (currentTrack) currentTrack.stss.push(n)
         cursor += 4
@@ -454,12 +467,16 @@ export function* decodeMp4Steps(
     } else if (type === 'stsc') {
       cursor += 4
       const count = be32(bytes, cursor)
-      yield field(bytes, type, cursor, 4, 'entry_count', count, `${count} sample-to-chunk entries`)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `how many samples sit in each chunk of mdat: ${count} rules of the form "from chunk K on, every chunk holds N samples"`)
       cursor += 4
       for (let i = 0; i < count && cursor + 12 <= payloadEnd; i++) {
         const firstChunk = be32(bytes, cursor)
         const per = be32(bytes, cursor + 4)
-        yield field(bytes, type, cursor, 12, `entry_${i}`, firstChunk, `chunks ${firstChunk}… hold ${per} samples each`)
+        const nextFrom = i + 1 < count ? be32(bytes, cursor + 12) : null
+        yield field(
+          bytes, type, cursor, 12, `entry_${i}`, firstChunk,
+          `from chunk ${firstChunk.toLocaleString()} on${nextFrom !== null ? ` (until chunk ${nextFrom.toLocaleString()})` : ' (to the end)'}, every chunk holds ${per} samples`,
+        )
         if (currentTrack) currentTrack.stsc.push({ firstChunk, samplesPerChunk: per })
         cursor += 12
       }
@@ -467,8 +484,8 @@ export function* decodeMp4Steps(
       cursor += 4
       const uniform = be32(bytes, cursor)
       const count = be32(bytes, cursor + 4)
-      yield field(bytes, type, cursor, 4, 'sample_size', uniform, uniform === 0 ? 'per-sample sizes follow' : `every sample is ${uniform} B`)
-      yield field(bytes, type, cursor + 4, 4, 'sample_count', count, `${count} samples`)
+      yield field(bytes, type, cursor, 4, 'sample_size', uniform, uniform === 0 ? 'the samples have different sizes — one size field per sample follows' : `every sample is ${uniform.toLocaleString()} B (one size for all)`)
+      yield field(bytes, type, cursor + 4, 4, 'sample_count', count, `the track holds ${count.toLocaleString()} samples in total`)
       if (currentTrack) currentTrack.stszUniform = uniform
       cursor += 8
       if (uniform === 0) {
@@ -476,7 +493,7 @@ export function* decodeMp4Steps(
           const s = be32(bytes, cursor)
           if (currentTrack) currentTrack.stsz.push(s)
           if (i < 4 || i === count - 1) {
-            yield field(bytes, type, cursor, 4, `size_${i}`, s, `sample ${i + 1} is ${s} B`)
+            yield field(bytes, type, cursor, 4, `size_${i}`, s, `sample ${i + 1} is ${s.toLocaleString()} B`)
           }
           cursor += 4
         }
@@ -490,7 +507,7 @@ export function* decodeMp4Steps(
         const off = type === 'stco' ? be32(bytes, cursor) : be64(bytes, cursor)
         if (currentTrack) currentTrack.chunkOffsets.push(off)
         if (i < 4 || i === count - 1) {
-          yield field(bytes, type, cursor, type === 'stco' ? 4 : 8, `chunk_${i}`, off, `chunk ${i + 1} starts at byte ${off}`)
+          yield field(bytes, type, cursor, type === 'stco' ? 4 : 8, `chunk_${i}`, off, `chunk ${i + 1}'s data starts at byte ${off.toLocaleString()} of the file`)
         }
         cursor += type === 'stco' ? 4 : 8
       }
@@ -622,6 +639,15 @@ export function* decodeMp4Steps(
       // A trak's builder must not outlive its box (a later udta/meta
       // hdlr would otherwise clobber the track's handler).
       if (type === 'trak') currentTrack = null
+      // Say WHERE "below" is: the children's names, and that they are
+      // the steps that immediately follow this one.
+      const names = node.children!.map((c) => c.type)
+      const unique = [...new Set(names)]
+      step.description =
+        `Box ${type} (depth ${depth}): ${size.toLocaleString()} B — a container; ` +
+        `its ${names.length} sub-box${names.length === 1 ? '' : 'es'} (${unique.join(', ')}) are the steps that follow`
+    } else if (type === 'mdat') {
+      step.description = `Box mdat (depth ${depth}): ${size.toLocaleString()} B — the media payload: the samples' raw bytes (the sample tables in moov say which bytes belong to which sample)`
     }
     return node
   }

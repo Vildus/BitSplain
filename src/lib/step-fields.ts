@@ -235,8 +235,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('Adler-32 computed', `0x${step.actual.toString(16).padStart(8, '0')}`)
       push('status', step.ok ? 'OK' : 'MISMATCH')
       break
-    case 'png:signature':
-      break
     case 'png:chunk':
       push('chunk type', step.chunkType)
       push('length', step.length)
@@ -421,8 +419,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('source', `byte ${step.byteOffset}–${step.byteOffset + step.length}`)
       push('length', step.length)
       break
-    case 'lzma2:end':
-      break
     case 'xz:field':
       push('field', step.field)
       push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
@@ -480,8 +476,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('stream', `#${step.streamIndex}`)
       push('file range', `byte ${step.byteEnd}`)
       push('output end', `${step.outputEnd}`)
-      break
-    case 'flac:signature':
       break
     case 'flac:metadata-block':
       push('type', `${step.blockName} (${step.blockType})`)
@@ -806,8 +800,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('sub-blocks', step.count)
       push('LZW payload', `${step.byteCount.toLocaleString()} B`)
       break
-    case 'gif:trailer':
-      break
     case 'gif:frame-start':
       push('frame', `#${step.frameIndex}`)
       push('size', `${step.width}×${step.height}`)
@@ -887,8 +879,6 @@ export function stepFields(step: DecodeStep): StepField[] {
         push('CRC-32 status', step.crcOk ? 'OK' : 'MISMATCH')
       }
       break
-    case 'jpeg:signature':
-      break
     case 'jpeg:segment':
       push('marker', step.marker)
       push('payload', step.summary)
@@ -918,8 +908,6 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('components', step.componentCount)
       push('MCUs', step.mcuCount.toLocaleString())
       push('restart interval', step.restartInterval || 'none')
-      break
-    case 'jpeg:eoi':
       break
     case 'jpeg:dc':
       push('scan', `#${step.scanIndex}`)
@@ -1206,6 +1194,210 @@ export function stepFields(step: DecodeStep): StepField[] {
     // ---- WebP lossless ----
     case 'webp:signature':
       push('RIFF size', `${step.riffSize} B (file size − 8)`)
+      break
+    case 'png:signature':
+      push('magic', 'PNG\r\n\x1a\n — the 8-byte PNG signature')
+      break
+    case 'flac:signature':
+      push('magic', 'fLaC — the 4-byte FLAC stream signature')
+      break
+    case 'jpeg:signature':
+      push('magic', 'FF D8 FF — the JPEG start-of-image marker')
+      break
+    case 'jpeg:eoi':
+      push('marker', 'FF D9 — end of image')
+      break
+    case 'gif:trailer':
+      push('magic', '0x3B — the GIF trailer (end of file)')
+      break
+    case 'lzma2:end':
+      push('marker', '0x00 — the end of the LZMA2 stream')
+      break
+    case 'vp8:uncompressed':
+      if (step.width !== undefined) push('dimensions', `${step.width}×${step.height} pixels`)
+      else push('content', 'the keyframe\'s uncompressed header (start code + dimensions)')
+      break
+    case 'ogg:page':
+      push('page', step.pageIndex)
+      push('segments', `${step.segmentCount} (${step.payloadSize.toLocaleString()} B payload)`)
+      push('serial', `0x${step.serial.toString(16)}`)
+      push('sequence', step.sequence)
+      if (step.bos) push('flags', 'first page of its stream (bos)')
+      if (step.eos) push('flags', 'last page of its stream (eos)')
+      if (step.continued) push('flags', 'continues the previous page\'s packet')
+      if (!step.crcOk) push('crc', 'MISMATCH')
+      break
+    case 'ogg:packet':
+      push('packet', step.packetIndex)
+      push('size', `${step.size} B`)
+      if (!step.complete) push('span', `continues across ${step.pageSpan} pages`)
+      break
+    case 'opus:head-field':
+    case 'opus:tags':
+      push('field', step.field)
+      push('value', String(step.value))
+      break
+    case 'opus:toc':
+      push('packet', step.packetIndex)
+      push('config', `${step.config} (${step.mode}, ${step.bandwidth})`)
+      push('frame', `${step.frameDurationMs} ms${step.stereo ? ' stereo' : ''}`)
+      break
+    case 'opus:frame-size':
+      push('packet', step.packetIndex)
+      push('frame', step.frameIndex)
+      push('length', `${step.length} samples`)
+      break
+    case 'opus:padding':
+      push('packet', step.packetIndex)
+      push('padding', `${step.paddingBytes} B (header ${step.headerBytes} B)`)
+      break
+    case 'jpeg:huffman-count':
+      push('table', `${step.tc === 0 ? 'DC' : 'AC'} ${step.th}`)
+      push('count', `${step.count} codes of length ${step.length}`)
+      break
+    case 'jpeg:huffman-symbol':
+      push('table', `${step.tc === 0 ? 'DC' : 'AC'} ${step.th}`)
+      push('symbol', step.symbol)
+      push('code', `${step.code.toString(2).padStart(step.length, '0')} (${step.length} bits)`)
+      break
+    case 'jpeg:quant-value':
+      push('table', step.tableId)
+      push('position', `zigzag ${step.zigzagIndex} → natural ${step.naturalIndex}`)
+      push('value', step.value)
+      break
+    case 'zip:lzma-header-field':
+      push('entry', step.entryIndex)
+      push('field', step.field)
+      push('value', step.value)
+      break
+    case 'zstd:huffman-header':
+      push('mode', step.mode)
+      push('weights', `${step.weightCount} × ${step.regionSize} B`)
+      break
+    case 'zstd:huffman-weight-raw':
+      push('weight', step.weightIndex)
+      push('value', step.value)
+      break
+    case 'zstd:weights-init':
+      push('states', `${step.state1}, ${step.state2}`)
+      break
+    case 'celt:band':
+      push('band', step.band)
+      push('width', `${step.width} bins`)
+      push('bits', step.bits)
+      break
+    case 'celt:energy':
+      push('band', step.band)
+      push('channel', step.channel)
+      push('energy', step.energy)
+      break
+    case 'celt:pvq':
+      push('band', step.band)
+      push('channel', step.channel)
+      push('shape', `${step.k} of ${step.n} pulses (index ${step.index})`)
+      break
+    case 'celt:allocation':
+      push('PVQ bits/band', step.bits.join(', '))
+      if (step.isTransient) push('mode', 'transient')
+      if (step.intra) push('mode', 'intra')
+      break
+    case 'celt:boost':
+      push('band', step.band)
+      push('boost', `+${step.boost} bits`)
+      break
+    case 'celt:synthesis':
+      push('stage', step.stage)
+      push('channel', step.channel)
+      break
+    case 'celt:ec-init':
+      push('range', step.rng)
+      push('consumed', `${step.bytesConsumed} B`)
+      break
+    case 'silk:type':
+      push('channel', step.channel)
+      push('signal', step.signalType)
+      push('quant offset', step.quantOffsetType)
+      break
+    case 'silk:audio':
+      push('frame', step.frameIndex)
+      push('samples', `${step.values.length} @ ${step.fsKHz} kHz`)
+      break
+    case 'silk:gain':
+      push('channel', step.channel)
+      push('gains', `${step.gainsDb.join(', ')} dB`)
+      break
+    case 'silk:pitch':
+      push('channel', step.channel)
+      push('lags', `${step.lags.join(', ')}`)
+      break
+    case 'silk:pulses':
+      push('channel', step.channel)
+      push('stage', step.stage)
+      break
+    case 'silk:lsf':
+      push('channel', step.channel)
+      push('stage', step.stage)
+      if (step.coefficient !== undefined) push('coefficient', step.coefficient)
+      break
+    case 'silk:stereo':
+      push('prediction', String(step.predQ13))
+      if (step.midOnly) push('mode', 'mid-only')
+      break
+    case 'silk:flags':
+      if (step.vads.length) push('VAD', step.vads.join(', '))
+      push('frames/packet', step.nFramesPerPacket)
+      break
+    case 'silk:synthesis':
+      push('channel', step.channel)
+      push('stage', step.stage)
+      push('frame', step.frameIndex)
+      break
+    case 'mp4:box':
+      push('box', step.boxType)
+      push('size', `${step.size.toLocaleString()} B`)
+      push('payload at', `byte ${step.byteStart.toLocaleString()}`)
+      push('depth', step.depth)
+      if (step.container) push('contains', 'sub-boxes — the steps that follow')
+      break
+    case 'mp4:field':
+      push('box', step.boxType)
+      push('field', step.field)
+      push('value', typeof step.value === 'number' ? step.value.toLocaleString() : step.value)
+      break
+    case 'webp:anim':
+      push('background', `rgba(${step.background.join(', ')})`)
+      push('loop', step.loopCount === 0 ? 'forever' : `${step.loopCount}×`)
+      break
+    case 'webp:anmf':
+      push('frame', step.frameIndex)
+      push('placement', `${step.width}×${step.height} at (${step.x},${step.y})`)
+      push('duration', `${step.durationMs} ms`)
+      push('disposal', step.disposeBackground ? 'to background (transparent)' : 'keep')
+      push('blending', step.noBlend ? 'none (overwrite)' : 'alpha blending')
+      break
+    case 'webp:frame':
+      push('frame', step.frameIndex)
+      push('placement', `${step.width}×${step.height} at (${step.x},${step.y})`)
+      push('key frame', step.isKey ? 'yes — starts fresh, never blends' : 'no')
+      push('disposal', step.disposeBackground ? 'to background (transparent)' : 'keep')
+      push('blending', step.noBlend ? 'none (overwrite)' : 'alpha blending')
+      break
+    case 'webp:alpha-header':
+      push('method', step.method === 0 ? 'raw W×H bytes' : 'lossless (VP8L) compressed')
+      push('filter', ['none', 'horizontal', 'vertical', 'gradient'][step.filter] ?? step.filter)
+      if (step.preProcessing) push('pre-processing', `level reduction (${step.preProcessing})`)
+      break
+    case 'vp8:mb':
+      push('macroblock', `${step.mbCol},${step.mbRow}`)
+      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : ['DC', 'vertical', 'horizontal', 'TM'][step.ymode] ?? step.ymode)
+      push('chroma mode', ['DC', 'vertical', 'horizontal', 'TM'][step.uvmode] ?? step.uvmode)
+      if (step.segmentId) push('segment', step.segmentId)
+      if (step.skip) push('skip', 'no residual tokens')
+      break
+    case 'vp8:row':
+      push('macroblock row', step.mbRow)
+      push('reconstructs', `pixel rows ${step.mbRow * 16}–${step.mbRow * 16 + 15}`)
+      push('loop filter', step.filterType === 0 ? 'off (level 0)' : `${step.filterType === 1 ? 'simple' : 'normal'}, level ${step.filterLevel}`)
       break
     case 'webp:chunk':
       push('chunk', step.fourCC)
