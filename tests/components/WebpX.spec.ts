@@ -1150,37 +1150,53 @@ describe('animated webp (S6)', () => {
     expect(framePixels.length).toBe(32 * 24 * 4)
   })
 
-  it('the frame image\'s raw/composited toggle: transparent pixels show the canvas backdrop', async () => {
+  it('the frame image\'s over-canvas toggle: on by default, left of the prediction button, constant label', async () => {
     const { pinia, timeline } = setup('webp-anim')
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
     await nextTick()
-    // Frame 1 (the blending one): its raw pixels carry semi-transparent
-    // areas; composited, they show the backdrop (frame 0's content).
+    // Frame 1 (the blending one): composited (the default) it shows
+    // the backdrop through its semi-transparent areas. Then frame 2
+    // (lossless) for the toolbar's button placement.
     await wrapper.findAll('[data-testid^="anim-frame-"]')[1]!.trigger('click')
     await nextTick()
     timeline.goTo(timeline.steps.length - 1) // the frame fully decoded
     await nextTick()
     const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
-    const raw: Uint8Array = canvas.props('pixels')
-    await wrapper.find('[data-testid="frame-composited-toggle"]').trigger('click')
-    await nextTick()
-    const composited: Uint8Array = canvas.props('pixels')
     const m = useFileStore().model
     if (m?.kind !== 'webp') throw new Error('expected webp model')
-    expect(composited).not.toEqual(raw) // the blend changed pixels
-    // The composited view IS the frame's rect of the shown canvas.
+    // Default ON: the shown buffer is the frame's rect of canvasShown.
+    const composited: Uint8Array = canvas.props('pixels')
     const frame = m.animFrames![1]!
     const ctx = m.frameContext!
+    expect(composited.length).toBe(frame.width * frame.height * 4)
     for (let i = 0; i < frame.width * frame.height; i += 31) {
       const src = ((frame.y + Math.floor(i / frame.width)) * ctx.canvasWidth + frame.x + (i % frame.width)) * 4
       expect(composited[i * 4]).toBe(ctx.canvasShown[src])
       expect(composited[i * 4 + 3]).toBe(ctx.canvasShown[src + 3])
     }
-    // Toggling back restores the raw pixels.
-    await wrapper.find('[data-testid="frame-composited-toggle"]').trigger('click')
+    // Switch to the lossless frame 2 (its toolbar carries the
+    // prediction button the toggle must sit left of).
+    await wrapper.findAll('[data-testid^="anim-frame-"]')[2]!.trigger('click')
     await nextTick()
-    expect(canvas.props('pixels')).toEqual(raw)
-    void timeline
+    // The button: in the toolbar, LEFT of the prediction button, with
+    // a constant "over canvas" label (highlighted when active).
+    const toggle = wrapper.find('[data-testid="frame-composited-toggle"]')
+    expect(toggle.text()).toBe('over canvas')
+    const toolbar = toggle.element.closest('div')!
+    const pred = wrapper.find('[data-testid="prediction-toggle"]').element
+    expect(toolbar.contains(pred)).toBe(true)
+    expect(
+      Array.from(toolbar.children).indexOf(toggle.element),
+    ).toBeLessThan(Array.from(toolbar.children).indexOf(pred))
+    expect(toggle.classes()).toContain('bg-sky-600')
+    // Off: the raw decoded pixels as stored (frame 2's own image).
+    await toggle.trigger('click')
+    await nextTick()
+    const m2 = useFileStore().model
+    if (m2?.kind !== 'webp') throw new Error('expected webp model')
+    expect(canvas.props('pixels')).toEqual(m2.pixels)
+    expect(canvas.props('pixels').length).toBe(m2.pixels.length)
+    expect(wrapper.find('[data-testid="frame-composited-toggle"]').text()).toBe('over canvas')
   })
 
   it('the residual view deactivates on palette-encoded files (indices, not residuals)', async () => {

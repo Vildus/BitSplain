@@ -119,20 +119,25 @@ const canvasView = ref<'shown' | 'after'>('shown')
  *  canvas backdrop exactly as the compositor does — fully transparent
  *  pixels show the previous frame's content (the closest thing to
  *  inter prediction an animated WebP has). */
-const frameComposited = ref(false)
-/** The frame's rect of the composited canvas (the decode-progress
- *  reveal included — cropped from canvasPixels). */
+const frameComposited = ref(true)
+/** The frame's rect of the composited canvas — CONSTANT per frame
+ *  (the reveal is the scanline machinery's job: undecoded rows show
+ *  the checkerboard, exactly like the raw view), so it is cached and
+ *  costs nothing per step. */
+const frameCompositedCache = new WeakMap<object, Uint8Array>()
 const frameCompositedPixels = computed<Uint8Array>(() => {
   const m = model.value
   const ctx = frameCtx.value
   if (!m || !ctx || !m.animated) return new Uint8Array(0)
+  const cached = frameCompositedCache.get(ctx)
+  if (cached) return cached
   const frame = m.animFrames![ctx.frameIndex]
-  const canvas = canvasPixels.value
   const out = new Uint8Array(frame.width * frame.height * 4)
   for (let y = 0; y < frame.height; y++) {
     const src = ((frame.y + y) * ctx.canvasWidth + frame.x) * 4
-    out.set(canvas.subarray(src, src + frame.width * 4), y * frame.width * 4)
+    out.set(ctx.canvasShown.subarray(src, src + frame.width * 4), y * frame.width * 4)
   }
+  frameCompositedCache.set(ctx, out)
   return out
 })
 /** The animated file's open frame context (null for stills). */
@@ -153,26 +158,37 @@ const canvasPixels = computed<Uint8Array>(() => {
   if (!m || !ctx || !m.animated) return new Uint8Array(0)
   const frame = m.animFrames![ctx.frameIndex]
   const base = canvasView.value === 'after' ? ctx.canvasAfter : ctx.canvasShown
+  // The dimmed backdrop (canvasBefore × 0.3) is constant per frame —
+  // cached (the GifImagePanel layer lesson: per-tick work must be
+  // O(changes), not O(pixels) of re-multiplied math).
+  let dimmed = canvasDimmedCache.get(ctx)
+  if (!dimmed) {
+    dimmed = new Uint8Array(ctx.canvasBefore.length)
+    for (let i = 0; i < dimmed.length; i += 4) {
+      dimmed[i] = Math.round(ctx.canvasBefore[i]! * 0.3)
+      dimmed[i + 1] = Math.round(ctx.canvasBefore[i + 1]! * 0.3)
+      dimmed[i + 2] = Math.round(ctx.canvasBefore[i + 2]! * 0.3)
+      dimmed[i + 3] = 255
+    }
+    canvasDimmedCache.set(ctx, dimmed)
+  }
   const out = base.slice()
-  // Rows of the frame that haven't decoded yet: the backdrop, dimmed.
+  // Rows of the frame that haven't decoded yet: the dimmed backdrop
+  // (pure row copies — no per-pixel math).
   const decoded = new Set<number>()
   for (const row of m.rows) {
     if (row.stepIndex > timeline.current) break
     decoded.add(row.rowIndex)
   }
+  const rowBytes = frame.width * 4
   for (let fy = 0; fy < frame.height; fy++) {
     if (decoded.has(fy)) continue
-    const cy = frame.y + fy
-    for (let cx = frame.x; cx < frame.x + frame.width; cx++) {
-      const o = (cy * m.width + cx) * 4
-      out[o] = Math.round(ctx.canvasBefore[o]! * 0.3)
-      out[o + 1] = Math.round(ctx.canvasBefore[o + 1]! * 0.3)
-      out[o + 2] = Math.round(ctx.canvasBefore[o + 2]! * 0.3)
-      out[o + 3] = 255
-    }
+    const src = (frame.y + fy) * ctx.canvasWidth * 4 + frame.x * 4
+    out.set(dimmed.subarray(src, src + rowBytes), src)
   }
   return out
 })
+const canvasDimmedCache = new WeakMap<object, Uint8Array>()
 
 /** The animation player state. */
 const playing = ref(false)
@@ -1374,27 +1390,7 @@ function roleCss(role: ViewRole): string {
       >
         {{ isLossy ? 'VP8 image' : 'main image' }}
       </button>
-      <button
-        v-if="model?.animated"
-        type="button"
-        data-testid="frame-composited-toggle"
-        class="rounded-full border px-2 py-0.5 text-[10px] transition-colors"
-        :disabled="activeRole !== 'main' || showResidual || showPrediction || lossyView !== 'final'"
-        :class="[
-          frameComposited ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
-          activeRole !== 'main' || showResidual || showPrediction || lossyView !== 'final'
-            ? 'cursor-not-allowed opacity-30 hover:bg-transparent'
-            : '',
-        ]"
-        title="
-          frameComposited
-            ? 'The frame\'s pixels blended over the canvas backdrop, exactly as the compositor does — fully transparent pixels show the previous frame\'s content (the closest thing animated WebP has to inter prediction)'
-            : 'Show the raw decoded pixels as stored — switch on to see them blended over the canvas backdrop'
-        "
-        @click="frameComposited = !frameComposited"
-      >
-        {{ frameComposited ? 'over canvas' : 'raw pixels' }}
-      </button>
+
       <button
         v-if="model?.alphaPlane"
         type="button"
@@ -1525,6 +1521,21 @@ function roleCss(role: ViewRole): string {
         :class="activeRole === 'main' ? '' : 'pointer-events-none opacity-30'"
         :title="activeRole === 'main' ? undefined : 'the pipeline views show the VP8 image — switch to it first'"
       >
+        <button
+          v-if="model?.animated"
+          type="button"
+          data-testid="frame-composited-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :disabled="lossyView !== 'final'"
+          :class="[
+            frameComposited && lossyView === 'final' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+            lossyView !== 'final' ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          title="The frame's pixels blended over the canvas backdrop, exactly as the compositor does — fully transparent pixels show the previous frame's content (the closest thing animated WebP has to inter prediction). Off = the raw decoded pixels as stored. Applies to the final view only — the pipeline stages read the raw stream."
+          @click="frameComposited = !frameComposited"
+        >
+          over canvas
+        </button>
         <template v-if="lossyView === 'residual' && lossyViews">
           <template v-if="residualMode === 'error'">
             <input
@@ -1642,6 +1653,17 @@ function roleCss(role: ViewRole): string {
             raw
           </button>
         </div>
+        <button
+          v-if="model?.animated"
+          type="button"
+          data-testid="frame-composited-toggle"
+          class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
+          :class="frameComposited ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+          title="The frame's pixels blended over the canvas backdrop, exactly as the compositor does — fully transparent pixels show the previous frame's content (the closest thing animated WebP has to inter prediction). Off = the raw decoded pixels as stored."
+          @click="frameComposited = !frameComposited"
+        >
+          over canvas
+        </button>
         <button
           type="button"
           data-testid="prediction-toggle"
