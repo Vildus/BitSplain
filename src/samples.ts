@@ -273,6 +273,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webp', 'vp8', 'lossy', 'vp8l', 'alpha'],
   },
   {
+    id: 'webp-anim',
+    fileName: 'sample-anim.webp',
+    title: 'WebP: animation',
+    description:
+      'Three frames through the compositor\'s every rule: a lossy full-canvas keep, a lossy frame with an ALPH alpha channel (blended, then disposed to background), and a lossless partial frame offset on the canvas (no blending). Open frames from the sidebar or the scrubber; the canvas view shows the compositor\'s buffer with each frame\'s decode painting onto it row by row. Bit-exact with libwebp\'s anim_dump.',
+    tags: ['webp', 'vp8', 'vp8l', 'animation', 'alpha'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

@@ -58,6 +58,58 @@ interface StreamResult {
   residualWidth: number
 }
 
+/** The ANIM chunk: the animation's background color and loop count. */
+export interface WebpAnimInfo {
+  /** RGBA (stored BGRA in the chunk). */
+  background: [number, number, number, number]
+  /** 0 = forever. */
+  loopCount: number
+}
+
+/** One ANMF frame's container-level record (the image itself decodes
+ *  lazily, GIF-style). */
+export interface WebpAnimFrameEntry {
+  index: number
+  /** The subchunk region (after the 16-byte ANMF header). */
+  byteStart: number
+  byteEnd: number
+  x: number
+  y: number
+  width: number
+  height: number
+  durationMs: number
+  /** Disposal: fill the frame's rect with transparent after showing. */
+  disposeBackground: boolean
+  /** Blending: overwrite instead of alpha-blending with the canvas. */
+  noBlend: boolean
+  /** Whether the frame carries an alpha channel (ALPH, or VP8L's own
+   *  alpha bit) — drives the compositor's key-frame rule. */
+  hasAlpha: boolean
+  format: 'lossy' | 'lossless'
+  alph: { byteStart: number; byteEnd: number } | null
+  image: { byteStart: number; byteEnd: number; fourCC: 'VP8 ' | 'VP8L' }
+}
+
+/** Peek a VP8L chunk's alpha_is_used header bit (the compositor's
+ *  key-frame rule needs it at container level, before any decode). */
+function peekVp8lAlphaBit(bytes: Uint8Array, chunkStart: number): boolean {
+  // signature (8) + width (14) + height (14) then the alpha bit —
+  // all LSB-first from the chunk's first bytes.
+  let acc = 0
+  let nbits = 0
+  const bits: number[] = []
+  for (let i = 0; i < 5; i++) {
+    let b = bytes[chunkStart + i]!
+    for (let j = 0; j < 8; j++) {
+      bits.push(b & 1)
+      b >>= 1
+    }
+  }
+  void acc
+  void nbits
+  return bits[36] === 1
+}
+
 export interface WebpDecodeResult extends StreamResult {
   width: number
   height: number
@@ -73,6 +125,11 @@ export interface WebpDecodeResult extends StreamResult {
   /** The ALPH chunk's decoded W×H alpha plane (lossy WebP with
    *  alpha — composited into the pixels). */
   alphaPlane?: Uint8Array
+  /** The animation, when the file is animated (the image fields are
+   *  then empty — frames decode lazily, one model per open frame). */
+  anim?: WebpAnimInfo
+  /** The animation's frames (container-level records). */
+  animFrames?: WebpAnimFrameEntry[]
   /** The alpha sub-image's pixel-loop width (packed, when its
    *  color-indexing bundles columns) — the space its webp:pixel
    *  steps' x/y live in. */
@@ -741,6 +798,36 @@ function* decodeImageData(
   return pixels
 }
 
+/** The animated container's result: no image — the frames decode
+ *  lazily (GIF pattern), one model per open frame. */
+function animatedResult(
+  canvas: { width: number; height: number },
+  anim: WebpAnimInfo,
+  frames: WebpAnimFrameEntry[],
+): WebpDecodeResult {
+  return {
+    width: canvas.width,
+    height: canvas.height,
+    alphaIsUsed: false,
+    byteStart: 0,
+    byteEnd: 0,
+    residualWidth: 0,
+    pixels: new Uint32Array(0),
+    transforms: [],
+    metaPrefix: { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
+    colorCacheBits: 0,
+    anim,
+    animFrames: frames,
+    alphaArgb: new Uint32Array(0),
+    alphaTransforms: [],
+    alphaFilter: 0,
+    alphaStored: new Uint8Array(0),
+    alphaMetaPrefix: { present: false, prefixBits: 0, mapWidth: 0, mapHeight: 0, numGroups: 1 },
+    alphaResidualArgb: new Uint32Array(0),
+    alphaResidualWidth: 0,
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The file-level generator: RIFF walk + VP8L header + main image
 // ---------------------------------------------------------------------------
@@ -782,6 +869,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     numGroups: 1,
   }
   let alphaResidualArgb: Uint32Array = new Uint32Array(0)
+  // The animation (ANIM + ANMF frames), when VP8X says so.
+  let animation = false
+  let anim: WebpAnimInfo | null = null
+  const frames: WebpAnimFrameEntry[] = []
   while (at + 8 <= bytes.length) {
     const cc = fourCC(bytes, at)
     const size = readLe32(bytes, at + 4)
@@ -831,6 +922,7 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       const canvasW = (bytes[payloadStart + 4]! | (bytes[payloadStart + 5]! << 8) | (bytes[payloadStart + 6]! << 16)) + 1
       const canvasH = (bytes[payloadStart + 7]! | (bytes[payloadStart + 8]! << 8) | (bytes[payloadStart + 9]! << 16)) + 1
       canvas = { width: canvasW, height: canvasH }
+      animation = (flags & 0x02) !== 0
       const flag = (mask: number, name: string): string =>
         flags & mask ? `${name} ✓` : name
       yield {
@@ -910,6 +1002,162 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       at = payloadEnd + (padded ? 1 : 0)
       continue
     }
+    if (cc === 'ANIM' && animation) {
+      if (size < 6) throw new Error(`ANIM chunk too small (${size} B, need 6)`)
+      const bg = bytes[payloadStart]!
+      const bgR = bytes[payloadStart + 1]!
+      const bgG = bytes[payloadStart + 2]!
+      const bgB = bytes[payloadStart + 3]!
+      const loopCount = bytes[payloadStart + 4]! | (bytes[payloadStart + 5]! << 8)
+      anim = { background: [bgR, bgG, bgB, bg], loopCount }
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description: `Chunk ANIM: the animation's background color and loop count`,
+      }
+      yield {
+        type: 'webp:anim',
+        category: 'webpContainer',
+        bitStart: payloadStart * 8,
+        bitEnd: (payloadStart + 6) * 8,
+        background: [bgR, bgG, bgB, bg],
+        loopCount,
+        bitFields: [
+          { group: 'anim', role: 'structure', bitStart: payloadStart * 8, bitEnd: (payloadStart + 1) * 8, label: `background alpha ${bg}` },
+          { group: 'anim', role: 'structure', bitStart: (payloadStart + 1) * 8, bitEnd: (payloadStart + 4) * 8, label: `background color (${bgR},${bgG},${bgB})` },
+          { group: 'anim', role: 'structure', bitStart: (payloadStart + 4) * 8, bitEnd: (payloadStart + 6) * 8, label: `loop ${loopCount === 0 ? 'forever' : `${loopCount}×`}` },
+        ],
+        description:
+          `ANIM: background rgba(${bgR},${bgG},${bgB},${bg}) (stored BGRA), loop ` +
+          (loopCount === 0 ? 'forever' : `${loopCount}×`) +
+          ` — ${frames.length === 0 ? '' : 'NOTE: appears after frames'}the frames follow as ANMF chunks`,
+      }
+      at = payloadEnd + (padded ? 1 : 0)
+      continue
+    }
+    if (cc === 'ANMF') {
+      if (!animation) {
+        throw new Error('an ANMF chunk without the VP8X animation flag')
+      }
+      if (!canvas) {
+        throw new Error('an ANMF chunk without a VP8X header (animation requires the extended format)')
+      }
+      if (size < 16) throw new Error(`ANMF chunk too small (${size} B, need 16)`)
+      const read24 = (o: number): number =>
+        bytes[payloadStart + o]! | (bytes[payloadStart + o + 1]! << 8) | (bytes[payloadStart + o + 2]! << 16)
+      const x = read24(0) * 2
+      const y = read24(3) * 2
+      const width = read24(6) + 1
+      const height = read24(9) + 1
+      const durationMs = read24(12)
+      const flagBits = bytes[payloadStart + 15]!
+      const disposeBackground = (flagBits & 1) !== 0
+      const noBlend = (flagBits & 2) !== 0
+      if (x + width > canvas.width || y + height > canvas.height) {
+        throw new Error(
+          `ANMF frame ${frames.length} (${width}×${height} at ${x},${y}) exceeds the canvas (${canvas.width}×${canvas.height})`,
+        )
+      }
+      yield {
+        type: 'webp:chunk',
+        category: 'webpContainer',
+        bitStart: at * 8,
+        bitEnd: payloadStart * 8,
+        fourCC: cc,
+        size,
+        byteStart: payloadStart,
+        padded,
+        description: `Chunk ANMF: frame ${frames.length} — ${width}×${height} at (${x},${y}), ${durationMs} ms — decoded when the frame opens`,
+      }
+      yield {
+        type: 'webp:anmf',
+        category: 'webpContainer',
+        bitStart: payloadStart * 8,
+        bitEnd: (payloadStart + 16) * 8,
+        frameIndex: frames.length,
+        x,
+        y,
+        width,
+        height,
+        durationMs,
+        disposeBackground,
+        noBlend,
+        bitFields: [
+          { group: 'anmf', role: 'structure', bitStart: payloadStart * 8, bitEnd: (payloadStart + 3) * 8, label: `frame X ${x} (value×2)` },
+          { group: 'anmf', role: 'structure', bitStart: (payloadStart + 3) * 8, bitEnd: (payloadStart + 6) * 8, label: `frame Y ${y} (value×2)` },
+          { group: 'anmf', role: 'structure', bitStart: (payloadStart + 6) * 8, bitEnd: (payloadStart + 9) * 8, label: `width ${width} (value+1)` },
+          { group: 'anmf', role: 'structure', bitStart: (payloadStart + 9) * 8, bitEnd: (payloadStart + 12) * 8, label: `height ${height} (value+1)` },
+          { group: 'anmf', role: 'structure', bitStart: (payloadStart + 12) * 8, bitEnd: (payloadStart + 15) * 8, label: `duration ${durationMs} ms` },
+          { group: 'anmf', role: 'structure', bitStart: (payloadStart + 15) * 8, bitEnd: (payloadStart + 16) * 8, label: disposeBackground ? 'dispose to background' : 'keep after showing' },
+        ],
+        description:
+          `Frame ${frames.length} header: ${width}×${height} at (${x},${y}), ${durationMs} ms — ` +
+          `${noBlend ? 'no blending (overwrite the canvas)' : 'alpha blending'}, ` +
+          `${disposeBackground ? 'disposed to background after showing' : 'kept after showing'}`,
+      }
+      // The frame's subchunks: an optional ALPH, then exactly one
+      // VP8 (lossy) or VP8L (lossless) image.
+      const frameIndex = frames.length
+      let alph: { byteStart: number; byteEnd: number } | null = null
+      let image: { byteStart: number; byteEnd: number; fourCC: 'VP8 ' | 'VP8L' } | null = null
+      let sub = payloadStart + 16
+      while (sub + 8 <= payloadEnd) {
+        const subCC = fourCC(bytes, sub)
+        const subSize = readLe32(bytes, sub + 4)
+        const subStart = sub + 8
+        const subEnd = subStart + subSize
+        if (subEnd > payloadEnd) throw new Error(`frame ${frameIndex}'s ${subCC} subchunk overruns the ANMF chunk`)
+        if (subCC === 'ALPH' && !alph && !image) {
+          alph = { byteStart: subStart, byteEnd: subEnd }
+        } else if ((subCC === 'VP8 ' || subCC === 'VP8L') && !image) {
+          image = { byteStart: subStart, byteEnd: subEnd, fourCC: subCC }
+        } else {
+          throw new Error(
+            `frame ${frameIndex} contains an unexpected ${subCC} subchunk (frames carry one optional ALPH then one VP8/VP8L)`,
+          )
+        }
+        yield {
+          type: 'webp:chunk',
+          category: 'webpContainer',
+          bitStart: sub * 8,
+          bitEnd: subStart * 8,
+          fourCC: subCC,
+          size: subSize,
+          byteStart: subStart,
+          padded: subSize % 2 === 1,
+          description: `Frame ${frameIndex}'s ${subCC}: ${subSize.toLocaleString()} B of bitstream — decoded when the frame opens`,
+        }
+        sub = subEnd + (subSize % 2 === 1 ? 1 : 0)
+      }
+      if (!image) throw new Error(`frame ${frameIndex} has no VP8/VP8L image chunk`)
+      if (alph && image.fourCC === 'VP8L') {
+        throw new Error(`frame ${frameIndex} combines ALPH with a lossless VP8L image (VP8L carries its own alpha)`)
+      }
+      frames.push({
+        index: frameIndex,
+        byteStart: payloadStart + 16,
+        byteEnd: payloadEnd,
+        x,
+        y,
+        width,
+        height,
+        durationMs,
+        disposeBackground,
+        noBlend,
+        hasAlpha: !!alph || (image.fourCC === 'VP8L' ? peekVp8lAlphaBit(bytes, image.byteStart) : false),
+        format: image.fourCC === 'VP8L' ? 'lossless' : 'lossy',
+        alph,
+        image,
+      })
+      at = payloadEnd + (padded ? 1 : 0)
+      continue
+    }
     yield {
       type: 'webp:chunk',
       category: 'webpContainer',
@@ -921,12 +1169,10 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
       padded,
       description: `Chunk ${cc}: ${size.toLocaleString()} B — skipped`,
     }
-    if (cc === 'ANMF') {
-      throw new Error(
-        'this is an animated WebP — animation frames are not supported yet',
-      )
-    }
     at = payloadEnd + (padded ? 1 : 0)
+  }
+  if (animation) {
+    return animatedResult(canvas!, anim!, frames)
   }
   if (!vp8l) {
     if (vp8Keyframe) {
@@ -975,8 +1221,18 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     throw new Error('no VP8L chunk found (animated / metadata-only WebP?)')
   }
 
+  return yield* decodeVp8lImage(bytes, vp8l.byteStart, vp8l.byteEnd)
+}
+
+/** Decode one VP8L image chunk (header + the main stream) — shared by
+ *  the still walk and the animation frames. */
+export function* decodeVp8lImage(
+  bytes: Uint8Array,
+  byteStart: number,
+  byteEnd: number,
+): Generator<DecodeStep, WebpDecodeResult> {
   // VP8L image header.
-  const reader = new BitReader(bytes, vp8l.byteStart * 8, vp8l.byteEnd * 8)
+  const reader = new BitReader(bytes, byteStart * 8, byteEnd * 8)
   const sigStart = reader.bitPosition
   const signature = reader.readBits(8)
   if (signature !== 0x2f) {
@@ -1051,8 +1307,8 @@ export function* decodeWebpSteps(bytes: Uint8Array): Generator<DecodeStep, WebpD
     width,
     height,
     alphaIsUsed,
-    byteStart: vp8l.byteStart,
-    byteEnd: vp8l.byteEnd,
+    byteStart,
+    byteEnd,
     transforms: stream.transforms,
     metaPrefix: stream.metaPrefix,
     colorCacheBits: stream.colorCacheBits,

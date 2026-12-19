@@ -609,6 +609,78 @@ test.describe('WebP images', () => {
     await expect(page.getByTestId('webp-block-detail')).toContainText('the alpha image (ALPH)')
   })
 
+  test('an animated WebP: frames, the player, and the composited canvas', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webp-anim').click()
+
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('overview-panel')).not.toContainText('error')
+
+    // The Image tab carries the player.
+    await page.getByTestId('tab-image').click()
+    // The player bar: frame 1 of 3 auto-opened, with its placement.
+    await expect(page.getByTestId('anim-player')).toBeVisible()
+    await expect(page.getByTestId('anim-player')).toContainText('Frame 1 of 3')
+    await expect(page.getByTestId('anim-player')).toContainText('key frame')
+
+    // The sidebar lists the frames; opening frame 3 (the lossless
+    // partial, offset) makes it the model.
+    await expect(page.getByTestId('webp-sidebar')).toContainText('3 frames')
+    await page.getByTestId('webp-anim-frame-2').click()
+    await expect(page.getByTestId('anim-player')).toContainText('Frame 3 of 3')
+    await expect(page.getByTestId('anim-player')).toContainText('8×6 at (8,6)')
+
+    // The canvas view: the compositor's buffer — frame 3 lands as an
+    // 8×6 green rectangle at (8,6) over the disposed canvas (frame 2
+    // disposed to background: the canvas is transparent where frame 2
+    // was, then the partial overwrites its rect).
+    await page.getByTestId('canvas-view-toggle').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(200)
+    const canvas = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="image-canvas"]') as HTMLCanvasElement
+      const ctx = el.getContext('2d')!
+      const W = 32
+      const H = 24
+      const zoom = Math.min(el.width / W, el.height / H)
+      const offX = (el.width - W * zoom) / 2
+      const offY = (el.height - H * zoom) / 2
+      const at = (x: number, y: number) =>
+        ctx.getImageData(Math.round(offX + (x + 0.5) * zoom), Math.round(offY + (y + 0.5) * zoom), 1, 1).data
+      return {
+        inside: at(11, 8), // inside the frame's rect: lossless green
+        outside: at(30, 3), // outside: the disposed canvas (transparent)
+      }
+    })
+    expect(canvas.inside[1]).toBeGreaterThan(canvas.inside[0]) // green-ish
+    expect(canvas.outside[3]).toBe(255) // opaque display alpha
+    expect(canvas.outside[0]).toBeLessThan(60) // the dark checkerboard beneath
+
+    // Playback: the play button cycles frames at their durations —
+    // sample the open frame over time and watch it change.
+    await page.getByTestId('anim-play').click()
+    const seen = new Set<number>()
+    for (let i = 0; i < 12; i++) {
+      await page.waitForTimeout(40)
+      const frame = await page.evaluate(() => {
+        const app = document.querySelector('#app') as HTMLElement & {
+          __vue_app__: { config: { globalProperties: { $pinia: any } } }
+        }
+        const file = app.__vue_app__.config.globalProperties.$pinia._s.get('file')
+        return file.model.frameContext.frameIndex as number
+      })
+      seen.add(frame)
+    }
+    await page.getByTestId('anim-play').click() // stop
+    expect(seen.size).toBeGreaterThan(1) // cycled through the frames
+  })
+
   test('a lossy WebP is rejected with a clear error', async ({ page }) => {
     // Hand-craft a RIFF/WEBP file with a VP8 (lossy) chunk.
     await page.route('**/samples/sample-photo.webp', (route) =>

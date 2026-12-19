@@ -122,6 +122,33 @@ const vp8Totals = computed(() => {
 
 <template>
   <div v-if="model" class="flex flex-col gap-4 p-3 text-xs" data-testid="webp-sidebar">
+    <!-- Animated files: the frame list (open on click — the model
+         becomes that frame, GIF-style). -->
+    <section v-if="model.animated && model.animFrames && model.frameContext">
+      <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+        animation
+      </h3>
+      <p class="mb-1 text-slate-500">
+        {{ model.animFrames.length }} frame{{ model.animFrames.length === 1 ? '' : 's' }} ·
+        {{ model.animFrames.reduce((n, f) => n + f.durationMs, 0) / 1000 }} s total ·
+        loop {{ model.anim!.loopCount === 0 ? 'forever' : `${model.anim!.loopCount}×` }}
+      </p>
+      <ul class="max-h-64 space-y-0.5 overflow-y-auto">
+        <li v-for="f in model.animFrames" :key="f.index">
+          <button
+            type="button"
+            class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors hover:border-sky-700 hover:bg-sky-950/40"
+            :class="f.index === model.frameContext.frameIndex ? 'border-sky-600 bg-sky-950/40' : 'border-slate-800'"
+            :data-testid="`webp-anim-frame-${f.index}`"
+            :title="`${f.width}×${f.height} at (${f.x},${f.y}), ${f.durationMs} ms — ${f.format}${f.hasAlpha ? ' + alpha' : ''}, ${f.noBlend ? 'no blend' : 'blend'}, ${f.disposeBackground ? 'dispose' : 'keep'}`"
+            @click="fileStore.openWebpFrameAt(f.index); timeline.goTo(model.frameContext!.stepStart)"
+          >
+            frame {{ f.index }} · {{ f.durationMs }} ms · {{ f.format }}
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <section>
       <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">image</h3>
       <p class="text-slate-300">

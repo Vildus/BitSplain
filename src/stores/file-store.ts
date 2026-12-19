@@ -17,7 +17,7 @@ import { openFlacSegment, type FlacSegmentModel } from '@/lib/flac/flac-model'
 import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
-import type { WebpGroupModel } from '@/lib/webp/webp-model'
+import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -81,6 +81,13 @@ export const useFileStore = defineStore('file', () => {
 
   /** GIF only: the currently decoded frame (null = none yet). */
   const activeGifFrame = ref<GifFrameModel | null>(null)
+
+  /** Animated WebP only: the container model (frames open from it —
+   *  the store's model IS the open frame's, GIF-inverted: every webp
+   *  panel reads the frame's still data unchanged). */
+  const webpContainer = ref<WebpFileModel | null>(null)
+  /** Animated WebP only: the open frame's index. */
+  const activeWebpFrameIndex = ref(0)
 
   /** 7z only: the currently decoded folder (null = none yet). */
   const activeSevenzFolder = ref<SevenzFolderModel | null>(null)
@@ -299,6 +306,7 @@ export const useFileStore = defineStore('file', () => {
     error.value = null
     warning.value = null
     model.value = null
+    webpContainer.value = null
     activeEntry.value = null
     fileName.value = name
 
@@ -343,6 +351,18 @@ export const useFileStore = defineStore('file', () => {
     if (decoded.kind === 'gif' && decoded.container.frames.length > 0) {
       try {
         activeGifFrame.value = openGifFrame(decoded, 0)
+      } catch (error) {
+        decoded.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    // Animated WebP: open frame 0 (the store's model becomes the open
+    // frame's model — every panel then works per-frame unchanged).
+    if (decoded.kind === 'webp' && decoded.animated && decoded.animFrames!.length > 0) {
+      webpContainer.value = decoded
+      activeWebpFrameIndex.value = 0
+      try {
+        model.value = openWebpFrame(decoded, bytes.value!, 0)
       } catch (error) {
         decoded.error = error instanceof Error ? error.message : String(error)
       }
@@ -536,6 +556,26 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * Animated WebP only: decode (or fetch from cache) the given frame
+   * and make it the model (and so the timeline scope).
+   */
+  function openWebpFrameAt(frameIndex: number): void {
+    const container = webpContainer.value
+    if (!container || !bytes.value) return
+    try {
+      const frameModel = openWebpFrame(container, bytes.value, frameIndex)
+      activeWebpFrameIndex.value = frameIndex
+      model.value = frameModel
+    } catch (error) {
+      const m = model.value
+      if (m?.kind === 'webp') {
+        m.error = error instanceof Error ? error.message : String(error)
+        triggerRef(model)
+      }
+    }
+  }
+
+  /**
    * GIF only: decode (or fetch from cache) the given frame and make it
    * the timeline scope.
    */
@@ -670,6 +710,8 @@ export const useFileStore = defineStore('file', () => {
     openMp3SegmentAt,
     setMp3SegmentSize,
     activeGifFrame,
+    openWebpFrameAt,
+    activeWebpFrameIndex,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,

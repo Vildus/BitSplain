@@ -99,6 +99,35 @@ def main():
         check=True,
         capture_output=True,
     )
+    # An animation: three frames through the compositor's rules —
+    # lossy full keep, lossy-alpha blend dispose-to-background, and a
+    # lossless partial offset no-blend.
+    img = Image.new("RGB", (32, 24), (200, 40, 40))
+    img.save(f"{OUT}/anim-f0-src.png")
+    a = Image.new("RGBA", (32, 24))
+    for y in range(24):
+        for x in range(32):
+            a.putpixel((x, y), (30, 90, 240, 128 if x < 16 else 30))
+    a.save(f"{OUT}/anim-f1-src.png")
+    img = Image.new("RGB", (8, 6), (20, 220, 60))
+    img.save(f"{OUT}/anim-f2-src.png")
+    for name, lossless in (("anim-f0", False), ("anim-f1", False), ("anim-f2", True)):
+        subprocess.run(
+            ["cwebp", "-quiet"] + (["-lossless", "-exact"] if lossless else ["-q", "80"]) +
+            [f"{OUT}/{name}-src.png", "-o", f"{OUT}/{name}.webp"],
+            check=True, capture_output=True,
+        )
+    subprocess.run(
+        [
+            "webpmux",
+            "-frame", f"{OUT}/anim-f0.webp", "+100+0+0+0",
+            "-frame", f"{OUT}/anim-f1.webp", "+120+0+0+1",
+            "-frame", f"{OUT}/anim-f2.webp", "+80+8+6+0-b",
+            "-loop", "3", "-bgcolor", "10,20,30,255",
+            "-o", f"{OUT}/webp-anim.webp",
+        ],
+        check=True, capture_output=True,
+    )
     print("webp samples done")
 
 

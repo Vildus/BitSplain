@@ -1104,6 +1104,70 @@ describe('lossy webp with alpha (ALPH, S5)', () => {
   })
 })
 
+describe('animated webp (S6)', () => {
+  it('the player: frame info, chips, scrubber, and frame switching', async () => {
+    const { pinia, timeline } = setup('webp-anim')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Frame 0 auto-opened; the player bar shows it.
+    const player = wrapper.find('[data-testid="anim-player"]')
+    expect(player.exists()).toBe(true)
+    expect(player.text()).toContain('Frame 1 of 3')
+    expect(player.text()).toContain('32×24 at (0,0)')
+    expect(player.text()).toContain('100 ms')
+    expect(player.text()).toContain('key frame')
+    expect(wrapper.findAll('[data-testid^="anim-frame-"]')).toHaveLength(3)
+    // The canvas view chip: the compositor's buffer, decode-progress
+    // dimming included.
+    await wrapper.find('[data-testid="canvas-view-toggle"]').trigger('click')
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels: Uint8Array = canvas.props('pixels')
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    expect(pixels.length).toBe(32 * 24 * 4)
+    expect(canvas.props('info')).toMatchObject({ width: 32, height: 24 })
+    // At the last step, the canvas equals the model's canvasShown.
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    expect(canvas.props('pixels')).toEqual(m.frameContext!.canvasShown)
+    // The after-dispose chip: frame 0 keeps — deactivated; frame 1
+    // disposes — enabled and different from the shown canvas.
+    expect((wrapper.find('[data-testid="canvas-after-toggle"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.findAll('[data-testid^="anim-frame-"]')[1]!.trigger('click')
+    await nextTick()
+    const m1 = useFileStore().model
+    expect(m1?.kind === 'webp' && m1.frameContext!.frameIndex).toBe(1)
+    const after = wrapper.find('[data-testid="canvas-after-toggle"]')
+    expect((after.element as HTMLButtonElement).disabled).toBe(false)
+    await after.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain("disposal")
+    // The frame image view still works per frame (the still model).
+    await wrapper.find('[data-testid="main-view-chip"]').trigger('click')
+    await nextTick()
+    const framePixels: Uint8Array = wrapper.findComponent({ name: 'PixelCanvas' }).props('pixels')
+    expect(framePixels.length).toBe(32 * 24 * 4)
+  })
+
+  it('the sidebar lists the frames and opens them', async () => {
+    const { pinia, timeline } = setup('webp-anim')
+    const wrapper = mount(WebpSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.text()).toContain('animation')
+    expect(wrapper.text()).toContain('3 frames')
+    expect(wrapper.findAll('[data-testid^="webp-anim-frame-"]')).toHaveLength(3)
+    await wrapper.find('[data-testid="webp-anim-frame-2"]').trigger('click')
+    await nextTick()
+    const m2 = useFileStore().model
+    expect(m2?.kind === 'webp' && m2.frameContext?.frameIndex).toBe(2)
+    expect(timeline.currentStep?.type).not.toBe('webp:anmf') // inside the frame's steps
+    const m3 = useFileStore().model
+    if (m3?.kind !== 'webp' || !m3.frameContext) throw new Error('expected frame model')
+    expect(timeline.current).toBeGreaterThanOrEqual(m3.frameContext.stepStart)
+  })
+})
+
 describe('Vp8EcPanel (the bool-decoder walk)', () => {
   it('walks a header field step: the decisions, the interval, the strip', async () => {
     const { pinia, timeline } = setup('webp-lossy')

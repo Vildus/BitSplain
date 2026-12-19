@@ -2523,6 +2523,48 @@ export interface WebpAlphaHeaderStep extends StepBase {
   preProcessing: number
 }
 
+/** The ANIM chunk's header: the animation's background color and
+ * loop count (a REAL byte-aligned bit layout). */
+export interface WebpAnimStep extends StepBase {
+  type: 'webp:anim'
+  /** The background color, RGBA (stored as BGRA in the chunk). */
+  background: [number, number, number, number]
+  /** How many times to loop (0 = forever). */
+  loopCount: number
+}
+
+/** One ANMF frame header: placement, duration, and the disposal /
+ * blending flags (REAL byte-aligned 24-bit fields). */
+export interface WebpAnmfStep extends StepBase {
+  type: 'webp:anmf'
+  frameIndex: number
+  x: number
+  y: number
+  width: number
+  height: number
+  /** Display duration in milliseconds. */
+  durationMs: number
+  /** True = fill the frame's rect with transparent after showing. */
+  disposeBackground: boolean
+  /** True = overwrite (no alpha blending with the canvas). */
+  noBlend: boolean
+}
+
+/** A frame composites onto the animation canvas — the placement,
+ * blend and disposal applied, with the canvas states recorded. */
+export interface WebpFrameStep extends StepBase {
+  type: 'webp:frame'
+  frameIndex: number
+  x: number
+  y: number
+  width: number
+  height: number
+  disposeBackground: boolean
+  noBlend: boolean
+  /** Whether the compositor treated this frame as a key frame. */
+  isKey: boolean
+}
+
 /** One macroblock's mode decisions (segment, skip, luma/chroma modes). */
 export interface Vp8MbStep extends StepBase {
   type: 'vp8:mb'
@@ -3179,6 +3221,9 @@ export type DecodeStep =
   | WebpSignatureStep
   | WebpChunkStep
   | WebpAlphaHeaderStep
+  | WebpAnimStep
+  | WebpAnmfStep
+  | WebpFrameStep
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep

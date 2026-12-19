@@ -58,7 +58,7 @@ const model = computed(() => {
  *  their controls stay in place but deactivate. */
 const isLossy = computed(() => model.value?.lossy === true)
 
-type ViewRole = 'main' | 'alpha' | WebpSubImageView['role']
+type ViewRole = 'main' | 'alpha' | 'canvas' | WebpSubImageView['role']
 type OverlayRole = 'off' | 'predictor' | 'color' | 'entropy'
 /** Which view to show; 'auto' follows the step being decoded. */
 const viewMode = ref<'auto' | ViewRole>('auto')
@@ -110,6 +110,90 @@ const showResidual = ref(false)
 /** Show the PREDICTION image (what the transforms predicted, zero
  *  residuals — VP8L's analog of the lossy prediction view). */
 const showPrediction = ref(false)
+/** The canvas view: which compositor state the Image tab shows for
+ *  an open animation frame (the shown canvas, or the post-disposal
+ *  state). */
+const canvasView = ref<'shown' | 'after'>('shown')
+/** The animated file's open frame context (null for stills). */
+const frameCtx = computed(() => model.value?.frameContext ?? null)
+/** The open frame's container record (placement, flags, duration). */
+const frameFrame = computed(() => {
+  const m = model.value
+  return m?.animated && m.frameContext ? (m.animFrames![m.frameContext.frameIndex] ?? null) : null
+})
+
+/** The canvas view's pixels: the compositor's state with the frame's
+ *  undecoded rows still showing the PREVIOUS canvas (dimmed) — the
+ *  decode paints the frame onto the canvas row by row, exactly what
+ *  the step log walks. */
+const canvasPixels = computed<Uint8Array>(() => {
+  const m = model.value
+  const ctx = frameCtx.value
+  if (!m || !ctx || !m.animated) return new Uint8Array(0)
+  const frame = m.animFrames![ctx.frameIndex]
+  const base = canvasView.value === 'after' ? ctx.canvasAfter : ctx.canvasShown
+  const out = base.slice()
+  // Rows of the frame that haven't decoded yet: the backdrop, dimmed.
+  const decoded = new Set<number>()
+  for (const row of m.rows) {
+    if (row.stepIndex > timeline.current) break
+    decoded.add(row.rowIndex)
+  }
+  for (let fy = 0; fy < frame.height; fy++) {
+    if (decoded.has(fy)) continue
+    const cy = frame.y + fy
+    for (let cx = frame.x; cx < frame.x + frame.width; cx++) {
+      const o = (cy * m.width + cx) * 4
+      out[o] = Math.round(ctx.canvasBefore[o]! * 0.3)
+      out[o + 1] = Math.round(ctx.canvasBefore[o + 1]! * 0.3)
+      out[o + 2] = Math.round(ctx.canvasBefore[o + 2]! * 0.3)
+      out[o + 3] = 255
+    }
+  }
+  return out
+})
+
+/** The animation player state. */
+const playing = ref(false)
+let playTimer: ReturnType<typeof setTimeout> | null = null
+
+function stopPlayback(): void {
+  if (playTimer !== null) clearTimeout(playTimer)
+  playTimer = null
+  playing.value = false
+}
+
+function togglePlayback(): void {
+  if (playing.value) {
+    stopPlayback()
+    return
+  }
+  const m = model.value
+  if (!m?.animated || (m.animFrames?.length ?? 0) < 2) return
+  playing.value = true
+  const step = (): void => {
+    if (!playing.value) return
+    const mm = model.value
+    if (!mm?.animated) return
+    const current = fileStore.activeWebpFrameIndex
+    const next = (current + 1) % mm.animFrames!.length
+    fileStore.openWebpFrameAt(next)
+    const f = mm.animFrames![next]!
+    const delay = Math.max(20, f.durationMs)
+    playTimer = setTimeout(step, delay)
+  }
+  step()
+}
+
+function selectFrame(index: number): void {
+  stopPlayback()
+  timeline.pause()
+  fileStore.openWebpFrameAt(index)
+  // Jump to the frame's own steps (after the container's).
+  const m = model.value
+  if (m?.frameContext) timeline.goTo(m.frameContext.stepStart)
+}
+
 /** The alpha view's own toolbar state (scoped to the alpha image —
  *  toggling it must not leak into the VP8 view). */
 const alphaShowResidual = ref(false)
@@ -413,6 +497,9 @@ function blendMapOverlay(
 const mainPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
+  // The animation canvas: the compositor's state (the shown canvas,
+  // or the post-disposal state).
+  if (m.animated && activeRole.value === 'canvas') return canvasPixels.value
   // The lossy pipeline views.
   if (m.lossy) {
     const v = m.vp8!
@@ -624,6 +711,19 @@ const scanlines = computed(() => {
       filterType: 0,
     }))
   }
+  // The canvas view: nothing to gate (the decode-progress dimming is
+  // baked into canvasPixels) — a full-canvas reveal.
+  const cm = model.value
+  if (cm?.animated && activeRole.value === 'canvas') {
+    return Array.from({ length: cm.height }, (_, r) => ({
+      pass: 0,
+      rowIndex: r,
+      filteredStart: r * cm.width * 4 - 1,
+      filteredEnd: (r + 1) * cm.width * 4,
+      stepIndex: 0,
+      filterType: 0,
+    }))
+  }
   // The lossy alpha view: the ALPH sub-decode's rows (residual-space
   // rows map 1:1 to display rows — color-indexing packs columns,
   // never rows). The RESIDUAL view displays at the stream's packed
@@ -652,6 +752,9 @@ const scanlines = computed(() => {
 
 const completedCount = computed(() => {
   const current = timeline.current
+  if (model.value?.animated && activeRole.value === 'canvas') {
+    return model.value.height // full reveal — the dimming is internal
+  }
   const alphaView = alphaViewActive.value
   const rows = alphaView
     ? (model.value?.alphaRows ?? [])
@@ -907,7 +1010,7 @@ const lossyHover = computed<
   const m = model.value
   const h = hovered.value
   if (!m || !m.lossy || !h) return null
-  if (activeSubImage.value || activeRole.value === 'alpha') return null
+  if (activeSubImage.value || activeRole.value === 'alpha' || activeRole.value === 'canvas') return null
   if (h.x >= m.width || h.y >= m.height) return null
   const v = m.vp8!
   const mbRow = Math.floor(h.y / 16)
@@ -1037,7 +1140,7 @@ const hoverAlpha = computed<
 const hoverMain = computed(() => {
   const m = model.value
   const h = hovered.value
-  if (!m || !h || activeSubImage.value) return null
+  if (!m || !h || activeSubImage.value || activeRole.value === 'canvas') return null
   // The main image: RGBA + the prediction math.
   if (m.pixels.length === 0) return null
   if (h.x >= m.width || h.y >= m.height) return null
@@ -1099,12 +1202,88 @@ function roleCss(role: ViewRole): string {
       return 'bg-emerald-600 text-white'
     case 'alpha':
       return 'bg-teal-600 text-white'
+    case 'canvas':
+      return 'bg-amber-600 text-white'
   }
 }
 </script>
 
 <template>
   <div data-testid="webp-image-panel" class="flex h-full flex-col gap-3 p-4">
+    <!-- The animation player (animated files): the open frame, its
+         placement and flags, playback, and the frame scrubber. -->
+    <div
+      v-if="frameCtx && model?.animFrames"
+      class="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900/40 p-2"
+      data-testid="anim-player"
+    >
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+        <span class="font-bold text-slate-200">
+          Frame {{ frameCtx.frameIndex + 1 }} of {{ model.animFrames.length }}
+        </span>
+        <span class="text-slate-500">
+          {{ frameFrame!.width }}×{{ frameFrame!.height }} at ({{ frameFrame!.x }},{{ frameFrame!.y }}) ·
+          {{ frameFrame!.durationMs }} ms ·
+          {{ frameFrame!.noBlend ? 'no blending' : 'alpha blending' }} ·
+          {{ frameFrame!.disposeBackground ? 'disposed to background' : 'kept' }}
+          <template v-if="frameCtx.isKey"> · <span class="text-amber-300">key frame</span></template>
+        </span>
+        <span class="text-slate-500">
+          loop {{ model.anim!.loopCount === 0 ? 'forever' : `${model.anim!.loopCount}×` }}
+        </span>
+        <span class="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-2 py-0.5 text-slate-400 transition-colors hover:bg-slate-800"
+            title="Previous frame"
+            @click="selectFrame((frameCtx.frameIndex - 1 + model.animFrames.length) % model.animFrames.length)"
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            data-testid="anim-play"
+            class="rounded border border-slate-700 px-3 py-0.5 transition-colors"
+            :class="playing ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
+            :title="playing ? 'Pause' : 'Play the animation at each frame\'s duration'"
+            @click="togglePlayback"
+          >
+            {{ playing ? '❚❚' : '▶' }}
+          </button>
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-2 py-0.5 text-slate-400 transition-colors hover:bg-slate-800"
+            title="Next frame"
+            @click="selectFrame((frameCtx.frameIndex + 1) % model.animFrames.length)"
+          >
+            ▶|
+          </button>
+        </span>
+      </div>
+      <!-- The frame scrubber: one cell per frame, decoded marker, current ring. -->
+      <div class="flex flex-wrap gap-[2px]" data-testid="anim-scrubber">
+        <button
+          v-for="(f, i) in model.animFrames"
+          :key="i"
+          type="button"
+          class="relative h-5 min-w-[14px] flex-1 rounded-[3px] border transition-colors"
+          :class="
+            i === frameCtx.frameIndex
+              ? 'border-sky-400 bg-sky-950/60'
+              : 'border-slate-800 bg-slate-900 hover:bg-slate-800'
+          "
+          :data-testid="`anim-frame-${i}`"
+          :title="`frame ${i}: ${f.width}×${f.height} at (${f.x},${f.y}), ${f.durationMs} ms, ${f.noBlend ? 'no blend' : 'blend'}, ${f.disposeBackground ? 'dispose' : 'keep'}${f.hasAlpha ? ', alpha' : ''}`"
+          @click="selectFrame(i)"
+        >
+          <span
+            class="absolute inset-x-0 bottom-0 rounded-b-[2px] bg-sky-700/70"
+            :style="{ height: `${Math.min(100, (f.durationMs / 500) * 100)}%` }"
+          />
+        </button>
+      </div>
+    </div>
+
     <!-- View chips: the main image, the sub-images, auto-follow -->
     <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="webp-view-chips">
       <button
@@ -1116,6 +1295,36 @@ function roleCss(role: ViewRole): string {
       >
         auto{{ viewMode === 'auto' ? ` · ${activeRole === 'main' ? 'main' : activeRole}` : '' }}
       </button>
+      <template v-if="model?.animated">
+        <button
+          type="button"
+          data-testid="canvas-view-toggle"
+          class="rounded-full border px-2 py-0.5 transition-colors"
+          :class="viewMode === 'canvas' && canvasView === 'shown' ? roleCss('canvas') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          title="The compositor's canvas — what the animation shows during this frame (the frame's decode paints onto it row by row)"
+          @click="viewMode = 'canvas'; canvasView = 'shown'"
+        >
+          canvas
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-after-toggle"
+          class="rounded-full border px-2 py-0.5 transition-colors"
+          :disabled="!frameFrame?.disposeBackground"
+          :class="[
+            viewMode === 'canvas' && canvasView === 'after' ? roleCss('canvas') : 'border-slate-700 text-slate-400 hover:bg-slate-800',
+            !frameFrame?.disposeBackground ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+          ]"
+          title="
+            frameFrame?.disposeBackground
+              ? 'The canvas after this frame\'s disposal — what the next frame starts from'
+              : 'this frame is kept after showing — the canvas does not change'
+          "
+          @click="viewMode = 'canvas'; canvasView = 'after'"
+        >
+          after dispose
+        </button>
+      </template>
       <button
         type="button"
         data-testid="main-view-chip"
@@ -1432,6 +1641,13 @@ function roleCss(role: ViewRole): string {
               {{ activeSubImage.label }} · {{ activeSubImage.width }}×{{ activeSubImage.height }}
               <span v-if="activeSubImage.role === 'predictor'">· color = prediction mode</span>
               <span v-else-if="activeSubImage.role === 'entropy'">· color = prefix code group</span>
+            </template>
+            <template v-else-if="activeRole === 'canvas' && frameCtx">
+              {{
+                canvasView === 'after'
+                  ? `the canvas after frame ${frameCtx.frameIndex + 1}'s disposal — what the next frame starts from`
+                  : `the composited canvas · frame ${frameCtx.frameIndex + 1} of ${model.animFrames!.length} · the frame's decode paints onto it row by row`
+              }}
             </template>
             <template v-else-if="alphaViewActive">
               {{

@@ -7,7 +7,14 @@
  */
 import { replayOutput } from '../model'
 import type { DecodeStep, WebpCodeWhich, WebpImageRole } from '../steps'
-import { decodeWebpSteps, type WebpDecodeResult, type WebpMetaPrefixInfo, type WebpTransformInfo } from './decode-vp8l'
+import { decodeWebpSteps, type WebpAnimFrameEntry, type WebpAnimInfo, type WebpDecodeResult, type WebpMetaPrefixInfo, type WebpTransformInfo } from './decode-vp8l'
+import {
+  animIsKeyFrame,
+  compositeFrame,
+  decodeFrameSteps,
+  frameRgba,
+  type WebpFrameData,
+} from './anim'
 import type { Vp8FrameHeader } from './vp8/frame-header'
 import type { Vp8Mb, Vp8RowSnapshot } from './vp8/mb-modes'
 import type { Vp8MbData } from './vp8/tokens'
@@ -268,7 +275,41 @@ export interface WebpFileModel {
   lossy: boolean
   /** The lossy view (macroblocks, coefficients, planes). */
   vp8?: WebpVp8Model
+  /** True for an animated file (this model is then either the
+   *  container — no image — or one OPEN frame). */
+  animated: boolean
+  /** The animation's ANIM info (background, loop count). */
+  anim?: WebpAnimInfo
+  /** The animation's frames (container-level records). */
+  animFrames?: WebpAnimFrameEntry[]
+  /** The open frame's context (placement, compositing flags, the
+   *  compositor's canvas states). Absent on the container model. */
+  frameContext?: WebpFrameContext
+  /** The bounded cache of decoded frames (lives on the container
+   *  model, mutated as frames open — GIF pattern). */
+  animFrameCache?: Map<number, WebpFrameData>
   error?: string
+}
+
+/** Options for a FRAME model (an open animation frame): the animation
+ *  context, the placement, and the compositor's canvas states. */
+export interface WebpFrameContext {
+  anim: WebpAnimInfo
+  animFrames: WebpAnimFrameEntry[]
+  frameIndex: number
+  isKey: boolean
+  /** Where the frame's OWN steps begin in the spliced log (after the
+   *  container's) — the player's jump target. */
+  stepStart: number
+  /** The animation canvas's size (the frame may be smaller). */
+  canvasWidth: number
+  canvasHeight: number
+  /** The canvas while this frame is shown (canvas-sized RGBA). */
+  canvasShown: Uint8Array
+  /** The canvas after this frame's disposal (the next frame's input). */
+  canvasAfter: Uint8Array
+  /** The canvas before this frame composited (the reveal backdrop). */
+  canvasBefore: Uint8Array
 }
 
 export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
@@ -295,6 +336,148 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
       description: `webp decode error: ${globalError}`,
     })
   }
+  return buildWebpModel(bytes, fileName, steps, result, undefined, globalError)
+}
+
+/** The bounded frame cache (GIF's caps). */
+const FRAME_CACHE_MAX = 8
+
+/** Open (decode + composite + build the model for) the animation
+ *  frame with the given index. The frame cache lives on the
+ *  container model; the canvas replays from the nearest cached
+ *  ancestor. Returns the FRAME's model — the store makes it the
+ *  scope, so every panel works per-frame unchanged. */
+export function openWebpFrame(
+  container: WebpFileModel,
+  bytes: Uint8Array,
+  frameIndex: number,
+): WebpFileModel {
+  const frames = container.animFrames!
+  if (frameIndex < 0 || frameIndex >= frames.length) {
+    throw new Error(`frame ${frameIndex} does not exist (${frames.length} frames)`)
+  }
+  const canvasW = container.width
+  const canvasH = container.height
+  if (!container.animFrameCache) container.animFrameCache = new Map()
+  const cache = container.animFrameCache
+
+  // Replay the canvas from the nearest cached ancestor.
+  let canvas: Uint8Array = new Uint8Array(canvasW * canvasH * 4)
+  let start = 0
+  for (let k = frameIndex - 1; k >= 0; k--) {
+    const ancestor = cache.get(k)
+    if (ancestor) {
+      canvas = ancestor.canvasAfter.slice()
+      start = k + 1
+      break
+    }
+  }
+  let opened: WebpFrameData | null = null
+  for (let k = start; k <= frameIndex; k++) {
+    let data = cache.get(k)
+    if (!data) {
+      const f = frames[k]!
+      const steps: DecodeStep[] = []
+      const gen = decodeFrameSteps(bytes, f)
+      let next = gen.next()
+      while (!next.done) {
+        steps.push(next.value)
+        next = gen.next()
+      }
+      const result = next.value
+      const isKey = animIsKeyFrame(frames, k, canvasW, canvasH)
+      const composite = compositeFrame(canvas, f, frameRgba(result), isKey, frames, canvasW, canvasH)
+      // The canvas-level record: what the compositor did with this
+      // frame (the last step of the frame's own log).
+      steps.push({
+        type: 'webp:frame',
+        category: 'webpContainer',
+        bitStart: f.image.byteEnd * 8,
+        bitEnd: f.image.byteEnd * 8,
+        frameIndex: k,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+        disposeBackground: f.disposeBackground,
+        noBlend: f.noBlend,
+        isKey,
+        description:
+          `Composite frame ${k} onto the canvas: ${f.width}×${f.height} at (${f.x},${f.y}) — ` +
+          (isKey
+            ? 'a KEY FRAME (starts fresh, never blends)'
+            : f.noBlend
+              ? 'overwritten (no blending)'
+              : 'alpha-blended over the backdrop') +
+          (f.disposeBackground
+            ? `, then disposed to transparent after ${f.durationMs} ms`
+            : `, kept after ${f.durationMs} ms`),
+      })
+      data = {
+        index: k,
+        steps,
+        result,
+        canvasShown: composite.canvasShown,
+        canvasAfter: composite.canvasAfter,
+        canvasBefore: composite.canvasBefore,
+        isKey,
+      }
+      cache.set(k, data)
+      if (cache.size > FRAME_CACHE_MAX) {
+        let farthest = -1
+        let dist = -1
+        for (const key of cache.keys()) {
+          const d = Math.abs(key - frameIndex)
+          if (d > dist) {
+            dist = d
+            farthest = key
+          }
+        }
+        if (farthest >= 0) cache.delete(farthest)
+      }
+      canvas = composite.canvasAfter
+    } else {
+      canvas = data.canvasAfter.slice()
+    }
+    if (k === frameIndex) opened = data
+  }
+  if (!opened) throw new Error(`could not open frame ${frameIndex}`)
+
+  // The frame's model: the container's steps + this frame's own.
+  const frameContext: WebpFrameContext = {
+    anim: container.anim!,
+    animFrames: frames,
+    frameIndex,
+    isKey: opened.isKey,
+    stepStart: container.steps.length,
+    canvasWidth: canvasW,
+    canvasHeight: canvasH,
+    canvasShown: opened.canvasShown,
+    canvasAfter: opened.canvasAfter,
+    canvasBefore: opened.canvasBefore,
+  }
+  return buildWebpModel(
+    bytes,
+    container.fileName,
+    [...container.steps, ...opened.steps],
+    opened.result,
+    frameContext,
+  )
+}
+
+/** Build the file model from a completed walk — shared by stills and
+ *  open animation frames (a frame's steps = the container's + its
+ *  own; the builder is position-based, so both work unchanged). */
+function buildWebpModel(
+  bytes: Uint8Array,
+  fileName: string,
+  steps: DecodeStep[],
+  result: WebpDecodeResult | null,
+  frame?: WebpFrameContext,
+  walkError?: string,
+): WebpFileModel {
+  let globalError: string | undefined = walkError
+  void bytes
 
   const chunks: WebpChunkModel[] = []
   const transforms: WebpTransformModel[] = []
@@ -619,5 +802,9 @@ export function decodeWebp(bytes: Uint8Array, fileName: string): WebpFileModel {
     lossy: result?.vp8 !== undefined,
     vp8,
     error: globalError,
+    animated: !!frame || !!result?.anim,
+    anim: frame?.anim ?? result?.anim,
+    animFrames: frame?.animFrames ?? result?.animFrames,
+    frameContext: frame,
   }
 }
