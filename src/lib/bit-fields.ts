@@ -154,6 +154,41 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
         field('jpeg-ac', 'code', step.bitStart, step.bitEnd, `EOB code (the rest are zero)`),
       ]
 
+    // ---- AVC (CAVLC — the macroblock's codes and the residual
+    // VLC reads; these are hot steps, everything derives) ----
+    case 'avc:mb':
+      // The macroblock's own codes (mb_type, mode signals, chroma
+      // mode, CBP, qp delta): VLC codes are 'code', the bare
+      // "use the predicted mode" flags are structural.
+      return step.codes.map((c) =>
+        field(
+          'avc',
+          c.field === 'transform_size_8x8_flag' || (c.field.includes('pred_mode') && c.value < 0)
+            ? 'structure'
+            : 'code',
+          c.bitStart,
+          c.bitEnd,
+          `${c.field} (${c.bits})`,
+        ),
+      )
+
+    case 'avc:cavlc':
+      if (step.kind === 'level') {
+        // level_prefix (the leading zeros + terminating 1) then the
+        // suffix at the current suffixLength.
+        const prefixEnd = step.bitStart + (step.levelPrefix ?? 0) + 1
+        const fields = [
+          field('avc', 'code', step.bitStart, prefixEnd, `level_prefix ${step.levelPrefix} (${step.levelPrefix} zeros + 1)`),
+        ]
+        if (step.bitEnd > prefixEnd) {
+          fields.push(field('avc', 'argument', prefixEnd, step.bitEnd, `+ ${step.bitEnd - prefixEnd} suffix bits (suffixLength ${step.suffixLength})`))
+        }
+        return fields
+      }
+      return [
+        field('avc', 'code', step.bitStart, step.bitEnd, `${step.kind} code (${step.codeLen} bits)`),
+      ]
+
 
     // ---- FLAC (Rice residuals) ----
     case 'flac:sample': {

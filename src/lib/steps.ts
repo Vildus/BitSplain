@@ -2631,6 +2631,66 @@ export interface AvcMbStep extends StepBase {
   cbpChroma: number
   /** The quantizer delta this MB applies (its qp = pic_init + this). */
   qpDelta: number
+  /** The MB's own code reads (mb_type, mode signals, chroma mode,
+   *  CBP, qp delta) — the codes tab scrubs these. */
+  codes: AvcMbCode[]
+}
+
+/** One of a macroblock's own code reads, as carried on the avc:mb
+ *  step (bit ranges in FILE space; the raw bits ride along — they are
+ *  per-macroblock, not per-symbol, so materializing them is cheap). */
+export interface AvcMbCode {
+  field: string
+  bitStart: number
+  bitEnd: number
+  /** The code's raw bits (MSB first, from the RBSP copy — immune to
+   *  emulation-prevention straddles). */
+  bits: string
+  value: number
+  meaning: string
+}
+
+/** One VLC read of a residual block — a hot step (per read, millions
+ *  on big frames): the description and bit-field layout derive lazily
+ *  (step-description.ts / bit-fields.ts), exactly like JPEG's
+ *  per-coefficient steps. */
+export interface AvcCavlcStep extends StepBase {
+  type: 'avc:cavlc'
+  kind: 'coeff-token' | 't1' | 'level' | 'total-zeros' | 'run-before'
+  mbIndex: number
+  mbRow: number
+  mbCol: number
+  /** 0 luma, 1 Cb, 2 Cr. */
+  plane: 0 | 1 | 2
+  /** The block within the MB (its raster index for 4x4 luma). */
+  block: number
+  isDc?: boolean
+  /** The matched VLC's code value and length (levels carry the
+   *  anatomy fields instead). */
+  code?: number
+  codeLen: number
+  // ---- kind payloads ----
+  /** coeff-token: the neighbor context and the Table 9-5 column. */
+  nC?: number
+  table?: '01' | '23' | '4p' | '8p' | 'm1'
+  trailingOnes?: number
+  totalCoeff?: number
+  /** t1/level: the scan-order index (0 = first decoded = highest
+   *  zigzag position); run-before: the paired coefficient's index. */
+  k?: number
+  /** t1: ±1; level: the decoded level. */
+  value?: number
+  /** level: the suffixLength in effect when this code was read. */
+  suffixLength?: number
+  /** level: the level_prefix (leading zeros + the terminating 1). */
+  levelPrefix?: number
+  /** total-zeros: the decoded zero count. */
+  totalZeros?: number
+  /** run-before: zerosLeft before this read, the decoded run, and the
+   *  natural position the paired coefficient lands at. */
+  zerosLeft?: number
+  run?: number
+  zigzag?: number
 }
 
 /** One macroblock row finished reconstructing — its pixel rows
@@ -3318,6 +3378,7 @@ export type DecodeStep =
   | AvcNalStep
   | AvcFieldStep
   | AvcMbStep
+  | AvcCavlcStep
   | AvcRowStep
   | Vp8UncompressedStep
   | Vp8FieldStep

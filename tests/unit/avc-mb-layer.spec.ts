@@ -53,11 +53,18 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
       const expectedMbs = sps.picWidthInMbs * sps.picHeightInMapUnits
       expect(result.mbCount, `${name}: macroblock count`).toBe(expectedMbs)
       expect(result.sliceDataConsumed, `${name}: the walk consumes the slice bit-exactly`).toBe(true)
-      // The walk emits one step per macroblock plus one per residual block.
+      // The walk emits one step per macroblock plus one HOT step per
+      // VLC read (coeff_token opens each block; the values and runs
+      // follow in bit order).
       const mbs = steps.filter((s) => s.type === 'avc:mb').length
-      const residual = steps.filter((s) => s.type === 'avc:field' && (s as { field: string }).field === 'residual').length
+      const cavlc = steps.filter((s) => s.type === 'avc:cavlc') as import('@/lib/steps').AvcCavlcStep[]
+      const tokens = cavlc.filter((s) => s.kind === 'coeff-token')
+      const levels = cavlc.filter((s) => s.kind === 'level')
+      const runs = cavlc.filter((s) => s.kind === 'run-before')
       expect(mbs, `${name}: MB steps`).toBe(expectedMbs)
-      expect(residual, `${name}: residual steps present`).toBeGreaterThan(expectedMbs)
+      expect(tokens.length, `${name}: one coeff_token per residual block`).toBeGreaterThan(expectedMbs)
+      expect(levels.length, `${name}: level codes present`).toBeGreaterThan(0)
+      expect(runs.length, `${name}: run_before codes present`).toBeGreaterThan(0)
     }
   })
 
@@ -66,20 +73,30 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
       const bytes = new Uint8Array(readFileSync(join(dir, `${name}.mp4`)))
       const { steps } = parseFirstSlice(bytes, `${name}.mp4`)
       let checkedMb = false
+      let checkedCode = false
       for (const s of steps) {
         if (s.type === 'avc:mb') {
           expect(s.bitEnd, `${name}: MB bitEnd covers the macroblock`).toBeGreaterThan(s.bitStart)
           const rows = stepFields(s).map((r) => r.label)
-          for (const label of ['macroblock', 'mb_type', 'chroma mode', 'coded blocks', 'mb_qp_delta']) {
+          for (const label of ['macroblock', 'mb_type', 'chroma mode', 'coded blocks', 'mb_qp_delta', 'decoder', 'codes']) {
             expect(rows, `${name}: MB inspector rows include ${label}`).toContain(label)
+          }
+          expect(s.codes.length, `${name}: the MB carries its codes`).toBeGreaterThan(1)
+          for (const c of s.codes) {
+            expect(c.bits.length, `${name}: code bits string`).toBe(c.bitEnd - c.bitStart)
           }
           checkedMb = true
         }
-        if (s.type === 'avc:field' && (s as { field: string }).field === 'residual') {
-          expect(s.bitEnd, `${name}: residual bitEnd covers the block`).toBeGreaterThan(s.bitStart)
+        if (s.type === 'avc:cavlc') {
+          expect(s.bitEnd, `${name}: VLC bitEnd covers the code`).toBeGreaterThan(s.bitStart)
+          const rows = stepFields(s).map((r) => r.label)
+          expect(rows, `${name}: code inspector rows`).toContain('decoder')
+          expect(rows, `${name}: code inspector rows`).toContain('block')
+          checkedCode = true
         }
       }
       expect(checkedMb, `${name}: MB steps exist`).toBe(true)
+      expect(checkedCode, `${name}: VLC steps exist`).toBe(true)
     }
   })
 
@@ -90,10 +107,11 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
     for (const name of CAVLC_FIXTURES) {
       const bytes = new Uint8Array(readFileSync(join(dir, `${name}.mp4`)))
       const { steps } = parseFirstSlice(bytes, `${name}.mp4`)
-      // The whole-walk checksum: the sum of all residual totalCoeffs.
+      // The whole-walk checksum: the sum of every block's totalCoeff
+      // (one coeff_token step per block).
       const sum = steps
-        .filter((s) => s.type === 'avc:field' && (s as { field: string }).field === 'residual')
-        .reduce((acc, s) => acc + Number(/: (\d+) coefficient/.exec((s as { value: string }).value)![1]), 0)
+        .filter((s) => s.type === 'avc:cavlc' && (s as import('@/lib/steps').AvcCavlcStep).kind === 'coeff-token')
+        .reduce((acc, s) => acc + ((s as import('@/lib/steps').AvcCavlcStep).totalCoeff ?? 0), 0)
       expect(sum, `${name}: total coefficient checksum (JM-verified)`).toBe(
         {
           'baseline-cavlc': 2441,
@@ -119,16 +137,28 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
     // 11 rem-coded 4x4 modes, 5 predicted (JM: -1,1,0,-1,1,1,5,7,0,6,0,4,2,-1,-1,-1).
     expect(mb0.subModes!.filter((m) => m < 0).length).toBe(5)
     expect(mb0.subModes!.filter((m) => m >= 0)).toEqual([1, 0, 1, 1, 5, 7, 0, 6, 0, 4, 2])
-    // The residual block totals of MB0 in read order (JM's trace).
-    const mb0Residuals = steps
-      .filter((s) => s.type === 'avc:field' && (s as { field: string }).field === 'residual')
-      .slice(0, 26)
-      .map((s) => Number(/: (\d+) coefficient/.exec((s as { value: string }).value)![1]))
-    expect(mb0Residuals).toEqual([
-      9, 0, 0, 15, 3, 0, 16, 15, 1, 15, 0, 15, 12, 12, 12, 12, // 16 luma
-      4, 4, // chroma DC (Cb, Cr)
-      15, 11, 15, 8, 13, 12, 14, 11, // chroma AC (Cb 4, Cr 4)
+    // The first residual block's VLC reads, element by element (the
+    // codes verified against the JM trace: token 00000000001110 =
+    // t1 1 total 9; the level codes' raw bits and boundaries match
+    // JM's lev lines; the runs sum to total_zeros 7 and place the
+    // coefficients within the 16 slots).
+    const first = steps.findIndex((s) => s.type === 'avc:cavlc')
+    const els = steps.slice(first, first + 17).filter((s) => s.type === 'avc:cavlc') as import('@/lib/steps').AvcCavlcStep[]
+    expect(els.map((e) => e.kind)).toEqual([
+      'coeff-token', 't1',
+      'level', 'level', 'level', 'level', 'level', 'level', 'level', 'level',
+      'total-zeros',
+      'run-before', 'run-before', 'run-before', 'run-before', 'run-before', 'run-before',
     ])
+    const [token, t1, ...rest] = els
+    expect(token).toMatchObject({ code: 14, codeLen: 14, nC: 0, table: '01', trailingOnes: 1, totalCoeff: 9 })
+    expect(t1).toMatchObject({ value: -1, k: 0 })
+    expect(rest.filter((e) => e.kind === 'level').map((e) => e.value)).toEqual([3, 3, -3, -3, -9, 9, 9, -58])
+    expect(rest.find((e) => e.kind === 'total-zeros')).toMatchObject({ totalZeros: 7 })
+    const runs = rest.filter((e) => e.kind === 'run-before')
+    expect(runs.map((e) => e.run)).toEqual([2, 1, 0, 2, 1, 1])
+    expect(runs.reduce((a, e) => a + (e.run ?? 0), 0), 'the runs sum to total_zeros').toBe(7)
+    expect(runs[0]).toMatchObject({ zigzag: 15, zerosLeft: 7 })
   })
 
   it('the high-cavlc fixture exercises the 8x8-transform path', () => {

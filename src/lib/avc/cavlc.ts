@@ -17,6 +17,44 @@ export interface CavlcBlock {
   trailingOnes: number
   bitStart: number
   bitEnd: number
+  /** The block's VLC reads in bit order — the timeline steps' payload
+   *  (coeff_token, trailing-one signs, level codes, total_zeros,
+   *  run_befores). Transient: the walk turns them into avc:cavlc
+   *  steps and drops them (the VP8 events-become-steps treatment). */
+  elements: CavlcElement[]
+}
+
+/** One VLC read of a residual block (a hot timeline step's payload).
+ *  `k` is the scan-order index: 0 = first decoded = the HIGHEST zigzag
+ *  position (levels decode in reverse scan order, §9.2.2). */
+export interface CavlcElement {
+  kind: 'coeff-token' | 't1' | 'level' | 'total-zeros' | 'run-before'
+  bitStart: number
+  bitEnd: number
+  /** The matched VLC's code value and length (levels: levelPrefix +
+   *  suffixLength carry the anatomy instead). */
+  code?: number
+  codeLen?: number
+  /** coeff-token: the neighbor context and which Table 9-5 column. */
+  nC?: number
+  table?: '01' | '23' | '4p' | '8p' | 'm1'
+  trailingOnes?: number
+  totalCoeff?: number
+  /** t1/level: the scan-order index of the coefficient. */
+  k?: number
+  /** t1: ±1; level: the decoded level. */
+  value?: number
+  /** level: the suffixLength in effect when this code was read. */
+  suffixLength?: number
+  /** level: the level_prefix (leading zeros + the terminating 1). */
+  levelPrefix?: number
+  /** total-zeros: the decoded zero count. */
+  totalZeros?: number
+  /** run-before: zerosLeft before this read; run: the decoded run;
+   *  zigzag: the natural position the paired coefficient lands at. */
+  zerosLeft?: number
+  run?: number
+  zigzag?: number
 }
 
 /** Peek-match a code from a table: [code, bits, ...rest] entries. */
@@ -57,6 +95,8 @@ export function readResidualBlock(
 ): CavlcBlock {
   const bitStart = r.position
   const coeff = new Int16Array(maxNumCoeff)
+  const elements: CavlcElement[] = []
+  const tableId: CavlcElement['table'] = chromaDc ? 'm1' : nC >= 8 ? '8p' : nC >= 4 ? '4p' : nC >= 2 ? '23' : '01'
 
   // ---- coeff_token (§9.2.1). The table by nC.
   // Chroma DC (4:2:0): nC = −1 for BOTH Cb and Cr (Table 9-5's
@@ -71,17 +111,29 @@ export function readResidualBlock(
   const token = readFromTable(r, table).entry as readonly [number, number, number, number]
   const trailingOnes = token[2]
   const totalCoeff = token[3]
-  if (totalCoeff === 0) return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position }
+  elements.push({
+    kind: 'coeff-token', bitStart, bitEnd: r.position,
+    code: token[0], codeLen: token[1],
+    nC, table: tableId, trailingOnes, totalCoeff,
+  })
+  if (totalCoeff === 0) return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position, elements }
 
   // ---- The levels (§9.2.2).
   let suffixLength = totalCoeff > 10 && trailingOnes < 3 ? 1 : 0
   const levels: number[] = []
   for (let i = 0; i < totalCoeff; i++) {
     if (i < trailingOnes) {
+      const signStart = r.position
       const sign = r.readBit()
       levels.push(1 - 2 * sign)
+      elements.push({
+        kind: 't1', bitStart: signStart, bitEnd: r.position,
+        code: sign, codeLen: 1, k: i, value: 1 - 2 * sign,
+      })
     } else {
       // §9.2.2.2, steps 1-11.
+      const levelStart = r.position
+      const suffixLengthAtRead = suffixLength
       let zeros = 0
       while (r.readBit() === 0) zeros++
       const levelPrefix = zeros
@@ -97,6 +149,11 @@ export function readResidualBlock(
       if (i === trailingOnes && trailingOnes < 3) levelCode += 2
       const levelVal = levelCode % 2 === 0 ? (levelCode + 2) >> 1 : (-levelCode - 1) >> 1
       levels.push(levelVal)
+      elements.push({
+        kind: 'level', bitStart: levelStart, bitEnd: r.position,
+        codeLen: r.position - levelStart,
+        k: i, value: levelVal, suffixLength: suffixLengthAtRead, levelPrefix,
+      })
       if (suffixLength === 0) suffixLength = 1
       if (Math.abs(levelVal) > (3 << (suffixLength - 1)) && suffixLength < 6) suffixLength++
     }
@@ -107,32 +164,54 @@ export function readResidualBlock(
   // §7.3.5.3.4: total_zeros is present iff TotalCoeff < endIdx −
   // startIdx + 1 (a fully-packed block leaves no room for zeros).
   if (totalCoeff < endIdx - startIdx + 1) {
+    const tzStart = r.position
     // total_zeros by totalCoeff (= tzVlcIndex); the chroma DC blocks
     // have their own table.
     const tz = chromaDc
       ? (readFromTable(r, TOTAL_ZEROS_CHROMA_DC[totalCoeff]!).entry as readonly [number, number, number])
       : (readFromTable(r, TOTAL_ZEROS[totalCoeff]!).entry as readonly [number, number, number])
     zerosLeft = tz[2]
+    elements.push({
+      kind: 'total-zeros', bitStart: tzStart, bitEnd: r.position,
+      code: tz[0], codeLen: tz[1], totalZeros: tz[2],
+    })
   }
   const runs: number[] = new Array(totalCoeff).fill(0)
+  const runElements: CavlcElement[] = []
   for (let i = 0; i < totalCoeff - 1; i++) {
     if (zerosLeft > 0) {
+      const rbStart = r.position
+      const zerosLeftAtRead = zerosLeft
       // run_before by zerosLeft (capped at the >6 column).
       const col = Math.min(zerosLeft, 7)
       const rb = readFromTable(r, RUN_BEFORE[col]!).entry as readonly [number, number, number]
       runs[i] = rb[2]
       zerosLeft -= runs[i]!
+      runElements.push({
+        kind: 'run-before', bitStart: rbStart, bitEnd: r.position,
+        code: rb[0], codeLen: rb[1], zerosLeft: zerosLeftAtRead, run: rb[2],
+        // The read at ascending index i pairs with coefficient i —
+        // the runs read FIRST apply to the LAST-placed (highest-zigzag)
+        // coefficients (§9.2.4's scatter runs the index downward).
+        k: i,
+      })
     }
   }
   runs[totalCoeff - 1] = zerosLeft
 
   // ---- Scatter into natural order (§9.2.4).
   let coeffNum = -1
+  const zigzagOf = new Array<number>(totalCoeff).fill(0)
   for (let i = totalCoeff - 1; i >= 0; i--) {
     coeffNum += runs[i]! + 1
     coeff[coeffNum] = levels[i]!
+    zigzagOf[i] = coeffNum
   }
-  return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position }
+  for (const el of runElements) {
+    el.zigzag = zigzagOf[el.k!]
+  }
+  elements.push(...runElements)
+  return { coeff, totalCoeff, trailingOnes, bitStart, bitEnd: r.position, elements }
 }
 
 

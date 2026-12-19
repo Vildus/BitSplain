@@ -43,7 +43,7 @@ describe('opening AVC samples (S3, act I)', () => {
       const mbs = steps.filter((s) => s.type === 'avc:mb')
       const sps = track.avcC!.parsedSps[0]!
       expect(mbs.length, `${name}: macroblocks`).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
-      expect((steps.at(-1) as { field?: string }).field, `${name}: the walk ends in residuals`).toBe('residual')
+      expect(steps.at(-1)?.type, `${name}: the walk ends in a VLC code`).toBe('avc:cavlc')
       // The slice fields' bit layouts are real (non-empty, in the NAL).
       const nalEnd = (nals.at(-1) as { size: number }).size
       void nalEnd

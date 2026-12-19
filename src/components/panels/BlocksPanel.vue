@@ -11,6 +11,7 @@ import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import BrBlockDetail from '@/components/BrBlockDetail.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import Mp3FrameDetail from '@/components/Mp3FrameDetail.vue'
+import AvcCavlcDetail from '@/components/panels/AvcCavlcDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { BlockModel } from '@/lib/model'
@@ -21,8 +22,10 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import { useViewStore } from '@/stores/view-store'
+import { useFileStore } from '@/stores/file-store'
 
 const viewStore = useViewStore()
+const fileStore = useFileStore()
 
 const zstdBlock = computed<ZstdBlockModel | null>(() => {
   const block = viewStore.selectedBlock as unknown as ZstdBlockModel | null
@@ -69,6 +72,10 @@ const mp3Frame = computed(() => {
   return block && block.kind === 'mp3Frame' ? block : null
 })
 
+/** True while an AVC sample scope is open (its codes view keys off the
+ * current timeline step, not a block model). */
+const avcOpen = computed(() => fileStore.avcSampleOk)
+
 const deflateBlock = computed<BlockModel | null>(() => {
   if (zstdBlock.value || xzChunk.value || flacFrame.value || bzBlock.value || gifFrame.value || sevenzFolder.value || brBlock.value || webpGroup.value || mp3Frame.value) {
     return null
@@ -88,6 +95,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <BrBlockDetail v-else-if="brBlock" :block="brBlock" />
     <WebpBlockDetail v-else-if="webpGroup" :block="webpGroup" />
     <Mp3FrameDetail v-else-if="mp3Frame" :frame="mp3Frame" />
+    <AvcCavlcDetail v-else-if="avcOpen" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>
 </template>

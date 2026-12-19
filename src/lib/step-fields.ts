@@ -10,6 +10,8 @@ import type { DecodeStep } from '@/lib/steps'
 
 const INTRA_16x16 = ['DC', 'vertical', 'horizontal', 'plane'] as const
 const INTRA_CHROMA = ['DC', 'horizontal', 'vertical', 'plane'] as const
+/** The display binary of a VLC code (the module's `binary`). */
+const INTRA_BINARY = binary
 
 export interface StepField {
   label: string
@@ -1385,6 +1387,31 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('chroma mode', `${step.chromaMode} — ${INTRA_CHROMA[step.chromaMode]}`)
       push('coded blocks', `luma AC 0x${step.cbpLuma.toString(16)}, chroma ${step.cbpChroma === 0 ? 'none' : step.cbpChroma === 1 ? 'DC only' : 'DC + AC'}`)
       push('mb_qp_delta', `${step.qpDelta >= 0 ? '+' : '−'}${Math.abs(step.qpDelta)}`)
+      push('codes', `${step.codes.length} — the Blocks & Codes tab walks them`)
+      push('decoder', 'CAVLC')
+      break
+    }
+    case 'avc:cavlc': {
+      push('decoder', 'CAVLC')
+      push('macroblock', `(${step.mbRow},${step.mbCol}) — index ${step.mbIndex}`)
+      push('block', `${step.plane === 0 ? 'luma' : step.plane === 1 ? 'Cb' : 'Cr'} ${step.block}${step.isDc ? ' DC' : ''}`)
+      if (step.code !== undefined) push('code', `${INTRA_BINARY(step.code, step.codeLen)} (${step.codeLen} bits)`)
+      if (step.kind === 'coeff-token') {
+        push('nC', `${step.nC} → table ${step.table}`)
+        push('coefficients', `${step.totalCoeff} (${step.trailingOnes} trailing one${step.trailingOnes === 1 ? '' : 's'})`)
+      }
+      if (step.kind === 't1' || step.kind === 'level') push('scan index', `${step.k} (0 = last in zigzag order)`)
+      if (step.kind === 't1' || step.kind === 'level') push('value', `${step.value}`)
+      if (step.kind === 'level') {
+        push('level_prefix', `${step.levelPrefix}`)
+        push('suffixLength', `${step.suffixLength}`)
+      }
+      if (step.kind === 'total-zeros') push('zeros between', `${step.totalZeros}`)
+      if (step.kind === 'run-before') {
+        push('zerosLeft', `${step.zerosLeft} before this read`)
+        push('run', `${step.run}`)
+        push('lands at zigzag', `${step.zigzag}`)
+      }
       break
     }
     case 'mp4:box':

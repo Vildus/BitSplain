@@ -65,7 +65,7 @@ describe('opening a CABAC sample', () => {
     // container boxes remain.
     expect(timeline.steps.some((s) => s.type === 'mp4:box')).toBe(false)
     expect(timeline.steps.some((s) => s.type === 'avc:mb')).toBe(true)
-    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb')).toBe(true)
+    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb' || s.type === 'avc:cavlc')).toBe(true)
 
     // The breadcrumb returns to the container.
     fileStore.closeAvcSample()

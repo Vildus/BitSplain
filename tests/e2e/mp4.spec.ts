@@ -63,6 +63,7 @@ test.describe('MP4 files', () => {
     expect(steps.count).toBeGreaterThan(400) // NALs + header + the macroblock walk
     expect(steps.types).toContain('avc:field')
     expect(steps.types).toContain('avc:mb') // the macroblock layer walks
+    expect(steps.types).toContain('avc:cavlc') // one hot step per VLC read
     expect(steps.types).not.toContain('mp4:box') // the container is gone
     // The breadcrumb returns to the container scope.
     await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
@@ -102,5 +103,44 @@ test.describe('MP4 files', () => {
       timeline.goTo(idx)
     })
     await expect(page.getByTestId('bit-stream')).toContainText('MSB-first within each byte (big-endian)')
+  })
+
+  test('the Blocks & Codes tab walks the CAVLC codes of the open sample', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+
+    // Jump to a coeff_token step, then the codes tab shows its table
+    // with the matched entry highlighted.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex(
+        (s: { type: string; kind?: string }) => s.type === 'avc:cavlc' && s.kind === 'coeff-token',
+      )
+      timeline.goTo(idx)
+    })
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('avc-codes-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-code-anatomy')).toBeVisible()
+    await expect(page.getByTestId('avc-vlc-table')).toContainText('Table 9-5')
+    // The matched entry is highlighted (the first block's token code).
+    await expect(page.getByTestId('avc-vlc-table').locator('tr.bg-cyan-950')).toHaveCount(1)
+
+    // An avc:mb step scrubs the macroblock's own codes.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-mb-codes')).toBeVisible()
+    await expect(page.getByTestId('avc-mb-codes')).toContainText('mb_type')
+    await expect(page.getByTestId('avc-mb-codes')).toContainText('Table 9-4')
   })
 })

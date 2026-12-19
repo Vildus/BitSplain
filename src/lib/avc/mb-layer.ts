@@ -12,7 +12,19 @@
  */
 import type { AvcRead } from './exp-golomb'
 import type { AvcSps, AvcPps } from './param-sets'
-import { intraCbp } from './cavlc'
+import { intraCbp, type CavlcElement } from './cavlc'
+
+/** One of the macroblock's own code reads (mb_type, mode signals,
+ *  chroma mode, CBP, qp delta) — the codes tab scrubs these; they
+ *  ride on the avc:mb step. */
+export interface AvcMbCodeRead {
+  field: string
+  /** Copy-space bit range. */
+  bitStart: number
+  bitEnd: number
+  value: number
+  meaning: string
+}
 
 /** The coefficient parse of one residual block. */
 export interface ResidualBlockResult {
@@ -21,6 +33,8 @@ export interface ResidualBlockResult {
   /** The block's bit range (RBSP-copy space). */
   bitStart: number
   bitEnd: number
+  /** The block's VLC reads in bit order (the avc:cavlc steps' data). */
+  elements: CavlcElement[]
 }
 
 /** The entropy decoder of the macroblock layer. CAVLC now; CABAC
@@ -78,6 +92,8 @@ export interface AvcMb {
   isI16x16: boolean
   transform8x8: boolean
   pcm?: Uint8Array
+  /** The MB's own code reads (the codes tab's scrub). */
+  codes: AvcMbCodeRead[]
 }
 
 export const INTRA_16x16_MODES = ['DC', 'vertical', 'horizontal', 'plane'] as const
@@ -147,6 +163,17 @@ export function parseMbLayer(
       predMode: 0, chromaMode: 0,
       cbpLuma: 0, cbpChroma: 0, qpDelta: 0,
       blocks: [], isI16x16: false, transform8x8: false,
+      codes: [
+        {
+          field: 'mb_type',
+          bitStart: mbTypeRead.bitStart, bitEnd: mbTypeRead.bitEnd,
+          value: mbType,
+          meaning:
+            mbType === 25 ? 'I_PCM — the samples follow raw'
+              : mbType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction'
+                : `I_16x16 — ${INTRA_16x16_MODES[(mbType - 1) % 4]} prediction (Table 7-11 entry ${mbType})`,
+        },
+      ],
     }
     const res: MbResiduals = { luma4: new Array(16).fill(0), chromaAc: [[0, 0, 0, 0], [0, 0, 0, 0]] }
 
@@ -167,7 +194,9 @@ export function parseMbLayer(
     if (mbType === 0) {
       // I_NxN: per-block luma modes + chroma mode + an explicit CPM.
       if (pps.transform8x8Mode) {
-        mb.transform8x8 = reader.readBit().value === 1
+        const flag = reader.readBit()
+        mb.transform8x8 = flag.value === 1
+        mb.codes.push({ field: 'transform_size_8x8_flag', bitStart: flag.bitStart, bitEnd: flag.bitEnd, value: flag.value, meaning: mb.transform8x8 ? '8×8 transforms this macroblock' : '4×4 transforms this macroblock' })
       }
       if (mb.transform8x8) {
         // One mode signal per 8x8 block (34 candidates — the value
@@ -176,7 +205,11 @@ export function parseMbLayer(
         for (let i8x8 = 0; i8x8 < 4; i8x8++) {
           const prev = reader.readBit()
           if (prev.value === 0) {
-            mb.subModes[i8x8] = reader.readBits(3).value // rem_intra8x8_pred_mode, u(3)
+            const rem = reader.readBits(3) // rem_intra8x8_pred_mode, u(3)
+            mb.subModes[i8x8] = rem.value
+            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, meaning: `rem ${rem.value} → mode ${rem.value + 1} of 34 candidates` })
+          } else {
+            mb.codes.push({ field: `intra8x8_pred_mode[${i8x8}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, meaning: 'uses the predicted mode' })
           }
         }
       } else {
@@ -188,12 +221,16 @@ export function parseMbLayer(
             // (§7.3.5.1), not an Exp-Golomb code.
             const rem = reader.readBits(3)
             mb.subModes[i4x4] = rem.value
+            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: rem.bitEnd, value: rem.value, meaning: `rem ${rem.value} → mode ${rem.value + 1} of 9 candidates` })
+          } else {
+            mb.codes.push({ field: `intra4x4_pred_mode[${i4x4}]`, bitStart: prev.bitStart, bitEnd: prev.bitEnd, value: -1, meaning: 'uses the predicted mode' })
           }
         }
       }
       const chroma = reader.readUe()
       if (chroma.value > 3) throw new Error(`intra_chroma_pred_mode ${chroma.value} out of range`)
       mb.chromaMode = chroma.value
+      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
       // coded_block_pattern: me(v) — a ue codeNum that maps through
       // Table 9-4 to the CBP (luma bits 0-3, chroma bits 4-5).
       const cbpCodeNum = reader.readUe()
@@ -201,6 +238,12 @@ export function parseMbLayer(
       if (cbp < 0) throw new Error(`coded_block_pattern codeNum ${cbpCodeNum.value} out of Table 9-4's range`)
       mb.cbpLuma = cbp & 0x0f
       mb.cbpChroma = cbp >> 4
+      mb.codes.push({
+        field: 'coded_block_pattern',
+        bitStart: cbpCodeNum.bitStart, bitEnd: cbpCodeNum.bitEnd,
+        value: cbp,
+        meaning: `codeNum ${cbpCodeNum.value} → Table 9-4 → CBP ${cbp} (luma AC 0x${(cbp & 0x0f).toString(16)}, chroma ${cbp >> 4})`,
+      })
     } else {
       // I_16x16 (Table 7-11): the mode and CPM live in mb_type.
       mb.isI16x16 = true
@@ -210,10 +253,13 @@ export function parseMbLayer(
       const chroma = reader.readUe()
       if (chroma.value > 3) throw new Error(`intra_chroma_pred_mode ${chroma.value} out of range`)
       mb.chromaMode = chroma.value
+      mb.codes.push({ field: 'intra_chroma_pred_mode', bitStart: chroma.bitStart, bitEnd: chroma.bitEnd, value: chroma.value, meaning: `${INTRA_CHROMA_MODES[chroma.value]} chroma prediction` })
     }
 
     if (mb.cbpLuma > 0 || mb.cbpChroma > 0 || mb.isI16x16) {
-      mb.qpDelta = reader.readSe().value
+      const qpRead = reader.readSe()
+      mb.qpDelta = qpRead.value
+      mb.codes.push({ field: 'mb_qp_delta', bitStart: qpRead.bitStart, bitEnd: qpRead.bitEnd, value: qpRead.value, meaning: `${qpRead.value >= 0 ? '+' : '−'}${Math.abs(qpRead.value)} from the slice's quantizer` })
     }
 
     // ---- residual() (§7.3.5.3). The spec indexes luma blocks as

@@ -135,17 +135,26 @@ export function* parseSlice(
     }
   }
 
-  // ---- The macroblock layer (§7.3.4) — one step per macroblock, one
-  // per residual block. The reconstruction (intra prediction + the
-  // inverse transform + the deblocking filter) is act III; the walk
-  // records everything it needs. The CAVLC reader works in the same
-  // RBSP-copy bit space as the header reader; positions map back to
-  // file space through the origin table.
+  // ---- The macroblock layer (§7.3.4) — one step per macroblock (the
+  // decisions), one HOT step per VLC read (coeff_token, trailing-one
+  // signs, level codes, total_zeros, run_befores — the JPEG/VP8
+  // per-coefficient treatment: no materialized descriptions or
+  // bitFields, they derive lazily). The reconstruction (intra
+  // prediction + inverse transforms + deblocking) is act III. The
+  // CAVLC reader works in the same RBSP-copy bit space as the header
+  // reader; positions map back to file space through the origin table.
   const mbW = sps.picWidthInMbs
   const mbH = sps.picHeightInMapUnits // frame_mbs_only — I-slices only
   const cavlc = new CavlcReader(rbsp, reader.position)
   const map = (copyBit: number): number =>
     origin[Math.min(copyBit >> 3, origin.length - 1)]! * 8 + (copyBit & 7)
+  /** The raw bits of a copy-space range (from the RBSP copy — immune
+   *  to emulation-prevention straddles). */
+  const bitsOf = (from: number, to: number): string => {
+    let s = ''
+    for (let b = from; b < to; b++) s += String((rbsp[b >> 3]! >>> (7 - (b & 7))) & 1)
+    return s
+  }
 
   const mbSteps: DecodeStep[] = []
   let mbCount = 0
@@ -166,9 +175,6 @@ export function* parseSlice(
         category: 'avc',
         bitStart: mbBitStart,
         bitEnd: mbBitEnd,
-        bitFields: [
-          { group: 'avc', role: 'structure', bitStart: mbBitStart, bitEnd: mbBitEnd, label: `macroblock (${mb.mbRow},${mb.mbCol})` },
-        ],
         mbIndex: mb.mbIndex,
         mbRow: mb.mbRow,
         mbCol: mb.mbCol,
@@ -179,6 +185,14 @@ export function* parseSlice(
         cbpLuma: mb.cbpLuma,
         cbpChroma: mb.cbpChroma,
         qpDelta: mb.qpDelta,
+        codes: mb.codes.map((c) => ({
+          field: c.field,
+          bitStart: map(c.bitStart),
+          bitEnd: map(c.bitEnd - 1) + 1,
+          bits: bitsOf(c.bitStart, c.bitEnd),
+          value: c.value,
+          meaning: c.meaning,
+        })),
         description:
           `Macroblock (${mb.mbRow},${mb.mbCol}): ` +
           (mb.pcm
@@ -189,28 +203,38 @@ export function* parseSlice(
           `, ${mb.blocks.length} residual block${mb.blocks.length === 1 ? '' : 's'}` +
           `, qp ${qp}`,
       })
-      // One step per residual block, at its real bit range.
+      // One hot step per VLC read of every residual block, in bit
+      // order (values queue in scan order, the runs then place them).
       for (const b of mb.blocks) {
-        const bStart = map(b.result.bitStart)
-        const bEnd = map(b.result.bitEnd - 1) + 1
-        const planeName = b.plane === 0 ? 'luma' : b.plane === 1 ? 'Cb' : 'Cr'
-        mbSteps.push({
-          type: 'avc:field',
-          category: 'avc',
-          bitStart: bStart,
-          bitEnd: bEnd,
-          bitFields: [
-            { group: 'avc', role: 'structure', bitStart: bStart, bitEnd: bEnd, label: `${planeName} block ${b.block}${b.isDc ? ' DC' : ''} residual` },
-          ],
-          nal: 'slice',
-          field: 'residual',
-          value: `${planeName} ${b.block}${b.isDc ? ' DC' : ''}: ${b.result.totalCoeff} coefficients`,
-          meaning: `${b.result.totalCoeff} non-zero coefficients`,
-          description:
-            `Residual ${planeName} block ${b.block}${b.isDc ? ' (DC)' : ''} of macroblock (${mb.mbRow},${mb.mbCol}): ` +
-            `${b.result.totalCoeff} non-zero coefficient${b.result.totalCoeff === 1 ? '' : 's'} — the transform's ` +
-            'levels and zero runs, CAVLC-coded against the neighbor context',
-        })
+        for (const el of b.result.elements) {
+          mbSteps.push({
+            type: 'avc:cavlc',
+            category: 'avc',
+            bitStart: map(el.bitStart),
+            bitEnd: map(el.bitEnd - 1) + 1,
+            kind: el.kind,
+            mbIndex: mb.mbIndex,
+            mbRow: mb.mbRow,
+            mbCol: mb.mbCol,
+            plane: b.plane,
+            block: b.block,
+            isDc: b.isDc,
+            code: el.code,
+            codeLen: el.codeLen ?? el.bitEnd - el.bitStart,
+            nC: el.nC,
+            table: el.table,
+            trailingOnes: el.trailingOnes,
+            totalCoeff: el.totalCoeff,
+            k: el.k,
+            value: el.value,
+            suffixLength: el.suffixLength,
+            levelPrefix: el.levelPrefix,
+            totalZeros: el.totalZeros,
+            zerosLeft: el.zerosLeft,
+            run: el.run,
+            zigzag: el.zigzag,
+          })
+        }
       }
     },
   )

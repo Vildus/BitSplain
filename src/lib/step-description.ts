@@ -81,6 +81,24 @@ export function stepDescription(step: DecodeStep): string {
         : `AC: ${step.run} zero${step.run === 1 ? '' : 's'}, category ${step.size}, bits ${binary(step.bits, step.size)} → ${step.value} (zigzag ${step.natural})`
     case 'jpeg:eob':
       return `EOB: the remaining coefficients are zero`
+
+    // ---- AVC (CAVLC residual codes) ----
+    case 'avc:cavlc': {
+      const where = `${step.plane === 0 ? 'luma' : step.plane === 1 ? 'Cb' : 'Cr'} block ${step.block}${step.isDc ? ' DC' : ''} of MB (${step.mbRow},${step.mbCol})`
+      if (step.kind === 'coeff-token') {
+        return `${where}: ${step.totalCoeff} coefficient${step.totalCoeff === 1 ? '' : 's'}, ${step.trailingOnes} trailing one${step.trailingOnes === 1 ? '' : 's'} — coeff_token, nC ${step.nC}`
+      }
+      if (step.kind === 't1') {
+        return `${where}: trailing one ${step.value} (sign bit)`
+      }
+      if (step.kind === 'level') {
+        return `${where}: coefficient ${step.value} (level_prefix ${step.levelPrefix}, suffix length ${step.suffixLength})`
+      }
+      if (step.kind === 'total-zeros') {
+        return `${where}: ${step.totalZeros} zeros between the coefficients`
+      }
+      return `${where}: run of ${step.run} zero${step.run === 1 ? '' : 's'} — the coefficient lands at zigzag position ${step.zigzag} (${step.zerosLeft} zeros were left)`
+    }
     case 'vp8:token': {
       // The plane names: Y2 is the Walsh–Hadamard luma-DC block, Y the
       // sixteen luma blocks, U/V the chroma.
