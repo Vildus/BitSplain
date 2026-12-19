@@ -38,7 +38,7 @@ function reconstructSample(bytes: Uint8Array, name: string, sampleIndex: number)
     slices.push({ qpDelta: r.value.qpDelta, mbs: r.value.mbs })
   }
   return {
-    frame: reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps),
+    ...reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps),
     mbW: sps.picWidthInMbs,
     mbH: sps.picHeightInMapUnits,
   }
@@ -49,7 +49,7 @@ describe('the pre-deblocking reconstruction (ffmpeg-verified, byte-exact)', () =
     const bytes = new Uint8Array(readFileSync(join(dir, `${name}.mp4`)))
     const track = decodeMp4(bytes, `${name}.mp4`).videoTrack!
     const idx = track.samples.findIndex((s) => s.sync)
-    const { frame, mbW, mbH } = reconstructSample(bytes, `${name}.mp4`, idx)
+    const { frame, frameFiltered, mbW, mbH } = reconstructSample(bytes, `${name}.mp4`, idx)
 
     // The oracle: ffmpeg's decode with the loop filter skipped. The
     // frame's ordinal = its sample index (all samples, sync or not).
@@ -77,6 +77,17 @@ describe('the pre-deblocking reconstruction (ffmpeg-verified, byte-exact)', () =
     expect(cbFirst, `${name}: Cb first mismatch (sample ${cbFirst})`).toBe(-1)
     const crFirst = firstBad(frame.cr, (i) => oracle[w * h + cw * ch + i]!, cw * ch)
     expect(crFirst, `${name}: Cr first mismatch (sample ${crFirst})`).toBe(-1)
+
+    // ---- The deblocking filter (§8.7): the FINAL picture against
+    //  ffmpeg's full decode (the plain .yuv oracle).
+    const full = readFileSync(join(dir, `${name}.yuv`))
+    const fullOracle = full.subarray(Math.round(frameBytes * idx), Math.round(frameBytes * (idx + 1)))
+    const lumaF = firstBad(frameFiltered.y, (i) => fullOracle[i]!, w * h)
+    expect(lumaF, `${name}: filtered luma first mismatch`).toBe(-1)
+    const cbF = firstBad(frameFiltered.cb, (i) => fullOracle[w * h + i]!, cw * ch)
+    expect(cbF, `${name}: filtered Cb first mismatch`).toBe(-1)
+    const crF = firstBad(frameFiltered.cr, (i) => fullOracle[w * h + cw * ch + i]!, cw * ch)
+    expect(crF, `${name}: filtered Cr first mismatch`).toBe(-1)
   })
 
   it('the second keyframe of multi-keyframe reconstructs exactly too', () => {

@@ -109,6 +109,8 @@ export interface AvcFrameModel {
   width: number
   height: number
   frame: AvcDecodedFrame
+  /** After the deblocking filter — the final picture. */
+  frameFiltered: AvcDecodedFrame
   /** One record per macroblock row: the timeline step index at which
    *  the row's macroblocks are all constructed. */
   rows: { mbRow: number; stepIndex: number }[]
@@ -164,7 +166,7 @@ export function openAvcSample(
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
-  const frame = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps)
+  const { frame: framePre, frameFiltered } = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps)
   // For each MB row: the LAST avc:mb of the row, then the end of its
   // VLC children. Insert from the last row backwards so earlier
   // insertions don't shift positions.
@@ -190,7 +192,7 @@ export function openAvcSample(
       filter: false,
       description:
         `Macroblock row ${mbRow} reconstructed — its ${sps.picWidthInMbs} macroblocks are predicted, transformed, and summed; ` +
-        'the row appears on the Image tab here (the deblocking filter is the next stage — these are the pre-filter samples)',
+        'the row appears on the Image tab here (the deblocking filter runs after the whole picture is constructed)',
     })
   }
 
@@ -207,7 +209,8 @@ export function openAvcSample(
       kind: 'avcFrame',
       width: sps.picWidthInMbs * 16 - sps.frameCropLeft - sps.frameCropRight,
       height: sps.picHeightInMapUnits * 16 - sps.frameCropTop - sps.frameCropBottom,
-      frame,
+      frame: framePre,
+      frameFiltered,
       rows,
       sampleIndex,
     },

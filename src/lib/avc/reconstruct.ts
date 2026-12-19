@@ -237,6 +237,246 @@ export interface AvcDecodedFrame {
   cr: Uint8Array
 }
 
+/** Both reconstruction stages: the samples as constructed and after
+ *  the deblocking filter — the model keeps both, the Image tab shows
+ *  either. */
+export interface AvcDecodedFrames {
+  /** Pre-deblocking (§8.5's output). */
+  frame: AvcDecodedFrame
+  /** After the deblocking filter (§8.7) — the final picture. */
+  frameFiltered: AvcDecodedFrame
+}
+
+// ---------------------------------------------------------------------------
+// The deblocking filter (§8.7). For I-slices every edge is between
+// intra macroblocks, so bS is 3 wherever an edge is filtered at all —
+// the gating is structural (idc, the 8x8 transform, slice edges).
+// ---------------------------------------------------------------------------
+
+/** Table 8-16: alpha by indexA. */
+const ALPHA: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13,
+  15, 17, 20, 22, 25, 28, 32, 36, 40, 45, 50, 56, 63,
+  71, 80, 90, 101, 113, 127, 144, 162, 182, 203, 226, 255, 255,
+]
+/** Table 8-16: beta by indexB. */
+const BETA: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4,
+  6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+  12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
+]
+/** Table 8-17: tC0 by [indexA][bS−1] (bS 1..3). */
+const TC0: readonly (readonly number[])[] = [
+  [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0],
+  [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1], [0, 0, 1], [0, 0, 1],
+  [0, 0, 1], [0, 1, 1], [0, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 2], [1, 1, 2], [1, 1, 2],
+  [1, 1, 2], [1, 2, 3], [1, 2, 3], [2, 2, 3], [2, 2, 4], [2, 3, 4], [2, 3, 4], [3, 3, 5], [3, 4, 6], [3, 4, 6],
+  [4, 5, 7], [4, 5, 8], [4, 6, 9], [5, 7, 10], [6, 8, 11], [6, 8, 13], [7, 10, 14], [8, 11, 16], [9, 12, 18], [10, 13, 20],
+  [11, 15, 23], [13, 17, 25],
+]
+
+const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > hi ? hi : v)
+
+/** One filtered edge (§8.7.2.3 for bS < 4, §8.7.2.4 for bS = 4 —
+ *  macroblock edges of intra MBs in frame pictures are bS 4, the
+ *  STRONG filter). `get(i)`/`set(i, v)` address p1 p0 q0 q1 as
+ *  [0..3] (p2/p3/q2/q3 via the negative/extended indices); `chroma`
+ *  never modifies p1/q1 (§8.7.2's chromaStyleFilteringFlag). */
+function filterEdge(
+  get: (i: number) => number,
+  set: (i: number, v: number) => void,
+  bS: number,
+  indexA: number,
+  indexB: number,
+  chroma: boolean,
+): void {
+  const p1 = get(0)
+  const p0 = get(1)
+  const q0 = get(2)
+  const q1 = get(3)
+  const alpha = ALPHA[indexA]!
+  const beta = BETA[indexB]!
+  if (bS === 0 || Math.abs(p0 - q0) >= alpha || Math.abs(p1 - p0) >= beta || Math.abs(q1 - q0) >= beta) return
+  const p2 = get(-1)
+  const q2 = get(4)
+  const ap = Math.abs(p2 - p0)
+  const aq = Math.abs(q2 - q0)
+
+  if (bS === 4) {
+    // The strong filter (8-476..8-489), one-sided decisions.
+    if (!chroma && ap < beta && Math.abs(p0 - q0) < ((alpha >> 2) + 2)) {
+      const p3 = get(-2)
+      set(-1, clip3(0, 255, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3))
+      set(0, clip3(0, 255, (p2 + p1 + p0 + q0 + 2) >> 2))
+      set(1, clip3(0, 255, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3))
+    } else {
+      set(1, clip3(0, 255, (2 * p1 + p0 + q1 + 2) >> 2))
+    }
+    if (!chroma && aq < beta && Math.abs(p0 - q0) < ((alpha >> 2) + 2)) {
+      const q3 = get(5)
+      set(4, clip3(0, 255, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3))
+      set(3, clip3(0, 255, (p0 + q0 + q1 + q2 + 2) >> 2))
+      set(2, clip3(0, 255, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3))
+    } else {
+      set(2, clip3(0, 255, (2 * q1 + q0 + p1 + 2) >> 2))
+    }
+    return
+  }
+
+  const tc0 = TC0[indexA]![bS - 1]!
+  const tc = chroma ? tc0 + 1 : tc0 + (ap < beta ? 1 : 0) + (aq < beta ? 1 : 0)
+  // (8-467..8-469): the edge delta.
+  const delta = clip3(-tc, tc, ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3))
+  set(1, clip3(0, 255, p0 + delta))
+  set(2, clip3(0, 255, q0 - delta))
+  if (chroma) return
+  // (8-470..8-473): the p1/q1 smoothing, luma only, gated by ap/aq.
+  if (ap < beta) set(0, clip3(0, 255, p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1)))
+  if (aq < beta) set(3, clip3(0, 255, q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1)))
+}
+
+/** Filter one picture's macroblocks in raster order (§8.7): vertical
+ *  edges then horizontal per MB, luma then chroma, over the merged
+ *  slice information. Returns the FILTERED copy — the input frame is
+ *  untouched (the model keeps both, pre and post). */
+export function deblockIFrame(
+  pre: AvcDecodedFrame,
+  mbQps: Map<number, { qpY: number; qpC: number }>,
+  sliceOfMb: Map<number, AvcSliceMbs>,
+  pps: AvcPps,
+): AvcDecodedFrame {
+  const y = new Uint8Array(pre.y)
+  const cb = new Uint8Array(pre.cb)
+  const cr = new Uint8Array(pre.cr)
+  const mbW = pre.mbW
+  const w = mbW * 16
+  const cw = mbW * 8
+
+  /** qPp/qPq for the edge between MBs a and b (chroma: the QPCs). */
+  const qpOf = (mb: number, chroma: boolean): number => {
+    const q = mbQps.get(mb)
+    if (sliceOfMb.get(mb)?.mbs.find((m) => m.mbIndex === mb)?.mbType === 25) return 0 // I_PCM: qPz = 0
+    return chroma ? q!.qpC : q!.qpY
+  }
+
+  for (let mbRow = 0; mbRow < pre.mbH; mbRow++) {
+    for (let mbCol = 0; mbCol < mbW; mbCol++) {
+      const mbIndex = mbRow * mbW + mbCol
+      const slice = sliceOfMb.get(mbIndex)
+      const mb = slice?.mbs.find((m) => m.mbIndex === mbIndex)
+      if (!slice || !mb) continue
+      const idc = slice.deblockIdc ?? 0
+      if (idc === 1) continue
+      const offsetA = (slice.filterOffsetA ?? 0) * 2
+      const offsetB = (slice.filterOffsetB ?? 0) * 2
+      const transform8x8 = mb.transform8x8 && !mb.isI16x16
+      const filterLeft = mbCol > 0 && !(idc === 2 && sliceOfMb.get(mbIndex - 1) !== slice)
+      const filterTop = mbRow > 0 && !(idc === 2 && sliceOfMb.get(mbIndex - mbW) !== slice)
+
+      // §8.7.2.1: a MACROBLOCK edge with either side intra (frame
+      //  pictures) is bS 4 — the strong filter; internal edges of an
+      //  intra MB are bS 3.
+      /** Filter a vertical edge at MB-local x, luma. */
+      const lumaV = (x: number): void => {
+        const bS = x === 0 ? 4 : 3
+        const leftMb = mbIndex - 1
+        for (let k = 0; k < 16; k++) {
+          const gy = mbRow * 16 + k
+          const gx = mbCol * 16 + x
+          const qPav = (qpOf(x === 0 ? leftMb : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
+          const indexA = clip3(0, 51, qPav + offsetA)
+          const indexB = clip3(0, 51, qPav + offsetB)
+          filterEdge(
+            (i) => y[gy * w + gx - 2 + i]!,
+            (i, v) => (y[gy * w + gx - 2 + i] = v),
+            bS,
+            indexA,
+            indexB,
+            false,
+          )
+        }
+      }
+      const lumaH = (yy: number): void => {
+        const bS = yy === 0 ? 4 : 3
+        const topMb = mbIndex - mbW
+        for (let k = 0; k < 16; k++) {
+          const gx = mbCol * 16 + k
+          const gy = mbRow * 16 + yy
+          const qPav = (qpOf(yy === 0 ? topMb : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
+          const indexA = clip3(0, 51, qPav + offsetA)
+          const indexB = clip3(0, 51, qPav + offsetB)
+          filterEdge(
+            (i) => y[(gy - 2 + i) * w + gx]!,
+            (i, v) => (y[(gy - 2 + i) * w + gx] = v),
+            bS,
+            indexA,
+            indexB,
+            false,
+          )
+        }
+      }
+      const chromaV = (plane: Uint8Array, x: number): void => {
+        // Chroma bS follows the corresponding LUMA edge (§8.7.2).
+        const bS = x === 0 ? 4 : 3
+        const leftMb = mbIndex - 1
+        for (let k = 0; k < 8; k++) {
+          const gy = mbRow * 8 + k
+          const gx = mbCol * 8 + x
+          const qPav = (qpOf(x === 0 ? leftMb : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
+          const indexA = clip3(0, 51, qPav + offsetA)
+          const indexB = clip3(0, 51, qPav + offsetB)
+          filterEdge(
+            (i) => plane[gy * cw + gx - 2 + i]!,
+            (i, v) => (plane[gy * cw + gx - 2 + i] = v),
+            bS,
+            indexA,
+            indexB,
+            true,
+          )
+        }
+      }
+      const chromaH = (plane: Uint8Array, yy: number): void => {
+        const bS = yy === 0 ? 4 : 3
+        const topMb = mbIndex - mbW
+        for (let k = 0; k < 8; k++) {
+          const gx = mbCol * 8 + k
+          const gy = mbRow * 8 + yy
+          const qPav = (qpOf(yy === 0 ? topMb : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
+          const indexA = clip3(0, 51, qPav + offsetA)
+          const indexB = clip3(0, 51, qPav + offsetB)
+          filterEdge(
+            (i) => plane[(gy - 2 + i) * cw + gx]!,
+            (i, v) => (plane[(gy - 2 + i) * cw + gx] = v),
+            bS,
+            indexA,
+            indexB,
+            true,
+          )
+        }
+      }
+
+      if (filterLeft) lumaV(0)
+      if (!transform8x8) lumaV(4)
+      lumaV(8)
+      if (!transform8x8) lumaV(12)
+      if (filterTop) lumaH(0)
+      if (!transform8x8) lumaH(4)
+      lumaH(8)
+      if (!transform8x8) lumaH(12)
+      for (const plane of [cb, cr]) {
+        if (filterLeft) chromaV(plane, 0)
+        chromaV(plane, 4)
+        if (filterTop) chromaH(plane, 0)
+        chromaH(plane, 4)
+      }
+    }
+  }
+  void pps
+  return { mbW, mbH: pre.mbH, y, cb, cr }
+}
+
 interface Plane {
   data: Uint8Array
   w: number
@@ -247,10 +487,18 @@ function clip255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v
 }
 
-/** One slice's parsed macroblocks + the slice's qp delta. */
+/** One slice's parsed macroblocks + the slice's qp delta and
+ *  deblocking controls. */
 export interface AvcSliceMbs {
   qpDelta: number
   mbs: AvcMb[]
+  /** disable_deblocking_filter_idc: 0 filter, 1 off, 2 keep
+   *  slice-boundary edges unfiltered. */
+  deblockIdc?: number
+  /** slice_alpha_c0_offset_div2 / slice_beta_offset_div2 (already
+   *  halved by the syntax — the filter doubles them). */
+  filterOffsetA?: number
+  filterOffsetB?: number
 }
 
 /** The prediction-state bookkeeping the mode derivation reads. */
@@ -312,7 +560,7 @@ export function reconstructIFrame(
   mbH: number,
   pps: AvcPps,
   sps: AvcSps,
-): AvcDecodedFrame {
+): AvcDecodedFrames {
   const yPlane: Plane = { data: new Uint8Array(mbW * 16 * mbH * 16), w: mbW * 16, h: mbH * 16 }
   const cbPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
   const crPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
@@ -321,12 +569,17 @@ export function reconstructIFrame(
   // slice's running QP: mb_qp_delta is CUMULATIVE within the slice
   // (each MB's quantizer carries forward from the previous one —
   // §7.4.9's QPy derivation, not a fresh delta from the slice's).
-  const merged: { mb: AvcMb; qpY: number }[] = []
+  const merged: { mb: AvcMb; qpY: number; qpC: number }[] = []
+  const mbQpRecords: { mb: AvcMb; qpY: number; qpC: number }[] = []
+  const owningSlice = new Map<number, AvcSliceMbs>()
   for (const s of slices) {
     let qpRun = Math.min(51, Math.max(0, 26 + pps.picInitQpMinus26 + s.qpDelta))
     for (const mb of s.mbs) {
       qpRun = Math.min(51, Math.max(0, qpRun + mb.qpDelta))
-      merged.push({ mb, qpY: qpRun })
+      const qpC = QP_SCALE_CR[Math.min(51, Math.max(0, qpRun + pps.chromaQpIndexOffset))]!
+      merged.push({ mb, qpY: qpRun, qpC })
+      mbQpRecords.push({ mb, qpY: qpRun, qpC })
+      owningSlice.set(mb.mbIndex, s)
     }
   }
   merged.sort((a, b) => a.mb.mbIndex - b.mb.mbIndex)
@@ -334,9 +587,8 @@ export function reconstructIFrame(
   const mbState = new Map<number, MbState>()
   const built = new Construction()
 
-  for (const { mb, qpY } of merged) {
+  for (const { mb, qpY, qpC } of merged) {
     const { mbRow, mbCol } = mb
-    const qpC = QP_SCALE_CR[Math.min(51, Math.max(0, qpY + pps.chromaQpIndexOffset))]!
     built.startMb(mb.mbIndex)
 
     const x0 = mbCol * 16
@@ -506,7 +758,26 @@ export function reconstructIFrame(
   }
 
   void sps
-  return { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data }
+
+  // ---- The deblocking filter (§8.7) over the constructed picture.
+  //  Per-MB QPs (the running values) and each MB's owning slice
+  //  (the idc + the filter offsets live there).
+  const mbQps = new Map<number, { qpY: number; qpC: number }>()
+  const sliceOfMb = new Map<number, AvcSliceMbs>()
+  for (const { mb, qpY, qpC } of mbQpRecords) {
+    mbQps.set(mb.mbIndex, { qpY, qpC })
+    sliceOfMb.set(mb.mbIndex, owningSlice.get(mb.mbIndex)!)
+  }
+  const frameFiltered = deblockIFrame(
+    { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },
+    mbQps,
+    sliceOfMb,
+    pps,
+  )
+  return {
+    frame: { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },
+    frameFiltered,
+  }
 }
 
 // ---------------------------------------------------------------------------

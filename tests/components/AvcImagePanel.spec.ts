@@ -42,7 +42,7 @@ describe('AvcImagePanel', () => {
     expect(wrapper.find('[data-testid="avc-image-panel"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('96×64')
     expect(wrapper.text()).toContain('6×4 macroblocks')
-    expect(wrapper.text()).toContain('pre-deblocking samples')
+    expect(wrapper.text()).toContain('reconstructed picture')
 
     const rowSteps = timeline.steps
       .map((s, i) => ({ s, i }))
@@ -72,5 +72,8 @@ describe('AvcImagePanel', () => {
     await wrapper.find('[data-testid="avc-view-image"]').trigger('click')
     expect(activeClass('avc-view-image')).toContain('bg-cyan-950')
     expect(activeClass('avc-view-cr')).not.toContain('bg-cyan-950')
+    // The deblocked (final) view — the post-loop-filter picture.
+    await wrapper.find('[data-testid="avc-view-filtered"]').trigger('click')
+    expect(activeClass('avc-view-filtered')).toContain('bg-cyan-950')
   })
 })

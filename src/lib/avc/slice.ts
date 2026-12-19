@@ -20,6 +20,9 @@ export interface AvcSliceHeader {
   picOrderCntLsb: number
   qpDelta: number
   deblockDisabled: boolean | null
+  /** The raw disable_deblocking_filter_idc (0 filter, 1 off, 2 skip
+   *  slice boundaries) — the deblocking filter's edge gating. */
+  deblockIdc: number
   deblockAlphaOffset: number
   deblockBetaOffset: number
   /** The picture this slice belongs to (for the row bookkeeping). */
@@ -114,8 +117,10 @@ export function* parseSlice(
   const qpRead = reader.readSe()
   qpDelta = qpRead.value
   yield fieldStep(qpRead, origin, 'slice_qp_delta', qpDelta, `this slice's quantizer: ${(pps.picInitQpMinus26 + 26) + qpDelta} (the picture base ${pps.picInitQpMinus26 + 26} ${qpDelta >= 0 ? '+' : '−'} ${Math.abs(qpDelta)})`)
+  let deblockIdc = 0
   if (pps.deblockingFilterControlPresent) {
     const mode = reader.readUe()
+    deblockIdc = mode.value
     if (mode.value === 1) {
       deblockDisabled = true
       yield fieldStep(mode, origin, 'disable_deblocking_filter_idc', mode.value, 'the deblocking filter is OFF for this slice')
@@ -260,5 +265,6 @@ export function* parseSlice(
     mbCount,
     sliceDataConsumed,
     mbs,
+    deblockIdc,
   }
 }

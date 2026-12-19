@@ -18,7 +18,7 @@ const timeline = useTimelineStore()
 
 const model = computed(() => fileStore.activeAvcFrame)
 
-type ViewMode = 'image' | 'y' | 'cb' | 'cr'
+type ViewMode = 'image' | 'filtered' | 'y' | 'cb' | 'cr'
 const viewMode = ref<ViewMode>('image')
 
 /** YCbCr → RGB, BT.601 limited range (the video-range conversion —
@@ -33,14 +33,16 @@ function ycbcrToRgb(y: number, cb: number, cr: number): [number, number, number]
 }
 
 /** The full-frame RGBA, composed once per frame model (the row reveal
- *  is PixelCanvas's incremental job — this never re-runs per step). */
-const pixelCache = new WeakMap<object, { image: Uint8Array; y: Uint8Array; cb: Uint8Array; cr: Uint8Array }>()
+ *  is PixelCanvas's incremental job — this never re-runs per step).
+ *  Both stages are composed: the pre-deblocking samples and the
+ *  deblocked (final) picture. */
+const pixelCache = new WeakMap<object, { image: Uint8Array; filtered: Uint8Array; y: Uint8Array; cb: Uint8Array; cr: Uint8Array }>()
 const planes = computed(() => {
   const m = model.value
   if (!m) return null
   const cached = pixelCache.get(m)
   if (cached) return cached
-  const { frame } = m
+  const { frame, frameFiltered } = m
   const w = m.width
   const h = m.height
   const cw = frame.mbW * 8
@@ -77,7 +79,20 @@ const planes = computed(() => {
       crPlane[i + 3] = 255
     }
   }
-  const out = { image, y: yPlane, cb: cbPlane, cr: crPlane }
+  // The deblocked (final) picture — the same conversion over the
+  //  filtered samples.
+  const filtered = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const [r, g, b] = ycbcrToRgb(frameFiltered.y[y * frameFiltered.mbW * 16 + x]!, frameFiltered.cb[(y >> 1) * cw + (x >> 1)]!, frameFiltered.cr[(y >> 1) * cw + (x >> 1)]!)
+      filtered[i] = r
+      filtered[i + 1] = g
+      filtered[i + 2] = b
+      filtered[i + 3] = 255
+    }
+  }
+  const out = { image, filtered, y: yPlane, cb: cbPlane, cr: crPlane }
   pixelCache.set(m, out)
   return out
 })
@@ -85,6 +100,7 @@ const planes = computed(() => {
 const pixels = computed(() => {
   const p = planes.value
   if (!p) return new Uint8Array(0)
+  if (viewMode.value === 'filtered') return p.filtered
   if (viewMode.value === 'y') return p.y
   if (viewMode.value === 'cb') return p.cb
   if (viewMode.value === 'cr') return p.cr
@@ -144,7 +160,8 @@ const hoverSample = computed(() => {
 })
 
 const VIEW_LABELS: Record<ViewMode, string> = {
-  image: 'image',
+  image: 'pre-filter',
+  filtered: 'deblocked',
   y: 'Y plane',
   cb: 'Cb plane',
   cr: 'Cr plane',
@@ -158,7 +175,7 @@ const VIEW_LABELS: Record<ViewMode, string> = {
         {{ model.width }}×{{ model.height }},
         {{ model.frame.mbW }}×{{ model.frame.mbH }} macroblocks — video sample {{ model.sampleIndex + 1 }}
       </span>
-      <span class="ml-auto">pre-deblocking samples (the loop filter is the next stage)</span>
+      <span class="ml-auto">the reconstructed picture — switch to "deblocked" for the post-loop-filter final</span>
     </div>
     <div class="flex min-h-0 flex-1 gap-3">
       <PixelCanvas
