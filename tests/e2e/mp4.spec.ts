@@ -208,6 +208,8 @@ test.describe('MP4 files', () => {
     })
     await page.getByTestId('tab-avcdct').click()
     await expect(page.getByTestId('avc-dct-panel')).toBeVisible()
+    // The WebP DCT tab does not leak into the AVC sample's scope.
+    await expect(page.getByTestId('tab-vp8dct')).toHaveCount(0)
     await expect(page.getByTestId('avc-quant')).toContainText('qpY')
     await expect(page.getByTestId('avc-coeff-blocks')).toBeVisible()
     await expect(page.getByTestId('avc-pipeline')).toBeVisible()

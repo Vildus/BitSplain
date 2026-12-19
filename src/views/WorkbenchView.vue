@@ -141,7 +141,8 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      ((tab.id !== 'modes' && tab.id !== 'vp8dct') || fileStore.isLossyWebp || fileStore.avcSampleOk) &&
+      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk) &&
+      (tab.id !== 'vp8dct' || fileStore.isLossyWebp) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
       (tab.id !== 'contexts' || fileStore.isBrotli),
   ),

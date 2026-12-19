@@ -251,6 +251,8 @@ test.describe('WebP images', () => {
     // filling in, and the block pipeline.
     await page.getByTestId('tab-vp8dct').click()
     await expect(page.getByTestId('vp8-dct-panel')).toBeVisible()
+    // The AVC DCT tab does not leak into the WebP scope.
+    await expect(page.getByTestId('tab-avcdct')).toHaveCount(0)
     await expect(page.getByTestId('vp8-dct-panel')).toContainText('What you are looking at')
     await expect(page.getByTestId('vp8-segment-0')).toBeVisible()
     await page.evaluate(() => {
