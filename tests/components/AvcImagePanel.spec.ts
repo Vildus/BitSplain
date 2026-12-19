@@ -127,5 +127,41 @@ describe('AvcImagePanel', () => {
     expect(find('residual-mode').exists()).toBe(true)
     // The caption names the luma delta.
     expect(wrapper.find('[data-testid="avc-view-caption"]').text()).toContain('luma delta')
+
+    // The residual view dims the macroblock-map column (it never
+    // disappears — no layout shift).
+    expect((find('avc-overlay-panel').element as HTMLElement).className).toContain('opacity-30')
+    await find('avc-view-filtered').trigger('click')
+    expect((find('avc-overlay-panel').element as HTMLElement).className).not.toContain('opacity-30')
+  })
+
+  it('the macroblock map overlay blends the modes over the image', async () => {
+    openSample()
+    const wrapper = mount(AvcImagePanel)
+    const find = (testid: string) => wrapper.find(`[data-testid="${testid}"]`)
+    // The column is there, off by default; the opacity slider is
+    // disabled while off, the legend absent.
+    expect(find('avc-overlay-panel').exists()).toBe(true)
+    expect((find('avc-overlay-off').element as HTMLElement).className).toContain('bg-sky-950')
+    expect((find('avc-overlay-opacity').element as HTMLInputElement).disabled).toBe(true)
+    expect(find('avc-overlay-legend').exists()).toBe(false)
+
+    // Luma modes: the legend names the mode families, the slider
+    // enables.
+    await find('avc-overlay-luma').trigger('click')
+    expect((find('avc-overlay-luma').element as HTMLElement).className).toContain('bg-sky-950')
+    expect((find('avc-overlay-opacity').element as HTMLInputElement).disabled).toBe(false)
+    expect(find('avc-overlay-legend').text()).toContain('I_16x16')
+
+    // The quantizer overlay swaps the legend for the range.
+    await find('avc-overlay-qp').trigger('click')
+    expect(find('avc-overlay-legend').text()).toContain('qp')
+
+    // The overlay actually changes the pixels (the blend is live).
+    const canvas = wrapper.getComponent(PixelCanvas)
+    const withOverlay = canvas.props('pixels') as Uint8Array
+    await find('avc-overlay-off').trigger('click')
+    const without = canvas.props('pixels') as Uint8Array
+    expect(withOverlay).not.toEqual(without)
   })
 })

@@ -8,8 +8,11 @@
  * predict, zero residuals) and the RESIDUAL (the dequantized,
  * inverse-transformed delta — amber/sky error tint at a gain, or the
  * raw modulo-256 view), plus the Y / Cb / Cr planes (the real sample
- * values, grayscale). The bottom toolbox explains the hovered pixel —
- * the raw samples of the shown stage, or the signed residual delta.
+ * values, grayscale). The right-hand column overlays the macroblock
+ * map (the modes or the quantizer, the Macroblocks tab's colors) onto
+ * the image at an opacity. The bottom toolbox explains the hovered
+ * pixel — the raw samples of the shown stage, or the signed residual
+ * delta.
  */
 import { computed, ref, watch } from 'vue'
 
@@ -17,6 +20,14 @@ import PixelCanvas from '@/components/PixelCanvas.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { residualAutoGain, gainToSlider, sliderToGain, tintFor } from '@/lib/residual-view'
+import {
+  INTRA_16X16_COLORS,
+  INTRA_4X4_COLORS,
+  INTRA_CHROMA_COLORS,
+  PCM_COLOR,
+  qpColor,
+} from '@/lib/avc/colors'
+import { INTRA_16x16_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -183,13 +194,123 @@ const residualPixels = computed(() => {
 const pixels = computed(() => {
   const p = planes.value
   if (!p) return new Uint8Array(0)
-  if (viewMode.value === 'filtered') return p.filtered
-  if (viewMode.value === 'prediction') return p.prediction
-  if (viewMode.value === 'residual') return residualPixels.value
-  if (viewMode.value === 'y') return p.y
-  if (viewMode.value === 'cb') return p.cb
-  if (viewMode.value === 'cr') return p.cr
-  return p.image
+  let base: Uint8Array
+  if (viewMode.value === 'filtered') base = p.filtered
+  else if (viewMode.value === 'prediction') base = p.prediction
+  else if (viewMode.value === 'residual') return residualPixels.value
+  else if (viewMode.value === 'y') base = p.y
+  else if (viewMode.value === 'cb') base = p.cb
+  else if (viewMode.value === 'cr') base = p.cr
+  else base = p.image
+  if (overlay.value === 'off') return base
+  return blendOverlay(base)
+})
+
+// ---- The macroblock map overlay (the WebP lossy treatment) ----
+
+type Overlay = 'off' | 'luma' | 'chroma' | 'qp'
+const overlay = ref<Overlay>('off')
+/** The overlay blend strength (quantized to 5% steps, like WebP's). */
+const overlayOpacityPct = ref(50)
+const overlayOpacity = computed(() => (Math.round(overlayOpacityPct.value / 5) * 5) / 100)
+
+/** The overlay column deactivates (never disappears — no layout
+ *  shift) in the residual view: the amber/sky tint is its own
+ *  message. */
+const overlayInactive = computed(() => viewMode.value === 'residual')
+
+const OVERLAY_LABELS: Record<Overlay, string> = {
+  off: 'off',
+  luma: 'luma modes',
+  chroma: 'chroma modes',
+  qp: 'quantizer',
+}
+
+/** Blend the macroblock map over a base image — at the same
+ *  resolution the Macroblocks tab shows: I_4x4 macroblocks color
+ *  each 4×4 sub-block by its own mode, I_8x8 each quadrant, the rest
+ *  per macroblock. */
+function blendOverlay(base: Uint8Array): Uint8Array {
+  const m = model.value
+  if (!m) return base
+  const t = overlayOpacity.value
+  const out = new Uint8Array(base.length)
+  out.set(base)
+  const blend = (color: readonly [number, number, number], x0: number, y0: number, w: number, h: number): void => {
+    for (let y = y0; y < Math.min(y0 + h, m.height); y++) {
+      for (let x = x0; x < Math.min(x0 + w, m.width); x++) {
+        const o = (y * m.width + x) * 4
+        out[o] = base[o]! * (1 - t) + color[0] * t
+        out[o + 1] = base[o + 1]! * (1 - t) + color[1] * t
+        out[o + 2] = base[o + 2]! * (1 - t) + color[2] * t
+      }
+    }
+  }
+  for (const mb of m.modes) {
+    const x0 = mb.mbCol * 16
+    const y0 = mb.mbRow * 16
+    if (overlay.value === 'qp') {
+      blend(qpColor(mb.qpY), x0, y0, 16, 16)
+      continue
+    }
+    if (mb.kind === 'pcm') {
+      blend(PCM_COLOR, x0, y0, 16, 16)
+      continue
+    }
+    if (overlay.value === 'chroma') {
+      blend(INTRA_CHROMA_COLORS[mb.chroma] ?? [71, 85, 105], x0, y0, 16, 16)
+      continue
+    }
+    if (mb.kind === '16x16') {
+      blend(INTRA_16X16_COLORS[mb.luma[0] ?? 0] ?? [71, 85, 105], x0, y0, 16, 16)
+    } else if (mb.kind === '8x8') {
+      for (let b8 = 0; b8 < 4; b8++) {
+        blend(
+          INTRA_4X4_COLORS[mb.luma[b8] ?? 0] ?? [71, 85, 105],
+          x0 + (b8 % 2) * 8,
+          y0 + Math.floor(b8 / 2) * 8,
+          8,
+          8,
+        )
+      }
+    } else {
+      for (let raster = 0; raster < 16; raster++) {
+        blend(
+          INTRA_4X4_COLORS[mb.luma[raster] ?? 0] ?? [71, 85, 105],
+          x0 + (raster % 4) * 4,
+          y0 + Math.floor(raster / 4) * 4,
+          4,
+          4,
+        )
+      }
+    }
+  }
+  return out
+}
+
+/** The active overlay's legend entries (the sub-block modes stay on
+ *  the Macroblocks tab — this column is compact). */
+const OVERLAY_LEGENDS: Record<Exclude<Overlay, 'off'>, { color: readonly [number, number, number]; label: string }[]> = {
+  luma: [
+    ...INTRA_16x16_MODES.map((name, i) => ({ color: INTRA_16X16_COLORS[i]!, label: `I_16x16 ${name}` })),
+    { color: INTRA_4X4_COLORS[2]!, label: 'I_NxN (4×4 sub-blocks)' },
+    { color: PCM_COLOR, label: 'I_PCM' },
+  ],
+  chroma: INTRA_CHROMA_MODES.map((name, i) => ({ color: INTRA_CHROMA_COLORS[i]!, label: `chroma ${name}` })),
+  qp: [],
+}
+
+/** The frame's qp range (the qp overlay's legend). */
+const qpRange = computed(() => {
+  const modes = model.value?.modes ?? []
+  if (modes.length === 0) return null
+  let lo = 52
+  let hi = -1
+  for (const mb of modes) {
+    lo = Math.min(lo, mb.qpY)
+    hi = Math.max(hi, mb.qpY)
+  }
+  return lo <= hi ? { lo, hi } : null
 })
 
 const info = computed(() => ({
@@ -398,6 +519,80 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
         <p class="text-[11px] text-slate-500" data-testid="avc-view-caption">
           {{ VIEW_CAPTIONS[viewMode] }}
         </p>
+      </div>
+
+      <!-- The macroblock map overlay column (the WebP lossy
+           treatment): the mode/qp map over the image at an opacity.
+           Always rendered; deactivated (dimmed) in the residual view
+           — the amber/sky tint is its own message. -->
+      <div
+        class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+        :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
+        :title="
+          overlayInactive
+            ? 'the residual view\'s amber/sky tint is its own message — no macroblock map over it'
+            : undefined
+        "
+        data-testid="avc-overlay-panel"
+      >
+        <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
+        <div class="flex flex-col gap-1">
+          <button
+            v-for="(label, role) in OVERLAY_LABELS"
+            :key="role"
+            type="button"
+            class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+            :class="
+              overlay === role
+                ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+                : 'border-slate-800 text-slate-400 hover:bg-slate-800'
+            "
+            :data-testid="`avc-overlay-${role}`"
+            :title="role === 'off' ? 'No overlay' : `Superimpose the macroblocks' ${label} onto the image (the Macroblocks tab's map)`"
+            @click="overlay = role"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+          opacity {{ overlayOpacityPct }}%
+          <input
+            v-model.number="overlayOpacityPct"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="accent-sky-500"
+            data-testid="avc-overlay-opacity"
+            :disabled="overlay === 'off'"
+          />
+        </label>
+        <div
+          v-if="overlay !== 'off'"
+          class="min-h-0 flex-1 space-y-1 overflow-y-auto text-[9px] text-slate-500"
+          data-testid="avc-overlay-legend"
+        >
+          <template v-if="overlay === 'qp' && qpRange">
+            <p class="flex items-center gap-1.5 leading-tight">
+              <span
+                class="inline-block h-2.5 w-10 shrink-0 rounded-[2px] border border-black/30"
+                :style="{ backgroundImage: `linear-gradient(to right, rgb(${qpColor(qpRange.lo).join(',')}), rgb(${qpColor(qpRange.hi).join(',')}))` }"
+              />
+              qp {{ qpRange.lo }} → {{ qpRange.hi }}
+            </p>
+          </template>
+          <p
+            v-for="entry in OVERLAY_LEGENDS[overlay]"
+            :key="entry.label"
+            class="flex items-center gap-1.5 leading-tight"
+          >
+            <span
+              class="inline-block size-2.5 shrink-0 rounded-[2px] border border-black/30"
+              :style="{ backgroundColor: `rgb(${entry.color.join(',')})` }"
+            />
+            {{ entry.label }}
+          </p>
+        </div>
       </div>
     </div>
 

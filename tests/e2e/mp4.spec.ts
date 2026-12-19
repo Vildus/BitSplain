@@ -156,6 +156,14 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-view-y')).toHaveClass(/bg-sky-950/)
     await page.getByTestId('avc-view-image').click()
     await expect(page.getByTestId('avc-view-image')).toHaveClass(/bg-sky-950/)
+
+    // The macroblock map overlay column: the modes over the image.
+    await page.getByTestId('avc-overlay-luma').click()
+    await expect(page.getByTestId('avc-overlay-legend')).toContainText('I_16x16')
+
+    // The LZ77 window tab does not apply to the AVC scope (no LZ77
+    // anywhere in MP4/H.264).
+    await expect(page.getByTestId('tab-lz77')).toHaveCount(0)
   })
 
   test('the Macroblocks tab maps the prediction modes', async ({ page }) => {
