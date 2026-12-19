@@ -1,0 +1,316 @@
+# AGENTS.md — Unzipped
+
+**Decompression, step by step.** A Vue 3 + TypeScript web app that decodes
+compressed files entirely in-browser and replays every internal decision of
+the decoder — every bit read, every table entry, every match copied — as a
+scrubbable timeline of steps. No uploads, no backend, nothing leaves the
+browser.
+
+This file is the memory of the project's DESIGN — the rules, conventions
+and precedents. It deliberately does NOT track current work state (what
+epic is in flight, what is done, what is owed): that lives in TODO.md and
+the conversation. AI sessions lose older context (compaction); this file
+is what survives. **Read it before designing anything new, and keep it
+current when conventions change** (non-negotiable 8).
+
+---
+
+## 1. Non-negotiables
+
+1. **`bad-examples/` is gitignored — NEVER COMMIT IT.** It holds the user's
+   real music/photo/video files. Check `git status` before every commit.
+2. **Nothing may expect state in `/tmp` or mention "opencode"** — corpora
+   self-generate under `.corpus/` (gitignored) via `tests/helpers/corpus.ts`,
+   which runs the committed `scripts/make-*-corpus.py` generators. A missing
+   reference tool must FAIL LOUDLY (no silent skips). Samples in
+   `public/samples/` are frozen in git; `npm run samples` only creates
+   missing files, never overwrites.
+3. **All decoding is local and in-browser.** No third-party decompression
+   library ships to production. Every decoder is written from scratch and
+   **verified byte-exact against an independent oracle** (see §7).
+4. **The UI must not lie.** Real window sizes, honest residual views, honest
+   hover readouts, durations with units, slider thumbs showing the truth (see
+   §4 — this is the section whose loss has caused repeated regressions).
+5. **No Cumulative Layout Shift, ever** (§4.2).
+6. **Every step must render a real description and inspector rows** —
+   pinned by `tests/unit/step-audit.spec.ts`, which walks EVERY step of
+   EVERY sample. "68785 of WHAT?" must be answered in the description.
+7. The user checks step honesty closely — every parse bug found so far was
+   found by their probing. When in doubt, be more explicit, not less.
+8. **AGENTS.md is design, not state — and it must stay current.** Any
+   change that alters a precedent, introduces a NEW design choice, or adds
+   another example of an existing one REQUIRES an AGENTS.md edit in the
+   same change, and the user must be told what was edited (in the summary
+   of the work). Current epic/roadmap state lives in TODO.md and the
+   conversation, never here.
+
+---
+
+## 2. Architecture map
+
+```
+src/
+  lib/            one directory per format (gzip, zstd, png, jpeg, webp,
+                  mp4 + avc, ogg + opus, mp3, flac, lzma, xz, bzip2, gif,
+                  7z, brotli, lz4, zip, deflate [shared], byte-filters …)
+    steps.ts      the DecodeStep discriminated union — every decoder action
+                  is one step, anchored to an exact input-file bit range
+    model.ts      FileModel: the aggregated structural tree (blocks,
+                  members, tables) the sidebars render
+    step-description.ts  lazy descriptions for hot per-symbol steps
+    step-fields.ts       lazy bit-field annotations (same reason)
+    bit-fields.ts        derives per-field coloring for hot steps
+    limits.ts     size guards (10 MiB eager refusal etc.)
+  formats/registry.ts  format detection
+  stores/         Pinia: file-store (model + scopes), timeline-store
+                  (cursor, playback, category filter), view-store (tabs,
+                  block selection — derived from the timeline, never pinned)
+  components/
+    panels/       tab bodies (Overview, Bit stream, Blocks & Codes, Image,
+                  Audio, …) — ImagePanel dispatches to the per-format image
+                  panels (PNG/JPEG/GIF/WebP/AVC) by file kind
+    PixelCanvas.vue    layered-canvas image renderer (compose once per
+                       progress; dirty-rect blits — NEVER per-pixel painting)
+    ZoomableCanvas.vue macroblock/DCT-map renderer (viewport never moves in
+                       the paint callback)
+    *Sidebar.vue  per-format sidebar (block/member tree)
+tests/
+  unit/  components/  stores/  e2e/  helpers/corpus.ts
+scripts/  corpus + sample generators, table generators
+public/samples/  real committed files fetched over HTTP on demand
+```
+
+**The step model is the app.** Decoders are generators: each `yield` is one
+step. `decodeAll` collects them and aggregates structural ones into
+FileModel. Scrubbing to step N means every view (output, tables, image,
+waveform) is reconstructed exactly as the decoder saw it at that moment.
+Hot per-symbol steps (millions per real-world file) must NOT materialize
+descriptions, bit-fields, or code strings — they derive lazily from data the
+step already carries (the memory diet; see TODO.md "Bit-field annotations").
+
+---
+
+## 3. Development workflow
+
+- **Test discipline:** run targeted tests with
+  `timeout 120 npx vitest run tests/unit/<file>.spec.ts` (some suites need
+  more). The FULL suite (`npx vitest run`), `npx vue-tsc --noEmit`, and the
+  full e2e (`npx playwright test`) only before commits.
+- **E2E gotcha:** Playwright's webServer is `npm run build && npm run
+  preview` on port 4173. A TS error in TESTS breaks the build and shows up
+  as "webServer not able to start". Also beware a stale preview server on
+  4173 being reused (`reuseExistingServer`) serving an old build.
+- **Commits** follow the repo style: a titled commit describing the WHAT and
+  the WHY (often the bug story), full body prose, counts of tests at the end
+  during hunts. Look at `git log` before writing one.
+- **Questions** to the user go through the question API, never assumptions
+  about scope.
+- **Oracle hunts:** when a decode mismatches, build an INSTRUMENTED reference
+  (printf traces in the oracle or reference decoder) and diff traces against
+  an instrumented copy of ours — this found the BETA-table shift and the bS=4
+  clause (see §8). Never hand-transcribe constant tables: GENERATE them from
+  the spec markdown or the reference source (e.g.
+  `scripts/gen-avc-cavlc-tables.py`, TC0/ALPHA/BETA from JM's headers) and
+  assert spec spot-rows in tests.
+- **The user wants visible, testable app changes** — not just library-level
+  work. Every stage lands with its UI (tabs, views, steps wired into the
+  timeline) and tests for that UI.
+
+---
+
+## 4. UI conventions — THE RULES
+
+> This section exists because UI regressions repeated after context
+> compaction (view switchers drifting to the wrong side, wrong default
+> views, layout shifts reintroduced). When touching any panel, re-read it.
+> **When adding a new view/panel, MIRROR the existing formats — do not
+> invent a new layout.** Find the richest existing implementation of the
+> same thing and copy its structure (see §5 for the index).
+
+### 4.1 Global layout
+
+- Timeline docked **top**, step inspector docked **right**; the tab area is
+  the remaining space. Sidebar on the left inside the tab area.
+- Tabs live in `view-store.ts` (`TABS`); a format only shows its relevant
+  tabs. Panels swap per format: `ImagePanel.vue` dispatches by file kind to
+  PNG/JPEG/GIF/WebP/AVC sub-panels; the same pattern exists for audio.
+- **Colors:** active toggle = `bg-sky-600 text-white`; pipeline-view chips =
+  `border-sky-500 bg-sky-950/40 text-sky-200` on
+  `rounded border px-2 py-0.5 text-[11px]`; idle =
+  `border-slate-700 text-slate-400 hover:bg-slate-800`. The image-selector
+  chips (multi-image files) use `rounded-full` chips with sky-400 borders.
+  Amber/sky = the error-tint pair for residual views. Blue = literal/copied,
+  amber = match-written bytes in Output.
+
+### 4.2 No Cumulative Layout Shift — the exact mechanics
+
+- **Appearing controls grow LEFT of stable buttons.** One right-aligned
+  (`ml-auto`) group per toolbar, ordered so the leftmost items appear
+  conditionally: (slider · auto) — (error/raw switcher) — residual view —
+  alpha view. The residual and alpha buttons never move under the mouse
+  (commit 04e5bfd is the canonical reference).
+- **Blocks deactivate — they never disappear.** When a step has no meaning
+  for a block, dim it and show a placeholder naming why ("raw bits have no
+  interval/probability"), like the Opus EC tab (8814be5).
+- Caption lines that can be empty are always rendered (an empty span) so
+  appearing captions don't push the canvas down.
+- Variable-height content (e.g. "what it means") goes at the BOTTOM of a
+  stack so its growth doesn't shove siblings around.
+
+### 4.3 Image tab layout — the exact template
+
+Look at `WebpImagePanel.vue` first; it is the richest. The layout of a
+single-image panel is:
+
+```
+┌────────────────────────────────────────────────────────────┐
+│ [player block: animated files only, above everything]       │
+│ [image-selector chips — ONLY when the file has multiple      │
+│  images/roles (auto · canvas · main · alpha …), LEFT-aligned │
+│  rounded-full chips]                                         │
+│ [toolbar row: view switcher RIGHT-ALIGNED (ml-auto group)]   │
+│ [canvas: PixelCanvas, flex-1]                                │
+│ [caption line: what the view shows]                          │
+│ [bottom toolbox: hover readout, rounded-xl bordered box]     │
+└────────────────────────────────────────────────────────────┘
+```
+
+The rules that were violated and must not be again:
+
+- **View switcher buttons go on the RIGHT** (`ml-auto` group in the toolbar
+  row above the canvas), next to — not below — the info caption. They sit on
+  the LEFT only when the file has multiple images/roles (the image-selector
+  chip row: auto-follow + canvas/main/alpha selector — WebP's
+  `webp-view-chips`, GIF's frame selector). A single-image panel has no
+  left chip row at all.
+- **The FINAL image is the default view** — the post-loop-filter picture,
+  what a decoder actually outputs (WebP lossy's `final`, AVC's `deblocked`).
+  Intermediate stages (pre-filter reconstruction, prediction, residual) are
+  opt-in pipeline views.
+- **Zoom must not reset on view switches.** PixelCanvas re-fits only on
+  GEOMETRY changes; buffer changes (view/overlay/gain switches) repaint at
+  the current zoom (0a68e76).
+- Buttons have tooltips explaining what each view IS (what stage of the
+  pipeline, what the color means). Constant labels — the label never changes
+  on click (feb3eba).
+- The hover toolbox reports the RAW sample values (Y/Cb/Cr, ARGB, the
+  residual delta — never just display RGB), plus the prediction math where
+  applicable, and which stage the samples are from. Clicking a pixel jumps
+  the timeline to THAT pixel's own decode step (the view's own rows, not
+  another image's — 47de778).
+- Residual views: error tint (amber/sky at an auto-gain with a slider +
+  auto button) vs raw mode (the academic near-black/near-white view) —
+  both from `src/lib/residual-view.ts`. The auto button parks the slider
+  thumb at the auto gain's position (the control always shows the truth).
+- Chroma/subsampled planes are shown at their REAL resolution (upsampled
+  for display, honestly labeled "the real half-resolution samples").
+  Window sizes are real (never a lying "32 KiB" — c3fd519).
+
+### 4.4 Timeline & steps
+
+- Steps scrub with `←`/`→`, space plays, filter checkboxes hide/show
+  categories. Opening a payload (zip entry, Opus packet, FLAC segment, MP4
+  sample, GIF/WebP frame) **REPLACES the container steps in the timeline**
+  — the user walks THAT payload's decode, not the whole file's framing
+  around it. A breadcrumb in the sidebar returns to the container (the
+  Opus lesson, restated for MP4 in 42d52b7).
+- A failed open must fail VISIBLY (a named error), never jump the timeline.
+- Block selection is derived from the timeline position; selecting a block
+  rewinds to its first step (they can never disagree — 236bff8).
+- One step per real decoder decision — no single-bit filler steps (513ac2d),
+  no aggregate steps over individually-stepped reads.
+
+---
+
+## 5. Precedent index — "who do I copy?"
+
+| You are building… | Copy | Notes |
+| --- | --- | --- |
+| An image tab for a new codec | `WebpImagePanel.vue` | pipeline views, right toolbar, hover toolbox, over-canvas toggle for animations |
+| A simpler image tab (PNG-like) | `ImagePanel.vue` | residual/alpha toggles in the info line's right group |
+| Channel/plane views (JPEG-like) | `JpegImagePanel.vue` | right-aligned channel buttons in the header row |
+| An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags |
+| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions |
+| A codes/tables tab | `AvcCavlcDetail.vue`, `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes |
+| An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
+| A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
+| A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
+| A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
+| Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
+| Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
+| Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
+
+---
+
+## 6. Format epics — how a new format/stage is built
+
+1. **S1 Container:** parse the framing, byte-exact extraction, the sidebar
+   tree, field steps. Oracle: container-tool dumps (ffprobe, unzip -l, …).
+2. **S2 Headers/parameter sets:** the format's global state, verified
+   field-by-field against the reference.
+3. **S3 Entropy + core walk:** the bit reader, tables (GENERATED from spec
+   or reference source — §3), one step per real decision. Oracle: the
+   reference decoder's trace (JM trace files, instrumented libopus).
+4. **S4 Reconstruction:** pixels/samples byte-exact. Two oracles where a
+   loop filter exists: pre-filter (`-skip_loop_filter all` style) and the
+   full decode.
+5. **S5+ UI depth + epilogue:** the Image/Audio tab, codes tab, residual
+   views — the WebP treatment.
+6. Update: README's format table, `samples.ts` + `scripts/generate-samples.mjs`
+   (frozen samples), corpus script, unit + component + e2e tests, the
+   step-audit test picks new step types up automatically.
+
+**Oracles (committed vs dev-time):** ffmpeg, node zlib, Python
+zipfile/PIL, the zstd/xz/flac/bzip2/lz4 CLIs, cwebp/anim_dump, minimp3,
+libopus (instrumented clone) are the committed oracles (corpus scripts use
+them). JM 19.0 (reference H.264 decoder) is DEV-TIME for AVC — its traces
+are regenerated under `.corpus/` or /tmp when needed; the spec markdown
+lives at a path negotiated per session (`h264-spec/`), not in the repo.
+
+### Recorded design decisions (format-specific)
+
+Durable user-decided design choices a new stage must respect. When a new
+decision like these is made, append it here AND tell the user (§1.8).
+
+- **AVC timeline shape:** one hot `avc:cavlc` step per VLC read; the MB's
+  own codes (mb_type, mode signals, CBP, qp) ride the `avc:mb` step as
+  scrubbable code records; one `avc:row` step per MB row right after the
+  row's last VLC code (the Image tab reveals rows with the cursor). CABAC
+  reuses the same shape: bins as timeline steps, contexts/arithmetic in
+  the codes tab.
+
+---
+
+## 7. Policies with history behind them
+
+- **File sizes:** eager-decoding formats refuse > 10 MiB input
+  (`MAX_COMPRESSED_BYTES`). LAZILY-decoded formats (FLAC, GIF, animated
+  WebP, JPEG, MP3, MP4, 7z) have NO size refusal — a dismissible note
+  above 64 MiB explaining decoding is lazy (7e20dd6).
+- **Output honesty:** decoded output is replayed from the step log itself
+  (doubles as a consistency check).
+- **Rejections are named:** unsupported variants are rejected with a clear
+  error naming the exact chunk/filter/method (PPMd, Deflate64, BCJ2,
+  SOF3, VP8-lossy before it was built, CABAC before S5…). Scope limits
+  are documented in TODO.md, kept per format.
+- **Performance:** PixelCanvas composes once per progress with dirty-rect
+  blits; the op-count regression test in
+  `tests/components/ImagePanel.spec.ts` fails if per-pixel painting
+  returns. Compose-heavy views cache (WeakMap keyed on the model) and
+  never re-run per step.
+
+## 8. Past lessons (the war stories that made these rules)
+
+- **BETA/TC0 tables hand-transcribed → off-by-one shift** (BETA[18] read
+  3, true 2): tables are always generated now, spot-asserted in tests.
+- **bS=4 dismissed as "MBAFF/SP-only"**: the spec's first condition reads
+  "both in frame macroblocks and either intra" — read the FULL condition
+  list, and verify against a reference decoder's actual dispatch.
+- **The Opus lesson (twice):** walking a payload's decode must REPLACE
+  the container steps, not append after them.
+- **Zoom resets, layout shifts, disappearing blocks, left-drifting
+  switchers:** every one was a real regression after UI work — §4 exists
+  so they don't return after context loss.
+- **A failing e2e may be a stale preview server** — kill port 4173 first.
+- **Debug probes** (`tests/unit/probe*.spec.ts`) are throwaway — delete
+  before committing.

@@ -134,6 +134,33 @@ approximation.
 **Where:** `src/lib/ogg/`, `src/lib/opus/`,
 `scripts/make-opus-corpus.py` (ffmpeg/libopus fixtures).
 
+## AVC (H.264 in MP4): staged build-out
+
+**Status:** S1–S4 are in — the MP4 container (box tree, classic +
+fragmented sample tables, avcC), NAL/Exp-Golomb/SPS/PPS
+(ffprobe-verified), CAVLC I-slice macroblock walks (JM-verified
+bit-exact; one hot `avc:cavlc` step per VLC read + the Blocks & Codes
+view), and reconstruction + deblocking — every fixture's I-frame is
+byte-exact with ffmpeg's FULL decode (pre-filter AND final). The Image
+tab paints per macroblock row; the deblocked (final) picture is the
+default view.
+
+Remaining, in order:
+
+- **UI fix owed (user-reported):** the AVC Image tab's view switcher sits
+  on the LEFT of its own chip row — it belongs in a RIGHT-aligned
+  (`ml-auto`) group per the AGENTS.md image-tab template (a single image
+  gets no left chip row).
+- **S5 CABAC** (promoted ahead of inter-prediction by the user): the
+  arithmetic engine, ~460 contexts as living grids, bins as timeline
+  steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
+  high-cabac fixture + `bad-examples/Depression.mp4` (High profile).
+- Then inter-prediction (P-frames, mv prediction, ref lists), then AAC
+  for full MP4 support. Residual/prediction Image views (the WebP
+  treatment) are owed for AVC too.
+
+**Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
+
 ## Bit-field annotations: which steps qualify
 
 **Status:** the Bit Stream tab colors a step's bits by field (group →
