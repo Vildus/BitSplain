@@ -1150,6 +1150,51 @@ describe('animated webp (S6)', () => {
     expect(framePixels.length).toBe(32 * 24 * 4)
   })
 
+  it('the frame image\'s raw/composited toggle: transparent pixels show the canvas backdrop', async () => {
+    const { pinia, timeline } = setup('webp-anim')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Frame 1 (the blending one): its raw pixels carry semi-transparent
+    // areas; composited, they show the backdrop (frame 0's content).
+    await wrapper.findAll('[data-testid^="anim-frame-"]')[1]!.trigger('click')
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1) // the frame fully decoded
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const raw: Uint8Array = canvas.props('pixels')
+    await wrapper.find('[data-testid="frame-composited-toggle"]').trigger('click')
+    await nextTick()
+    const composited: Uint8Array = canvas.props('pixels')
+    const m = useFileStore().model
+    if (m?.kind !== 'webp') throw new Error('expected webp model')
+    expect(composited).not.toEqual(raw) // the blend changed pixels
+    // The composited view IS the frame's rect of the shown canvas.
+    const frame = m.animFrames![1]!
+    const ctx = m.frameContext!
+    for (let i = 0; i < frame.width * frame.height; i += 31) {
+      const src = ((frame.y + Math.floor(i / frame.width)) * ctx.canvasWidth + frame.x + (i % frame.width)) * 4
+      expect(composited[i * 4]).toBe(ctx.canvasShown[src])
+      expect(composited[i * 4 + 3]).toBe(ctx.canvasShown[src + 3])
+    }
+    // Toggling back restores the raw pixels.
+    await wrapper.find('[data-testid="frame-composited-toggle"]').trigger('click')
+    await nextTick()
+    expect(canvas.props('pixels')).toEqual(raw)
+    void timeline
+  })
+
+  it('the residual view deactivates on palette-encoded files (indices, not residuals)', async () => {
+    const { pinia, timeline } = setup('webp-palette')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    const toggle = wrapper.find('[data-testid="residual-toggle"]')
+    expect((toggle.element as HTMLButtonElement).disabled).toBe(true)
+    expect(toggle.attributes('title')).toContain('palette indices')
+    void timeline
+  })
+
   it('the sidebar lists the frames and opens them', async () => {
     const { pinia, timeline } = setup('webp-anim')
     const wrapper = mount(WebpSidebar, { global: { plugins: [pinia] } })

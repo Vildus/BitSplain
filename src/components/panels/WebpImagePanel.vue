@@ -114,6 +114,27 @@ const showPrediction = ref(false)
  *  an open animation frame (the shown canvas, or the post-disposal
  *  state). */
 const canvasView = ref<'shown' | 'after'>('shown')
+/** The frame-image view's raw/composited toggle (animated frames):
+ *  raw = the decoded pixels as stored; composited = blended over the
+ *  canvas backdrop exactly as the compositor does — fully transparent
+ *  pixels show the previous frame's content (the closest thing to
+ *  inter prediction an animated WebP has). */
+const frameComposited = ref(false)
+/** The frame's rect of the composited canvas (the decode-progress
+ *  reveal included — cropped from canvasPixels). */
+const frameCompositedPixels = computed<Uint8Array>(() => {
+  const m = model.value
+  const ctx = frameCtx.value
+  if (!m || !ctx || !m.animated) return new Uint8Array(0)
+  const frame = m.animFrames![ctx.frameIndex]
+  const canvas = canvasPixels.value
+  const out = new Uint8Array(frame.width * frame.height * 4)
+  for (let y = 0; y < frame.height; y++) {
+    const src = ((frame.y + y) * ctx.canvasWidth + frame.x) * 4
+    out.set(canvas.subarray(src, src + frame.width * 4), y * frame.width * 4)
+  }
+  return out
+})
 /** The animated file's open frame context (null for stills). */
 const frameCtx = computed(() => model.value?.frameContext ?? null)
 /** The open frame's container record (placement, flags, duration). */
@@ -252,6 +273,13 @@ const alphaHasPredictorTransform = computed(() => {
 
 /** Whether the file has a predictor transform (gates the
  *  prediction view's chip). */
+/** A palette-encoded (color-indexing) file's entropy stream carries
+ *  palette INDICES, not residuals — the residual view would lie. */
+const paletteEncoded = computed(() => {
+  const m = model.value
+  return !!m && !m.lossy && m.transforms.some((t) => t.type === 'color-indexing')
+})
+
 const hasPredictorTransform = computed(() => {
   const m = model.value
   return !!(m && !m.lossy && m.transforms.some((t) => t.type === 'predictor'))
@@ -500,6 +528,17 @@ const mainPixels = computed<Uint8Array>(() => {
   // The animation canvas: the compositor's state (the shown canvas,
   // or the post-disposal state).
   if (m.animated && activeRole.value === 'canvas') return canvasPixels.value
+  // The frame image, composited over the canvas backdrop (raw pixels
+  // are the default — the decode views below all read them).
+  if (
+    m.animated &&
+    frameComposited.value &&
+    activeRole.value === 'main' &&
+    !showResidual.value &&
+    !showPrediction.value
+  ) {
+    return frameCompositedPixels.value
+  }
   // The lossy pipeline views.
   if (m.lossy) {
     const v = m.vp8!
@@ -1336,6 +1375,27 @@ function roleCss(role: ViewRole): string {
         {{ isLossy ? 'VP8 image' : 'main image' }}
       </button>
       <button
+        v-if="model?.animated"
+        type="button"
+        data-testid="frame-composited-toggle"
+        class="rounded-full border px-2 py-0.5 text-[10px] transition-colors"
+        :disabled="activeRole !== 'main' || showResidual || showPrediction || lossyView !== 'final'"
+        :class="[
+          frameComposited ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
+          activeRole !== 'main' || showResidual || showPrediction || lossyView !== 'final'
+            ? 'cursor-not-allowed opacity-30 hover:bg-transparent'
+            : '',
+        ]"
+        title="
+          frameComposited
+            ? 'The frame\'s pixels blended over the canvas backdrop, exactly as the compositor does — fully transparent pixels show the previous frame\'s content (the closest thing animated WebP has to inter prediction)'
+            : 'Show the raw decoded pixels as stored — switch on to see them blended over the canvas backdrop'
+        "
+        @click="frameComposited = !frameComposited"
+      >
+        {{ frameComposited ? 'over canvas' : 'raw pixels' }}
+      </button>
+      <button
         v-if="model?.alphaPlane"
         type="button"
         data-testid="lossy-alpha-toggle"
@@ -1606,15 +1666,17 @@ function roleCss(role: ViewRole): string {
           type="button"
           data-testid="residual-toggle"
           class="rounded border border-slate-700 px-2 py-0.5 text-[11px] transition-colors"
-          :disabled="isLossy"
+          :disabled="isLossy || paletteEncoded"
           :class="[
             showResidual ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800',
-            isLossy ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
+            isLossy || paletteEncoded ? 'cursor-not-allowed opacity-30 hover:bg-transparent' : '',
           ]"
           :title="
             isLossy
               ? 'the residual view is a lossless (VP8L) feature — VP8 residuals are DCT coefficients, not pixels'
-              : 'Toggle between the final image and the residual stream the entropy coder actually produced'
+              : paletteEncoded
+                ? 'palette-encoded — the entropy stream carries palette indices, not residuals'
+                : 'Toggle between the final image and the residual stream the entropy coder actually produced'
           "
           @click="showResidual = !showResidual; if (showResidual) showPrediction = false"
         >
