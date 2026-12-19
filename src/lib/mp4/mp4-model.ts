@@ -8,6 +8,7 @@ import type { DecodeStep } from '../steps'
 import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
 import { splitNals, nalStep } from '../avc/nal'
 import { parseSlice } from '../avc/slice'
+import type { AvcMb } from '../avc/mb-layer'
 import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSliceMbs } from '../avc/reconstruct'
 
 export interface Mp4FileModel {
@@ -119,9 +120,12 @@ export interface AvcFrameModel {
   residual: { y: Int16Array; cb: Int16Array; cr: Int16Array }
   /** Per-MB derived prediction structure (the Macroblocks tab). */
   modes: AvcMbModes[]
-  /** The avc:mb steps, in decode order — the Macroblocks tab's fill
+/** The macroblock steps, in decode order — the Macroblocks tab's fill
    *  extent and click-to-jump targets. */
   mbSteps: { mbIndex: number; stepIndex: number }[]
+  /** The macroblock records (merged across slices, raster order) —
+   *  their residual blocks' coefficient arrays feed the DCT tab. */
+  mbs: AvcMb[]
   /** One record per macroblock row: the timeline step index at which
    *  the row's macroblocks are all constructed. */
   rows: { mbRow: number; stepIndex: number }[]
@@ -238,6 +242,7 @@ export function openAvcSample(
       residual,
       modes,
       mbSteps,
+      mbs: slices.flatMap((s) => s.mbs).sort((a, b) => a.mbIndex - b.mbIndex),
       rows,
       sampleIndex,
     },

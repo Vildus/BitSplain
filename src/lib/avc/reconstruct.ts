@@ -53,6 +53,65 @@ const QP_SCALE_CR: readonly number[] = [
   37, 38, 38, 38, 39, 39, 39, 39,
 ]
 
+/** The dequant factors a macroblock's QPs select (the DCT tab's
+ *  quantization card): the effective per-level multiplier, the
+ *  ((1 × levelScale[qp%6][pos]) << ⌊qp/6⌋) >> 4 recipe the
+ *  reconstruction applies — position-dependent for AC. */
+export function avcQuantFactors(qpY: number, qpC: number): {
+  qpY: number
+  qpC: number
+  /** Luma 4×4 DC (position 0) and the first AC position (0,1). */
+  lumaDc: number
+  lumaAc: number
+  /** The 8×8 transform's DC position (8×8 MBs only). */
+  luma8x8Dc: number
+  /** Chroma DC and first AC, from the chroma-mapped qpC. */
+  chromaDc: number
+  chromaAc: number
+} {
+  const y6 = qpY % 6
+  const yp = Math.floor(qpY / 6)
+  const c6 = qpC % 6
+  const cp = Math.floor(qpC / 6)
+  return {
+    qpY,
+    qpC,
+    lumaDc: (LEVEL_SCALE_4X4[y6]![0]! << yp) >> 4,
+    lumaAc: (LEVEL_SCALE_4X4[y6]![1]! << yp) >> 4,
+    luma8x8Dc: (LEVEL_SCALE_8X8[y6]![0]! << yp) >> 4,
+    chromaDc: (LEVEL_SCALE_4X4[c6]![0]! << cp) >> 4,
+    chromaAc: (LEVEL_SCALE_4X4[c6]![1]! << cp) >> 4,
+  }
+}
+
+/** The dequant of one residual block's coefficients (the DCT tab's
+ *  display): the exact recipes the reconstruction applies. `acScan1`
+ *  covers the 15-coefficient AC blocks (I_16x16 luma and chroma AC —
+ *  scan positions 1..15, the DC detours elsewhere). */
+export function avcDequantBlock(
+  coeff: ArrayLike<number>,
+  qp: number,
+  kind: '4x4' | 'acScan1' | 'dc16' | 'chromaDc' | '8x8',
+): number[] {
+  switch (kind) {
+    case '4x4':
+      return scale4x4(coeff, qp, false)
+    case 'acScan1': {
+      const scale = LEVEL_SCALE_4X4[qp % 6]!
+      const pp = Math.floor(qp / 6)
+      const out: number[] = []
+      for (let i = 0; i < 15; i++) out.push((((coeff[i]! * scale[i + 1]!) << pp) + 8) >> 4)
+      return out
+    }
+    case 'dc16':
+      return dequant16x16Dc(coeff, qp)
+    case 'chromaDc':
+      return dequantChromaDc(coeff, qp)
+    case '8x8':
+      return scale8x8(coeff, qp)
+  }
+}
+
 /** The zig-zag scan, scan index → (x, y) — JM's SNGL_SCAN. */
 const SCAN_4X4: readonly (readonly [number, number])[] = [
   [0, 0], [1, 0], [0, 1], [0, 2], [1, 1], [2, 0], [3, 0], [2, 1],
@@ -274,8 +333,9 @@ export interface AvcMbModes {
   luma: number[]
   /** The chroma prediction mode (−1 for I_PCM). */
   chroma: number
-  /** The MB's running luma quantizer. */
+  /** The MB's running quantizers (luma and chroma). */
   qpY: number
+  qpC: number
   cbpLuma: number
   cbpChroma: number
 }
@@ -671,7 +731,7 @@ export function reconstructIFrame(
         plane.data[py * plane.w + px] = pcm[256 + c]!
         predPlane[py * plane.w + px] = pcm[256 + c]!
       }
-      modes.push({ mbIndex: mb.mbIndex, mbRow, mbCol, kind: 'pcm', luma: [], chroma: -1, qpY, cbpLuma: 0, cbpChroma: 0 })
+      modes.push({ mbIndex: mb.mbIndex, mbRow, mbCol, kind: 'pcm', luma: [], chroma: -1, qpY, qpC, cbpLuma: 0, cbpChroma: 0 })
       built.finishMb(mb.mbIndex)
       continue
     }
@@ -829,6 +889,7 @@ export function reconstructIFrame(
       luma: state.kind === '4x4' ? state.modes4! : state.kind === '8x8' ? state.modes8! : [mb.predMode],
       chroma: mb.chromaMode,
       qpY,
+      qpC,
       cbpLuma: mb.cbpLuma,
       cbpChroma: mb.cbpChroma,
     })

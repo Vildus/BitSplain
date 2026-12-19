@@ -152,8 +152,7 @@ Remaining, in order:
   steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
   high-cabac fixture + `bad-examples/Depression.mp4` (High profile).
 - Then inter-prediction (P-frames, mv prediction, ref lists), then AAC
-  for full MP4 support. Residual/prediction Image views (the WebP
-  treatment) are owed for AVC too.
+  for full MP4 support.
 
 **Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
 

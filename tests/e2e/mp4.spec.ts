@@ -189,6 +189,34 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-modes-panel')).toContainText('each cell shaded by its running quantizer')
   })
 
+  test('the DCT tab walks the coefficients and the block pipeline', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+
+    // Jump into the macroblock walk, then open the DCT tab.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex(
+        (s: { type: string; kind?: string }) => s.type === 'avc:cavlc' && (s.kind === 't1' || s.kind === 'level'),
+      )
+      timeline.goTo(idx)
+    })
+    await page.getByTestId('tab-avcdct').click()
+    await expect(page.getByTestId('avc-dct-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-quant')).toContainText('qpY')
+    await expect(page.getByTestId('avc-coeff-blocks')).toBeVisible()
+    await expect(page.getByTestId('avc-pipeline')).toBeVisible()
+    await expect(page.getByTestId('avc-pipeline-prediction')).toBeVisible()
+    await expect(page.getByTestId('avc-pipeline-filtered')).toBeVisible()
+    // The comprehension intro names the Hadamard detour.
+    await expect(page.getByTestId('avc-dct-panel')).toContainText('Hadamard')
+  })
+
   test('the Blocks & Codes tab walks the CAVLC codes of the open sample', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-baseline').click()

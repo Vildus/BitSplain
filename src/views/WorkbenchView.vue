@@ -44,6 +44,7 @@ import DctPanel from '@/components/panels/DctPanel.vue'
 import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
+import AvcDctPanel from '@/components/panels/AvcDctPanel.vue'
 import BrotliPanel from '@/components/panels/BrotliPanel.vue'
 import OutputPanel from '@/components/panels/OutputPanel.vue'
 import OverviewPanel from '@/components/panels/OverviewPanel.vue'
@@ -76,6 +77,7 @@ const panels = {
   dct: DctPanel,
   modes: Vp8ModesPanel,
   vp8dct: Vp8DctPanel,
+  avcdct: AvcDctPanel,
   contexts: BrotliPanel,
   spectrum: Mp3SpectrumPanel,
   reservoir: Mp3ReservoirPanel,
@@ -140,6 +142,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
       ((tab.id !== 'modes' && tab.id !== 'vp8dct') || fileStore.isLossyWebp || fileStore.avcSampleOk) &&
+      (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
       (tab.id !== 'contexts' || fileStore.isBrotli),
   ),
 )
