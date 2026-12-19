@@ -27,7 +27,7 @@ import {
   PCM_COLOR,
   qpColor,
 } from '@/lib/avc/colors'
-import { INTRA_16x16_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
+import { INTRA_16x16_MODES, INTRA_4x4_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -351,49 +351,145 @@ const completedCount = computed(() => {
 })
 
 const hover = ref<{ x: number; y: number } | null>(null)
-/** The hovered pixel, in the units of the ACTIVE view: the raw
- *  Y/Cb/Cr samples of the shown picture stage, or — in the residual
- *  view — the true signed deltas the inverse transform added to the
- *  prediction (never a display-only value). */
-const hoverSample = computed(() => {
+
+/** One-line honest descriptions of the intra prediction recipes
+ *  (§8.3.1.2 / §8.3.2.2 / §8.3.4) — the hover toolbox's explanations. */
+const MODE_DESCRIPTIONS: Record<string, readonly string[]> = {
+  luma4: [
+    'the row above, copied down',
+    'the column left, copied right',
+    'the rounded mean of the neighbors above and left',
+    'the 135° diagonal interpolation from above and above-right',
+    'the 45° diagonal interpolation through the above-left corner',
+    'the vertical-right mix of the left and above-right diagonals',
+    'the horizontal-down mix through the above-left corner',
+    'the vertical-left mix of the above-left diagonals',
+    'the horizontal-up interpolation from the left column',
+  ],
+  luma16: [
+    'the rounded mean of the row above and the column left',
+    'the row above, copied down',
+    'the column left, copied right',
+    'a linear ramp (H + V − DC) fit to the edges',
+  ],
+  chroma: [
+    'the rounded mean of the neighbors above and left',
+    'the column left, copied right',
+    'the row above, copied down',
+    'a linear ramp (H + V − DC) fit to the edges',
+  ],
+}
+
+/** The hovered pixel's full explanation (WebP's bottom toolbox
+ *  treatment): the owning macroblock and sub-block, the luma
+ *  predictor's name and recipe, the sample swatches (the active
+ *  view's stage) with the L/T/TL neighbors the prediction drew from,
+ *  and the prediction math — predicted + residual = the pre-filter
+ *  sample, the deblocked final beside. The residual view reports the
+ *  signed deltas instead (its canvas shows the luma one). */
+const hoverInfo = computed(() => {
   const m = model.value
   const h = hover.value
   if (!m || !h) return null
+  if (h.x < 0 || h.y < 0 || h.x >= m.width || h.y >= m.height) return null
+  // Not yet revealed at the cursor: nothing to explain yet.
+  const row = m.rows[Math.floor(h.y / 16)]
+  if (!row || row.stepIndex > timeline.current) return null
+
+  const mb = m.modes.find((v) => v.mbIndex === Math.floor(h.y / 16) * m.frame.mbW + Math.floor(h.x / 16))
+  const stride = m.frame.mbW * 16
+  const idx = h.y * stride + h.x
   const cw = m.frame.mbW * 8
-  const mbRow = Math.floor(h.y / 16)
-  const mbCol = Math.floor(h.x / 16)
+  const cIdx = (h.y >> 1) * cw + (h.x >> 1)
+  // The prediction math, from the exposed planes: predicted +
+  // residual = the pre-filter sample, by construction.
+  const predLuma = m.prediction.y[idx]!
+  const residual = m.residual.y[idx]!
+  const preLuma = m.frame.y[idx]!
+  const finalLuma = m.frameFiltered.y[idx]!
+  // The neighbors the prediction drew from (the reconstruction, pre
+  //  filter — that is what intra prediction reads).
+  const left = h.x > 0 ? m.frame.y[idx - 1]! : null
+  const top = h.y > 0 ? m.frame.y[idx - stride]! : null
+  const topLeft = h.x > 0 && h.y > 0 ? m.frame.y[idx - stride - 1]! : null
+
+  // The luma predictor of the hovered sub-block.
+  let modeName: string
+  let modeDesc: string
+  let sub: number | null = null
+  if (!mb || mb.kind === 'pcm') {
+    modeName = 'I_PCM'
+    modeDesc = 'raw sample bytes — no prediction'
+  } else if (mb.kind === '16x16') {
+    modeName = INTRA_16x16_MODES[mb.luma[0] ?? 0] ?? '?'
+    modeDesc = MODE_DESCRIPTIONS.luma16[mb.luma[0] ?? 0] ?? ''
+  } else if (mb.kind === '8x8') {
+    const quad = ((h.y % 16) >= 8 ? 2 : 0) + ((h.x % 16) >= 8 ? 1 : 0)
+    modeName = INTRA_4x4_MODES[mb.luma[quad] ?? 0] ?? '?'
+    modeDesc = MODE_DESCRIPTIONS.luma4[mb.luma[quad] ?? 0] ?? ''
+  } else {
+    sub = Math.floor((h.y % 16) / 4) * 4 + Math.floor((h.x % 16) / 4)
+    modeName = INTRA_4x4_MODES[mb.luma[sub] ?? 0] ?? '?'
+    modeDesc = MODE_DESCRIPTIONS.luma4[mb.luma[sub] ?? 0] ?? ''
+  }
+  const chromaMode = mb && mb.kind !== 'pcm' ? mb.chroma : null
+  const chromaName = chromaMode === null ? null : INTRA_CHROMA_MODES[chromaMode] ?? '?'
+  const chromaDesc = chromaMode === null ? null : MODE_DESCRIPTIONS.chroma[chromaMode] ?? ''
+
   if (viewMode.value === 'residual') {
     return {
       kind: 'delta' as const,
-      y: m.residual.y[h.y * m.frame.mbW * 16 + h.x]!,
-      cb: m.residual.cb[(h.y >> 1) * cw + (h.x >> 1)]!,
-      cr: m.residual.cr[(h.y >> 1) * cw + (h.x >> 1)]!,
-      mbRow,
-      mbCol,
+      px: h.x,
+      py: h.y,
+      y: m.residual.y[idx]!,
+      cb: m.residual.cb[cIdx]!,
+      cr: m.residual.cr[cIdx]!,
+      mbRow: Math.floor(h.y / 16),
+      mbCol: Math.floor(h.x / 16),
+      predLuma,
+      residual,
+      preLuma,
     }
   }
-  const frame = viewMode.value === 'filtered' ? m.frameFiltered : viewMode.value === 'prediction' ? m.prediction : m.frame
-  const y = frame.y[h.y * frame.mbW * 16 + h.x]!
-  const cb = frame.cb[(h.y >> 1) * cw + (h.x >> 1)]!
-  const cr = frame.cr[(h.y >> 1) * cw + (h.x >> 1)]!
+  // The shown stage's samples (the display RGB of the hovered pixel
+  //  is a conversion of these — the readout gives the samples).
+  const src = viewMode.value === 'filtered' ? m.frameFiltered : viewMode.value === 'prediction' ? m.prediction : m.frame
   return {
     kind: 'samples' as const,
-    stage:
-      viewMode.value === 'filtered'
-        ? 'deblocked'
-        : viewMode.value === 'prediction'
-          ? 'prediction'
-          : viewMode.value === 'image'
-            ? 'pre-deblocking'
-            : 'pre-deblocking plane',
-    y,
-    cb,
-    cr,
-    rgb: ycbcrToRgb(y, cb, cr),
-    mbRow,
-    mbCol,
+    px: h.x,
+    py: h.y,
+    mbRow: Math.floor(h.y / 16),
+    mbCol: Math.floor(h.x / 16),
+    sub,
+    modeName,
+    modeDesc,
+    chromaName,
+    chromaDesc,
+    y: src.y[idx]!,
+    cb: src.cb[cIdx]!,
+    cr: src.cr[cIdx]!,
+    rgb: ycbcrToRgb(src.y[idx]!, src.cb[cIdx]!, src.cr[cIdx]!),
+    left,
+    top,
+    topLeft,
+    predLuma,
+    residual,
+    preLuma,
+    finalLuma,
   }
 })
+
+/** Clicking a pixel jumps to its macroblock row's completion — the
+ *  row the pixel belongs to (the pixel's own decode, WebP's rule). */
+function onPixelClick(pixel: { x: number; y: number }): void {
+  const m = model.value
+  if (!m) return
+  const row = m.rows[Math.floor(pixel.y / 16)]
+  if (row) {
+    timeline.pause()
+    timeline.goTo(row.stepIndex)
+  }
+}
 
 const VIEW_LABELS: Record<ViewMode, string> = {
   filtered: 'final',
@@ -513,6 +609,7 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
           :completed-count="completedCount"
           :byte-range="null"
           @hover="(p) => (hover = p)"
+          @pixel-click="onPixelClick"
         />
         <!-- The caption line: what the current view shows (always
              rendered — an appearing caption must not push anything). -->
@@ -596,30 +693,105 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
       </div>
     </div>
 
-    <!-- The bottom toolbox: the hovered pixel, in the active view's
-         units (raw samples, or the signed residual deltas). -->
+    <!-- The bottom toolbox (WebP's treatment): the hovered pixel — its
+         macroblock and sub-block, the luma predictor and its recipe,
+         the sample swatches with the L/T/TL neighbors the prediction
+         drew from, and the prediction math; the residual view reports
+         the signed deltas instead. -->
     <div
-      v-if="hoverSample"
+      v-if="hoverInfo"
       class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs"
       data-testid="avc-hover-toolbox"
     >
-      <span class="font-bold text-slate-200">
-        sample ({{ hover!.x }},{{ hover!.y }}) —
-        {{ hoverSample.kind === 'delta' ? 'residual' : hoverSample.stage }}
-      </span>
-      <p v-if="hoverSample.kind === 'samples'" class="text-[11px] leading-relaxed text-slate-400">
-        macroblock ({{ hoverSample.mbRow }},{{ hoverSample.mbCol }}) ·
-        Y={{ hoverSample.y }} Cb={{ hoverSample.cb }} Cr={{ hoverSample.cr }} ·
-        display rgb({{ hoverSample.rgb.join(',') }}) — a BT.601 conversion of the samples, not the data itself
-      </p>
-      <p v-else class="text-[11px] leading-relaxed text-slate-400">
-        macroblock ({{ hoverSample.mbRow }},{{ hoverSample.mbCol }}) ·
-        the signed deltas the inverse transform added to the prediction:
-        YΔ={{ hoverSample.y > 0 ? '+' : '' }}{{ hoverSample.y }}
-        CbΔ={{ hoverSample.cb > 0 ? '+' : '' }}{{ hoverSample.cb }}
-        CrΔ={{ hoverSample.cr > 0 ? '+' : '' }}{{ hoverSample.cr }} —
-        the view tints the luma delta; the readout gives all three
-      </p>
+      <template v-if="hoverInfo.kind === 'delta'">
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hoverInfo.px }}, {{ hoverInfo.py }}) — macroblock
+          ({{ hoverInfo.mbRow }},{{ hoverInfo.mbCol }}) — the residual the transform coding carried
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+          <span class="flex items-center gap-1 text-slate-400">
+            YΔ:
+            <span :class="hoverInfo.y >= 0 ? 'text-amber-300' : 'text-sky-300'">
+              {{ hoverInfo.y >= 0 ? `+${hoverInfo.y}` : hoverInfo.y }}
+            </span>
+          </span>
+          <span class="flex items-center gap-1 text-slate-400">
+            CbΔ:
+            <span :class="hoverInfo.cb >= 0 ? 'text-amber-300' : 'text-sky-300'">
+              {{ hoverInfo.cb >= 0 ? `+${hoverInfo.cb}` : hoverInfo.cb }}
+            </span>
+          </span>
+          <span class="flex items-center gap-1 text-slate-400">
+            CrΔ:
+            <span :class="hoverInfo.cr >= 0 ? 'text-amber-300' : 'text-sky-300'">
+              {{ hoverInfo.cr >= 0 ? `+${hoverInfo.cr}` : hoverInfo.cr }}
+            </span>
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-slate-400" data-testid="avc-hover-math">
+          predicted luma <span class="text-sky-300">{{ hoverInfo.predLuma }}</span> + residual
+          <span :class="hoverInfo.residual >= 0 ? 'text-amber-300' : 'text-sky-300'">
+            {{ hoverInfo.residual >= 0 ? `+${hoverInfo.residual}` : hoverInfo.residual }}
+          </span>
+          = pre-filter luma {{ hoverInfo.preLuma }} — the view tints the luma delta; the readout
+          gives all three
+        </p>
+      </template>
+      <template v-else>
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hoverInfo.px }}, {{ hoverInfo.py }}) — macroblock
+          ({{ hoverInfo.mbRow }},{{ hoverInfo.mbCol }})<template v-if="hoverInfo.sub !== null">, sub-block
+            {{ hoverInfo.sub }}</template>
+          — luma predictor <span class="font-bold text-sky-300">{{ hoverInfo.modeName }}</span>
+        </p>
+        <p class="mb-1 text-[11px] leading-relaxed text-slate-400" data-testid="avc-hover-explanation">
+          {{ hoverInfo.modeDesc }}. Chroma:
+          <template v-if="hoverInfo.chromaName">{{ hoverInfo.chromaName }} ({{ hoverInfo.chromaDesc }})</template>
+          <template v-else>none — I_PCM carries raw samples</template>.
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+          <span class="flex items-center gap-1 text-slate-400">
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverInfo.rgb.join(',')})` }"
+            />
+            Y={{ hoverInfo.y }} Cb={{ hoverInfo.cb }} Cr={{ hoverInfo.cr }} (a BT.601 conversion of
+            the samples, not the data itself)
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            L:
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverInfo.left ?? 0},${hoverInfo.left ?? 0},${hoverInfo.left ?? 0})` }"
+            />
+            {{ hoverInfo.left ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            T:
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverInfo.top ?? 0},${hoverInfo.top ?? 0},${hoverInfo.top ?? 0})` }"
+            />
+            {{ hoverInfo.top ?? '—' }}
+          </span>
+          <span class="flex items-center gap-1 text-slate-500">
+            TL:
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverInfo.topLeft ?? 0},${hoverInfo.topLeft ?? 0},${hoverInfo.topLeft ?? 0})` }"
+            />
+            {{ hoverInfo.topLeft ?? '—' }}
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-slate-400" data-testid="avc-hover-math">
+          predicted luma <span class="text-sky-300">{{ hoverInfo.predLuma }}</span> + residual
+          <span :class="hoverInfo.residual >= 0 ? 'text-amber-300' : 'text-sky-300'">
+            {{ hoverInfo.residual >= 0 ? `+${hoverInfo.residual}` : hoverInfo.residual }}
+          </span>
+          = pre-filter luma {{ hoverInfo.preLuma }} — the deblocking filter may have nudged it
+          (final {{ hoverInfo.finalLuma }})
+        </p>
+      </template>
     </div>
   </div>
 </template>

@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 import AvcImagePanel from '@/components/panels/AvcImagePanel.vue'
@@ -163,5 +164,72 @@ describe('AvcImagePanel', () => {
     await find('avc-overlay-off').trigger('click')
     const without = canvas.props('pixels') as Uint8Array
     expect(withOverlay).not.toEqual(without)
+  })
+
+  it('the hover toolbox explains the pixel — the predictor, the neighbors, the math', async () => {
+    const timeline = openSample()
+    // The hover is gated on the row being revealed — jump to the end.
+    timeline.goTo(timeline.steps.length - 1)
+    const wrapper = mount(AvcImagePanel)
+    const canvas = wrapper.getComponent(PixelCanvas)
+    // Before any hover: no toolbox.
+    expect(wrapper.find('[data-testid="avc-hover-toolbox"]').exists()).toBe(false)
+    canvas.vm.$emit('hover', { x: 20, y: 10 })
+    await nextTick()
+    const toolbox = wrapper.find('[data-testid="avc-hover-toolbox"]')
+    expect(toolbox.exists()).toBe(true)
+    // The title: the macroblock and the luma predictor's name.
+    const title = toolbox.find('p').text()
+    expect(title).toContain('pixel (20, 10)')
+    expect(title).toContain('macroblock (0,1)')
+    expect(title).toContain('luma predictor')
+    // The explanation names the recipe and the chroma mode.
+    const explanation = wrapper.find('[data-testid="avc-hover-explanation"]').text()
+    expect(explanation).toContain('Chroma:')
+    // The neighbor swatches row.
+    expect(toolbox.text()).toContain('L:')
+    expect(toolbox.text()).toContain('T:')
+    expect(toolbox.text()).toContain('TL:')
+
+    // The math holds: predicted + residual === the pre-filter luma
+    // (the panel computes it from the exposed, oracle-verified
+    // planes).
+    const math = wrapper.find('[data-testid="avc-hover-math"]').text()
+    const pred = Number(/predicted luma\s+(\d+)/.exec(math)?.[1])
+    const res = Number(/residual\s+([+-]?\d+)/.exec(math)?.[1])
+    const actual = Number(/pre-filter luma\s+(\d+)/.exec(math)?.[1])
+    expect(pred + res).toBe(actual)
+
+    // The residual view reports the signed deltas instead.
+    await wrapper.find('[data-testid="avc-view-residual"]').trigger('click')
+    await nextTick()
+    expect(toolbox.text()).toContain('the residual the transform coding carried')
+    canvas.vm.$emit('hover', { x: 20, y: 10 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-hover-toolbox"]').text()).toContain('YΔ:')
+
+    // Unrevealed rows explain nothing (the decode hasn't reached
+    // them — the hover is gated like WebP's).
+    const firstRow = timeline.steps.findIndex((s) => s.type === 'avc:row')
+    timeline.goTo(firstRow - 1)
+    await nextTick()
+    canvas.vm.$emit('hover', { x: 20, y: 40 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-hover-toolbox"]').exists()).toBe(false)
+  })
+
+  it('clicking a pixel jumps to its macroblock row', async () => {
+    const timeline = openSample()
+    timeline.goTo(timeline.steps.length - 1)
+    const wrapper = mount(AvcImagePanel)
+    const canvas = wrapper.getComponent(PixelCanvas)
+    // Pixel (20, 40) is in macroblock row 2 — its avc:row step.
+    const rowSteps = timeline.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.type === 'avc:row')
+    canvas.vm.$emit('pixelClick', { x: 20, y: 40 })
+    await nextTick()
+    const step = timeline.currentStep
+    expect(step?.type).toBe('avc:row')
+    expect(step?.type === 'avc:row' ? step.mbRow : -1).toBe(2)
+    expect(timeline.current).toBe(rowSteps.find(({ s }) => s.type === 'avc:row' && s.mbRow === 2)!.i)
   })
 })

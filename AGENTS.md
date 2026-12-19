@@ -126,6 +126,15 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
 > **When adding a new view/panel, MIRROR the existing formats — do not
 > invent a new layout.** Find the richest existing implementation of the
 > same thing and copy its structure (see §5 for the index).
+>
+> **Before shipping a precedent-following panel, run a feature-by-feature
+> AUDIT of the precedent** — every column, toggle, hover readout, click
+> behavior, legend and tab gate — and either implement each or record in
+> TODO.md why not. "Similar spirit" is not parity: the AVC Image tab
+> initially shipped without the macroblock-map overlay, without the
+> pixel-click jump, and with a foreign hover toolbox before an audit
+> caught all three. Do the audit as a checklist against the precedent's
+> template, not from memory.
 
 ### 4.1 Global layout
 
