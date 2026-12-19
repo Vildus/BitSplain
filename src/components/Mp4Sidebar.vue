@@ -46,9 +46,16 @@ function fmtTime(ticks: number, timescale: number): string {
 function openSample(index: number): void {
   timeline.pause()
   fileStore.openAvcSampleAt(index)
-  // Jump to the sample's first step (right after the container's).
-  const containerSteps = model.value?.steps.length ?? 0
-  timeline.goTo(containerSteps)
+  // Jump to the sample's first step — only if the open succeeded
+  // (a CABAC/inter failure keeps the timeline where it is and the
+  // error banner above says why).
+  if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
+}
+
+/** Return to the container scope. */
+function backToContainer(): void {
+  fileStore.closeAvcSample()
+  timeline.goTo(0)
 }
 
 const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
@@ -58,6 +65,24 @@ const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length
 <template>
   <nav data-testid="mp4-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
     <template v-if="model">
+      <!-- The breadcrumb back to the container scope (an open sample
+           REPLACES the container steps). -->
+      <section v-if="fileStore.activeAvcSampleIndex >= 0">
+        <button
+          type="button"
+          class="w-full rounded border border-sky-800 bg-sky-950/30 px-2 py-1 text-left text-[11px] text-sky-300 transition-colors hover:border-sky-600"
+          data-testid="mp4-back-to-container"
+          title="The sample's steps replaced the container's in the timeline — return to the box walk"
+          @click="backToContainer"
+        >
+          ← back to the container (sample {{ fileStore.activeAvcSampleIndex + 1 }} is open)
+        </button>
+      </section>
+      <section v-if="model.error">
+        <p class="rounded border border-rose-900 bg-rose-950/30 p-2 text-[11px] leading-relaxed text-rose-300" data-testid="mp4-open-error">
+          {{ model.error }}
+        </p>
+      </section>
       <section>
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">file</h3>
         <p class="text-slate-300">

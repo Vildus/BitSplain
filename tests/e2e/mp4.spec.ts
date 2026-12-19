@@ -48,16 +48,36 @@ test.describe('MP4 files', () => {
 
     // The sidebar's sync sample is a button; click it.
     await page.locator('[data-testid="mp4-sample-0"]').click()
-    // The timeline now walks the sample: the step count grew, and the
-    // slice header's fields are inspectable.
+    // The timeline now walks the sample ONLY (the container steps are
+    // replaced, the Opus lesson — not appended after them).
     const steps = await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
       }
       const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
-      return timeline.steps.length
+      return {
+        count: timeline.steps.length,
+        types: [...new Set(timeline.steps.map((s: { type: string }) => s.type))],
+      }
     })
-    expect(steps).toBeGreaterThan(30) // container + the sample's AVC steps
+    expect(steps.count).toBeLessThan(20) // the sample's own steps only
+    expect(steps.types).toContain('avc:field')
+    expect(steps.types).not.toContain('mp4:box') // the container is gone
+    // The breadcrumb returns to the container scope.
+    await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
+    await page.getByTestId('mp4-back-to-container').click()
+    const containerTypes = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return [...new Set(timeline.steps.map((s: { type: string }) => s.type))]
+    })
+    expect(containerTypes).toContain('mp4:box')
+    // (The container scope also carries the avcC's SPS/PPS avc:field
+    // steps — that is correct; the box steps are what distinguish it.)
+    // Re-open: the sample scope works both ways.
+    await page.locator('[data-testid="mp4-sample-0"]').click()
     // The step inspector shows a slice field with its meaning.
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {

@@ -248,7 +248,11 @@ export const useFileStore = defineStore('file', () => {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
     if (m.kind === 'mp4') {
-      return activeAvcSample.value ? [...m.steps, ...activeAvcSample.value] : m.steps
+      // An open sample REPLACES the container steps (the Opus
+      // segment lesson): walking a slice means walking ITS steps, not
+      // clicking past every box first. The sidebar's breadcrumb
+      // returns to the container scope.
+      return activeAvcSample.value ?? m.steps
     }
     if (m.kind === '7z') {
       return activeSevenzFolder.value ? [...m.steps, ...activeSevenzFolder.value.steps] : m.steps
@@ -600,8 +604,22 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * MP4 only: return to the container scope (an open sample REPLACES
+   * the container steps; the sidebar's breadcrumb comes here).
+   */
+  function closeAvcSample(): void {
+    activeAvcSample.value = null
+    activeAvcSampleIndex.value = -1
+    const m = model.value
+    if (m?.kind === 'mp4' && m.error) {
+      m.error = undefined
+      triggerRef(model)
+    }
+  }
+
+  /**
    * MP4 only: decode (open) the given video sample's AVC data and
-   * make it the timeline scope (spliced after the container steps).
+   * make it the timeline scope (REPLACING the container steps).
    */
   function openAvcSampleAt(sampleIndex: number): void {
     const m = model.value
@@ -618,6 +636,9 @@ export const useFileStore = defineStore('file', () => {
       triggerRef(model)
     }
   }
+
+  /** MP4 only: did the current sample open decode cleanly? */
+  const avcSampleOk = computed(() => activeAvcSampleIndex.value >= 0)
 
   /**
    * Animated WebP only: decode (or fetch from cache) the given frame
@@ -778,7 +799,9 @@ export const useFileStore = defineStore('file', () => {
     openWebpFrameAt,
     activeWebpFrameIndex,
     openAvcSampleAt,
+    closeAvcSample,
     activeAvcSampleIndex,
+    avcSampleOk,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,
