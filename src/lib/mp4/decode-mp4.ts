@@ -10,6 +10,8 @@
  * pattern: one step per box + one step per meaningful field.
  */
 import type { DecodeStep, StepBitField } from '../steps'
+import { splitNals, nalStep } from '../avc/nal'
+import { parseSps, parsePps, type AvcSps, type AvcPps } from '../avc/param-sets'
 
 // ---------------------------------------------------------------------------
 // The container model types
@@ -42,6 +44,10 @@ export interface Mp4AvcC {
   profileIndication: number
   profileCompat: number
   levelIndication: number
+  /** The parsed SPSs, in avcC order. */
+  parsedSps: AvcSps[]
+  /** The parsed PPSs, in avcC order. */
+  parsedPps: AvcPps[]
 }
 
 export interface Mp4Track {
@@ -418,9 +424,8 @@ export function* decodeMp4Steps(
                   : `Sample entry sub-box ${subType}`,
             }
             if (subType === 'avcC') {
-              const avcC = parseAvcC(bytes, sub + 8, sub + subSize, depth + 3)
-              for (const f of avcC.fields) yield f
-              if (currentTrack) currentTrack.avcC = avcC.avcC
+              const avcC = yield* parseAvcC(bytes, sub + 8, sub + subSize, depth + 3)
+              if (currentTrack) currentTrack.avcC = avcC
             }
             sub += subSize
           }
@@ -712,13 +717,15 @@ function nextBoxEnd(at: number, bytes: Uint8Array, limit: number): number {
   return at + size
 }
 
-/** The avcC record: the AVC configuration (SPS/PPS NALs). */
-function parseAvcC(
+/** The avcC record: the AVC configuration, its SPS and PPS fully
+ *  parsed (the parameter sets are cold structural data — a few dozen
+ *  bytes — and every later stage needs them). */
+function* parseAvcC(
   bytes: Uint8Array,
   start: number,
   end: number,
   depth: number,
-): { avcC: Mp4AvcC; fields: (DecodeStep & { type: 'mp4:field' })[] } {
+): Generator<DecodeStep, Mp4AvcC> {
   const fields: (DecodeStep & { type: 'mp4:field' })[] = []
   const push = (
     at: number,
@@ -775,8 +782,29 @@ function parseAvcC(
     push(at, 2 + len, `pps_${i}`, len, `picture parameter set ${i}: ${len} B`)
     at = nalStart + len
   }
-  return {
-    avcC: { lengthSizeMinusOne, sps, pps, configurationVersion, profileIndication, profileCompat, levelIndication },
-    fields,
+  // Emit the collected header fields, then decode each parameter-set
+  // NAL in order (the SPSs first — the PPS syntax depends on the
+  // referenced SPS's profile).
+  for (const f of fields) yield f
+  const avcCBase = { lengthSizeMinusOne, sps, pps, configurationVersion, profileIndication, profileCompat, levelIndication }
+  // The avcC's parameter sets are stored with u16 length prefixes —
+  // NOT the samples' lengthSizeMinusOne+1.
+  const parsedSps: AvcSps[] = []
+  const parsedPps: AvcPps[] = []
+  for (const s of sps) {
+    const nals = splitNals(bytes, s.byteStart - 2, s.byteEnd, 2)
+    for (const nal of nals) {
+      yield nalStep(nal, 'the sequence parameter set (from avcC)', 2)
+      parsedSps.push(yield* parseSps(bytes, nal))
+    }
   }
+  const frext = parsedSps.some((s) => s.transform8x8Possible)
+  for (const s of pps) {
+    const nals = splitNals(bytes, s.byteStart - 2, s.byteEnd, 2)
+    for (const nal of nals) {
+      yield nalStep(nal, 'the picture parameter set (from avcC)', 2)
+      parsedPps.push(yield* parsePps(bytes, nal, frext))
+    }
+  }
+  return { ...avcCBase, parsedSps, parsedPps }
 }

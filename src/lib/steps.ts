@@ -31,6 +31,7 @@ export type StepCategory =
   | 'lz4Container'
   | 'webpContainer'
   | 'mp4Container'
+  | 'avcHeader'
   | 'vp8Header'
   | 'vp8'
   | 'mp3Container'
@@ -2581,6 +2582,32 @@ export interface Mp4BoxStep extends StepBase {
   container: boolean
 }
 
+/** One AVC NAL unit (a length-prefixed chunk of the sample's data). */
+export interface AvcNalStep extends StepBase {
+  type: 'avc:nal'
+  /** 0=unspecified, 1=non-IDR, 5=IDR slice, 7=SPS, 8=PPS, … */
+  nalType: number
+  /** The NAL's importance (0 = disposable, 3 = part of a reference). */
+  refIdc: number
+  /** The NAL's payload size in bytes. */
+  size: number
+  /** Which parameter set / sample this NAL belongs to. */
+  context: string
+}
+
+/** One field of an SPS or PPS — an Exp-Golomb code or a bit field,
+ *  with its exact bits (a REAL bit layout, MSB-first). */
+export interface AvcFieldStep extends StepBase {
+  type: 'avc:field'
+  /** 'sps' or 'pps'. */
+  nal: 'sps' | 'pps'
+  field: string
+  value: number | string
+  /** The human meaning of the value. */
+  meaning: string
+  bitFields?: StepBitField[]
+}
+
 /** One field of an MP4 box — a REAL byte-aligned big-endian layout. */
 export interface Mp4FieldStep extends StepBase {
   type: 'mp4:field'
@@ -3254,6 +3281,8 @@ export type DecodeStep =
   | WebpFrameStep
   | Mp4BoxStep
   | Mp4FieldStep
+  | AvcNalStep
+  | AvcFieldStep
   | Vp8UncompressedStep
   | Vp8FieldStep
   | Vp8MbStep
@@ -3317,6 +3346,7 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   lz4Container: 'lz4 container',
   webpContainer: 'webp container',
   mp4Container: 'mp4 container',
+  avcHeader: 'avc header',
   vp8Header: 'vp8 header',
   vp8: 'vp8 decode',
   mp3Container: 'mp3 container',

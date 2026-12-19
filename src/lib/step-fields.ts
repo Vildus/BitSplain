@@ -1352,6 +1352,15 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('stage', step.stage)
       push('frame', step.frameIndex)
       break
+    case 'avc:nal':
+      push('nal type', `${step.nalType} — ${step.context || 'a NAL unit'}`)
+      push('ref idc', step.refIdc)
+      push('size', `${step.size} B`)
+      break
+    case 'avc:field':
+      push(step.nal === 'sps' ? 'in SPS' : 'in PPS', step.field)
+      push('value', typeof step.value === 'number' ? step.value.toLocaleString() : step.value)
+      break
     case 'mp4:box':
       push('box', step.boxType)
       push('size', `${step.size.toLocaleString()} B`)
