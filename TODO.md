@@ -150,7 +150,7 @@ Remaining, in order:
 - **S5 CABAC** (promoted ahead of inter-prediction by the user): the
   arithmetic engine, ~460 contexts as living grids, bins as timeline
   steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
-  high-cabac fixture + `bad-examples/Depression.mp4` (High profile).
+  high-cabac fixture (a real-world High-profile file).
   **Acts 1–3 done:** the engine (`src/lib/avc/cabac.ts`, the spec's
   codIRange/codIOffset form) + the generated tables (9-44/9-45a/b, the
   context-init (m,n) pairs and the residual offset tables from JM +
@@ -163,7 +163,22 @@ Remaining, in order:
   app (the click test now asserts the walk, not a rejection).
   Remaining: per-bin hot timeline steps, the EC tab
   (interval/probability/renorm views), contexts as living grids, the
-  bins in the codes tab.
+  bins in the codes tab. **Real-world shakeout (after the user's
+  bad-examples files decoded as glitch art): every I-frame of every
+  real file now reconstructs byte-exactly** — the fixes: the AC16
+  cbf=0 path recorded its zero at the raw block id (clobbering the
+  next raster's nnz); the 8×8 residual's built-in record wrote at
+  the 8×8 index as if a raster; the 8×8 level-scale table was
+  mis-transcribed (inner entries 42/56 where JM's normAdjust has
+  43/58 — regenerated from JM's dequant_coef8); the 8×8 intra
+  prediction's up-right samples must REPLICATE the last top sample
+  when unavailable (not 128), the diagonal modes read the FILTERED
+  corner, mode 8's boundary lands at PredArray[13], and modes 5/6's
+  deep-diagonal triples shift with the diagonal (not a fixed-offset
+  read); the intra-mode derivations mis-indexed 8×8 neighbors
+  (raster>>2 is not the quadrant — the groups are {0,1,4,5},
+  {2,3,6,7}, {8,9,12,13}, {10,11,14,15}) and the 8×8 mpm's 4×4
+  neighbors (raster 8·(b8>>1)+3 left, 12+2·(b8&1) top).
 - Then inter-prediction (P-frames, mv prediction, ref lists), then AAC
   for full MP4 support.
 

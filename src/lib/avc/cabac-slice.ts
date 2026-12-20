@@ -351,7 +351,10 @@ export function walkCabacMbLayer(
         }
         if (!cbf(cat, leftCoded, topCoded)) {
           mb.blocks.push({ plane, block, isDc: isDc || undefined, result })
-          recordNnz(plane, block, isDc, 0)
+          // The cbf=0 path must translate the block id EXACTLY like
+          // the coded one (the AC16 ids are raster+1) — recording at
+          // the raw block id clobbers the NEXT raster position's nnz.
+          recordNnz(plane, block, isDc, 0, cat === 1)
           return
         }
       }
@@ -403,7 +406,10 @@ export function walkCabacMbLayer(
         coeff[p] = sign === 1 ? -magnitude : magnitude
       }
       mb.blocks.push({ plane, block, isDc: isDc || undefined, result })
-      recordNnz(plane, block, isDc, result.totalCoeff, cat === 1)
+      // Cat 5 (the 8×8 residual) records nothing here — its block id
+      // is the 8×8 index, NOT a raster position; the caller replicates
+      // the total over the quadrant's four rasters.
+      if (cat !== 5) recordNnz(plane, block, isDc, result.totalCoeff, cat === 1)
     }
 
     /** Store a block's totalCoeff for the later neighbors' contexts

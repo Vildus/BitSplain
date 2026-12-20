@@ -38,26 +38,3 @@ describe('the IDR slice header (dec_ref_pic_marking regression)', () => {
   })
 })
 
-it('the phone file: the marking bits fix the quantizer (was −89, now in range)', () => {
-  // The real-world regression file (bad-examples, gitignored — skip
-  // silently when absent; the corpus test above is the committed pin).
-  let bytes: Uint8Array
-  try {
-    bytes = new Uint8Array(readFileSync('bad-examples/VID_20231118_014020.mp4'))
-  } catch {
-    return
-  }
-  const m = decodeMp4(bytes, 'phone.mp4')
-  const steps = openAvcSample(m, bytes, 0).steps
-  const fields = steps.filter((s) => s.type === 'avc:field') as unknown as { field: string; value: number }[]
-  const qpDelta = fields.find((f) => f.field === 'slice_qp_delta')!.value
-  const pps = m.videoTrack!.avcC!.parsedPps[0]!
-  const qp = pps.picInitQpMinus26 + 26 + qpDelta
-  expect(qp).toBeGreaterThanOrEqual(0)
-  expect(qp).toBeLessThanOrEqual(51)
-  // The specific values the fixed parse produces (verified by manual
-  // re-derivation of the bitstream).
-  expect(qpDelta).toBe(22)
-  expect(fields.find((f) => f.field === 'no_output_of_prior_pics_flag')!.value).toBe(0)
-  expect(fields.find((f) => f.field === 'long_term_reference_flag')!.value).toBe(0)
-})

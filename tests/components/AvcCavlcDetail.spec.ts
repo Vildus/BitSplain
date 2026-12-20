@@ -283,21 +283,4 @@ describe('AvcCavlcDetail', () => {
     expect(wrapper.find('[data-testid="avc-codes-empty"]').exists()).toBe(true)
   })
 
-  it('the whole panel renders for the real phone file frame (scale check)', () => {
-    let bytes: Uint8Array
-    try {
-      bytes = new Uint8Array(readFileSync('bad-examples/VID_20231118_014020.mp4'))
-    } catch {
-      return // gitignored — the corpus test above is the committed pin
-    }
-    const fileStore = useFileStore()
-    fileStore.loadBytes(bytes, 'phone.mp4')
-    fileStore.openAvcSampleAt(0)
-    const timeline = useTimelineStore()
-    const tokenIdx = timeline.steps.findIndex((s) => s.type === 'avc:cavlc')
-    expect(tokenIdx).toBeGreaterThan(0)
-    timeline.goTo(tokenIdx)
-    const wrapper = mount(AvcCavlcDetail)
-    expect(wrapper.find('[data-testid="avc-code-anatomy"]').exists()).toBe(true)
-  })
 })

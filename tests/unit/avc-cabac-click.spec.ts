@@ -1,6 +1,6 @@
 /**
- * The CABAC-click case (found with a real High-profile file,
- * Depression.mp4): clicking its only I-frame used to fail VISIBLY
+ * The CABAC-click case (found with a real High-profile file, kept in
+ * the gitignored debug folder): clicking its only I-frame used to fail VISIBLY
  * (before S5, the error banner named the stage) — the bug was that
  * the click handler jumped unconditionally, and the clamped goTo
  * landed at the last step. Now that CABAC decodes (S5), the same
@@ -26,7 +26,7 @@ describe('opening a CABAC sample', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const fileStore = useFileStore()
-    fileStore.loadBytes(bytes, 'Depression.mp4')
+    fileStore.loadBytes(bytes, 'cabac.mp4')
     const timeline = useTimelineStore()
     const m = fileStore.model
     expect(m?.kind).toBe('mp4')

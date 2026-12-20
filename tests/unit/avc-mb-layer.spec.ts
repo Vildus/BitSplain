@@ -187,28 +187,3 @@ describe('the CAVLC macroblock walk (JM-verified)', () => {
   })
 })
 
-describe('the real-world phone file (bad-examples, gitignored)', () => {
-  it('walks its keyframes bit-exactly', () => {
-    let bytes: Uint8Array
-    try {
-      bytes = new Uint8Array(readFileSync('bad-examples/VID_20231118_014020.mp4'))
-    } catch {
-      return // not checked out — the corpus fixtures are the committed pin
-    }
-    const m = decodeMp4(bytes, 'phone.mp4')
-    const track = m.videoTrack!
-    const syncSamples = track.samples.map((s, i) => ({ s, i })).filter(({ s }) => s.sync)
-    expect(syncSamples.length).toBeGreaterThan(0)
-    // Walk the first five keyframes: every one must consume its slice
-    // exactly (multi-slice pictures stop per slice on more_rbsp_data).
-    for (const { i } of syncSamples.slice(0, 5)) {
-      const steps = openAvcSample(m, bytes, i).steps
-      const mbs = steps.filter((s) => s.type === 'avc:mb')
-      expect(mbs.length, `phone keyframe ${i}: macroblocks walked`).toBeGreaterThan(0)
-      for (const s of mbs as AvcMbStep[]) {
-        expect(s.cbpLuma, 'CBP luma is 4 bits').toBeLessThanOrEqual(15)
-        expect(s.cbpChroma, 'CBP chroma is 2 bits').toBeLessThanOrEqual(2)
-      }
-    }
-  })
-})

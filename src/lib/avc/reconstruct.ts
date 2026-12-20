@@ -35,14 +35,16 @@ const LEVEL_SCALE_4X4: readonly (readonly number[])[] = [
   [288, 368, 288, 368, 368, 464, 368, 464, 288, 368, 288, 368, 368, 464, 368, 464],
 ]
 
-/** LevelScale8x8 = normAdjust8x8 x weightScale (16 flat). */
+/** LevelScale8x8 = normAdjust8x8 × weightScale — the FLAT 16 the
+ *  spec's "no scaling matrix signalled" fall-back uses (JM's quant8_org;
+ *  the 6,10,13,… list is only the fall-back WITHIN signalled matrices). */
 const LEVEL_SCALE_8X8: readonly (readonly number[])[] = [
-  [320, 304, 400, 304, 320, 304, 400, 304, 304, 288, 384, 288, 304, 288, 384, 288, 400, 384, 512, 384, 400, 384, 512, 384, 304, 288, 384, 288, 304, 288, 384, 288, 320, 304, 400, 304, 320, 304, 400, 304, 304, 288, 384, 288, 304, 288, 384, 288, 400, 384, 512, 384, 400, 384, 512, 384, 304, 288, 384, 288, 304, 288, 384, 288],
-  [352, 336, 448, 336, 352, 336, 448, 336, 336, 304, 416, 304, 336, 304, 416, 304, 448, 416, 560, 416, 448, 416, 560, 416, 336, 304, 416, 304, 336, 304, 416, 304, 352, 336, 448, 336, 352, 336, 448, 336, 336, 304, 416, 304, 336, 304, 416, 304, 448, 416, 560, 416, 448, 416, 560, 416, 336, 304, 416, 304, 336, 304, 416, 304],
-  [416, 384, 528, 384, 416, 384, 528, 384, 384, 368, 496, 368, 384, 368, 496, 368, 528, 496, 672, 496, 528, 496, 672, 496, 384, 368, 496, 368, 384, 368, 496, 368, 416, 384, 528, 384, 416, 384, 528, 384, 384, 368, 496, 368, 384, 368, 496, 368, 528, 496, 672, 496, 528, 496, 672, 496, 384, 368, 496, 368, 384, 368, 496, 368],
-  [448, 416, 560, 416, 448, 416, 560, 416, 416, 400, 528, 400, 416, 400, 528, 400, 560, 528, 704, 528, 560, 528, 704, 528, 416, 400, 528, 400, 416, 400, 528, 400, 448, 416, 560, 416, 448, 416, 560, 416, 416, 400, 528, 400, 416, 400, 528, 400, 560, 528, 704, 528, 560, 528, 704, 528, 416, 400, 528, 400, 416, 400, 528, 400],
-  [512, 480, 640, 480, 512, 480, 640, 480, 480, 448, 608, 448, 480, 448, 608, 448, 640, 608, 816, 608, 640, 608, 816, 608, 480, 448, 608, 448, 480, 448, 608, 448, 512, 480, 640, 480, 512, 480, 640, 480, 480, 448, 608, 448, 480, 448, 608, 448, 640, 608, 816, 608, 640, 608, 816, 608, 480, 448, 608, 448, 480, 448, 608, 448],
-  [576, 544, 736, 544, 576, 544, 736, 544, 544, 512, 672, 512, 544, 512, 672, 512, 736, 672, 896, 672, 736, 672, 896, 672, 544, 512, 672, 512, 544, 512, 672, 512, 576, 544, 736, 544, 576, 544, 736, 544, 544, 512, 672, 512, 544, 512, 672, 512, 736, 672, 896, 672, 736, 672, 896, 672, 544, 512, 672, 512, 544, 512, 672, 512],
+  [320,304,400,304,320,304,400,304,304,288,384,288,304,288,384,288,400,384,512,384,400,384,512,384,304,288,384,288,304,288,384,288,320,304,400,304,320,304,400,304,304,288,384,288,304,288,384,288,400,384,512,384,400,384,512,384,304,288,384,288,304,288,384,288],
+  [352,336,448,336,352,336,448,336,336,304,416,304,336,304,416,304,448,416,560,416,448,416,560,416,336,304,416,304,336,304,416,304,352,336,448,336,352,336,448,336,336,304,416,304,336,304,416,304,448,416,560,416,448,416,560,416,336,304,416,304,336,304,416,304],
+  [416,384,528,384,416,384,528,384,384,368,496,368,384,368,496,368,528,496,672,496,528,496,672,496,384,368,496,368,384,368,496,368,416,384,528,384,416,384,528,384,384,368,496,368,384,368,496,368,528,496,672,496,528,496,672,496,384,368,496,368,384,368,496,368],
+  [448,416,560,416,448,416,560,416,416,400,528,400,416,400,528,400,560,528,720,528,560,528,720,528,416,400,528,400,416,400,528,400,448,416,560,416,448,416,560,416,416,400,528,400,416,400,528,400,560,528,720,528,560,528,720,528,416,400,528,400,416,400,528,400],
+  [512,480,640,480,512,480,640,480,480,448,608,448,480,448,608,448,640,608,816,608,640,608,816,608,480,448,608,448,480,448,608,448,512,480,640,480,512,480,640,480,480,448,608,448,480,448,608,448,640,608,816,608,640,608,816,608,480,448,608,448,480,448,608,448],
+  [576,544,736,544,576,544,736,544,544,512,688,512,544,512,688,512,736,688,928,688,736,688,928,688,544,512,688,512,544,512,688,512,576,544,736,544,576,544,736,544,544,512,688,512,544,512,688,512,736,688,928,688,736,688,928,688,544,512,688,512,544,512,688,512],
 ]
 
 /** The chroma QP table (qPc from QP′Y + chroma_qp_index_offset). */
@@ -940,6 +942,15 @@ export function reconstructIFrame(
 // ---------------------------------------------------------------------------
 
 /** The left neighbor's mode contribution for block `raster`. */
+/** The 8×8 quadrant each 4×4 raster belongs to — the BLOCK_ORDER
+ *  groups {0,1,4,5},{2,3,6,7},{8,9,12,13},{10,11,14,15} — NOT
+ *  raster >> 2 (raster 3 is quadrant 1, raster 12 is quadrant 2). */
+const RASTER_QUADRANT: readonly number[] = (() => {
+  const q: number[] = new Array(16).fill(0)
+  BLOCK_ORDER.forEach((r, i) => { q[r] = Math.floor(i / 4) })
+  return q
+})()
+
 function modeContributionA(raster: number, mbIndex: number, mbW: number, mbState: Map<number, MbState>): number {
   const col = raster % 4
   const leftRaster = col > 0 ? raster - 1 : raster + 3
@@ -951,7 +962,7 @@ function modeContributionA(raster: number, mbIndex: number, mbW: number, mbState
   //  IS_INTRA4x4 covers both I_NxN forms).
   const s = mbState.get(leftMb)
   if (s?.kind === '4x4') return s.modes4![leftRaster]!
-  if (s?.kind === '8x8') return s.modes8![leftRaster >> 2]!
+  if (s?.kind === '8x8') return s.modes8![RASTER_QUADRANT[leftRaster]!]!
   return 2
 }
 
@@ -964,7 +975,7 @@ function modeContributionB(raster: number, mbIndex: number, mbW: number, mbState
   //  transform size (see modeContributionA).
   const s = mbState.get(topMb)
   if (s?.kind === '4x4') return s.modes4![topRaster]!
-  if (s?.kind === '8x8') return s.modes8![topRaster >> 2]!
+  if (s?.kind === '8x8') return s.modes8![RASTER_QUADRANT[topRaster]!]!
   return 2
 }
 
@@ -1022,19 +1033,20 @@ function derive8x8Mode(
   const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb))
   // The neighbor's block mode regardless of its transform size: an
   //  8×8 neighbor contributes its quadrant mode; a 4×4 neighbor the
-  //  4×4 block's own mode (ffmpeg's IS_INTRA4x4 covers both I_NxN
-  //  forms — the column-3 blocks border the left, the bottom row
-  //  borders the top).
+  //  4×4 block's own mode — the block ADJACENT to this quadrant's
+  //  top-left 4×4 position (the left MB's rightmost column at the
+  //  quadrant's top row: raster 8·(b8>>1)+3; the top MB's bottom row
+  //  at the quadrant's left column: raster 12+2·(b8&1)).
   const leftContribution = (): number => {
     const s = mbState.get(leftMb)
     if (s?.kind === '8x8') return s.modes8![leftB8]!
-    if (s?.kind === '4x4') return s.modes4![4 * b8 + 3]!
+    if (s?.kind === '4x4') return s.modes4![8 * (b8 >> 1) + 3]!
     return 2
   }
   const topContribution = (): number => {
     const s = mbState.get(topMb)
     if (s?.kind === '8x8') return s.modes8![topB8]!
-    if (s?.kind === '4x4') return s.modes4![12 + b8]!
+    if (s?.kind === '4x4') return s.modes4![12 + 2 * (b8 & 1)]!
     return 2
   }
   const a = aAvail && bAvail ? leftContribution() : null
@@ -1338,9 +1350,16 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
     const gy = y0 + y
     leftRaw.push(gx >= 0 && gy >= 0 && avail(gx, gy) ? sample(gx, gy) : null)
   }
-  const topAvail = topRaw.every((v) => v !== null)
+  const topAvail = topRaw.slice(0, 8).every((v) => v !== null)
   const leftAvail = leftRaw.slice(1).every((v) => v !== null)
   const cornerAvail = leftRaw[0] !== null
+
+  // The up-right samples: when the block up-right isn't decoded yet
+  // (or runs off the picture), JM's intra8x8 modes REPLICATE the last
+  // top sample into them (memset(&PredPel[9], PredPel[8], 8)) — they
+  // do NOT fall back to 128.
+  const lastTop = [...topRaw.slice(0, 8)].reverse().find((v) => v !== null) ?? 128
+  for (let x = 8; x < 16; x++) if (topRaw[x] === null) topRaw[x] = lastTop
 
   // The filtering, per the corner rules.
   const top = topRaw.slice() as (number | null)[]
@@ -1370,9 +1389,23 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
   }
 
   const t = (x: number, y: number): number => {
-    if (y === -1) return x >= 0 && x < 16 ? top[x] ?? 128 : leftRaw[0] ?? 128
-    return x === -1 ? (y >= 0 ? left[y + 1] ?? 128 : leftRaw[0] ?? 128) : 128
+    if (y === -1) return x >= 0 && x < 16 ? top[x] ?? 128 : cornerF
+    return x === -1 ? (y >= 0 ? left[y + 1] ?? 128 : cornerF) : 128
   }
+  // The FILTERED corner (JM's LoopArray[0]) — the diagonal modes'
+  // corner-mix formulas read it, not the raw corner. From the RAW
+  // Q (left[0]), Z (corner), A (top[0]).
+  const cornerF = (() => {
+    if (!cornerAvail) return 128
+    const Z = leftRaw[0]!, Q = leftRaw[1]!, A = topRaw[0]!
+    if (topAvail && leftAvail) return (Q + 2 * Z + A + 2) >> 2
+    if (topAvail) return (3 * Z + A + 2) >> 2
+    if (leftAvail) return (3 * Z + Q + 2) >> 2
+    return Z
+  })()
+  // Raw accessors were WRONG: JM's vert_pred calls the "Hor" filter
+  // (which filters the TOP) and hor_pred the "Ver" filter (which
+  // filters the LEFT) — both modes predict from the FILTERED side.
   const pred = new Array<number>(64).fill(128)
   if (mode === 0) {
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = t(x, -1)
@@ -1420,7 +1453,7 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
             ? (t(x - y - 2, -1) + 2 * t(x - y - 1, -1) + t(x - y, -1) + 2) >> 2
             : x < y
               ? (t(-1, y - x - 2) + 2 * t(-1, y - x - 1) + t(-1, y - x) + 2) >> 2
-              : (t(0, -1) + 2 * t(-1, -1) + t(-1, 0) + 2) >> 2
+              : (t(0, -1) + 2 * cornerF + t(-1, 0) + 2) >> 2
       }
     }
   } else if (mode === 5 || mode === 6 || mode === 7 || mode === 8) {
@@ -1434,8 +1467,11 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
               : z >= 0 && z % 2 === 1
                 ? (t(x - (y >> 1) - 2, -1) + 2 * t(x - (y >> 1) - 1, -1) + t(x - (y >> 1), -1) + 2) >> 2
                 : z === -1
-                  ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
-                  : (t(-1, y - 1) + 2 * t(-1, y - 2) + t(-1, y - 3) + 2) >> 2
+                  ? (t(-1, 0) + 2 * cornerF + t(0, -1) + 2) >> 2
+                  // The deep-left [1,2,1]: its fl index shifts DOWN the
+                  // left column as x grows — m = y − 2x − 3 (JM's
+                  // vert_right PredArray walk), with fl[−1] = the corner.
+                  : (t(-1, y - 2 * x - 3) + 2 * t(-1, y - 2 * x - 2) + t(-1, y - 2 * x - 1) + 2) >> 2
         } else if (mode === 6) {
           const z = 2 * y - x
           pred[y * 8 + x] =
@@ -1444,19 +1480,25 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
               : z >= 0 && z % 2 === 1
                 ? (t(-1, y - (x >> 1) - 2) + 2 * t(-1, y - (x >> 1) - 1) + t(-1, y - (x >> 1)) + 2) >> 2
                 : z === -1
-                  ? (t(-1, 0) + 2 * t(-1, -1) + t(0, -1) + 2) >> 2
-                  : (t(x - 1, -1) + 2 * t(x - 2, -1) + t(x - 3, -1) + 2) >> 2
+                  ? (t(-1, 0) + 2 * cornerF + t(0, -1) + 2) >> 2
+                  // The far-top [1,2,1]: its top index shifts right as y
+                  // grows — m = x − 2y − 3 (JM's hor_down PredArray walk),
+                  // with top[−1] = the corner.
+                  : (t(x - 2 * y - 3, -1) + 2 * t(x - 2 * y - 2, -1) + t(x - 2 * y - 1, -1) + 2) >> 2
         } else if (mode === 7) {
           pred[y * 8 + x] =
             y % 2 === 0
               ? (t(x + (y >> 1), -1) + t(x + (y >> 1) + 1, -1) + 1) >> 1
               : (t(x + (y >> 1), -1) + 2 * t(x + (y >> 1) + 1, -1) + t(x + (y >> 1) + 2, -1) + 2) >> 2
         } else {
+          // Horizontal-up (§8.3.2.2.9): pred[x][y] = PredArray[2y + x]
+          // over the filtered lefts — the array's tail: [12] = (W+X+1)>>1,
+          // [13] = the (W + 3X + 2) >> 2 boundary, [14..] = X replicated.
           const z = x + 2 * y
           pred[y * 8 + x] =
-            z === 12
+            z === 13
               ? (t(-1, 6) + 3 * t(-1, 7) + 2) >> 2
-              : z > 12
+              : z > 13
                 ? t(-1, 7)
                 : z % 2 === 0
                   ? (t(-1, y + (x >> 1)) + t(-1, y + (x >> 1) + 1) + 1) >> 1

@@ -19,6 +19,11 @@ current when conventions change** (non-negotiable 8).
 
 1. **`bad-examples/` is gitignored — NEVER COMMIT IT.** It holds the user's
    real music/photo/video files. Check `git status` before every commit.
+   Its files are DEV-TIME DEBUG INPUTS ONLY: never reference them by
+   name in any committed file (tests, comments, TODO, scripts) — a
+   committed test depending on an uncommitted, churny file is a silent
+   skip waiting to lie. Debug with them ad hoc; pin regressions with a
+   committed, generated corpus fixture instead.
 2. **Nothing may expect state in `/tmp` or mention "opencode"** — corpora
    self-generate under `.corpus/` (gitignored) via `tests/helpers/corpus.ts`,
    which runs the committed `scripts/make-*-corpus.py` generators. A missing
