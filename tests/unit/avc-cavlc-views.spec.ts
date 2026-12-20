@@ -54,6 +54,31 @@ describe('the CAVLC table variants', () => {
     expect(by('run-before').length).toBe(7)
   })
 
+  it('the entries are emitted in CANONICAL order (by code length, then code)', () => {
+    // The shared view's "by code" shows entries as given — the
+    // adapter must hand over canonical order like a real Huffman
+    // table's construction does (the spec tables are payload-ordered,
+    // which is why "by code" used to equal "by symbol").
+    for (const v of CAVLC_VARIANTS) {
+      const es = v.info.entries
+      for (let i = 0; i < es.length - 1; i++) {
+        const a = es[i]!
+        const b = es[i + 1]!
+        expect(
+          a.codeLength < b.codeLength ||
+            (a.codeLength === b.codeLength && a.codeBinary <= b.codeBinary),
+          `${v.key}: "${a.codeBinary}" after "${b.codeBinary}"`,
+        ).toBe(true)
+      }
+    }
+    // The order genuinely differs from by-symbol for at least some
+    // tables (the sort has something to do).
+    const differing = CAVLC_VARIANTS.filter((v) =>
+      v.info.entries.some((e, i, arr) => arr.slice(0, i).some((p) => p.symbol > e.symbol)),
+    )
+    expect(differing.length).toBeGreaterThan(0)
+  })
+
   it('a spot row: the nC 0–1 column\'s shortest code is the empty block', () => {
     const first = CAVLC_VARIANTS[0]!
     expect(first.key).toBe('token:01')

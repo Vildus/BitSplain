@@ -116,7 +116,7 @@ describe('AvcCavlcDetail', () => {
     expect(derived).toMatch(/mode \d+/)
   })
 
-  it('shows the coeff_token anatomy, the nC derivation, and the matched table entry', () => {
+  it('shows the coeff_token anatomy, the nC derivation, and the matched table entry', async () => {
     openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'coeff-token')
     const wrapper = mount(AvcCavlcDetail)
     const anatomy = wrapper.find('[data-testid="avc-code-anatomy"]')
@@ -135,6 +135,18 @@ describe('AvcCavlcDetail', () => {
     expect(matched[0]!.text()).toContain('00000000001110')
     // The tree is there too, with the matched code's path.
     expect(table.find('svg').exists()).toBe(true)
+    // The sort buttons genuinely reorder: canonical (the default) is
+    // by code length, by-symbol by payload.
+    const symbols = () =>
+      table.findAll('tbody tr').map((tr) => Number((tr.attributes('data-testid') ?? '').replace('huffman-row-', '')))
+    const canonical = symbols()
+    expect(canonical.length).toBeGreaterThan(1)
+    await table.find('[data-testid="huffman-sort-symbol"]').trigger('click')
+    const bySymbol = symbols()
+    expect(bySymbol).not.toEqual(canonical)
+    expect([...bySymbol].sort((a, b) => a - b)).toEqual(bySymbol)
+    await table.find('[data-testid="huffman-sort-canonical"]').trigger('click')
+    expect(symbols()).toEqual(canonical)
   })
 
   it('the table is sticky and pinnable (auto by default, auto is the way back)', async () => {

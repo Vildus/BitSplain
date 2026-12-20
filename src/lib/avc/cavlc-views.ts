@@ -40,21 +40,30 @@ const binary = (code: number, len: number): string =>
 
 /** Adapt [code, bits, ...payload] entries into the shared table shape.
  *  `symbolOf` picks the sortable value (the payload users care about);
- *  the meaning column derives from it via the alphabet. */
+ *  the meaning column derives from it via the alphabet. The entries
+ *  are emitted in CANONICAL order (by code length, then code) — the
+ *  shared view's "by code" shows entries as given, so the adapter
+ *  must do what a real Huffman table's construction does. */
 function adapt(
   entries: readonly (readonly number[])[],
   alphabet: string,
   symbolOf: (payload: readonly number[]) => number,
 ): HuffmanTableInfo {
   let kraft = 0
-  const out = entries.map((e) => {
-    kraft += 2 ** -(e[1] as number)
-    return {
-      symbol: symbolOf(e.slice(2)),
-      codeBinary: binary(e[0] as number, e[1] as number),
-      codeLength: e[1] as number,
-    }
-  })
+  const out = entries
+    .map((e) => {
+      kraft += 2 ** -(e[1] as number)
+      return {
+        symbol: symbolOf(e.slice(2)),
+        codeBinary: binary(e[0] as number, e[1] as number),
+        codeLength: e[1] as number,
+      }
+    })
+    .sort(
+      (a, b) =>
+        a.codeLength - b.codeLength ||
+        (a.codeBinary < b.codeBinary ? -1 : a.codeBinary > b.codeBinary ? 1 : 0),
+    )
   return {
     entries: out,
     symbolCount: out.length,
