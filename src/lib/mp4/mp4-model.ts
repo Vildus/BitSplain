@@ -131,6 +131,12 @@ export interface AvcFrameModel {
   rows: { mbRow: number; stepIndex: number }[]
   /** The sample's index (which frame of the video this is). */
   sampleIndex: number
+  /** The slice's entropy coder — which codes-tab view this frame
+   *  gets (the codes tab dispatches on it). */
+  entropy: 'cavlc' | 'cabac'
+  /** CABAC only: the slice QP the contexts were initialized at (the
+   *  Contexts tab's starting grid derives from it). */
+  cabacSliceQp?: number
 }
 
 /** Open (decode) a video sample — its NAL units listed, the I-slice
@@ -225,7 +231,7 @@ export function openAvcSample(
     }
     if (last < 0) continue
     let end = last + 1
-    while (end < steps.length && steps[end]!.type === 'avc:cavlc') end++
+    while (end < steps.length && (steps[end]!.type === 'avc:cavlc' || steps[end]!.type === 'avc:cabac')) end++
     steps.splice(end, 0, {
       type: 'avc:row',
       category: 'avc',
@@ -267,6 +273,11 @@ export function openAvcSample(
       mbs: slices.flatMap((s) => s.mbs).sort((a, b) => a.mbIndex - b.mbIndex),
       rows,
       sampleIndex,
+      entropy: pps.entropyCodingMode === 1 ? 'cabac' : 'cavlc',
+      cabacSliceQp:
+        pps.entropyCodingMode === 1
+          ? Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + slices[0]!.qpDelta))
+          : undefined,
     },
   }
 }

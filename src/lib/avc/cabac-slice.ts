@@ -7,18 +7,21 @@
  * implementation (the corpus's oracle version); the tables are
  * generated from ffmpeg's sources by gen-avc-cabac-tables.py.
  *
- * The timeline shape mirrors the CAVLC walk: one avc:mb step per
- * macroblock carrying its syntax elements as code records (the bins
- * as bit strings); the per-bin hot steps are the follow-up act.
+ * The timeline shape mirrors the CAVLC walk exactly: one avc:mb step
+ * per macroblock carrying its header elements as code records (each
+ * with its bins — the engine trace), then one HOT avc:cabac step per
+ * residual read (a coded_block_flag, one significant_coeff_flag, one
+ * last_significant_coeff_flag, or one coefficient's whole level
+ * magnitude+sign group), exactly where CAVLC had its avc:cavlc reads.
  */
-import type { DecodeStep } from '../steps'
+import type { DecodeStep, AvcCodeBin } from '../steps'
 import type { AvcMb, AvcMbCodeRead } from './mb-layer'
 import type { AvcPps } from './param-sets'
 import { LUMA_BLOCK_ORDER, INTRA_16x16_MODES, INTRA_CHROMA_MODES } from './mb-layer'
 import { MsbBitReader } from '../msb-bit-reader'
-import { CabacDecoder, type CabacContext } from './cabac'
+import { CabacDecoder, type CabacBinRecord } from './cabac'
+import { initCabacContexts } from './cabac-views'
 import {
-  CONTEXT_INIT_I,
   SIG_FLAG_OFFSET,
   LAST_FLAG_OFFSET,
   ABS_LEVEL_OFFSET,
@@ -36,23 +39,11 @@ const SIG_BASE: readonly number[] = [0, 1, 2, 3, 4, 5].map((c) => SIG_FLAG_OFFSE
 const LAST_BASE: readonly number[] = [0, 1, 2, 3, 4, 5].map((c) => LAST_FLAG_OFFSET[c]!)
 const ABS_BASE: readonly number[] = [0, 1, 2, 3, 4, 5].map((c) => ABS_LEVEL_OFFSET[c]!)
 
-void 0
-
 /** The scans as natural-index tables: scan[s] = the coefficient
  *  array position of scan index s (from the reconstruction's
  *  canonical [x, y] tables — ONE source for CAVLC and CABAC). */
 const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > hi ? hi : v)
 
-/** Initialize the contexts per §9.3.1 (the I-slice set — preCtxState
- *  = Clip3(1, 126, ((m * Clip3(0, 51, SliceQPY)) >> 4) + n)). */
-function initContexts(qpY: number): CabacContext[] {
-  const out: CabacContext[] = []
-  for (const [m, n] of CONTEXT_INIT_I) {
-    const pre = clip3(1, 126, ((m * clip3(0, 51, qpY)) >> 4) + n)
-    out.push(pre <= 63 ? { state: 63 - pre, valMps: 0 } : { state: pre - 64, valMps: 1 })
-  }
-  return out
-}
 
 /** The CABAC macroblock-layer walk. `map` translates copy-space bits
  *  to file bits (the emulation-prevention origin table); `startBit`
@@ -74,7 +65,7 @@ export function walkCabacMbLayer(
   // from the next byte boundary.
   if (reader.position & 7) reader.pos = (reader.position & ~7) + 8
   let engine = new CabacDecoder(reader)
-  const ctx = initContexts(sliceQpY)
+  const ctx = initCabacContexts(sliceQpY)
 
   const mbs: AvcMb[] = []
   const steps: DecodeStep[] = []
@@ -90,19 +81,43 @@ export function walkCabacMbLayer(
   const dcCoded = new Map<number, { luma: boolean; chroma: [boolean, boolean] }>()
   let lastQscaleDiff = 0
   let qpY = sliceQpY
-  /** The current syntax element's bin log + anchor (the copy-space
-   *  reader position where it began). */
+  /** The current syntax element's bin log + records + anchor (the
+   * copy-space reader position where it began). */
   let elStart = reader.position
   let binLog = ''
+  /** The current element's bin records (the EC trace, parallel to
+   *  binLog) — reset by code() and sliced per residual read. */
+  let elBins: AvcCodeBin[] = []
+
+  /** Record one engine bin. */
+  const note = (ctxIdx: number | null, rec: CabacBinRecord): void => {
+    elBins.push({
+      ctxIdx, bin: rec.bin, stateBefore: rec.stateBefore, valMps: rec.valMps,
+      rangeBefore: rec.rangeBefore, offsetBefore: rec.offsetBefore,
+      rLps: rec.rLps, renormBits: rec.renormBits,
+    })
+  }
 
   /** Decision with logging. */
   const bin = (ctxIdx: number): 0 | 1 => {
-    const b = engine.decodeDecision(ctx[ctxIdx]!)
+    const rec = {} as CabacBinRecord
+    const b = engine.decodeDecision(ctx[ctxIdx]!, rec)
+    note(ctxIdx, rec)
     binLog += String(b)
     return b
   }
   const bypass = (): 0 | 1 => {
-    const b = engine.decodeBypass()
+    const rec = {} as CabacBinRecord
+    const b = engine.decodeBypass(rec)
+    note(null, rec)
+    binLog += String(b)
+    return b
+  }
+  /** The terminating bin (mb_type's I_PCM branch) — no context. */
+  const term = (): 0 | 1 => {
+    const rec = {} as CabacBinRecord
+    const b = engine.decodeTerminate(rec)
+    note(null, rec)
     binLog += String(b)
     return b
   }
@@ -110,7 +125,8 @@ export function walkCabacMbLayer(
    *  step's AvcMbCode.bits). */
   let codeBits: string[] = []
   /** Close the current syntax element into a code record (the bins as
-   *  the bit string, the range mapped to file space). */
+   *  the bit string, the range mapped to file space, the bin records
+   *  and the engine state riding along). */
   const code = (field: string, value: number, meaning: string): void => {
     codes.push({
       field,
@@ -119,12 +135,55 @@ export function walkCabacMbLayer(
       value,
       meaning,
       kind: 'cabac',
+      bins: elBins,
+      rangeAfter: engine.codIRange,
+      offsetAfter: engine.codIOffset,
     })
     codeBits.push(binLog)
     binLog = ''
+    elBins = []
     elStart = reader.position
   }
   let codes: AvcMbCodeRead[] = []
+  /** This MB's residual read steps (pushed right after the avc:mb
+   *  step, in decode order — exactly where CAVLC's avc:cavlc reads
+   *  go). */
+  let readSteps: DecodeStep[] = []
+  /** Begin a residual read: the returned closer turns everything the
+   *  engine decoded since into one avc:cabac step. The bit span is
+   *  the reader's position drift — the arithmetic coder consumed
+   *  these bytes; individual bins map to no fixed bits. */
+  const beginRead = (mbIndex: number, mbRow: number, mbCol: number) => {
+    const startBit = reader.position
+    const binsFrom = elBins.length
+    return (
+      kind: 'cbf' | 'sig' | 'last' | 'level',
+      plane: 0 | 1 | 2,
+      block: number,
+      isDc: boolean,
+      cat: number,
+      value: number,
+      extra: { position?: number; leftCoded?: boolean; topCoded?: boolean; nodeCtx?: number } = {},
+    ): void => {
+      readSteps.push({
+        type: 'avc:cabac',
+        category: 'avc',
+        bitStart: map(startBit),
+        bitEnd: Math.max(map(startBit) + 1, map(reader.position - 1) + 1),
+        kind,
+        mbIndex, mbRow, mbCol,
+        plane,
+        block,
+        isDc: isDc || undefined,
+        cat,
+        ...extra,
+        value,
+        bins: elBins.slice(binsFrom),
+        rangeAfter: engine.codIRange,
+        offsetAfter: engine.codIOffset,
+      } as DecodeStep)
+    }
+  }
 
   for (let mbIndex = 0; mbIndex < mbW * mbH; mbIndex++) {
     const mbRow = Math.floor(mbIndex / mbW)
@@ -133,6 +192,11 @@ export function walkCabacMbLayer(
     const top = mbRow > 0 ? neighborOf.get(mbIndex - mbW) : undefined
     codes = []
     codeBits = []
+    readSteps = []
+    // The residual reads' bins accumulate in elBins — a new MB's first
+    // code must not inherit the previous MB's leftovers.
+    elBins = []
+    binLog = ''
     const mbStart = reader.position
     const mb: AvcMb = {
       mbIndex, mbRow, mbCol,
@@ -149,11 +213,9 @@ export function walkCabacMbLayer(
       const nctx = (left?.is16 ? 1 : 0) + (top?.is16 ? 1 : 0)
       if (bin(3 + nctx) === 0) {
         mbType = 0
-      } else if (engine.decodeTerminate() === 1) {
-        binLog += '1'
+      } else if (term() === 1) {
         mbType = 25
       } else {
-        binLog += '0'
         mbType = 1
         if (bin(6) === 1) mbType += 12
         if (bin(7) === 1) {
@@ -184,8 +246,10 @@ export function walkCabacMbLayer(
       engine = new CabacDecoder(reader)
       elStart = reader.position
       binLog = ''
+      elBins = []
       mbs.push(mb)
       steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
+      steps.push(...readSteps)
       if (engine.decodeTerminate() === 1) break
       continue
     }
@@ -289,8 +353,19 @@ export function walkCabacMbLayer(
      *  (their totalCoeff; unavailable neighbors read as nonzero —
      *  the intra default). The 8x8 blocks read none (4:2:0). */
     const CBF_BASE: readonly number[] = [85, 89, 93, 97, 101]
-    const cbf = (cat: number, leftCoded: boolean, topCoded: boolean): boolean =>
-      bin(CBF_BASE[cat]! + (leftCoded ? 1 : 0) + (topCoded ? 2 : 0)) === 1
+    const cbf = (
+      cat: number,
+      leftCoded: boolean,
+      topCoded: boolean,
+      plane: 0 | 1 | 2,
+      block: number,
+      isDc: boolean,
+    ): boolean => {
+      const close = beginRead(mbIndex, mbRow, mbCol)
+      const v = bin(CBF_BASE[cat]! + (leftCoded ? 1 : 0) + (topCoded ? 2 : 0))
+      close('cbf', plane, block, isDc, cat, v, { leftCoded, topCoded })
+      return v === 1
+    }
 
     /** The left/top neighbor blocks' coded state for a luma block at
      *  raster `r` (nnz > 0), the picture-wide lookups. */
@@ -349,7 +424,7 @@ export function walkCabacMbLayer(
           leftCoded = lumaNeighborCoded('left', cat === 1 ? block - 1 : block)
           topCoded = lumaNeighborCoded('top', cat === 1 ? block - 1 : block)
         }
-        if (!cbf(cat, leftCoded, topCoded)) {
+        if (!cbf(cat, leftCoded, topCoded, plane, block, isDc)) {
           mb.blocks.push({ plane, block, isDc: isDc || undefined, result })
           // The cbf=0 path must translate the block id EXACTLY like
           // the coded one (the AC16 ids are raster+1) — recording at
@@ -366,10 +441,16 @@ export function walkCabacMbLayer(
       const sigCount = cat === 5 ? 63 : maxCoeff - 1
       for (let p = 0; p < sigCount; p++) {
         const sigCtx = cat === 5 ? SIG_BASE[5]! + SIG_OFFSET_8X8[p]! : SIG_BASE[cat]! + p
-        if (bin(sigCtx) === 1) {
+        const closeSig = beginRead(mbIndex, mbRow, mbCol)
+        const significant = bin(sigCtx) === 1
+        closeSig('sig', plane, block, isDc, cat, significant ? 1 : 0, { position: p })
+        if (significant) {
           indices.push(p)
           const lastCtx = cat === 5 ? LAST_BASE[5]! + LAST_OFFSET_8X8[p]! : LAST_BASE[cat]! + p
-          if (bin(lastCtx) === 1) {
+          const closeLast = beginRead(mbIndex, mbRow, mbCol)
+          const isLast = bin(lastCtx) === 1
+          closeLast('last', plane, block, isDc, cat, isLast ? 1 : 0, { position: p })
+          if (isLast) {
             lastFlag = true
             break
           }
@@ -382,6 +463,8 @@ export function walkCabacMbLayer(
       let nodeCtx = 0
       for (let i = indices.length - 1; i >= 0; i--) {
         const p = indices[i]!
+        const closeLevel = beginRead(mbIndex, mbRow, mbCol)
+        const nodeBefore = nodeCtx
         let magnitude: number
         if (bin(ABS_BASE[cat]! + ABS_LEVEL1_CTX[nodeCtx]!) === 0) {
           nodeCtx = ABS_LEVEL_TRANSITION[0]![nodeCtx]!
@@ -404,6 +487,7 @@ export function walkCabacMbLayer(
         }
         const sign = bypass()
         coeff[p] = sign === 1 ? -magnitude : magnitude
+        closeLevel('level', plane, block, isDc, cat, coeff[p]!, { position: p, nodeCtx: nodeBefore })
       }
       mb.blocks.push({ plane, block, isDc: isDc || undefined, result })
       // Cat 5 (the 8×8 residual) records nothing here — its block id
@@ -511,6 +595,8 @@ export function walkCabacMbLayer(
     })
     mbs.push(mb)
     steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
+    // The residual reads — exactly where CAVLC's avc:cavlc steps sit.
+    steps.push(...readSteps)
 
     // ---- end_of_slice_flag (the terminating bin — 1 ends the
     //      slice; the walk stops). ----
@@ -521,7 +607,8 @@ export function walkCabacMbLayer(
 }
 
 /** Build the avc:mb step (the codes carry file-space bit ranges and
- *  the bins as their bit strings; the step spans the whole MB). */
+ *  the bins as their bit strings + the bin records; the step spans
+ *  the whole MB). */
 function mbStep(
   mb: AvcMb,
   map: (copyBit: number) => number,
@@ -552,6 +639,9 @@ function mbStep(
       value: c.value,
       meaning: c.meaning,
       kind: c.kind,
+      bins: c.bins,
+      rangeAfter: c.rangeAfter,
+      offsetAfter: c.offsetAfter,
     })),
     description:
       `Macroblock (${mb.mbRow},${mb.mbCol}): ` +

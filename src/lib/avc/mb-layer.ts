@@ -31,6 +31,11 @@ export interface AvcMbCodeRead {
   /** The intra-mode derivations, merged at reconstruction time
    *  (mp4-model rewrites the meaning to the honest derivation). */
   derivation?: import('../steps').AvcModeDerivation
+  /** CABAC: this element's bins (the EC strip's payload). */
+  bins?: import('../steps').AvcCodeBin[]
+  /** CABAC: the engine state after the element's last bin. */
+  rangeAfter?: number
+  offsetAfter?: number
 }
 
 /** The coefficient parse of one residual block. */

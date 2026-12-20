@@ -11,6 +11,7 @@ import SevenzFolderDetail from '@/components/SevenzFolderDetail.vue'
 import BrBlockDetail from '@/components/BrBlockDetail.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import Mp3FrameDetail from '@/components/Mp3FrameDetail.vue'
+import AvcCabacDetail from './AvcCabacDetail.vue'
 import AvcCavlcDetail from '@/components/panels/AvcCavlcDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
 import type { SevenzFolderModel } from '@/lib/7z/7z-model'
@@ -95,6 +96,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <BrBlockDetail v-else-if="brBlock" :block="brBlock" />
     <WebpBlockDetail v-else-if="webpGroup" :block="webpGroup" />
     <Mp3FrameDetail v-else-if="mp3Frame" :frame="mp3Frame" />
+    <AvcCabacDetail v-else-if="avcOpen && fileStore.avcSampleCabac" />
     <AvcCavlcDetail v-else-if="avcOpen" />
     <BlockDetail v-else :block="deflateBlock" />
   </div>

@@ -83,6 +83,19 @@ export function stepDescription(step: DecodeStep): string {
       return `EOB: the remaining coefficients are zero`
 
     // ---- AVC (CAVLC residual codes) ----
+    case 'avc:cabac': {
+      const where = `${step.plane === 0 ? 'luma' : step.plane === 1 ? 'Cb' : 'Cr'} block ${step.block}${step.isDc ? ' DC' : ''} of MB (${step.mbRow},${step.mbCol})`
+      if (step.kind === 'cbf') {
+        return `${where}: coded_block_flag = ${step.value} — ${step.value === 1 ? 'the block carries coefficients' : 'the block is empty (no significance map follows)'}`
+      }
+      if (step.kind === 'sig') {
+        return `${where}: significant_coeff_flag[${step.position}] = ${step.value} — ${step.value === 1 ? 'a coefficient exists at scan position ' + step.position : 'no coefficient here, the scan moves on'}`
+      }
+      if (step.kind === 'last') {
+        return `${where}: last_significant_coeff_flag[${step.position}] = ${step.value} — ${step.value === 1 ? `position ${step.position} is the LAST coefficient` : 'more significant positions follow'}`
+      }
+      return `${where}: coefficient at scan position ${step.position} = ${step.value} (${step.bins.length} bins — the magnitude's context bins and the bypass sign)`
+    }
     case 'avc:cavlc': {
       const where = `${step.plane === 0 ? 'luma' : step.plane === 1 ? 'Cb' : 'Cr'} block ${step.block}${step.isDc ? ' DC' : ''} of MB (${step.mbRow},${step.mbCol})`
       if (step.kind === 'coeff-token') {

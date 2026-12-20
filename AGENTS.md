@@ -254,8 +254,8 @@ The rules that were violated and must not be again:
 | A simpler image tab (PNG-like) | `ImagePanel.vue` | residual/alpha toggles in the info line's right group |
 | Channel/plane views (JPEG-like) | `JpegImagePanel.vue` | right-aligned channel buttons in the header row |
 | An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags |
-| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions |
-| A codes/tables tab | `AvcCavlcDetail.vue`, `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes |
+| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
+| A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
@@ -302,8 +302,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   own codes (mb_type, mode signals, CBP, qp) ride the `avc:mb` step as
   scrubbable code records; one `avc:row` step per MB row right after the
   row's last VLC code (the Image tab reveals rows with the cursor). CABAC
-  reuses the same shape: bins as timeline steps, contexts/arithmetic in
-  the codes tab.
+  reuses the same shape exactly: one hot `avc:cabac` step per residual
+  READ (a coded_block_flag, one significant_coeff_flag, one
+  last_significant_coeff_flag, or one coefficient's whole level
+  magnitude+sign group — the per-READ granularity mirrors CAVLC, not
+  per-bin), the MB's header codes on `avc:mb` with their bins (the
+  engine trace) riding each code record. The EC view (interval bar,
+  probability, renorm) lives INLINE in the codes tab — the user's
+  decision: it changes per substep, so it sits with the substepper —
+  and the ~460-context drifting grid is the Contexts tab (the
+  LzmaModelPanel treatment).
 
 ---
 

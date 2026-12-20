@@ -2658,6 +2658,32 @@ export interface AvcMbCode {
    *  neighbors and the skip arithmetic, captured where the
    *  reconstruction actually derives the mode. */
   derivation?: AvcModeDerivation
+  /** CABAC: this element's bins, in decode order (the EC strip's
+   *  payload — one record per bin the engine decoded). */
+  bins?: AvcCodeBin[]
+  /** CABAC: the engine state after the element's last bin. */
+  rangeAfter?: number
+  offsetAfter?: number
+}
+
+/** One decoded CABAC bin's engine trace (a header code's or a read
+ *  step's): what the interval was, which context decided, and how the
+ *  bin remade it. The EC view's payload. */
+export interface AvcCodeBin {
+  /** The context index (null: a bypass bin — equal probability, no
+   *  context; the terminate bins also carry null). */
+  ctxIdx: number | null
+  bin: 0 | 1
+  /** The context's state before the bin (bypass/terminate: −1). */
+  stateBefore: number
+  valMps: 0 | 1
+  /** codIRange / codIOffset before the bin. */
+  rangeBefore: number
+  offsetBefore: number
+  /** The LPS sub-interval (bypass: 0; the interval halves). */
+  rLps: number
+  /** How many renormalization shifts this bin consumed. */
+  renormBits: number
 }
 
 /** One intra-pred-mode code's derivation: rem enumerates the modes
@@ -2732,6 +2758,47 @@ export interface AvcRowStep extends StepBase {
   mbRow: number
   /** The deblocking filter state at this row. */
   filter: boolean
+}
+
+/** One CABAC residual read — a HOT step (per read, like CAVLC's
+ *  avc:cavlc: a coded_block_flag, one significant_coeff_flag, one
+ *  last_significant_coeff_flag, or one coefficient's whole level
+ *  magnitude+sign group). Descriptions and bit-fields derive lazily.
+ *  The bins carry the engine trace (the EC view's payload). */
+export interface AvcCabacStep extends StepBase {
+  type: 'avc:cabac'
+  kind: 'cbf' | 'sig' | 'last' | 'level'
+  mbIndex: number
+  mbRow: number
+  mbCol: number
+  /** 0 luma, 1 Cb, 2 Cr. */
+  plane: 0 | 1 | 2
+  /** The block within the MB (its raster index for 4×4 luma; the 8×8
+   *  index for the 64-coefficient blocks). */
+  block: number
+  isDc?: boolean
+  /** The residual category: 0 luma DC16, 1 luma AC16, 2 luma 4×4,
+   *  3 chroma DC, 4 chroma AC, 5 luma 8×8. */
+  cat: number
+  /** sig/last: the scan position the flag was read for. level: the
+   *  coefficient's scan position. cbf: absent. */
+  position?: number
+  /** cbf: 1 = coded. sig: 1 = a coefficient exists here. last: 1 =
+   *  this is the last coefficient. level: the decoded SIGNED level. */
+  value: number
+  /** cbf: the neighboring blocks' coded state that set the context
+   *  (the increment derivation — the honest "why this context"). */
+  leftCoded?: boolean
+  topCoded?: boolean
+  /** level: the node context (0..4) in effect before this
+   *  coefficient's greater1 bin. */
+  nodeCtx?: number
+  /** The read's bins — the engine trace, in decode order. */
+  bins: AvcCodeBin[]
+  /** The engine state after the read's last bin (the bins carry the
+   *  before states; this closes the last one). */
+  rangeAfter: number
+  offsetAfter: number
 }
 
 /** One field of an MP4 box — a REAL byte-aligned big-endian layout. */
@@ -3411,6 +3478,7 @@ export type DecodeStep =
   | AvcFieldStep
   | AvcMbStep
   | AvcCavlcStep
+  | AvcCabacStep
   | AvcRowStep
   | Vp8UncompressedStep
   | Vp8FieldStep

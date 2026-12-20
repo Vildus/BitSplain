@@ -1388,7 +1388,31 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('coded blocks', `luma AC 0x${step.cbpLuma.toString(16)}, chroma ${step.cbpChroma === 0 ? 'none' : step.cbpChroma === 1 ? 'DC only' : 'DC + AC'}`)
       push('mb_qp_delta', `${step.qpDelta >= 0 ? '+' : '−'}${Math.abs(step.qpDelta)}`)
       push('codes', `${step.codes.length} — the Blocks & Codes tab walks them`)
-      push('decoder', 'CAVLC')
+      push('decoder', step.codes.some((c) => c.kind === 'cabac') ? 'CABAC' : 'CAVLC')
+      break
+    }
+    case 'avc:cabac': {
+      push('decoder', 'CABAC')
+      push('macroblock', `(${step.mbRow},${step.mbCol}) — index ${step.mbIndex}`)
+      push('block', `${step.plane === 0 ? 'luma' : step.plane === 1 ? 'Cb' : 'Cr'} ${step.block}${step.isDc ? ' DC' : ''} — category ${step.cat}`)
+      if (step.kind === 'cbf') {
+        push('read', `coded_block_flag = ${step.value}`)
+        push('context inc', `left ${step.leftCoded ? 'coded' : 'empty'} + 2 × top ${step.topCoded ? 'coded' : 'empty'}`)
+      } else if (step.kind === 'sig') {
+        push('read', `significant_coeff_flag[${step.position}] = ${step.value}`)
+      } else if (step.kind === 'last') {
+        push('read', `last_significant_coeff_flag[${step.position}] = ${step.value}`)
+      } else {
+        push('read', `level at scan position ${step.position} = ${step.value}`)
+        push('node context', `${step.nodeCtx} (before this coefficient's greater1 bin)`)
+      }
+      const ctxBins = step.bins.filter((b) => b.ctxIdx !== null)
+      push('bins', `${step.bins.length} (${ctxBins.length} context-coded, ${step.bins.length - ctxBins.length} bypass)`)
+      if (ctxBins.length > 0) {
+        const states = ctxBins.map((b) => `${b.ctxIdx}:${b.stateBefore}→${b.bin === b.valMps ? 'MPS' : 'LPS'}`)
+        push('contexts', states.join(' '))
+      }
+      push('interval after', `range ${step.rangeAfter} · offset ${step.offsetAfter}`)
       break
     }
     case 'avc:cavlc': {

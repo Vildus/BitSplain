@@ -23,7 +23,7 @@ import { computed } from 'vue'
 
 import { avcDequantBlock, avcQuantFactors } from '@/lib/avc/reconstruct'
 import type { AvcMb } from '@/lib/avc/mb-layer'
-import { INTRA_16x16_MODES, INTRA_CHROMA_MODES, INTRA_4x4_MODES } from '@/lib/avc/mb-layer'
+import { INTRA_16x16_MODES, INTRA_CHROMA_MODES, INTRA_4x4_MODES, LUMA_BLOCK_ORDER } from '@/lib/avc/mb-layer'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -33,11 +33,12 @@ const timeline = useTimelineStore()
 const model = computed(() => fileStore.activeAvcFrame)
 
 /** The macroblock at the cursor (the avc:mb step's own, or the owner
- *  of the VLC read under the cursor). */
+ *  of the residual read under the cursor — CAVLC's VLC reads and
+ *  CABAC's bin reads alike). */
 const currentMb = computed<AvcMb | null>(() => {
   const m = model.value
   const step = timeline.currentStep
-  if (!m || !step || (step.type !== 'avc:mb' && step.type !== 'avc:cavlc')) return null
+  if (!m || !step || (step.type !== 'avc:mb' && step.type !== 'avc:cavlc' && step.type !== 'avc:cabac')) return null
   return m.mbs.find((mb) => mb.mbIndex === step.mbIndex) ?? null
 })
 
@@ -80,10 +81,20 @@ const progress = computed<Map<string, BlockProgress> | null>(() => {
   const steps = timeline.steps
   const cur = timeline.current
   const map = new Map<string, BlockProgress>()
+  /** The cat-5 reads' per-sub-block level counter (the k-th level of
+   *  a sub-block = the k-th nonzero in its scan order). */
+  const cat5Counts = new Map<string, number>()
   for (let i = range.start; i < range.end && i < steps.length; i++) {
     const s = steps[i]!
-    if (s.type !== 'avc:cavlc') continue
-    const key = keyOf(s.plane, s.block, s.isDc)
+    if (s.type !== 'avc:cavlc' && s.type !== 'avc:cabac') continue
+    let key = keyOf(s.plane, s.block, s.isDc)
+    if (s.type === 'avc:cabac' && s.cat === 5) {
+      // The 8×8 reads reference the QUADRANT (block = the 8×8 index,
+      // position = the 64-scan); the model's blocks are the split
+      // 4×4 sub-blocks — position p → sub p&3, cell p>>2.
+      const sub = (s.position ?? 0) & 3
+      key = keyOf(0, LUMA_BLOCK_ORDER[s.block * 4 + sub]!, false)
+    }
     let p = map.get(key)
     if (!p) {
       p = { values: new Map(), lastIndex: i }
@@ -91,7 +102,17 @@ const progress = computed<Map<string, BlockProgress> | null>(() => {
     }
     p.lastIndex = i
     if (i > cur) continue
-    if (s.kind === 't1' || s.kind === 'level') p.values.set(s.k ?? 0, s.value ?? 0)
+    if (s.type === 'avc:cavlc') {
+      if (s.kind === 't1' || s.kind === 'level') p.values.set(s.k ?? 0, s.value ?? 0)
+    } else if (s.kind === 'level') {
+      if (s.cat === 5) {
+        const k = cat5Counts.get(key) ?? 0
+        cat5Counts.set(key, k + 1)
+        p.values.set(k, s.value)
+      } else {
+        p.values.set(s.position ?? 0, s.value)
+      }
+    }
   }
   return map
 })
@@ -209,9 +230,14 @@ const currentBlock = computed<{ plane: 0 | 1 | 2; block: number; isDc: boolean }
   let last: { plane: 0 | 1 | 2; block: number; isDc: boolean } | null = null
   for (let i = range.start; i < range.end && i < steps.length; i++) {
     const s = steps[i]!
-    if (s.type !== 'avc:cavlc') continue
+    if (s.type !== 'avc:cavlc' && s.type !== 'avc:cabac') continue
     if (i > cur) break
-    last = { plane: s.plane, block: s.block, isDc: s.isDc === true }
+    if (s.type === 'avc:cabac' && s.cat === 5) {
+      const sub = (s.position ?? 0) & 3
+      last = { plane: 0, block: LUMA_BLOCK_ORDER[s.block * 4 + sub]!, isDc: false }
+    } else {
+      last = { plane: s.plane, block: s.block, isDc: s.isDc === true }
+    }
   }
   return last
 })
@@ -224,6 +250,15 @@ const crop = computed<{ x0: number; y0: number; side: number; plane: 0 | 1 | 2 }
   const cb = currentBlock.value
   if (!mb || !cb || cb.isDc) return null
   if (cb.plane === 0) {
+    if (mb.transform8x8) {
+      // The 8×8 quadrant containing the followed sub-block.
+      return {
+        x0: mb.mbCol * 16 + (Math.floor(cb.block / 4) % 2) * 8,
+        y0: mb.mbRow * 16 + Math.floor(cb.block / 8) * 8,
+        side: 8,
+        plane: 0,
+      }
+    }
     const raster = mb.isI16x16 ? cb.block - 1 : cb.block
     return {
       x0: mb.mbCol * 16 + (raster % 4) * 4,

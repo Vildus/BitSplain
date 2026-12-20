@@ -648,6 +648,10 @@ export const useFileStore = defineStore('file', () => {
   /** MP4 only: did the current sample open decode cleanly? */
   const avcSampleOk = computed(() => activeAvcSampleIndex.value >= 0)
 
+  /** MP4 only: is the open sample's slice CABAC-coded? (The codes tab
+   *  dispatches on this — the arithmetic view vs the VLC view.) */
+  const avcSampleCabac = computed(() => activeAvcFrame.value?.entropy === 'cabac')
+
   /**
    * Animated WebP only: decode (or fetch from cache) the given frame
    * and make it the model (and so the timeline scope).
@@ -811,6 +815,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvcFrame,
     activeAvcSampleIndex,
     avcSampleOk,
+    avcSampleCabac,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,

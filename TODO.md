@@ -161,9 +161,21 @@ Remaining, in order:
   trace exactly (21,773 bins); the I-frame reconstructs byte-exactly
   vs ffmpeg (pre-filter AND deblocked) and the sample OPENS in the
   app (the click test now asserts the walk, not a rejection).
-  Remaining: per-bin hot timeline steps, the EC tab
-  (interval/probability/renorm views), contexts as living grids, the
-  bins in the codes tab. **Real-world shakeout (after the user's
+  **The entropy UI is done (the S5 epilogue):** one hot `avc:cabac`
+  step per residual READ (cbf / significant_coeff_flag /
+  last_significant_coeff_flag / one coefficient's level group — the
+  CAVLC per-read granularity, not per-bin), each carrying its bins
+  (the engine trace: ctxIdx, states, range/offset, renorms); the
+  codes tab is the CABAC view (`AvcCabacDetail.vue`, dispatched by
+  entropy mode) with the EC indicator INLINE (`AvcCabacEc.vue` —
+  the interval bar, the state adaptation, the range strip; the
+  user's decision: it changes per substep, so it sits with the
+  substepper) and the context-init table; the Contexts tab
+  (`AvcContextsPanel.vue`) is the ~460-context drifting grid (the
+  LZMA model panel's replay pattern — `buildCabacStates`, pinned by
+  the self-checking unit test); the DCT tab's fill-in follows the
+  level reads (the cat-5 8×8 reads translated to the split
+  sub-blocks). **Real-world shakeout (after the user's
   bad-examples files decoded as glitch art): every I-frame of every
   real file now reconstructs byte-exactly** — the fixes: the AC16
   cbf=0 path recorded its zero at the raw block id (clobbering the

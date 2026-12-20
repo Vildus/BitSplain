@@ -39,11 +39,13 @@ describe('opening a CABAC sample', () => {
     expect(m.error).toBeUndefined()
     expect(fileStore.activeAvcSampleIndex).toBe(0)
     // The scope REPLACES the container: the sample's own steps —
-    // NALs, slice fields, and the MB walk (the bins ride the avc:mb
-    // steps as code records).
+    // NALs, slice fields, the MB walk, and the residual reads (one
+    // avc:cabac step per coded_block_flag / significance-map flag /
+    // level — exactly where CAVLC's avc:cavlc reads sit).
     expect(timeline.steps.some((s) => s.type === 'mp4:box')).toBe(false)
     expect(timeline.steps.some((s) => s.type === 'avc:mb')).toBe(true)
-    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb' || s.type === 'avc:row')).toBe(true)
+    expect(timeline.steps.some((s) => s.type === 'avc:cabac')).toBe(true)
+    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb' || s.type === 'avc:cabac' || s.type === 'avc:row')).toBe(true)
     expect(timeline.current).toBe(0)
 
     // The breadcrumb returns to the container.

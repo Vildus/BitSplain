@@ -342,5 +342,52 @@ test.describe('MP4 files', () => {
       timeline.goTo(idx)
     })
     await expect(page.getByTestId('avc-modes-readout')).toContainText('decoding MB (0,0)')
+
+    // The codes tab is the CABAC view: the bins, the EC strip inline
+    // (the interval bar), and the context table.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('avc-cabac-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-cabac-mb-codes')).toBeVisible()
+    await expect(page.getByTestId('avc-cabac-panel')).toContainText('CABAC')
+    await expect(page.getByTestId('avc-ec-strip')).toBeVisible()
+    await expect(page.getByTestId('avc-ec-interval')).toBeVisible()
+    await expect(page.getByTestId('avc-context-table')).toBeVisible()
+    await expect(page.getByTestId('avc-context-table')).toContainText('coded_block_flag')
+
+    // Jump to a residual read: the read anatomy + the block chips.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string; kind?: string }) => s.type === 'avc:cabac' && s.kind === 'level')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-cabac-read-anatomy')).toBeVisible()
+    await expect(page.getByTestId('avc-cabac-read-anatomy')).toContainText('level[')
+    await expect(page.getByTestId('avc-cabac-block-chips')).toBeVisible()
+    await expect(page.getByTestId('avc-ec-strip')).toBeVisible()
+
+    // The Contexts tab: the drifting grid of contexts.
+    await page.getByTestId('tab-contexts').click()
+    await expect(page.getByTestId('avc-contexts-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-contexts-cbf')).toBeVisible()
+    await expect(page.getByTestId('avc-contexts-sig')).toBeVisible()
+    const ctxCells = await page.getByTestId('avc-contexts-panel').locator('[data-testid^="avc-ctx-"]').count()
+    expect(ctxCells).toBeGreaterThan(50)
+
+    // The DCT tab follows the read steps (the fill-in-one-at-a-time
+    // over the CABAC level reads, like CAVLC's VLC reads).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string; kind?: string }) => s.type === 'avc:cabac' && s.kind === 'level')
+      timeline.goTo(idx)
+    })
+    await page.getByTestId('tab-avcdct').click()
+    await expect(page.getByTestId('avc-dct-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-coeff-blocks')).toBeVisible()
   })
 })
