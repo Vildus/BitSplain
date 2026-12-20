@@ -198,7 +198,7 @@ describe('AvcCavlcDetail', () => {
     expect(auto.classes()).toContain('bg-sky-600')
   })
 
-  it('shows the level code\'s structured decomposition (why there is no table)', () => {
+  it('shows the level code\'s structured decomposition (the slot swap: no table on levels)', () => {
     openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'level')
     const wrapper = mount(AvcCavlcDetail)
     const anatomy = wrapper.find('[data-testid="avc-level-anatomy"]')
@@ -206,17 +206,55 @@ describe('AvcCavlcDetail', () => {
     expect(anatomy.text()).toContain('NOT table-coded')
     expect(anatomy.text()).toContain('leading zero')
     expect(anatomy.text()).toContain('suffixLength')
-    // The explainer sits at the panel's BOTTOM (after the VLC table
-    // section) — its appearing never shoves the table down (the
-    // §4.2 rule for variable-height content).
-    const levelPos = wrapper.findAll('[data-testid="avc-level-anatomy"]')[0]!.element
-    const tablePos = wrapper.find('[data-testid="avc-vlc-table"]').element
-    // The table PRECEDES the explainer in document order.
-    expect(tablePos.compareDocumentPosition(levelPos) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    // The SLOT SWAP: a level read has no table — the section HIDES
+    // (its explainer takes the slot, right below the dl, on screen).
+    expect(wrapper.find('[data-testid="avc-vlc-table"]').exists()).toBe(false)
     // The block-chips row never wraps — a horizontal scroller.
     const chips = wrapper.find('[data-testid="avc-block-chips"]')
     expect(chips.exists()).toBe(true)
     expect(chips.classes()).toContain('overflow-x-auto')
+  })
+
+  it('a PINNED table survives the slot swap (browsing wins)', async () => {
+    const timeline = openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'coeff-token')
+    const wrapper = mount(AvcCavlcDetail)
+    // Pin, then scrub to a level read: the table STAYS, the level
+    // explainer drops below it.
+    await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
+    const levelIdx = timeline.steps.findIndex((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === 'level')
+    timeline.goTo(levelIdx)
+    await nextTick()
+    const table = wrapper.find('[data-testid="avc-vlc-table"]')
+    expect(table.exists()).toBe(true)
+    expect(table.text()).toContain('pinned')
+    const anatomy = wrapper.find('[data-testid="avc-level-anatomy"]')
+    expect(anatomy.exists()).toBe(true)
+    // The table PRECEDES the explainer in document order.
+    expect(
+      (table.element as HTMLElement).compareDocumentPosition(anatomy.element as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0)
+  })
+
+  it('the anatomy rows are a FIXED set — six rows at every read kind, the rest disabled', () => {
+    const kinds: AvcCavlcStep['kind'][] = ['coeff-token', 't1', 'level', 'total-zeros', 'run-before']
+    for (const kind of kinds) {
+      openAt((s) => s.type === 'avc:cavlc' && (s as AvcCavlcStep).kind === kind)
+      const wrapper = mount(AvcCavlcDetail)
+      const dl = wrapper.find('[data-testid="avc-code-rows"]')
+      expect(dl.exists(), `${kind}: the rows block`).toBe(true)
+      const dts = dl.findAll('dt')
+      const dds = dl.findAll('dd')
+      // Six fixed rows — the height never changes between kinds.
+      expect(dts.length, `${kind}: six rows`).toBe(6)
+      expect(dds.length, `${kind}: six values`).toBe(6)
+      expect(dts.map((d) => d.text())).toEqual(['code', 'nC', 'level_prefix', 'value', 'total_zeros', 'run'])
+      // The applicable row is live, the others disabled (dimmed,
+      // with a placeholder naming why).
+      const disabled = dts.filter((d) => d.classes().includes('text-slate-600'))
+      expect(disabled.length, `${kind}: some disabled rows`).toBeGreaterThan(0)
+      expect(dds.some((d) => d.classes().includes('text-slate-600')), `${kind}: dimmed placeholders`).toBe(true)
+    }
   })
 
   it('shows the t1 sign bit\'s explanation (a raw bit, no code)', () => {

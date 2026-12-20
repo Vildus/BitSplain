@@ -224,16 +224,25 @@ const activeVariant = computed<CavlcVariant | null>(() => {
   return CAVLC_VARIANTS.find((v) => v.key === key) ?? CAVLC_VARIANTS[0]!
 })
 
-/** Why this table is shown — the caption spells out the rule. */
+/** Whether the VLC table section renders — the SLOT SWAP: table-coded
+ *  reads (and steps without VLC context, where the sticky last table
+ *  explains itself) show it; a t1/level read HIDES it and lets its own
+ *  explainer take the slot (right below the dl — on screen, not below
+ *  a table it doesn't use). A PINNED table overrides: browsing wins,
+ *  the explainer then drops below it. */
+const showTable = computed(
+  () =>
+    activeVariant.value !== null &&
+    (cavlcStep.value === null || stepVariant.value !== null || pinnedKey.value !== null),
+)
+
+/** Why this table is shown — the caption spells out the rule. (On
+ *  t1/level reads the table is hidden unless pinned — those branches
+ *  can only show a pin.) */
 const activeReason = computed(() => {
   const step = cavlcStep.value
   if (pinnedKey.value) return 'pinned — click auto to follow the decode again'
   if (!step) return mbStep.value ? 'the macroblock codes are Exp-Golomb, not table reads — the last table stays' : 'no table context at this step'
-  if (!stepVariant.value) {
-    return step.kind === 't1'
-      ? 'this read is a RAW SIGN BIT, not a code — the last table stays'
-      : 'this read is a STRUCTURED LEVEL CODE, not a table — the last table stays'
-  }
   return 'the current read decodes from it'
 })
 
@@ -505,12 +514,17 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
         >{{ KIND_LABELS[s.kind] }}{{ s.kind === 'level' || s.kind === 't1' ? ` ${s.value}` : s.kind === 'coeff-token' ? ` ${s.totalCoeff}c` : '' }}</span>
       </div>
 
-      <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs">
+      <!-- The anatomy rows — a FIXED set (six rows, always rendered),
+           the non-applicable ones DISABLED (dimmed, with a placeholder
+           naming why): stepping between read kinds never changes this
+           block's height (§4.2's deactivation rule). -->
+      <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs" data-testid="avc-code-rows">
         <dt class="text-slate-500">code</dt>
         <dd class="font-mono text-slate-200">
           {{ cavlcStep.code !== undefined ? binary(cavlcStep.code, cavlcStep.codeLen) : `${cavlcStep.codeLen} bits` }}
           <span class="text-slate-500">({{ cavlcStep.codeLen }} bits)</span>
         </dd>
+
         <template v-if="cavlcStep.kind === 'coeff-token'">
           <dt class="text-slate-500">nC</dt>
           <dd>
@@ -521,28 +535,60 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
             </span>
           </dd>
         </template>
+        <template v-else>
+          <dt class="text-slate-600">nC</dt>
+          <dd class="text-slate-600">only the coeff_token read uses the neighbor context</dd>
+        </template>
+
         <template v-if="cavlcStep.kind === 'level'">
           <dt class="text-slate-500">level_prefix</dt>
           <dd>{{ cavlcStep.levelPrefix }} zeros + the terminating 1, then {{ cavlcStep.suffixLength }} suffix bits</dd>
-          <dt class="text-slate-500">value</dt>
-          <dd>{{ cavlcStep.value }}</dd>
         </template>
+        <template v-else>
+          <dt class="text-slate-600">level_prefix</dt>
+          <dd class="text-slate-600">only level codes are structured (a leading-zeros prefix + a suffix)</dd>
+        </template>
+
+        <template v-if="cavlcStep.kind === 'level' || cavlcStep.kind === 't1'">
+          <dt class="text-slate-500">value</dt>
+          <dd class="font-mono text-slate-200">
+            {{ cavlcStep.value }}<span v-if="cavlcStep.kind === 't1'" class="text-slate-500"> — the ±1's sign (0 = +1, 1 = −1)</span>
+          </dd>
+        </template>
+        <template v-else>
+          <dt class="text-slate-600">value</dt>
+          <dd class="text-slate-600">this read's value is its code's meaning (the table)</dd>
+        </template>
+
         <template v-if="cavlcStep.kind === 'total-zeros'">
           <dt class="text-slate-500">total_zeros</dt>
           <dd>{{ cavlcStep.totalZeros }}</dd>
         </template>
+        <template v-else>
+          <dt class="text-slate-600">total_zeros</dt>
+          <dd class="text-slate-600">read between the levels and the runs</dd>
+        </template>
+
         <template v-if="cavlcStep.kind === 'run-before'">
           <dt class="text-slate-500">run</dt>
           <dd>{{ cavlcStep.run }} zeros — the coefficient lands at zigzag {{ cavlcStep.zigzag }} ({{ cavlcStep.zerosLeft }} were left)</dd>
         </template>
+        <template v-else>
+          <dt class="text-slate-600">run</dt>
+          <dd class="text-slate-600">read after total_zeros, walking the zero runs</dd>
+        </template>
       </dl>
     </section>
 
-    <!-- The VLC tables — one view, never disappearing (the JPEG DCT
-         treatment: chips pin, the last table stays, the caption says
-         why). -->
-    <section v-if="activeVariant" class="space-y-2" data-testid="avc-vlc-table">
-      <div class="flex flex-wrap items-center gap-1">
+    <!-- The VLC tables — one view (the JPEG DCT-tab treatment: chips
+         pin, the caption says why). The SLOT SWAP: this section hides
+         on t1/level reads (their explainer takes the slot) unless a
+         table is PINNED — browsing wins, the explainer then drops
+         below. The chip rows NEVER wrap (a horizontal scroller — the
+         total_zeros family has 18 variants; wrapping would change
+         the section's height when the family switches). -->
+    <section v-if="showTable && activeVariant" class="space-y-2" data-testid="avc-vlc-table">
+      <div class="flex gap-1 overflow-x-auto pb-1">
         <AutoFollowChip
           :active="pinnedKey === null"
           active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
@@ -554,7 +600,7 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
           v-for="(label, family) in FAMILY_LABELS"
           :key="family"
           type="button"
-          class="rounded border px-1.5 py-0.5 text-[10px]"
+          class="shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px]"
           :class="
             family === activeVariant.family
               ? pinnedKey
@@ -568,17 +614,13 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
         >
           {{ label }}
         </button>
-        <span class="text-[10px] text-slate-500">
-          CAVLC's tables are fixed in the spec and selected by context — not Huffman trees built
-          from this file
-        </span>
       </div>
-      <div class="flex flex-wrap items-center gap-1">
+      <div class="flex gap-1 overflow-x-auto pb-1">
         <button
           v-for="v in familyVariants"
           :key="v.key"
           type="button"
-          class="rounded border px-1.5 py-0.5 text-[10px]"
+          class="shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px]"
           :class="
             v.key === activeVariant.key
               ? pinnedKey
@@ -594,7 +636,8 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
         </button>
       </div>
       <p class="text-[10px] text-slate-500">
-        {{ activeVariant.info.alphabet }} — {{ activeVariant.spec }} ·
+        CAVLC's tables are fixed in the spec and selected by context — not Huffman trees built
+        from this file · {{ activeVariant.info.alphabet }} — {{ activeVariant.spec }} ·
         {{ activeReason }}
       </p>
       <div class="flex flex-wrap items-start gap-4">
