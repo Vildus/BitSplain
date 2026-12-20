@@ -66,60 +66,120 @@ export function familyOfCtx(ctxIdx: number): CabacContextFamily | null {
   return null
 }
 
-/** Every context this decode used (the Contexts tab shows exactly
- *  these — no dead contexts from unused syntax elements). */
-export function usedContexts(steps: readonly DecodeStep[]): Set<number> {
-  const used = new Set<number>()
-  for (const step of steps) {
-    if (step.type === 'avc:cabac') {
-      for (const b of step.bins) if (b.ctxIdx !== null) used.add(b.ctxIdx)
-    } else if (step.type === 'avc:mb') {
-      for (const c of step.codes) {
-        for (const b of c.bins ?? []) if (b.ctxIdx !== null) used.add(b.ctxIdx)
-      }
-    }
-  }
-  return used
+/** The flattened bins of a decode, typed-array backed — the replay's
+ *  and the grid's ONE-TIME walk of the steps (WeakMap-cached on the
+ *  steps array; a real video's first frame carries half a million
+ *  bins, and iterating them through Vue's reactive proxies per
+ *  cursor move was the 0.5 s/step freeze). */
+export interface CabacTimeline {
+  /** The bin count. */
+  length: number
+  /** Per bin: the context index (−1 = bypass/terminate). */
+  ctxIdx: Int32Array
+  /** Per bin: its value and the context's valMps. */
+  bin: Uint8Array
+  valMps: Uint8Array
+  /** Per bin: the context's state before it (bypass: −1). */
+  stateBefore: Int16Array
+  /** Per step: the flat index of its first bin (`length + 1`
+   *  entries — step s's bins are [stepBins[s], stepBins[s+1])). */
+  stepBins: Uint32Array
+  /** The step each bin rode on. */
+  stepIndex: Uint32Array
+  /** The contexts this decode uses, ascending. */
+  used: number[]
 }
 
-/** All bins of a decode, in decode order — the replay's input (the
- *  MB codes' bins and the read steps' bins, timeline order). */
-function* allBins(steps: readonly DecodeStep[], upto: number): Generator<AvcCodeBin> {
-  for (let i = 0; i <= upto && i < steps.length; i++) {
-    const step = steps[i]!
+const timelines = new WeakMap<readonly DecodeStep[], CabacTimeline>()
+
+/** The flattened timeline of a decode (cached — the flatten walks
+ *  the steps once; pass the RAW steps array when inside Vue). */
+export function cabacTimeline(steps: readonly DecodeStep[]): CabacTimeline {
+  const cached = timelines.get(steps)
+  if (cached) return cached
+  // Count first, then fill — the arrays are exact-size.
+  let length = 0
+  for (const step of steps) {
+    if (step.type === 'avc:cabac') length += step.bins.length
+    else if (step.type === 'avc:mb') {
+      for (const c of step.codes) length += c.bins?.length ?? 0
+    }
+  }
+  const tl: CabacTimeline = {
+    length,
+    ctxIdx: new Int32Array(length),
+    bin: new Uint8Array(length),
+    valMps: new Uint8Array(length),
+    stateBefore: new Int16Array(length),
+    stepBins: new Uint32Array(steps.length + 1),
+    stepIndex: new Uint32Array(length),
+    used: [],
+  }
+  const usedSet = new Set<number>()
+  let j = 0
+  for (let s = 0; s < steps.length; s++) {
+    tl.stepBins[s] = j
+    const step = steps[s]!
+    const emit = (b: AvcCodeBin): void => {
+      tl.ctxIdx[j] = b.ctxIdx ?? -1
+      tl.bin[j] = b.bin
+      tl.valMps[j] = b.valMps
+      tl.stateBefore[j] = b.stateBefore
+      tl.stepIndex[j] = s
+      if (b.ctxIdx !== null) usedSet.add(b.ctxIdx)
+      j++
+    }
     if (step.type === 'avc:cabac') {
-      for (const b of step.bins) yield b
+      for (const b of step.bins) emit(b)
     } else if (step.type === 'avc:mb') {
       for (const c of step.codes) {
-        for (const b of c.bins ?? []) yield b
+        for (const b of c.bins ?? []) emit(b)
       }
     }
   }
+  tl.stepBins[steps.length] = j
+  tl.used = [...usedSet].sort((a, b) => a - b)
+  timelines.set(steps, tl)
+  return tl
+}
+
+/** Every context this decode used (the Contexts tab shows exactly
+ *  these — no dead contexts from unused syntax elements). Cached in
+ *  the flattened timeline. */
+export function usedContexts(steps: readonly DecodeStep[]): Set<number> {
+  return new Set(cabacTimeline(steps).used)
 }
 
 /** The contexts' states AS OF the timeline cursor: replay every bin's
- * transition from the slice-QP init (the LZMA model panel's exact
- * pattern — bins carry their stateBefore, so the replay is exact and
- * self-checking). */
+ *  transition from the slice-QP init (the LZMA model panel's exact
+ *  pattern — bins carry their stateBefore, so the replay is exact and
+ *  self-checking). The tight typed-array loop (no generator, no
+ *  proxies) keeps a real frame's half-million-bin replay in single
+ *  milliseconds. */
 export function buildCabacStates(
   steps: readonly DecodeStep[],
   upto: number,
   sliceQp: number,
 ): CabacContext[] {
+  const tl = cabacTimeline(steps)
   const states = initCabacContexts(sliceQp)
-  for (const b of allBins(steps, upto)) {
-    if (b.ctxIdx === null) continue // bypass: no context to adapt
-    const ctx = states[b.ctxIdx]!
+  // The replay boundary: the end of step `upto`'s bins.
+  const end = tl.stepBins[Math.min(upto + 1, tl.stepBins.length - 1)]!
+  for (let i = 0; i < end; i++) {
+    const c = tl.ctxIdx[i]!
+    if (c < 0) continue // bypass: no context to adapt
+    const ctx = states[c]!
+    const before = tl.stateBefore[i]!
     // The bins record their stateBefore — a mismatch means the
     // replay diverged from the walk (a bug, not a rendering issue).
-    if (b.stateBefore !== -1 && b.stateBefore !== ctx.state) {
+    if (before !== -1 && before !== ctx.state) {
       throw new Error(
-        `CABAC state replay diverged at context ${b.ctxIdx}: expected ${b.stateBefore}, replay has ${ctx.state}`,
+        `CABAC state replay diverged at context ${c}: expected ${before}, replay has ${ctx.state}`,
       )
     }
     // The transition: the MPS path (bin === valMps) or the LPS.
     ctx.state =
-      b.bin === b.valMps
+      tl.bin[i] === tl.valMps[i]
         ? TRANS_IDX_MPS[ctx.state]!
         : TRANS_IDX_LPS[ctx.state]!
   }

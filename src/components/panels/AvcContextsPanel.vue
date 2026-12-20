@@ -8,7 +8,7 @@
  * replay is exact and self-checking). Clicking a cell jumps the
  * timeline to the context's NEXT use (its next bin).
  */
-import { computed } from 'vue'
+import { computed, toRaw } from 'vue'
 
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useFileStore } from '@/stores/file-store'
@@ -21,10 +21,17 @@ const fileStore = useFileStore()
 const frame = computed(() => fileStore.activeAvcFrame)
 const sliceQp = computed(() => frame.value?.cabacSliceQp ?? 0)
 
+/** The RAW steps (see AvcCabacDetail — the flatten must not walk the
+ *  reactive proxies). */
+const rawSteps = computed<readonly DecodeStep[]>(() => toRaw(timeline.steps))
+
+/** The contexts used — cached in the flattened timeline. */
+const usedCtx = computed<Set<number>>(() => usedContexts(rawSteps.value))
+
 const statesNow = computed(() => {
   if (!frame.value || frame.value.entropy !== 'cabac') return null
   try {
-    return buildCabacStates(timeline.steps, timeline.current, sliceQp.value)
+    return buildCabacStates(rawSteps.value, timeline.current, sliceQp.value)
   } catch {
     return null
   }
@@ -32,7 +39,7 @@ const statesNow = computed(() => {
 
 /** The context families with their used cells. */
 const groups = computed(() => {
-  const used = usedContexts(timeline.steps)
+  const used = usedCtx.value
   if (!statesNow.value) return []
   return CABAC_FAMILIES.map((f) => ({
     family: f,
@@ -66,7 +73,7 @@ const activeCtx = computed<Set<number>>(() => {
 
 /** Jump to the context's next use from the cursor (its next bin). */
 function jumpToNext(ctxIdx: number): void {
-  const steps = timeline.steps
+  const steps = rawSteps.value
   for (let i = timeline.current; i < steps.length; i++) {
     const s = steps[i] as DecodeStep
     if (s.type === 'avc:cabac') {
@@ -91,7 +98,7 @@ function jumpToNext(ctxIdx: number): void {
     <header>
       <h3 class="text-sm font-bold text-slate-200">The context set, learning</h3>
       <p class="mt-1 text-[11px] text-slate-500">
-        {{ usedContexts(timeline.steps).size }} contexts this decode uses, initialized at the slice QP
+        {{ usedCtx.size }} contexts this decode uses, initialized at the slice QP
         ({{ sliceQp }}) and adapted by every bin — the grid below is their state at the timeline cursor.
         Scrub the timeline and watch them drift. Click a cell to jump to its next use.
       </p>

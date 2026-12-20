@@ -21,7 +21,7 @@
  *   which ctxIdx this element used, its (m, n) init, the state now
  *   (replayed to the cursor — the Contexts tab's shared builder).
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, toRaw } from 'vue'
 
 import SubstepScrubber from '@/components/SubstepScrubber.vue'
 import AvcCabacEc from './AvcCabacEc.vue'
@@ -29,10 +29,16 @@ import { useTimelineStore } from '@/stores/timeline-store'
 import { useFileStore } from '@/stores/file-store'
 import type { AvcCabacStep, AvcMbStep, AvcCodeBin, DecodeStep } from '@/lib/steps'
 import { INTRA_16x16_MODES, INTRA_4x4_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
-import { buildCabacStates, CABAC_FAMILIES } from '@/lib/avc/cabac-views'
+import { buildCabacStates, usedContexts, CABAC_FAMILIES } from '@/lib/avc/cabac-views'
 
 const timeline = useTimelineStore()
 const fileStore = useFileStore()
+
+/** The RAW steps array — the views' flattened-timeline cache keys on
+ *  it, and the flatten must not walk Vue's reactive proxies (a real
+ *  frame's half-million bins through proxies was the 0.5 s/step
+ *  freeze). */
+const rawSteps = computed<readonly DecodeStep[]>(() => toRaw(timeline.steps))
 
 const mbStep = computed<AvcMbStep | null>(() => {
   const step = timeline.currentStep
@@ -175,25 +181,16 @@ const activeCtx = computed<Set<number>>(() => {
   return used
 })
 
-/** Every context this decode uses (the table's full row set). */
-const usedCtx = computed<Set<number>>(() => {
-  const used = new Set<number>()
-  for (const step of timeline.steps) {
-    if (step.type === 'avc:cabac') {
-      for (const b of step.bins) if (b.ctxIdx !== null) used.add(b.ctxIdx)
-    } else if (step.type === 'avc:mb') {
-      for (const c of step.codes) for (const b of c.bins ?? []) if (b.ctxIdx !== null) used.add(b.ctxIdx)
-    }
-  }
-  return used
-})
+/** Every context this decode uses (the table's full row set —
+ *  cached in the flattened timeline, one walk per scope). */
+const usedCtx = computed<Set<number>>(() => usedContexts(rawSteps.value))
 
 /** The states at the cursor (the shared replay — the Contexts tab's
  *  builder, pinned by its own unit test). */
 const statesNow = computed(() => {
   if (!frame.value || frame.value.entropy !== 'cabac') return null
   try {
-    return buildCabacStates(timeline.steps, timeline.current, sliceQp.value)
+    return buildCabacStates(rawSteps.value, timeline.current, sliceQp.value)
   } catch {
     return null
   }
