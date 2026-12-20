@@ -289,6 +289,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['mp4', 'avc', 'container'],
   },
   {
+    id: 'mp4-cabac',
+    fileName: 'sample-mp4-cabac.mp4',
+    title: 'MP4: CABAC video',
+    description:
+      'The same four-frame testsrc2 video as the baseline sample, but high profile: the macroblock layer is CABAC — context-adaptive binary arithmetic coding. Click the I-frame in the sidebar and the slice decodes with the arithmetic engine: every macroblock\'s bins (mb_type, the prediction modes, the coded-block flags, the significance map, the levels) walk in engine order, and the frame reconstructs byte-exactly with ffmpeg\'s decode — the Image tab paints it row by row, deblocked picture first.',
+    tags: ['mp4', 'avc', 'cabac', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

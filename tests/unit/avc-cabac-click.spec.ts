@@ -1,10 +1,12 @@
 /**
  * The CABAC-click case (found with a real High-profile file,
- * Depression.mp4): clicking its only I-frame must fail VISIBLY (the
- * error banner names stage S5) and the timeline must stay where it
- * is — not silently jump to the end (the bug: the click handler
- * jumped unconditionally, and the clamped goTo landed at the last
- * step). The corpus's high-cabac fixture is the same shape.
+ * Depression.mp4): clicking its only I-frame used to fail VISIBLY
+ * (before S5, the error banner named the stage) — the bug was that
+ * the click handler jumped unconditionally, and the clamped goTo
+ * landed at the last step. Now that CABAC decodes (S5), the same
+ * click must OPEN: the scope replaces the container, the MB walk
+ * runs, and the timeline still never lies. The corpus's high-cabac
+ * fixture is the same shape.
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -16,7 +18,7 @@ import { useTimelineStore } from '@/stores/timeline-store'
 import { ensureCorpus, runScript } from '../helpers/corpus'
 
 describe('opening a CABAC sample', () => {
-  it('the error surfaces and the timeline does not jump', () => {
+  it('the CABAC keyframe opens and the timeline jumps to ITS walk', () => {
     const dir = ensureCorpus('mp4-corpus', () => {
       runScript('make-mp4-corpus.py')
     })
@@ -30,15 +32,25 @@ describe('opening a CABAC sample', () => {
     expect(m?.kind).toBe('mp4')
     if (m?.kind !== 'mp4') return
     expect(m.error).toBeUndefined()
-    const before = timeline.steps.length
+    const containerSteps = timeline.steps.length
 
-    // Click the (only) I-frame: the open fails — CABAC is stage S5.
+    // Click the (only) I-frame: the CABAC walk opens (S5).
     fileStore.openAvcSampleAt(0)
-    expect(m.error).toMatch(/CABAC.*S5/)
+    expect(m.error).toBeUndefined()
+    expect(fileStore.activeAvcSampleIndex).toBe(0)
+    // The scope REPLACES the container: the sample's own steps —
+    // NALs, slice fields, and the MB walk (the bins ride the avc:mb
+    // steps as code records).
+    expect(timeline.steps.some((s) => s.type === 'mp4:box')).toBe(false)
+    expect(timeline.steps.some((s) => s.type === 'avc:mb')).toBe(true)
+    expect(timeline.steps.every((s) => s.type === 'avc:nal' || s.type === 'avc:field' || s.type === 'avc:mb' || s.type === 'avc:row')).toBe(true)
+    expect(timeline.current).toBe(0)
+
+    // The breadcrumb returns to the container.
+    fileStore.closeAvcSample()
     expect(fileStore.activeAvcSampleIndex).toBe(-1)
-    // The timeline is UNCHANGED: no new steps, no jump (the sidebar
-    // only jumps when the open succeeded).
-    expect(timeline.steps.length).toBe(before)
+    expect(timeline.steps.length).toBe(containerSteps)
+    expect(m.error).toBeUndefined()
   })
 
   it('a CAVLC file opens cleanly and the scope REPLACES the container', () => {

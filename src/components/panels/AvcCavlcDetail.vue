@@ -81,6 +81,7 @@ const KIND_BADGES: Record<string, { label: string; cls: string }> = {
   se: { label: 'se(v)', cls: 'text-amber-300' },
   me: { label: 'me(v)', cls: 'text-violet-300' },
   u: { label: 'u(n)', cls: 'text-sky-300' },
+  cabac: { label: 'bins', cls: 'text-emerald-300' },
 }
 
 /** The selected MB code's Exp-Golomb decomposition (ue/se/me):

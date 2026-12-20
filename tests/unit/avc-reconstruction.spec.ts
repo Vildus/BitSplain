@@ -19,7 +19,7 @@ const dir = ensureCorpus('mp4-corpus', () => {
   runScript('make-mp4-corpus.py')
 })
 
-const CAVLC_FIXTURES = ['baseline-cavlc', 'main-cavlc', 'high-cavlc', 'fragmented', 'multi-keyframe', 'with-audio'] as const
+const CAVLC_FIXTURES = ['baseline-cavlc', 'main-cavlc', 'high-cavlc', 'fragmented', 'multi-keyframe', 'with-audio', 'high-cabac'] as const
 
 /** Reconstruct a sample's frame from its slice NALs. */
 function reconstructSample(bytes: Uint8Array, name: string, sampleIndex: number) {

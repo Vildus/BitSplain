@@ -284,4 +284,63 @@ test.describe('MP4 files', () => {
     const slider = page.getByTestId('avc-mb-codes').locator('input[type="range"]')
     await expect(slider).toBeVisible()
   })
+
+  test('clicking the CABAC I-frame decodes it (S5: the arithmetic walk)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('mp4-sidebar')).toContainText('4 samples · 1 sync (I-frame)')
+
+    // Click the I-frame: the CABAC slice opens (no S5 rejection
+    // anymore) and the timeline walks the sample only.
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+    const steps = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return {
+        count: timeline.steps.length,
+        types: [...new Set(timeline.steps.map((s: { type: string }) => s.type))],
+      }
+    })
+    expect(steps.types).toContain('avc:field')
+    expect(steps.types).toContain('avc:mb') // the CABAC macroblock walk
+    expect(steps.types).toContain('avc:row') // the reconstruction rows
+    expect(steps.types).not.toContain('avc:cavlc') // CABAC, not VLC
+    expect(steps.types).not.toContain('mp4:box') // the container is gone
+    await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
+
+    // The Image tab paints the reconstructed frame row by row —
+    // scrub to the LAST row step: all rows composed.
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-image-panel')).toContainText('96×64')
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.map((s: { type: string }, i: number) => ({ s, i }))
+        .filter(({ s }: { s: { type: string } }) => s.type === 'avc:row')
+        .pop()!.i
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('step-description')).toContainText('row 3 reconstructed')
+    // The final (deblocked) picture is the default view.
+    await expect(page.getByTestId('avc-view-filtered')).toHaveClass(/bg-sky-950/)
+
+    // The Macroblocks tab follows the CABAC walk too.
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('avc-modes-panel')).toContainText('6×4 macroblocks')
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-modes-readout')).toContainText('decoding MB (0,0)')
+  })
 })

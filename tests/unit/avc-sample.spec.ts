@@ -2,9 +2,9 @@
  * Opening a video sample (S3's first visible act): clicking a sync
  * sample splices its AVC steps after the container's — the NAL units,
  * the I-slice header field by field (Exp-Golomb codes as real bit
- * layouts), and an honest statement of where the walk ends. CABAC
- * samples and inter (non-sync) samples fail loudly with the stage
- * that decodes them.
+ * layouts), and an honest statement of where the walk ends. The CABAC
+ * keyframe opens with the same shape (S5); inter (non-sync) samples
+ * fail loudly with the stage that decodes them.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -65,12 +65,27 @@ describe('opening AVC samples (S3, act I)', () => {
     expect(second.length).toBeGreaterThan(5)
   })
 
-  it('CABAC and inter samples fail loudly, naming the stage', () => {
+  it('the CABAC keyframe opens with the same shape (S5)', () => {
     const cabac = readFixture('high-cabac.mp4')
     const m = decodeMp4(cabac, 'h.mp4')
-    const idx = m.videoTrack!.samples.findIndex((s) => s.sync)
-    expect(() => openAvcSample(m, cabac, idx)).toThrow(/CABAC.*S5/)
+    const track = m.videoTrack!
+    const idx = track.samples.findIndex((s) => s.sync)
+    const steps = openAvcSample(m, cabac, idx).steps
+    // The same skeleton as a CAVLC sample: NALs, slice fields, one
+    // MB step per macroblock (the bins ride as code records), ending
+    // on the reconstructed row. No CABAC rejection anymore.
+    const nals = steps.filter((s) => s.type === 'avc:nal')
+    expect((nals.at(-1) as { nalType: number }).nalType).toBe(5)
+    expect(steps.filter((s) => s.type === 'avc:field').length).toBeGreaterThanOrEqual(8)
+    const sps = track.avcC!.parsedSps[0]!
+    expect(steps.filter((s) => s.type === 'avc:mb').length).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
+    expect(steps.at(-1)?.type).toBe('avc:row')
+    // The bins are real bit strings on the codes.
+    const withBins = steps.filter((s) => s.type === 'avc:mb').filter((s) => s.codes.some((c) => c.bits.includes('0') || c.bits.includes('1')))
+    expect(withBins.length).toBeGreaterThan(0)
+  })
 
+  it('inter samples fail loudly, naming the stage', () => {
     const baseline = readFixture('baseline-cavlc.mp4')
     const m2 = decodeMp4(baseline, 'b.mp4')
     expect(() => openAvcSample(m2, baseline, 1)).toThrow(/not a sync sample.*inter-prediction epic/)

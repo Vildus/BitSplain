@@ -151,15 +151,19 @@ Remaining, in order:
   arithmetic engine, ~460 contexts as living grids, bins as timeline
   steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
   high-cabac fixture + `bad-examples/Depression.mp4` (High profile).
-  **Act 1 done:** the engine (`src/lib/avc/cabac.ts`, the spec's
-  codIRange/codIOffset form) + the generated tables (9-44/9-45a/b from
-  JM by `scripts/gen-avc-cabac-tables.py`), verified bin-for-bin
-  against a line-by-line Python mirror of JM's window formulation.
-  Remaining: the context-init (m,n) pairs from JM's ctx_tables.h, the
-  binarizations (§9.3.2), the slice-data walk (the syntax elements'
-  context derivations), the wiring into mp4-model (CABAC samples open
-  and decode byte-exactly vs ffmpeg), the bins-as-steps timeline and
-  the codes/EC tab views.
+  **Acts 1–3 done:** the engine (`src/lib/avc/cabac.ts`, the spec's
+  codIRange/codIOffset form) + the generated tables (9-44/9-45a/b, the
+  context-init (m,n) pairs and the residual offset tables from JM +
+  local ffmpeg by `scripts/gen-avc-cabac-tables.py`), verified
+  bin-for-bin against a line-by-line Python mirror of JM's window
+  formulation; the full slice-data walk (`src/lib/avc/cabac-slice.ts`)
+  — every bin of high-cabac's I-slice matches JM's instrumented
+  trace exactly (21,773 bins); the I-frame reconstructs byte-exactly
+  vs ffmpeg (pre-filter AND deblocked) and the sample OPENS in the
+  app (the click test now asserts the walk, not a rejection).
+  Remaining: per-bin hot timeline steps, the EC tab
+  (interval/probability/renorm views), contexts as living grids, the
+  bins in the codes tab.
 - Then inter-prediction (P-frames, mv prediction, ref lists), then AAC
   for full MP4 support.
 

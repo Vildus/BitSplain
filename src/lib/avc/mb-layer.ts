@@ -25,7 +25,7 @@ export interface AvcMbCodeRead {
   value: number
   meaning: string
   /** How the read was coded (the anatomy's mechanics). */
-  kind?: 'ue' | 'se' | 'me' | 'u'
+  kind?: 'ue' | 'se' | 'me' | 'u' | 'cabac'
   /** ue/se/me: the Exp-Golomb codeNum. */
   codeNum?: number
   /** The intra-mode derivations, merged at reconstruction time

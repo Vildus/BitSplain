@@ -10,6 +10,7 @@ import { removeEmulationPrevention, type AvcNal } from './nal'
 import type { AvcSps, AvcPps } from './param-sets'
 import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES, type AvcMb } from './mb-layer'
 import { CavlcReader } from './cavlc'
+import { walkCabacMbLayer } from './cabac-slice'
 
 export interface AvcSliceHeader {
   firstMbInSlice: number
@@ -69,9 +70,6 @@ export function* parseSlice(
   sps: AvcSps,
   pps: AvcPps,
 ): Generator<DecodeStep, AvcSliceHeader> {
-  if (pps.entropyCodingMode === 1) {
-    throw new Error('this sample is CABAC-coded — the arithmetic decoder is stage S5 (CAVLC samples decode now)')
-  }
   const { rbsp, origin } = removeEmulationPrevention(nal, bytes)
   const reader = new ExpGolombReader(rbsp, 1, rbsp.length)
   const firstMb = reader.readUe()
@@ -152,9 +150,40 @@ export function* parseSlice(
   // reader; positions map back to file space through the origin table.
   const mbW = sps.picWidthInMbs
   const mbH = sps.picHeightInMapUnits // frame_mbs_only — I-slices only
-  const cavlc = new CavlcReader(rbsp, reader.position)
   const map = (copyBit: number): number =>
     origin[Math.min(copyBit >> 3, origin.length - 1)]! * 8 + (copyBit & 7)
+
+  if (pps.entropyCodingMode === 1) {
+    // ---- CABAC (S5): the arithmetic walk. The slice header is
+    //  Exp-Golomb regardless; the macroblock layer's bins start at
+    //  slice_data's first bit. For I-slices cabac_init_idc is absent
+    //  (P/B only) — the engine's 9-bit init reads from here. ----
+    const walked = walkCabacMbLayer(
+      rbsp, reader.position, mbW, mbH, pps,
+      Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + qpDelta)),
+      map,
+    )
+    for (const s of walked.steps) yield s
+    return {
+      firstMbInSlice: firstMb.value,
+      sliceType: sliceType.value,
+      picParameterSetId: ppsId.value,
+      frameNum: frameNum.value,
+      idrPicId,
+      picOrderCntLsb,
+      qpDelta,
+      deblockDisabled,
+      deblockAlphaOffset,
+      deblockBetaOffset,
+      isIdr,
+      mbCount: walked.mbs.length,
+      sliceDataConsumed: true,
+      mbs: walked.mbs,
+      deblockIdc,
+    }
+  }
+
+  const cavlc = new CavlcReader(rbsp, reader.position)
   /** The raw bits of a copy-space range (from the RBSP copy — immune
    *  to emulation-prevention straddles). */
   const bitsOf = (from: number, to: number): string => {

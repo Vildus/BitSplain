@@ -13,6 +13,12 @@ import sys
 
 JM_ROOT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/opencode/jm19fresh/JM"
 HEADER = os.path.join(JM_ROOT, "ldecod", "inc", "biaridecod.h")
+# ffmpeg's sources (the corpus's own oracle version): the flat ctxIdx
+# context-init table (the spec's Table 9-12 layout) and the residual
+# context-offset tables.
+FF = sys.argv[2] if len(sys.argv) > 2 else "/tmp/opencode/mp3-shakeout/ffmpeg-src/libavcodec"
+FF_CABAC_H264 = os.path.join(FF, "h264_cabac.c")
+FF_CABAC = os.path.join(FF, "cabac.c")
 
 
 def table_of(name: str, count: int) -> list[list[int]]:
@@ -33,14 +39,62 @@ def flat_table_of(name: str, count: int) -> list[int]:
     return vals
 
 
+def ff_init_table() -> list[list[int]]:
+    """ffmpeg's cabac_context_init_I[1024][2] — the spec's flat ctxIdx
+    (slope, intercept) pairs for I-slices (Table 9-12's layout)."""
+    src = open(FF_CABAC_H264, encoding="latin-1").read()
+    m = re.search(r"cabac_context_init_I\[1024\]\[2\]\s*=\s*\{(.*?)\n\};", src, re.S)
+    assert m
+    pairs = re.findall(r"\{\s*(-?\d+),\s*(-?\d+)\s*\}", m.group(1))
+    assert len(pairs) == 1024, len(pairs)
+    return [[int(a), int(b)] for a, b in pairs]
+
+
+def ff_static_ints(src_name: str, decl: str, count: int) -> list[int]:
+    src = open(src_name, encoding="latin-1").read()
+    m = re.search(decl + r"\s*=\s*\{(.*?)\};", src, re.S)
+    assert m, decl
+    body = re.sub(r"//[^\n]*", "", m.group(1))
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    # The cells are sums ("105+0") — evaluate each.
+    vals = [int(eval(cell, {"__builtins__": {}}, {})) for cell in re.findall(r"[-\d+]+", body)]
+    assert len(vals) == count, (decl, len(vals))
+    return vals
+
+
 def fmt_rows(rows: list[list[int]]) -> str:
     return "\n".join("  [" + ", ".join(str(v) for v in row) + "]," for row in rows)
+
+
+def ff_last8() -> list[int]:
+    """The last-coefficient 8x8 context offsets — a commented SECTION
+    of ffmpeg's flat ff_h264_cabac_tables array (cabac.c)."""
+    src = open(FF_CABAC, encoding="latin-1").read()
+    i = src.index("// last_coeff_flag_offset_8x8")
+    # Skip the comment line itself — its "8x8" contains digits that
+    # would otherwise shift the table (the exact bug this replaces).
+    body = src[src.index("\n", i):]
+    vals = [int(x) for x in re.findall(r"\d+", body)[:63]]
+    assert len(vals) == 63
+    return vals
 
 
 def main() -> None:
     rps = table_of("rLPS_table_64x4", 64)
     lps = flat_table_of("AC_next_state_LPS_64", 64)
     mps = flat_table_of("AC_next_state_MPS_64", 64)
+    ctxInit = ff_init_table()
+
+    # ffmpeg's residual machinery tables (h264_cabac.c + cabac.c).
+    ff = open(FF_CABAC_H264, encoding="latin-1").read()
+    sig_off = ff_static_ints(FF_CABAC_H264, r"static const int significant_coeff_flag_offset\[2\]\[14\]", 28)
+    last_off = ff_static_ints(FF_CABAC_H264, r"static const int last_coeff_flag_offset\[2\]\[14\]", 28)
+    abs_off = ff_static_ints(FF_CABAC_H264, r"static const int coeff_abs_level_m1_offset\[14\]", 14)
+    sig8 = ff_static_ints(FF_CABAC_H264, r"static const uint8_t significant_coeff_flag_offset_8x8\[2\]\[63\]", 126)
+    last8 = ff_last8()
+    lvl1 = ff_static_ints(FF_CABAC_H264, r"static const uint8_t coeff_abs_level1_ctx\[8\]", 8)
+    lvgt1 = ff_static_ints(FF_CABAC_H264, r"static const uint8_t coeff_abs_levelgt1_ctx\[2\]\[8\]", 16)
+    ltrans = ff_static_ints(FF_CABAC_H264, r"static const uint8_t coeff_abs_level_transition\[2\]\[8\]", 16)
 
     # Sanity: the spec's known shape (spot-rows the tests also pin).
     assert rps[0] == [128, 176, 208, 240]
@@ -52,6 +106,9 @@ def main() -> None:
     for col in range(4):
         for i in range(63):
             assert rps[i][col] >= rps[i + 1][col], (i, col)
+    # The init table's anchors (the spec's Table 9-12 spot rows).
+    assert ctxInit[0] == [20, -15] and ctxInit[6] == [-28, 127] and ctxInit[67] == [-7, 72]
+    assert ctxInit[60] == [0, 41] and ctxInit[399] == [31, 21] and ctxInit[402] == [-17, 120]
 
     out = f"""/**
  * CABAC's arithmetic engine tables — GENERATED from JM 19.0's
@@ -73,6 +130,45 @@ export const TRANS_IDX_LPS: readonly number[] = [
 /** Table 9-45b: transIdxMPS — the state after an MPS. */
 export const TRANS_IDX_MPS: readonly number[] = [
   {', '.join(str(v) for v in mps)},
+]
+
+/** The I-slice context init (slope, intercept) pairs — the spec's
+ *  Table 9-12 layout in ffmpeg's flat ctxIdx order (GENERATED from
+ *  ffmpeg's h264_cabac.c, the corpus's oracle version). preCtxState
+ *  = Clip3(1, 126, ((m * Clip3(0, 51, SliceQPY)) >> 4) + n) — §9.3.1. */
+export const CONTEXT_INIT_I: readonly (readonly [number, number])[] = [
+{chr(10).join('  [' + str(a) + ', ' + str(b) + '],' for a, b in ctxInit)}
+]
+
+/** The residual machinery's context-offset bases (ffmpeg's tables,
+ *  generated): sig/last/abs per block category [frame, field]. */
+export const SIG_FLAG_OFFSET: readonly number[] = [
+  {', '.join(str(v) for v in sig_off[:14])},
+]
+export const LAST_FLAG_OFFSET: readonly number[] = [
+  {', '.join(str(v) for v in last_off[:14])},
+]
+export const ABS_LEVEL_OFFSET: readonly number[] = [
+  {', '.join(str(v) for v in abs_off)},
+]
+/** The 8x8 significance contexts: scan position → ctx offset. */
+export const SIG_OFFSET_8X8: readonly number[] = [
+  {', '.join(str(v) for v in sig8[:63])},
+]
+/** The 8x8 last-coefficient contexts: scan position → ctx offset. */
+export const LAST_OFFSET_8X8: readonly number[] = [
+  {', '.join(str(v) for v in last8)},
+]
+/** The level node-context maps (ffmpeg's coeff_abs_level tables). */
+export const ABS_LEVEL1_CTX: readonly number[] = [
+  {', '.join(str(v) for v in lvl1)},
+]
+export const ABS_LEVELGT1_CTX: readonly number[] = [
+  {', '.join(str(v) for v in lvgt1[:8])},
+]
+export const ABS_LEVEL_TRANSITION: readonly (readonly number[])[] = [
+  [{', '.join(str(v) for v in ltrans[:8])}],
+  [{', '.join(str(v) for v in ltrans[8:])}],
 ]
 """
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "lib", "avc", "cabac-tables.ts"), "w") as f:

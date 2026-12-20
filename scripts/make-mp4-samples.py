@@ -26,6 +26,21 @@ def main():
         ],
         check=True,
     )
+
+    # A high-profile CABAC video (the S5 sample: clicking its I-frame
+    # walks the arithmetic decode — the same testsrc2 so the two are
+    # visually comparable).
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=1",
+            "-t", "4",
+            "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-crf", "22",
+            f"{OUT}/mp4-cabac-sample.mp4",
+        ],
+        check=True,
+    )
     print("mp4 samples done")
 
 

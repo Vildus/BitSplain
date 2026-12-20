@@ -113,12 +113,12 @@ export function avcDequantBlock(
 }
 
 /** The zig-zag scan, scan index → (x, y) — JM's SNGL_SCAN. */
-const SCAN_4X4: readonly (readonly [number, number])[] = [
+export const SCAN_4X4: readonly (readonly [number, number])[] = [
   [0, 0], [1, 0], [0, 1], [0, 2], [1, 1], [2, 0], [3, 0], [2, 1],
   [1, 2], [0, 3], [1, 3], [2, 2], [3, 1], [3, 2], [2, 3], [3, 3],
 ]
 /** The 8×8 zig-zag — JM's SNGL_SCAN8x8. */
-const SCAN_8X8: readonly (readonly [number, number])[] = [
+export const SCAN_8X8: readonly (readonly [number, number])[] = [
   [0, 0], [1, 0], [0, 1], [0, 2], [1, 1], [2, 0], [3, 0], [2, 1], [1, 2], [0, 3], [0, 4], [1, 3], [2, 2], [3, 1], [4, 0], [5, 0],
   [4, 1], [3, 2], [2, 3], [1, 4], [0, 5], [0, 6], [1, 5], [2, 4], [3, 3], [4, 2], [5, 1], [6, 0], [7, 0], [6, 1], [5, 2], [4, 3],
   [3, 4], [2, 5], [1, 6], [0, 7], [1, 7], [2, 6], [3, 5], [4, 4], [5, 3], [6, 2], [7, 1], [7, 2], [6, 3], [5, 4], [4, 5], [3, 6],
@@ -946,9 +946,12 @@ function modeContributionA(raster: number, mbIndex: number, mbW: number, mbState
   const leftMb = col > 0 ? mbIndex : mbIndex - 1
   // Column 0 of column 0 of the MB: no left neighbor at all.
   if (col === 0 && mbIndex % mbW === 0) return 2
+  // The neighboring BLOCK's mode — regardless of its macroblock's
+  //  transform size (an 8×8 MB's quadrant mode counts, ffmpeg's
+  //  IS_INTRA4x4 covers both I_NxN forms).
   const s = mbState.get(leftMb)
   if (s?.kind === '4x4') return s.modes4![leftRaster]!
-  if (s?.kind === '8x8') return s.modes8![Math.floor(leftRaster / 4)]!
+  if (s?.kind === '8x8') return s.modes8![leftRaster >> 2]!
   return 2
 }
 
@@ -957,9 +960,11 @@ function modeContributionB(raster: number, mbIndex: number, mbW: number, mbState
   const topRaster = row > 0 ? raster - 4 : raster + 12
   const topMb = row > 0 ? mbIndex : mbIndex - mbW
   if (row === 0 && mbIndex < mbW) return 2
+  // The neighboring BLOCK's mode — regardless of its macroblock's
+  //  transform size (see modeContributionA).
   const s = mbState.get(topMb)
   if (s?.kind === '4x4') return s.modes4![topRaster]!
-  if (s?.kind === '8x8') return s.modes8![Math.floor(topRaster / 4)]!
+  if (s?.kind === '8x8') return s.modes8![topRaster >> 2]!
   return 2
 }
 
@@ -1015,8 +1020,25 @@ function derive8x8Mode(
   const topMb = row > 0 ? mbIndex : mbIndex - mbW
   const aAvail = col > 0 || (mbIndex % mbW > 0 && mbState.has(leftMb))
   const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb))
-  const a = aAvail && bAvail ? (mbState.get(leftMb)?.kind === '8x8' ? mbState.get(leftMb)!.modes8![leftB8]! : 2) : null
-  const b = aAvail && bAvail ? (mbState.get(topMb)?.kind === '8x8' ? mbState.get(topMb)!.modes8![topB8]! : 2) : null
+  // The neighbor's block mode regardless of its transform size: an
+  //  8×8 neighbor contributes its quadrant mode; a 4×4 neighbor the
+  //  4×4 block's own mode (ffmpeg's IS_INTRA4x4 covers both I_NxN
+  //  forms — the column-3 blocks border the left, the bottom row
+  //  borders the top).
+  const leftContribution = (): number => {
+    const s = mbState.get(leftMb)
+    if (s?.kind === '8x8') return s.modes8![leftB8]!
+    if (s?.kind === '4x4') return s.modes4![4 * b8 + 3]!
+    return 2
+  }
+  const topContribution = (): number => {
+    const s = mbState.get(topMb)
+    if (s?.kind === '8x8') return s.modes8![topB8]!
+    if (s?.kind === '4x4') return s.modes4![12 + b8]!
+    return 2
+  }
+  const a = aAvail && bAvail ? leftContribution() : null
+  const b = aAvail && bAvail ? topContribution() : null
   const pred = a !== null && b !== null ? Math.min(a, b) : 2
   const mode = rem < 0 ? pred : rem < pred ? rem : rem + 1
   return { rem, a, b, pred, mode }
@@ -1357,9 +1379,30 @@ function predict8x8(plane: Plane, x0: number, y0: number, mode: number, mbW: num
   } else if (mode === 1) {
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pred[y * 8 + x] = t(-1, y)
   } else if (mode === 2) {
-    let sum = 0
-    for (let i = 0; i < 8; i++) sum += t(i, -1) + t(-1, i)
-    pred.fill((sum + 8) >> 4)
+    // §8.3.2.2's DC: the mean of the AVAILABLE sides only — an
+    // unavailable side contributes NOTHING (not the t() accessor's
+    // 128 fallback). The availability is the FIRST 8 samples of each
+    // side (the DC's own reach) — NOT the 15-sample diagonal span
+    // the `topAvail`/`leftAvail` flags cover (a right-edge block's
+    // diagonal reach runs off the picture while its DC top row
+    // exists).
+    // topRaw[0] is the first top sample (the corner lives in
+    // leftRaw[0]); leftRaw[1..8] are the left samples.
+    const top8 = topRaw.slice(0, 8).every((v) => v !== null)
+    const left8 = leftRaw.slice(1, 9).every((v) => v !== null)
+    if (top8 && left8) {
+      let sum = 0
+      for (let i = 0; i < 8; i++) sum += t(i, -1) + t(-1, i)
+      pred.fill((sum + 8) >> 4)
+    } else if (top8) {
+      let sum = 0
+      for (let i = 0; i < 8; i++) sum += t(i, -1)
+      pred.fill((sum + 4) >> 3)
+    } else if (left8) {
+      let sum = 0
+      for (let i = 0; i < 8; i++) sum += t(-1, i)
+      pred.fill((sum + 4) >> 3)
+    }
   } else if (mode === 3) {
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {

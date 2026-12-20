@@ -2649,8 +2649,9 @@ export interface AvcMbCode {
   value: number
   meaning: string
   /** How the read was coded — the anatomy's mechanics (the ue/se/me
-   *  Exp-Golomb split, the u(1)/u(3) fixed bits). */
-  kind?: 'ue' | 'se' | 'me' | 'u'
+   *  Exp-Golomb split, the u(1)/u(3) fixed bits, CABAC's context
+   *  bins). */
+  kind?: 'ue' | 'se' | 'me' | 'u' | 'cabac'
   /** ue/se/me: the Exp-Golomb codeNum (se: pre-mapping). */
   codeNum?: number
   /** The intra-pred-mode derivations (the flag+rem codes): the

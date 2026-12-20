@@ -429,6 +429,7 @@ function makeMp4Samples() {
   execFileSync('python3', [join(here, 'make-mp4-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'mp4-baseline': readFileSync(join(tmp, 'mp4-sample.mp4')),
+    'mp4-cabac': readFileSync(join(tmp, 'mp4-cabac-sample.mp4')),
   }
 }
 
