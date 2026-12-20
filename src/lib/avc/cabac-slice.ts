@@ -81,49 +81,35 @@ export function walkCabacMbLayer(
   const dcCoded = new Map<number, { luma: boolean; chroma: [boolean, boolean] }>()
   let lastQscaleDiff = 0
   let qpY = sliceQpY
-  /** The current syntax element's bin log + records + anchor (the
-   * copy-space reader position where it began). */
+  /** The current syntax element's bin records + anchor (the
+   *  copy-space reader position where it began). The records ARE the
+   *  steps' payload: the engine fills them in place (ONE allocation
+   *  per bin — a real frame carries half a million, and the old
+   *  record-then-copy double allocation was a fifth of the walk). */
   let elStart = reader.position
-  let binLog = ''
-  /** The current element's bin records (the EC trace, parallel to
-   *  binLog) — reset by code() and sliced per residual read. */
   let elBins: AvcCodeBin[] = []
-
-  /** Record one engine bin. */
-  const note = (ctxIdx: number | null, rec: CabacBinRecord): void => {
-    elBins.push({
-      ctxIdx, bin: rec.bin, stateBefore: rec.stateBefore, valMps: rec.valMps,
-      rangeBefore: rec.rangeBefore, offsetBefore: rec.offsetBefore,
-      rLps: rec.rLps, renormBits: rec.renormBits,
-    })
-  }
 
   /** Decision with logging. */
   const bin = (ctxIdx: number): 0 | 1 => {
-    const rec = {} as CabacBinRecord
+    const rec = { ctxIdx } as AvcCodeBin & CabacBinRecord
     const b = engine.decodeDecision(ctx[ctxIdx]!, rec)
-    note(ctxIdx, rec)
-    binLog += String(b)
+    elBins.push(rec)
     return b
   }
   const bypass = (): 0 | 1 => {
-    const rec = {} as CabacBinRecord
+    const rec = { ctxIdx: null } as AvcCodeBin & CabacBinRecord
     const b = engine.decodeBypass(rec)
-    note(null, rec)
-    binLog += String(b)
+    elBins.push(rec)
     return b
   }
   /** The terminating bin (mb_type's I_PCM branch) — no context. */
   const term = (): 0 | 1 => {
-    const rec = {} as CabacBinRecord
+    const rec = { ctxIdx: null } as AvcCodeBin & CabacBinRecord
     const b = engine.decodeTerminate(rec)
-    note(null, rec)
-    binLog += String(b)
+    elBins.push(rec)
     return b
   }
-  /** The bin strings per code record (parallel to `codes` — the
-   *  step's AvcMbCode.bits). */
-  let codeBits: string[] = []
+
   /** Close the current syntax element into a code record (the bins as
    *  the bit string, the range mapped to file space, the bin records
    *  and the engine state riding along). */
@@ -139,11 +125,13 @@ export function walkCabacMbLayer(
       rangeAfter: engine.codIRange,
       offsetAfter: engine.codIOffset,
     })
-    codeBits.push(binLog)
-    binLog = ''
+    codeBits.push(elBins.map((b) => b.bin).join(''))
     elBins = []
     elStart = reader.position
   }
+  /** The bin strings per code record (parallel to `codes` — the
+   *  step's AvcMbCode.bits). */
+  let codeBits: string[] = []
   let codes: AvcMbCodeRead[] = []
   /** This MB's residual read steps (pushed right after the avc:mb
    *  step, in decode order — exactly where CAVLC's avc:cavlc reads
@@ -152,7 +140,10 @@ export function walkCabacMbLayer(
   /** Begin a residual read: the returned closer turns everything the
    *  engine decoded since into one avc:cabac step. The bit span is
    *  the reader's position drift — the arithmetic coder consumed
-   *  these bytes; individual bins map to no fixed bits. */
+   *  these bytes; individual bins map to no fixed bits. The extra
+   *  fields ride as PLAIN parameters — the sig/last flags fire
+   *  hundreds of thousands of times per real frame, and object
+   *  spread + per-call option objects were half the walk's cost. */
   const beginRead = (mbIndex: number, mbRow: number, mbCol: number) => {
     const startBit = reader.position
     const binsFrom = elBins.length
@@ -163,7 +154,10 @@ export function walkCabacMbLayer(
       isDc: boolean,
       cat: number,
       value: number,
-      extra: { position?: number; leftCoded?: boolean; topCoded?: boolean; nodeCtx?: number } = {},
+      position?: number,
+      leftCoded?: boolean,
+      topCoded?: boolean,
+      nodeCtx?: number,
     ): void => {
       readSteps.push({
         type: 'avc:cabac',
@@ -176,7 +170,10 @@ export function walkCabacMbLayer(
         block,
         isDc: isDc || undefined,
         cat,
-        ...extra,
+        position,
+        leftCoded,
+        topCoded,
+        nodeCtx,
         value,
         bins: elBins.slice(binsFrom),
         rangeAfter: engine.codIRange,
@@ -196,7 +193,6 @@ export function walkCabacMbLayer(
     // The residual reads' bins accumulate in elBins — a new MB's first
     // code must not inherit the previous MB's leftovers.
     elBins = []
-    binLog = ''
     const mbStart = reader.position
     const mb: AvcMb = {
       mbIndex, mbRow, mbCol,
@@ -245,7 +241,6 @@ export function walkCabacMbLayer(
       })
       engine = new CabacDecoder(reader)
       elStart = reader.position
-      binLog = ''
       elBins = []
       mbs.push(mb)
       steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
@@ -363,7 +358,7 @@ export function walkCabacMbLayer(
     ): boolean => {
       const close = beginRead(mbIndex, mbRow, mbCol)
       const v = bin(CBF_BASE[cat]! + (leftCoded ? 1 : 0) + (topCoded ? 2 : 0))
-      close('cbf', plane, block, isDc, cat, v, { leftCoded, topCoded })
+      close('cbf', plane, block, isDc, cat, v, undefined, leftCoded, topCoded)
       return v === 1
     }
 
@@ -443,13 +438,13 @@ export function walkCabacMbLayer(
         const sigCtx = cat === 5 ? SIG_BASE[5]! + SIG_OFFSET_8X8[p]! : SIG_BASE[cat]! + p
         const closeSig = beginRead(mbIndex, mbRow, mbCol)
         const significant = bin(sigCtx) === 1
-        closeSig('sig', plane, block, isDc, cat, significant ? 1 : 0, { position: p })
+        closeSig('sig', plane, block, isDc, cat, significant ? 1 : 0, p)
         if (significant) {
           indices.push(p)
           const lastCtx = cat === 5 ? LAST_BASE[5]! + LAST_OFFSET_8X8[p]! : LAST_BASE[cat]! + p
           const closeLast = beginRead(mbIndex, mbRow, mbCol)
           const isLast = bin(lastCtx) === 1
-          closeLast('last', plane, block, isDc, cat, isLast ? 1 : 0, { position: p })
+          closeLast('last', plane, block, isDc, cat, isLast ? 1 : 0, p)
           if (isLast) {
             lastFlag = true
             break
@@ -487,7 +482,7 @@ export function walkCabacMbLayer(
         }
         const sign = bypass()
         coeff[p] = sign === 1 ? -magnitude : magnitude
-        closeLevel('level', plane, block, isDc, cat, coeff[p]!, { position: p, nodeCtx: nodeBefore })
+        closeLevel('level', plane, block, isDc, cat, coeff[p]!, p, undefined, undefined, nodeBefore)
       }
       mb.blocks.push({ plane, block, isDc: isDc || undefined, result })
       // Cat 5 (the 8×8 residual) records nothing here — its block id

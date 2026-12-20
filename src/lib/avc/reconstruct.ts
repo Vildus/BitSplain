@@ -380,46 +380,51 @@ const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > 
 
 /** One filtered edge (§8.7.2.3 for bS < 4, §8.7.2.4 for bS = 4 —
  *  macroblock edges of intra MBs in frame pictures are bS 4, the
- *  STRONG filter). `get(i)`/`set(i, v)` address p1 p0 q0 q1 as
- *  [0..3] (p2/p3/q2/q3 via the negative/extended indices); `chroma`
- *  never modifies p1/q1 (§8.7.2's chromaStyleFilteringFlag). */
+ *  STRONG filter). The four samples p1 p0 q0 q1 sit at
+ *  `buf[base + i × stride]` (i ∈ [−2, 5]: p3 p2 p1 p0 q0 q1 q2 q3 —
+ *  vertical edges are contiguous, stride 1; horizontal edges stride
+ *  the plane's width); `chroma` never modifies p1/q1 (§8.7.2's
+ *  chromaStyleFilteringFlag). The stride form keeps the filter
+ *  allocation-free — this runs per edge line of every frame. */
 function filterEdge(
-  get: (i: number) => number,
-  set: (i: number, v: number) => void,
+  buf: Uint8Array,
+  base: number,
+  stride: number,
   bS: number,
   indexA: number,
   indexB: number,
   chroma: boolean,
 ): void {
-  const p1 = get(0)
-  const p0 = get(1)
-  const q0 = get(2)
-  const q1 = get(3)
+  const p1 = buf[base - stride]!
+  const p0 = buf[base]!
+  const q0 = buf[base + stride]!
+  const q1 = buf[base + 2 * stride]!
   const alpha = ALPHA[indexA]!
   const beta = BETA[indexB]!
   if (bS === 0 || Math.abs(p0 - q0) >= alpha || Math.abs(p1 - p0) >= beta || Math.abs(q1 - q0) >= beta) return
-  const p2 = get(-1)
-  const q2 = get(4)
+  const p2 = buf[base - 2 * stride]!
+  const q2 = buf[base + 3 * stride]!
   const ap = Math.abs(p2 - p0)
   const aq = Math.abs(q2 - q0)
 
   if (bS === 4) {
-    // The strong filter (8-476..8-489), one-sided decisions.
+    // The strong filter (8-476..8-489), one-sided decisions. The
+    // sample slots: base−3s..base+4s = p3 p2 p1 p0 q0 q1 q2 q3.
     if (!chroma && ap < beta && Math.abs(p0 - q0) < ((alpha >> 2) + 2)) {
-      const p3 = get(-2)
-      set(-1, clip3(0, 255, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3))
-      set(0, clip3(0, 255, (p2 + p1 + p0 + q0 + 2) >> 2))
-      set(1, clip3(0, 255, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3))
+      const p3 = buf[base - 3 * stride]!
+      buf[base - 2 * stride] = clip3(0, 255, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3)
+      buf[base - stride] = clip3(0, 255, (p2 + p1 + p0 + q0 + 2) >> 2)
+      buf[base] = clip3(0, 255, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3)
     } else {
-      set(1, clip3(0, 255, (2 * p1 + p0 + q1 + 2) >> 2))
+      buf[base] = clip3(0, 255, (2 * p1 + p0 + q1 + 2) >> 2)
     }
     if (!chroma && aq < beta && Math.abs(p0 - q0) < ((alpha >> 2) + 2)) {
-      const q3 = get(5)
-      set(4, clip3(0, 255, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3))
-      set(3, clip3(0, 255, (p0 + q0 + q1 + q2 + 2) >> 2))
-      set(2, clip3(0, 255, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3))
+      const q3 = buf[base + 4 * stride]!
+      buf[base + 3 * stride] = clip3(0, 255, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3)
+      buf[base + 2 * stride] = clip3(0, 255, (p0 + q0 + q1 + q2 + 2) >> 2)
+      buf[base + stride] = clip3(0, 255, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3)
     } else {
-      set(2, clip3(0, 255, (2 * q1 + q0 + p1 + 2) >> 2))
+      buf[base + stride] = clip3(0, 255, (2 * q1 + q0 + p1 + 2) >> 2)
     }
     return
   }
@@ -428,18 +433,26 @@ function filterEdge(
   const tc = chroma ? tc0 + 1 : tc0 + (ap < beta ? 1 : 0) + (aq < beta ? 1 : 0)
   // (8-467..8-469): the edge delta.
   const delta = clip3(-tc, tc, ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3))
-  set(1, clip3(0, 255, p0 + delta))
-  set(2, clip3(0, 255, q0 - delta))
+  buf[base] = clip3(0, 255, p0 + delta)
+  buf[base + stride] = clip3(0, 255, q0 - delta)
   if (chroma) return
   // (8-470..8-473): the p1/q1 smoothing, luma only, gated by ap/aq.
-  if (ap < beta) set(0, clip3(0, 255, p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1)))
-  if (aq < beta) set(3, clip3(0, 255, q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1)))
+  if (ap < beta) buf[base - stride] = clip3(0, 255, p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1))
+  if (aq < beta) buf[base + 2 * stride] = clip3(0, 255, q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1))
 }
 
 /** Filter one picture's macroblocks in raster order (§8.7): vertical
  *  edges then horizontal per MB, luma then chroma, over the merged
  *  slice information. Returns the FILTERED copy — the input frame is
- *  untouched (the model keeps both, pre and post). */
+ *  untouched (the model keeps both, pre and post).
+ *
+ *  The per-MB QPs, PCM flags, and slice structure are flattened into
+ *  arrays UP FRONT: the filter runs per edge LINE (a 720p frame
+ *  filters ~700k lines), and the old per-line Map lookups — worse,
+ *  qpOf did an O(mbs) array find per line — dominated the whole
+ *  decode (5 s on a 720p frame; now the filter is a small fraction).
+ *  The QP average is k-invariant, computed once per edge, and the
+ *  sample addressing is stride-based (no closures). */
 export function deblockIFrame(
   pre: AvcDecodedFrame,
   mbQps: Map<number, { qpY: number; qpC: number }>,
@@ -450,109 +463,112 @@ export function deblockIFrame(
   const cb = new Uint8Array(pre.cb)
   const cr = new Uint8Array(pre.cr)
   const mbW = pre.mbW
+  const mbH = pre.mbH
   const w = mbW * 16
   const cw = mbW * 8
 
-  /** qPp/qPq for the edge between MBs a and b (chroma: the QPCs). */
-  const qpOf = (mb: number, chroma: boolean): number => {
-    const q = mbQps.get(mb)
-    if (sliceOfMb.get(mb)?.mbs.find((m) => m.mbIndex === mb)?.mbType === 25) return 0 // I_PCM: qPz = 0
-    return chroma ? q!.qpC : q!.qpY
+  // ---- The one-time flattening: per-MB QPs, PCM flags, slice
+  //      structure (the idc=2 cross-slice check compares identities).
+  //      sliceOfMb maps EVERY MB to its slice (many entries share one
+  //      slice object) — iterate the DISTINCT slices, or the flatten
+  //      is quadratic (13M iterations on a 3600-MB frame). ----
+  const mbCount = mbW * mbH
+  const qpYArr = new Int16Array(mbCount).fill(-1)
+  const qpCArr = new Int16Array(mbCount).fill(-1)
+  const pcmArr = new Uint8Array(mbCount)
+  const idcArr = new Int8Array(mbCount)
+  const offAArr = new Int16Array(mbCount)
+  const offBArr = new Int16Array(mbCount)
+  const t8x8Arr = new Uint8Array(mbCount)
+  const sliceIdArr = new Int32Array(mbCount).fill(-1)
+  const seenSlices = new Set<AvcSliceMbs>()
+  let sliceSeq = 0
+  for (const slice of sliceOfMb.values()) {
+    if (seenSlices.has(slice)) continue
+    seenSlices.add(slice)
+    const sliceId = sliceSeq++
+    const idc = slice.deblockIdc ?? 0
+    const offsetA = (slice.filterOffsetA ?? 0) * 2
+    const offsetB = (slice.filterOffsetB ?? 0) * 2
+    for (const mb of slice.mbs) {
+      const i = mb.mbIndex
+      const q = mbQps.get(i)
+      qpYArr[i] = q?.qpY ?? 0
+      qpCArr[i] = q?.qpC ?? 0
+      pcmArr[i] = mb.mbType === 25 ? 1 : 0
+      idcArr[i] = idc
+      offAArr[i] = offsetA
+      offBArr[i] = offsetB
+      t8x8Arr[i] = mb.transform8x8 && !mb.isI16x16 ? 1 : 0
+      sliceIdArr[i] = sliceId
+    }
   }
 
-  for (let mbRow = 0; mbRow < pre.mbH; mbRow++) {
+  for (let mbRow = 0; mbRow < mbH; mbRow++) {
     for (let mbCol = 0; mbCol < mbW; mbCol++) {
       const mbIndex = mbRow * mbW + mbCol
-      const slice = sliceOfMb.get(mbIndex)
-      const mb = slice?.mbs.find((m) => m.mbIndex === mbIndex)
-      if (!slice || !mb) continue
-      const idc = slice.deblockIdc ?? 0
+      if (qpYArr[mbIndex]! < 0) continue // not decoded
+      const idc = idcArr[mbIndex]!
       if (idc === 1) continue
-      const offsetA = (slice.filterOffsetA ?? 0) * 2
-      const offsetB = (slice.filterOffsetB ?? 0) * 2
-      const transform8x8 = mb.transform8x8 && !mb.isI16x16
-      const filterLeft = mbCol > 0 && !(idc === 2 && sliceOfMb.get(mbIndex - 1) !== slice)
-      const filterTop = mbRow > 0 && !(idc === 2 && sliceOfMb.get(mbIndex - mbW) !== slice)
+      const offsetA = offAArr[mbIndex]!
+      const offsetB = offBArr[mbIndex]!
+      const transform8x8 = t8x8Arr[mbIndex] === 1
+      const sliceId = sliceIdArr[mbIndex]!
+      const filterLeft =
+        mbCol > 0 && !(idc === 2 && sliceIdArr[mbIndex - 1] !== sliceId)
+      const filterTop =
+        mbRow > 0 && !(idc === 2 && sliceIdArr[mbIndex - mbW] !== sliceId)
+
+      /** The QP of one side (I_PCM: qPz = 0). */
+      const qpOf = (mb: number, chroma: boolean): number =>
+        pcmArr[mb] ? 0 : chroma ? qpCArr[mb]! : qpYArr[mb]!
 
       // §8.7.2.1: a MACROBLOCK edge with either side intra (frame
-      //  pictures) is bS 4 — the strong filter; internal edges of an
-      //  intra MB are bS 3.
+      // pictures) is bS 4 — the strong filter; internal edges of an
+      // intra MB are bS 3. The QP average is k-invariant — computed
+      // once per edge, not per line.
       /** Filter a vertical edge at MB-local x, luma. */
       const lumaV = (x: number): void => {
         const bS = x === 0 ? 4 : 3
-        const leftMb = mbIndex - 1
+        const qPav = (qpOf(x === 0 ? mbIndex - 1 : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
+        const indexA = clip3(0, 51, qPav + offsetA)
+        const indexB = clip3(0, 51, qPav + offsetB)
+        const gx = mbCol * 16 + x
         for (let k = 0; k < 16; k++) {
-          const gy = mbRow * 16 + k
-          const gx = mbCol * 16 + x
-          const qPav = (qpOf(x === 0 ? leftMb : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
-          const indexA = clip3(0, 51, qPav + offsetA)
-          const indexB = clip3(0, 51, qPav + offsetB)
-          filterEdge(
-            (i) => y[gy * w + gx - 2 + i]!,
-            (i, v) => (y[gy * w + gx - 2 + i] = v),
-            bS,
-            indexA,
-            indexB,
-            false,
-          )
+          // p1 sits at gx−1: the edge's base sample (stride 1).
+          filterEdge(y, (mbRow * 16 + k) * w + gx - 1, 1, bS, indexA, indexB, false)
         }
       }
       const lumaH = (yy: number): void => {
         const bS = yy === 0 ? 4 : 3
-        const topMb = mbIndex - mbW
+        const qPav = (qpOf(yy === 0 ? mbIndex - mbW : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
+        const indexA = clip3(0, 51, qPav + offsetA)
+        const indexB = clip3(0, 51, qPav + offsetB)
+        const gy = mbRow * 16 + yy
         for (let k = 0; k < 16; k++) {
-          const gx = mbCol * 16 + k
-          const gy = mbRow * 16 + yy
-          const qPav = (qpOf(yy === 0 ? topMb : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
-          const indexA = clip3(0, 51, qPav + offsetA)
-          const indexB = clip3(0, 51, qPav + offsetB)
-          filterEdge(
-            (i) => y[(gy - 2 + i) * w + gx]!,
-            (i, v) => (y[(gy - 2 + i) * w + gx] = v),
-            bS,
-            indexA,
-            indexB,
-            false,
-          )
+          // p1 sits at gy−1: base = (gy−1)·w + gx, stride w.
+          filterEdge(y, (gy - 1) * w + mbCol * 16 + k, w, bS, indexA, indexB, false)
         }
       }
       const chromaV = (plane: Uint8Array, x: number): void => {
         // Chroma bS follows the corresponding LUMA edge (§8.7.2).
         const bS = x === 0 ? 4 : 3
-        const leftMb = mbIndex - 1
+        const qPav = (qpOf(x === 0 ? mbIndex - 1 : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
+        const indexA = clip3(0, 51, qPav + offsetA)
+        const indexB = clip3(0, 51, qPav + offsetB)
+        const gx = mbCol * 8 + x
         for (let k = 0; k < 8; k++) {
-          const gy = mbRow * 8 + k
-          const gx = mbCol * 8 + x
-          const qPav = (qpOf(x === 0 ? leftMb : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
-          const indexA = clip3(0, 51, qPav + offsetA)
-          const indexB = clip3(0, 51, qPav + offsetB)
-          filterEdge(
-            (i) => plane[gy * cw + gx - 2 + i]!,
-            (i, v) => (plane[gy * cw + gx - 2 + i] = v),
-            bS,
-            indexA,
-            indexB,
-            true,
-          )
+          filterEdge(plane, (mbRow * 8 + k) * cw + gx - 1, 1, bS, indexA, indexB, true)
         }
       }
       const chromaH = (plane: Uint8Array, yy: number): void => {
         const bS = yy === 0 ? 4 : 3
-        const topMb = mbIndex - mbW
+        const qPav = (qpOf(yy === 0 ? mbIndex - mbW : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
+        const indexA = clip3(0, 51, qPav + offsetA)
+        const indexB = clip3(0, 51, qPav + offsetB)
+        const gy = mbRow * 8 + yy
         for (let k = 0; k < 8; k++) {
-          const gx = mbCol * 8 + k
-          const gy = mbRow * 8 + yy
-          const qPav = (qpOf(yy === 0 ? topMb : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
-          const indexA = clip3(0, 51, qPav + offsetA)
-          const indexB = clip3(0, 51, qPav + offsetB)
-          filterEdge(
-            (i) => plane[(gy - 2 + i) * cw + gx]!,
-            (i, v) => (plane[(gy - 2 + i) * cw + gx] = v),
-            bS,
-            indexA,
-            indexB,
-            true,
-          )
+          filterEdge(plane, (gy - 1) * cw + mbCol * 8 + k, cw, bS, indexA, indexB, true)
         }
       }
 
