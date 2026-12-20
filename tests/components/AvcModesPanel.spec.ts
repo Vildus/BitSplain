@@ -12,7 +12,7 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
-import { cavlcBlockRect } from '@/lib/avc/colors'
+import { cavlcBlockRect, avcBlockRect } from '@/lib/avc/colors'
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -82,6 +82,26 @@ describe('AvcModesPanel', () => {
     await nextTick()
     expect(wrapper.text()).toContain('qp')
     expect(wrapper.text()).not.toContain('chroma plane')
+  })
+
+  it('a CABAC read step carries the cursor (the highlight parity)', async () => {
+    const timeline = openSample('high-cabac')
+    const wrapper = mount(AvcModesPanel)
+    await nextTick()
+    goToType(timeline, 'avc:cabac', 20)
+    await nextTick()
+    // The readout names the owner MB (the cursor used to go blank on
+    // avc:cabac steps — the VLC-only step filter).
+    expect(wrapper.find('[data-testid="avc-modes-readout"]').text()).toContain('decoding MB')
+    // The block cursor highlights (the blue sub-block rect): the
+    // paint path runs avcBlockRect — probe it through the same call
+    // the paint makes (a cabac luma read at a known MB).
+    const step = timeline.currentStep
+    expect(step?.type).toBe('avc:cabac')
+    if (step?.type === 'avc:cabac') {
+      const rect = avcBlockRect(step, '4x4')
+      expect(rect, 'a luma read has a block cursor').not.toBeNull()
+    }
   })
 
   it('a click on a macroblock jumps to its decode step', async () => {
@@ -156,7 +176,44 @@ describe('cavlcBlockRect', () => {
       w: 4,
       h: 4,
     })
-    // Non-cavlc steps have no cursor.
+    // Non-residual steps have no cursor.
     expect(cavlcBlockRect({ type: 'avc:mb' }, '4x4')).toBeNull()
+  })
+
+  it('maps CABAC reads to their map cells (the same highlight)', () => {
+    // A luma 4×4 read (cat 2): plain raster index.
+    expect(avcBlockRect({ type: 'avc:cabac', mbRow: 2, mbCol: 3, plane: 0, block: 6, cat: 2 }, '4x4')).toEqual({
+      x: 3 * 4 + 2,
+      y: 2 * 4 + 1,
+      w: 1,
+      h: 1,
+    })
+    // An I_16x16 AC read (cat 1): one-based like CAVLC's.
+    expect(avcBlockRect({ type: 'avc:cabac', mbRow: 0, mbCol: 0, plane: 0, block: 6, cat: 1 }, '16x16')).toEqual({
+      x: 1,
+      y: 1,
+      w: 1,
+      h: 1,
+    })
+    // The cat-5 8×8 read: block is the QUADRANT — its whole 2×2.
+    expect(avcBlockRect({ type: 'avc:cabac', mbRow: 1, mbCol: 2, plane: 0, block: 3, cat: 5 }, '8x8')).toEqual({
+      x: 8 + 2,
+      y: 4 + 2,
+      w: 2,
+      h: 2,
+    })
+    // A chroma AC read: its 2×2 quadrant; the DC covers the MB.
+    expect(avcBlockRect({ type: 'avc:cabac', mbRow: 1, mbCol: 2, plane: 1, block: 3, cat: 4 }, '4x4')).toEqual({
+      x: 8,
+      y: 6,
+      w: 2,
+      h: 2,
+    })
+    expect(avcBlockRect({ type: 'avc:cabac', mbRow: 0, mbCol: 0, plane: 2, block: 0, isDc: true, cat: 3 }, '4x4')).toEqual({
+      x: 0,
+      y: 0,
+      w: 4,
+      h: 4,
+    })
   })
 })

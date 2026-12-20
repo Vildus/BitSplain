@@ -24,7 +24,7 @@ import {
   INTRA_4X4_COLORS,
   INTRA_CHROMA_COLORS,
   PCM_COLOR,
-  cavlcBlockRect,
+  avcBlockRect,
   qpColor,
 } from '@/lib/avc/colors'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
@@ -128,10 +128,11 @@ const modesByMb = computed(() => {
 })
 
 /** The macroblock the cursor is on: the avc:mb step's own, or the
- *  owner of the VLC read under the cursor. */
+ *  owner of the residual read under the cursor (CAVLC's VLC reads
+ *  and CABAC's bin reads alike). */
 const currentMb = computed<AvcMbModes | null>(() => {
   const step = timeline.currentStep
-  if (!step || (step.type !== 'avc:mb' && step.type !== 'avc:cavlc')) return null
+  if (!step || (step.type !== 'avc:mb' && step.type !== 'avc:cavlc' && step.type !== 'avc:cabac')) return null
   return modesByMb.value.get(step.mbIndex) ?? null
 })
 
@@ -184,9 +185,9 @@ function paintContent(ctx: CanvasRenderingContext2D): void {
     ctx.lineWidth = 0.6
     ctx.strokeRect(mb.mbCol * 4, mb.mbRow * 4, 4, 4)
   }
-  // The VLC read's block cursor (the blue sub-block / 2×2 chroma
-  // quadrant — mirrors the DCT mini-map's highlight).
-  const rect = cavlcBlockRect(timeline.currentStep, mb?.kind)
+  // The residual read's block cursor (the blue sub-block / 2×2
+  // chroma quadrant — mirrors the DCT mini-map's highlight).
+  const rect = avcBlockRect(timeline.currentStep, mb?.kind)
   if (rect) {
     ctx.fillStyle = 'rgba(56, 189, 248, 0.45)'
     ctx.fillRect(rect.x, rect.y, rect.w, rect.h)

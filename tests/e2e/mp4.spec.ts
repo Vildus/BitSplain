@@ -330,7 +330,8 @@ test.describe('MP4 files', () => {
     // The final (deblocked) picture is the default view.
     await expect(page.getByTestId('avc-view-filtered')).toHaveClass(/bg-sky-950/)
 
-    // The Macroblocks tab follows the CABAC walk too.
+    // The Macroblocks tab follows the CABAC walk too — the cursor
+    // stays on the read steps (the highlight parity with VLC).
     await page.getByTestId('tab-modes').click()
     await expect(page.getByTestId('avc-modes-panel')).toContainText('6×4 macroblocks')
     await page.evaluate(() => {
@@ -342,9 +343,28 @@ test.describe('MP4 files', () => {
       timeline.goTo(idx)
     })
     await expect(page.getByTestId('avc-modes-readout')).toContainText('decoding MB (0,0)')
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:cabac')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-modes-readout')).toContainText('decoding MB')
 
     // The codes tab is the CABAC view: the bins, the EC strip inline
-    // (the interval bar), and the context table.
+    // (the interval bar), and the context table. (Jump back to an
+    // avc:mb step first — the read-step jump above left the cursor
+    // on a read, whose codes view is the read anatomy instead.)
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb')
+      timeline.goTo(idx)
+    })
     await page.getByTestId('tab-blocks').click()
     await expect(page.getByTestId('avc-cabac-panel')).toBeVisible()
     await expect(page.getByTestId('avc-cabac-mb-codes')).toBeVisible()
