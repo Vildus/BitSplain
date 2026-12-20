@@ -265,6 +265,7 @@ The rules that were violated and must not be again:
 | A substep scrubber (a panel-local cursor's slider) | `SubstepScrubber.vue` | the main-timeline-style range slider + counter, right of the prev/next buttons; stateless — the parent owns the cursor; every substep walk (EC bits, MB codes, future CABAC bins) uses it |
 | A follow/pin selector (tables, images, views) | `AutoFollowChip.vue` + `DctPanel.vue` / `AvcCavlcDetail.vue` / `WebpImagePanel.vue` | the §4.1 auto-chip rule: sibling-styled "auto" leftmost and selected by default; auto-following = outline on the followed chip, manual = full fill; pins never toggle-unpin — auto is the only way back |
 | Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
+| A big per-step state view over a huge step log | `src/lib/avc/cabac-views.ts` (`cabacTimeline`) | the §7 deep-proxy-tax rule: `toRaw(steps)`, one-time typed-array flatten, WeakMap-cached on the raw array; per-move work = a tight loop |
 
 ---
 
@@ -332,6 +333,22 @@ decision like these is made, append it here AND tell the user (§1.8).
   `tests/components/ImagePanel.spec.ts` fails if per-pixel painting
   returns. Compose-heavy views cache (WeakMap keyed on the model) and
   never re-run per step.
+- **Never walk the step log through Vue's reactive proxies** — the
+  deep-proxy tax. A panel that iterates the full step array (or any
+  big model structure: per-symbol steps, bin records, coefficient
+  arrays) per CURSOR MOVE pays ~10–20× for every property read (each
+  `step.bins[i].ctxIdx` is a proxy trap), and real files carry
+  hundreds of thousands of steps — the CABAC contexts/codes tabs
+  froze at ~0.5 s/step this way (f99d431; ~550k bins, three
+  per-move O(all-bins) walks, one called straight from the template).
+  The rule: per-cursor-move work walks RAW objects — pass
+  `toRaw(timeline.steps)` into the view library, and flatten the
+  structure ONCE per scope into typed arrays cached in a WeakMap keyed
+  on the raw array (the `cabacTimeline` pattern: the flatten is
+  one-time, the per-move work is a tight typed-array loop; generators
+  and per-bin object spreads are the slow forms). Cold one-time walks
+  (mount, scope open) may iterate the steps directly; anything that
+  re-runs on `timeline.current` may not.
 
 ## 8. Past lessons (the war stories that made these rules)
 
