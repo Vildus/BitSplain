@@ -494,7 +494,8 @@ function dequantClass(v: number, q: number): string {
               <div class="mb-2 flex flex-wrap items-center gap-1">
                 <AutoFollowChip
                   :active="pinnedKey === null"
-                  :label="activeTable.info.alphabet"
+                  active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+                  idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
                   title="Follow whichever Huffman table the timeline is currently decoding"
                   @select="pinnedKey = null"
                 />
@@ -502,13 +503,15 @@ function dequantClass(v: number, q: number): string {
                   v-for="t of huffmanTables"
                   :key="t.key"
                   type="button"
-                  class="rounded px-1.5 py-0.5 text-[10px]"
+                  class="rounded border px-1.5 py-0.5 text-[10px]"
                   :class="
                     t.key === activeTable.key
-                      ? stepTableKey === t.key && !pinnedKey
-                        ? 'bg-amber-600 font-semibold text-white'
-                        : 'bg-slate-600 font-semibold text-slate-100'
-                      : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                      ? pinnedKey
+                        ? 'border-transparent bg-slate-600 font-semibold text-slate-100'
+                        : stepTableKey === t.key
+                          ? 'border-amber-500 bg-slate-800 text-amber-300'
+                          : 'border-transparent bg-slate-600 font-semibold text-slate-100'
+                      : 'border-transparent bg-slate-800 text-slate-400 hover:bg-slate-700'
                   "
                   :data-testid="`dct-huffman-chip-${t.key}`"
                   :title="pinnedKey === t.key ? 'pinned — click auto to follow the decode again' : 'show this table'"

@@ -216,16 +216,22 @@ describe('DctPanel', () => {
     await chip.trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('pinned')
-    // The auto chip (selected by default, showing what it follows)
-    // returns control to the step.
+    // The auto chip (selected by default) returns control to the
+    // step: the standard active fill, the label just "auto".
     const auto = wrapper.find('[data-testid="auto-follow-chip"]')
     expect(auto.exists()).toBe(true)
-    expect(auto.classes()).not.toContain('border-sky-400')
+    expect(auto.classes()).not.toContain('bg-sky-600')
     await auto.trigger('click')
     await nextTick()
     expect(wrapper.text()).not.toContain('pinned')
-    expect(auto.classes()).toContain('border-sky-400')
-    expect(auto.text()).toMatch(/^auto · /)
+    expect(auto.classes()).toContain('bg-sky-600')
+    expect(auto.text()).toBe('auto')
+    // While auto follows, the step-decoded table's chip carries the
+    // amber OUTLINE (not the full fill).
+    const followed = wrapper
+      .findAll('[data-testid^="dct-huffman-chip-"]')
+      .find((c) => c.classes().includes('border-amber-500'))
+    expect(followed).toBeDefined()
   })
 
   it('chroma steps select the "1" tables (the SOS selectors)', async () => {

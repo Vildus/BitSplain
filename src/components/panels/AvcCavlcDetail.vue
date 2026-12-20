@@ -224,13 +224,6 @@ const activeVariant = computed<CavlcVariant | null>(() => {
   return CAVLC_VARIANTS.find((v) => v.key === key) ?? CAVLC_VARIANTS[0]!
 })
 
-/** Auto's label: what it follows right now (the family + variant). */
-const autoLabel = computed(() => {
-  const v = activeVariant.value
-  if (!v) return ''
-  return v.family === 'token' ? `${FAMILY_LABELS[v.family]} (${v.label})` : `${FAMILY_LABELS[v.family]}, ${v.label}`
-})
-
 /** Why this table is shown — the caption spells out the rule. */
 const activeReason = computed(() => {
   const step = cavlcStep.value
@@ -499,12 +492,14 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
     <!-- One VLC read: the code's anatomy. -->
     <section v-if="cavlcStep" data-testid="avc-code-anatomy" class="space-y-3">
       <!-- The block's codes, current one highlighted (the block is
-           these steps, contiguous on the timeline). -->
-      <div v-if="blockSteps.length" class="flex flex-wrap gap-1 text-[10px]">
+           these steps, contiguous on the timeline). NEVER wraps — a
+           horizontal scroller when long (wrapping at the top of the
+           section would shove everything below down). -->
+      <div class="flex gap-1 overflow-x-auto pb-1 text-[10px]" data-testid="avc-block-chips">
         <span
           v-for="(s, i) in blockSteps"
           :key="i"
-          class="rounded border px-1.5 py-0.5 font-mono"
+          class="shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 font-mono"
           :class="s === cavlcStep ? 'border-cyan-600 bg-cyan-950 text-cyan-200' : 'border-slate-700 text-slate-500'"
           :title="KIND_LABELS[s.kind]"
         >{{ KIND_LABELS[s.kind] }}{{ s.kind === 'level' || s.kind === 't1' ? ` ${s.value}` : s.kind === 'coeff-token' ? ` ${s.totalCoeff}c` : '' }}</span>
@@ -541,41 +536,6 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
           <dd>{{ cavlcStep.run }} zeros — the coefficient lands at zigzag {{ cavlcStep.zigzag }} ({{ cavlcStep.zerosLeft }} were left)</dd>
         </template>
       </dl>
-
-      <!-- The level code's structured decomposition — WHY there is no
-           table: a leading-zeros prefix, an adaptive-length suffix,
-           the parity sign. -->
-      <div
-        v-if="levelAnatomy"
-        class="space-y-1 rounded-lg border border-slate-800 bg-slate-900/40 p-3"
-        data-testid="avc-level-anatomy"
-      >
-        <p class="font-mono text-sm tracking-widest">
-          <span class="text-slate-500">{{ levelAnatomy.prefix.slice(0, -1) }}</span><span class="text-sky-300">1</span><span class="text-amber-300">{{ levelAnatomy.suffix }}</span>
-          <span class="ml-2 text-[10px] tracking-normal text-slate-500">
-            {{ levelAnatomy.prefix.length - 1 }} leading zero{{ levelAnatomy.prefix.length - 1 === 1 ? '' : 's' }} + the 1
-            + {{ levelAnatomy.suffixBits }} suffix bit{{ levelAnatomy.suffixBits === 1 ? '' : 's' }}
-          </span>
-        </p>
-        <p class="text-[11px] leading-relaxed text-slate-400">
-          Levels are NOT table-coded: a run of leading zeros names the magnitude's prefix, the
-          terminating 1 ends it, and the suffix bits carry the rest —
-          levelCode = (min(15, prefix) << suffixLength) + suffix, the sign from levelCode's parity
-          (±, the first level after few trailing ones gets +2). The suffixLength is the block's
-          ADAPTIVE state: it starts at
-          {{ (blockToken?.totalCoeff ?? 0) > 10 && (blockToken?.trailingOnes ?? 0) < 3 ? 1 : 0 }},
-          increments after a large level (|level| > 3 << (suffixLength − 1)), never passes 6 — the
-          encoder and decoder track it identically, bit by bit.
-        </p>
-      </div>
-      <p
-        v-else-if="cavlcStep.kind === 't1'"
-        class="rounded-lg border border-slate-800 bg-slate-950 p-2 text-[11px] text-slate-500"
-        data-testid="avc-t1-anatomy"
-      >
-        A RAW SIGN BIT — not a code, no table: the trailing ±1's magnitude is known (one), only
-        its sign is read (0 = +1, 1 = −1). This one: {{ cavlcStep.value! > 0 ? '+1' : '−1' }}.
-      </p>
     </section>
 
     <!-- The VLC tables — one view, never disappearing (the JPEG DCT
@@ -585,7 +545,8 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
       <div class="flex flex-wrap items-center gap-1">
         <AutoFollowChip
           :active="pinnedKey === null"
-          :label="autoLabel"
+          active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+          idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
           title="Follow whichever table the timeline is currently decoding"
           @select="pinnedKey = null"
         />
@@ -593,13 +554,13 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
           v-for="(label, family) in FAMILY_LABELS"
           :key="family"
           type="button"
-          class="rounded px-1.5 py-0.5 text-[10px]"
+          class="rounded border px-1.5 py-0.5 text-[10px]"
           :class="
             family === activeVariant.family
               ? pinnedKey
-                ? 'bg-slate-600 font-semibold text-slate-100'
-                : 'bg-amber-600 font-semibold text-white'
-              : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                ? 'border-transparent bg-slate-600 font-semibold text-slate-100'
+                : 'border-amber-500 bg-slate-800 text-amber-300'
+              : 'border-transparent bg-slate-800 text-slate-400 hover:bg-slate-700'
           "
           :data-testid="`avc-family-${family}`"
           :title="`show the ${label} tables`"
@@ -617,13 +578,13 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
           v-for="v in familyVariants"
           :key="v.key"
           type="button"
-          class="rounded px-1.5 py-0.5 text-[10px]"
+          class="rounded border px-1.5 py-0.5 text-[10px]"
           :class="
             v.key === activeVariant.key
               ? pinnedKey
-                ? 'bg-slate-600 font-semibold text-slate-100'
-                : 'bg-amber-600 font-semibold text-white'
-              : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                ? 'border-transparent bg-slate-600 font-semibold text-slate-100'
+                : 'border-amber-500 bg-slate-800 text-amber-300'
+              : 'border-transparent bg-slate-800 text-slate-400 hover:bg-slate-700'
           "
           :data-testid="`avc-variant-${v.key}`"
           :title="pinnedKey === v.key ? 'pinned — click auto to follow the decode again' : `show ${v.spec}, ${v.label}`"
@@ -650,6 +611,42 @@ const KIND_LABELS: Record<AvcCavlcStep['kind'], string> = {
         </div>
       </div>
     </section>
+
+    <!-- The conditional explainers, at the BOTTOM (the §4.2 rule: a
+         variable-height block appearing mid-panel shoves everything
+         below it down — here only the page's own scroll height
+         changes). -->
+    <div
+      v-if="levelAnatomy"
+      class="space-y-1 rounded-lg border border-slate-800 bg-slate-900/40 p-3"
+      data-testid="avc-level-anatomy"
+    >
+      <p class="font-mono text-sm tracking-widest">
+        <span class="text-slate-500">{{ levelAnatomy.prefix.slice(0, -1) }}</span><span class="text-sky-300">1</span><span class="text-amber-300">{{ levelAnatomy.suffix }}</span>
+        <span class="ml-2 text-[10px] tracking-normal text-slate-500">
+          {{ levelAnatomy.prefix.length - 1 }} leading zero{{ levelAnatomy.prefix.length - 1 === 1 ? '' : 's' }} + the 1
+          + {{ levelAnatomy.suffixBits }} suffix bit{{ levelAnatomy.suffixBits === 1 ? '' : 's' }}
+        </span>
+      </p>
+      <p class="text-[11px] leading-relaxed text-slate-400">
+        Levels are NOT table-coded: a run of leading zeros names the magnitude's prefix, the
+        terminating 1 ends it, and the suffix bits carry the rest —
+        levelCode = (min(15, prefix) << suffixLength) + suffix, the sign from levelCode's parity
+        (±, the first level after few trailing ones gets +2). The suffixLength is the block's
+        ADAPTIVE state: it starts at
+        {{ (blockToken?.totalCoeff ?? 0) > 10 && (blockToken?.trailingOnes ?? 0) < 3 ? 1 : 0 }},
+        increments after a large level (|level| > 3 << (suffixLength − 1)), never passes 6 — the
+        encoder and decoder track it identically, bit by bit.
+      </p>
+    </div>
+    <p
+      v-else-if="cavlcStep?.kind === 't1'"
+      class="rounded-lg border border-slate-800 bg-slate-950 p-2 text-[11px] text-slate-500"
+      data-testid="avc-t1-anatomy"
+    >
+      A RAW SIGN BIT — not a code, no table: the trailing ±1's magnitude is known (one), only
+      its sign is read (0 = +1, 1 = −1). This one: {{ cavlcStep.value! > 0 ? '+1' : '−1' }}.
+    </p>
   </div>
 
   <p v-else data-testid="avc-codes-empty" class="p-4 text-xs text-slate-500">

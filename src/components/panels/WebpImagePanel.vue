@@ -389,6 +389,16 @@ const LOSSY_VIEW_LABELS: Record<LossyView, string> = {
   residual: 'residual',
   idct: 'iDCT output',
 }
+/** A role chip's classes: the full fill when manually selected, the
+ *  role-colored OUTLINE when auto follows it (what auto picked, no
+ *  fill), idle otherwise. */
+function roleChipClass(role: ViewRole): string {
+  if (activeRole.value === role) {
+    return viewMode.value !== 'auto' ? roleCss(role) : roleOutlineCss(role)
+  }
+  return 'border-slate-700 text-slate-400 hover:bg-slate-800'
+}
+
 /** The ALPH header's spatial filters (the unfilter each stored byte is
  *  a residual of). */
 const ALPHA_FILTER_NAMES: readonly string[] = ['none', 'horizontal', 'vertical', 'gradient']
@@ -1262,6 +1272,27 @@ function roleCss(role: ViewRole): string {
       return 'bg-amber-600 text-white'
   }
 }
+
+/** The AUTO-FOLLOWED chip's outline (no fill — the role's border and
+ *  text only; the full fill is a manual selection). */
+function roleOutlineCss(role: ViewRole): string {
+  switch (role) {
+    case 'main':
+      return 'border-sky-400 text-sky-200'
+    case 'predictor':
+      return 'border-violet-400 text-violet-200'
+    case 'color':
+      return 'border-fuchsia-400 text-fuchsia-200'
+    case 'entropy':
+      return 'border-indigo-400 text-indigo-200'
+    case 'palette':
+      return 'border-emerald-400 text-emerald-200'
+    case 'alpha':
+      return 'border-teal-400 text-teal-200'
+    case 'canvas':
+      return 'border-amber-400 text-amber-200'
+  }
+}
 </script>
 
 <template>
@@ -1344,7 +1375,8 @@ function roleCss(role: ViewRole): string {
     <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="webp-view-chips">
         <AutoFollowChip
           :active="viewMode === 'auto'"
-          :label="activeRole"
+          active-class="border-sky-600 bg-sky-600 text-white"
+          idle-class="border-slate-700 text-slate-400 hover:bg-slate-800"
           title="Follow whichever image the timeline is currently decoding"
           @select="viewMode = 'auto'"
         />
@@ -1382,7 +1414,7 @@ function roleCss(role: ViewRole): string {
         type="button"
         data-testid="main-view-chip"
         class="rounded-full border px-2 py-0.5 transition-colors"
-        :class="viewMode !== 'auto' && activeRole === 'main' ? roleCss('main') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        :class="roleChipClass('main')"
         :title="isLossy ? 'The VP8 keyframe — the lossy image' : 'The main image'"
         @click="viewMode = 'main'"
       >
@@ -1394,7 +1426,7 @@ function roleCss(role: ViewRole): string {
         type="button"
         data-testid="lossy-alpha-toggle"
         class="rounded-full border px-2 py-0.5 transition-colors"
-        :class="viewMode !== 'auto' && activeRole === 'alpha' ? roleCss('alpha') : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        :class="roleChipClass('alpha')"
         title="The ALPH chunk's alpha image — a whole VP8L sub-image decoded before the VP8 keyframe (file order)"
         @click="viewMode = 'alpha'"
       >
@@ -1405,7 +1437,7 @@ function roleCss(role: ViewRole): string {
         :key="view.role"
         type="button"
         class="rounded-full border px-2 py-0.5 transition-colors"
-        :class="viewMode !== 'auto' && activeRole === view.role ? roleCss(view.role) : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        :class="roleChipClass(view.role)"
         :title="
           isLossy
             ? `${view.width}×${view.height} — the alpha stream\'s own map, decoded before the alpha image`

@@ -143,12 +143,18 @@ describe('AvcCavlcDetail', () => {
     // The reason: the current read decodes from it.
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('the current read decodes from it')
 
-    // The auto chip is there, selected by default, and its label
-    // shows WHAT it follows (the family + the variant).
+    // The auto chip is there, selected by default: the standard
+    // active fill, the label just "auto" (no appended text — the
+    // followed chip's outline shows what auto picked).
     const auto = wrapper.find('[data-testid="auto-follow-chip"]')
     expect(auto.exists()).toBe(true)
-    expect(auto.classes()).toContain('border-sky-400')
-    expect(auto.text()).toMatch(/^auto · coeff_token \(/)
+    expect(auto.classes()).toContain('bg-sky-600')
+    expect(auto.text()).toBe('auto')
+    // The step-followed variant chip carries the amber OUTLINE (no
+    // fill) while auto is on.
+    const followed = wrapper.find('[data-testid="avc-family-token"]')
+    expect(followed.classes()).toContain('border-amber-500')
+    expect(followed.classes()).not.toContain('bg-amber-600')
 
     // Jump to an avc:mb step: the table STAYS (auto's sticky
     // fallback), the reason explains.
@@ -166,7 +172,9 @@ describe('AvcCavlcDetail', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('pinned')
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('chroma DC')
-    expect(auto.classes()).not.toContain('border-sky-400')
+    expect(auto.classes()).not.toContain('bg-sky-600')
+    // Pinned = the full slate fill (not the outline).
+    expect(followed.classes()).not.toContain('border-amber-500')
     await wrapper.find('[data-testid="avc-variant-token:m1"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).toContain('pinned')
@@ -175,7 +183,7 @@ describe('AvcCavlcDetail', () => {
     await auto.trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="avc-vlc-table"]').text()).not.toContain('pinned —')
-    expect(auto.classes()).toContain('border-sky-400')
+    expect(auto.classes()).toContain('bg-sky-600')
   })
 
   it('shows the level code\'s structured decomposition (why there is no table)', () => {
@@ -186,6 +194,17 @@ describe('AvcCavlcDetail', () => {
     expect(anatomy.text()).toContain('NOT table-coded')
     expect(anatomy.text()).toContain('leading zero')
     expect(anatomy.text()).toContain('suffixLength')
+    // The explainer sits at the panel's BOTTOM (after the VLC table
+    // section) — its appearing never shoves the table down (the
+    // §4.2 rule for variable-height content).
+    const levelPos = wrapper.findAll('[data-testid="avc-level-anatomy"]')[0]!.element
+    const tablePos = wrapper.find('[data-testid="avc-vlc-table"]').element
+    // The table PRECEDES the explainer in document order.
+    expect(tablePos.compareDocumentPosition(levelPos) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    // The block-chips row never wraps — a horizontal scroller.
+    const chips = wrapper.find('[data-testid="avc-block-chips"]')
+    expect(chips.exists()).toBe(true)
+    expect(chips.classes()).toContain('overflow-x-auto')
   })
 
   it('shows the t1 sign bit\'s explanation (a raw bit, no code)', () => {

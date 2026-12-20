@@ -317,9 +317,11 @@ describe('WebpImagePanel', () => {
   it('auto-follows the sub-image being decoded and locks on click', async () => {
     const { pinia, timeline } = setup()
     const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
-    // Chips list the sub-images of this file.
+    // Chips list the sub-images of this file; the auto button says
+    // just "auto" (no appended label — its width never changes).
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('predictor map')
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('color map')
+    expect(wrapper.find('[data-testid="auto-follow-chip"]').text()).toBe('auto')
 
     // Jump onto a pixel step of the predictor map: auto-follow shows it,
     // and the decode cursor (the byteRange the canvas highlights) is
@@ -368,7 +370,15 @@ describe('WebpImagePanel', () => {
     // Lock onto the main image: stays there even on predictor steps.
     const chips = wrapper.findAll('[data-testid="webp-view-chips"] button')
     const mainChip = chips.find((b) => b.text().includes('main image'))!
+    // While AUTO follows the predictor map, THAT chip carries the
+    // outline (border + text, no fill); locking main gives the full
+    // fill and the outline moves off.
+    const predictorChip = chips.find((b) => b.text().includes('predictor map'))!
+    expect(predictorChip.classes()).toContain('border-violet-400')
+    expect(predictorChip.classes()).not.toContain('bg-violet-600')
     await mainChip.trigger('click')
+    expect(mainChip.classes()).toContain('bg-sky-600')
+    expect(predictorChip.classes()).not.toContain('border-violet-400')
     timeline.goTo(predStep!)
     await nextTick()
     expect(wrapper.text()).toContain('final image')
