@@ -23,6 +23,12 @@
  */
 import type { AvcMb } from './mb-layer'
 import type { AvcPps, AvcSps } from './param-sets'
+import {
+  mcLumaBlock,
+  mcChromaBlock,
+  weightedSample,
+  type AvcMbInter,
+} from './motion'
 
 /** LevelScale4x4 = normAdjust x weightScale (8.5.12.1): JM's
  *  dequant_coef x the default flat scaling list (16). */
@@ -332,7 +338,9 @@ export interface AvcMbModes {
   mbIndex: number
   mbRow: number
   mbCol: number
-  kind: 'pcm' | '4x4' | '8x8' | '16x16'
+  kind: 'pcm' | '4x4' | '8x8' | '16x16' | 'inter'
+  /** kind 'inter': the partitions, references and motion vectors. */
+  inter?: AvcMbInter
   /** Derived luma modes: 16 by raster 4×4 block (kind '4x4'), 4 by
    *  8×8 block (kind '8x8'), or the single 16×16 mode. Empty for
    *  I_PCM (no prediction exists). */
@@ -458,6 +466,13 @@ export function deblockIFrame(
   mbQps: Map<number, { qpY: number; qpC: number }>,
   sliceOfMb: Map<number, AvcSliceMbs>,
   pps: AvcPps,
+  /** Per-ref_idx-slot PICTURE identity: the bS rule (Table 8-15)
+   *  compares the reference PICTURES, not the slot indices — a
+   *  reordered list can name the same picture twice (x264's
+   *  weighted duplicate: lmaos frame 2 = [f1, f1·weighted, f0]), and
+   *  ref_idx 0 vs 1 then still reference the SAME picture (JM
+   *  compares ref_pic pointers; ffmpeg its ref2frm identities). */
+  refIdentity: number[] = [],
 ): AvcDecodedFrame {
   const y = new Uint8Array(pre.y)
   const cb = new Uint8Array(pre.cb)
@@ -481,6 +496,16 @@ export function deblockIFrame(
   const offBArr = new Int16Array(mbCount)
   const t8x8Arr = new Uint8Array(mbCount)
   const sliceIdArr = new Int32Array(mbCount).fill(-1)
+  // ---- The inter bS inputs (§8.7.2 Table 8-15): per-MB intra flags,
+  //      per-4×4-block luma nnz, per-quadrant chroma nnz, and the
+  //      motion per 4×4 block (the mv/ref difference rule). ----
+  const intraArr = new Uint8Array(mbCount)
+  const skipArr = new Uint8Array(mbCount)
+  const nnzLuma = new Uint8Array(mbCount * 16)
+  const nnzChroma = [new Uint8Array(mbCount * 4), new Uint8Array(mbCount * 4)]
+  const mvXArr = new Int16Array(mbCount * 16)
+  const mvYArr = new Int16Array(mbCount * 16)
+  const refArr = new Int8Array(mbCount * 16).fill(-1)
   const seenSlices = new Set<AvcSliceMbs>()
   let sliceSeq = 0
   for (const slice of sliceOfMb.values()) {
@@ -501,7 +526,92 @@ export function deblockIFrame(
       offBArr[i] = offsetB
       t8x8Arr[i] = mb.transform8x8 && !mb.isI16x16 ? 1 : 0
       sliceIdArr[i] = sliceId
+      const intra = !mb.inter
+      intraArr[i] = intra ? 1 : 0
+      skipArr[i] = mb.inter?.skip ? 1 : 0
+      // The luma nnz per 4×4 raster: the residual blocks' totals
+      // (8×8 transforms replicate over the quadrant's rasters — the
+      // 8×8's coded state is the OR of its four interleaved
+      // sub-records; a sub-record alone can read 0 while the 8×8
+      // carries coefficients in another sub-block's positions, which
+      // zeroed the bS and left the edge unfiltered: a real bug,
+      // frame 3 of the High I+P fixture, MB 5's internal edge).
+      if (mb.inter && mb.transform8x8) {
+        for (let g = 0; g < 4; g++) {
+          // Quadrant g's four 4×4 rasters: BLOCK_ORDER's slice
+          // [g·4, g·4+4) (the grouped→raster map — NOT the literal
+          // [0,1,4,5], which strays into the neighboring quadrant).
+          const rasters = BLOCK_ORDER.slice(g * 4, g * 4 + 4)
+          let total = 0
+          for (const r of rasters) {
+            total = Math.max(total, mb.blocks.find((b) => b.plane === 0 && b.block === r)?.result.totalCoeff ?? 0)
+          }
+          for (const r of rasters) {
+            nnzLuma[i * 16 + r] = total
+          }
+        }
+      } else {
+        for (const b of mb.blocks) {
+          if (b.plane !== 0 || b.isDc) continue
+          const raster = b.block
+          nnzLuma[i * 16 + (mb.isI16x16 ? raster - 1 : raster)] = b.result.totalCoeff
+        }
+        if (mb.isI16x16) {
+          // The DC block's coefficients count toward every 4×4's
+          // edge when any AC is coded (the DC spans the MB).
+          const dcTotal = mb.blocks.find((b) => b.plane === 0 && b.isDc)?.result.totalCoeff ?? 0
+          if (dcTotal > 0) for (let r = 0; r < 16; r++) nnzLuma[i * 16 + r] = Math.max(nnzLuma[i * 16 + r]!, 1)
+        }
+      }
+      // Chroma nnz per quadrant: the DC (when coded) + the AC totals.
+      for (const plane of [1, 2] as const) {
+        const dcTotal = mb.blocks.find((b) => b.plane === plane && b.isDc)?.result.totalCoeff ?? 0
+        for (let q2 = 0; q2 < 4; q2++) {
+          const ac = mb.blocks.find((b) => b.plane === plane && !b.isDc && b.block === q2 + 1)?.result.totalCoeff ?? 0
+          nnzChroma[plane - 1]![i * 4 + q2] = dcTotal > 0 || ac > 0 ? 1 : 0
+        }
+      }
+      // The motion per 4×4 block. The ref becomes the slot's PICTURE
+      // identity — the bS comparison must see through duplicate list
+      // entries naming the same frame.
+      if (mb.inter) {
+        for (const part of mb.inter.partitions) {
+          for (let r = 0; r < part.h4; r++) {
+            for (let c = 0; c < part.w4; c++) {
+              const raster = part.raster + r * 4 + c
+              mvXArr[i * 16 + raster] = part.mvX
+              mvYArr[i * 16 + raster] = part.mvY
+              refArr[i * 16 + raster] = refIdentity.length > 0 ? refIdentity[part.refIdx]! : part.refIdx
+            }
+          }
+        }
+      }
     }
+  }
+
+  /** The bS of one luma edge segment (§8.7.2, Table 8-15): the 4×4
+   *  blocks p (index pBlk, flat) and q (qBlk) either side of the
+   *  segment. `mbEdge` — a macroblock boundary (both-intra → the
+   *  strong filter 4; single-intra 3). */
+  const bSof = (pMb: number, qMb: number, pBlk: number, qBlk: number, mbEdge: boolean): number => {
+    const pIntra = intraArr[pMb]! === 1 || pcmArr[pMb]! === 1
+    const qIntra = intraArr[qMb]! === 1 || pcmArr[qMb]! === 1
+    // ffmpeg's filter_mb_dir: at a MACROBLOCK boundary, ANY intra
+    // involvement (either side) is bS 4 in progressive pictures
+    // (IS_INTERLACED false → the 4 branch). Internal edges of an
+    // intra MB are 3.
+    if (pIntra || qIntra) return mbEdge ? 4 : 3
+    // Both inter: nonzero coefficients → 2.
+    if (nnzLuma[pBlk]! > 0 || nnzLuma[qBlk]! > 0) return 2
+    // Same reference and small MV difference → 0; else 1.
+    const refP = refArr[pBlk]!
+    const refQ = refArr[qBlk]!
+    if (refP !== refQ) return 1
+    if (
+      Math.abs(mvXArr[pBlk]! - mvXArr[qBlk]!) >= 4 ||
+      Math.abs(mvYArr[pBlk]! - mvYArr[qBlk]!) >= 4
+    ) return 1
+    return 0
   }
 
   for (let mbRow = 0; mbRow < mbH; mbRow++) {
@@ -523,52 +633,78 @@ export function deblockIFrame(
       const qpOf = (mb: number, chroma: boolean): number =>
         pcmArr[mb] ? 0 : chroma ? qpCArr[mb]! : qpYArr[mb]!
 
-      // §8.7.2.1: a MACROBLOCK edge with either side intra (frame
-      // pictures) is bS 4 — the strong filter; internal edges of an
-      // intra MB are bS 3. The QP average is k-invariant — computed
-      // once per edge, not per line.
+      // §8.7.2 Table 8-15 per EDGE SEGMENT: bS 4 at macroblock edges
+      // between two intra MBs, 3 at any intra edge, and the inter
+      // rules (coefficients → 2, MV/ref difference → 1, else 0) —
+      // each 4-line segment of a 16-line edge has its own pair of
+      // 4×4 blocks. The QP average is k-invariant — computed once
+      // per edge, not per line.
       /** Filter a vertical edge at MB-local x, luma. */
       const lumaV = (x: number): void => {
-        const bS = x === 0 ? 4 : 3
         const qPav = (qpOf(x === 0 ? mbIndex - 1 : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
         const indexA = clip3(0, 51, qPav + offsetA)
         const indexB = clip3(0, 51, qPav + offsetB)
         const gx = mbCol * 16 + x
-        for (let k = 0; k < 16; k++) {
-          // p1 sits at gx−1: the edge's base sample (stride 1).
-          filterEdge(y, (mbRow * 16 + k) * w + gx - 1, 1, bS, indexA, indexB, false)
+        for (let seg = 0; seg < 4; seg++) {
+          // The 4×4 blocks either side of this segment.
+          const qBlk = mbIndex * 16 + seg * 4 + (x >> 2)
+          const pBlk = x === 0 ? (mbIndex - 1) * 16 + seg * 4 + 3 : mbIndex * 16 + seg * 4 + (x >> 2) - 1
+          const bS = bSof(x === 0 ? mbIndex - 1 : mbIndex, mbIndex, pBlk, qBlk, x === 0)
+          if (bS === 0) continue
+          for (let k = 0; k < 4; k++) {
+            filterEdge(y, (mbRow * 16 + seg * 4 + k) * w + gx - 1, 1, bS, indexA, indexB, false)
+          }
         }
       }
       const lumaH = (yy: number): void => {
-        const bS = yy === 0 ? 4 : 3
         const qPav = (qpOf(yy === 0 ? mbIndex - mbW : mbIndex, false) + qpOf(mbIndex, false) + 1) >> 1
         const indexA = clip3(0, 51, qPav + offsetA)
         const indexB = clip3(0, 51, qPav + offsetB)
         const gy = mbRow * 16 + yy
-        for (let k = 0; k < 16; k++) {
-          // p1 sits at gy−1: base = (gy−1)·w + gx, stride w.
-          filterEdge(y, (gy - 1) * w + mbCol * 16 + k, w, bS, indexA, indexB, false)
+        for (let seg = 0; seg < 4; seg++) {
+          const qBlk = mbIndex * 16 + (yy >> 2) * 4 + seg
+          const pBlk = yy === 0 ? (mbIndex - mbW) * 16 + 12 + seg : mbIndex * 16 + ((yy >> 2) - 1) * 4 + seg
+          const bS = bSof(yy === 0 ? mbIndex - mbW : mbIndex, mbIndex, pBlk, qBlk, yy === 0)
+          if (bS === 0) continue
+          for (let k = 0; k < 4; k++) {
+            filterEdge(y, (gy - 1) * w + mbCol * 16 + seg * 4 + k, w, bS, indexA, indexB, false)
+          }
         }
       }
       const chromaV = (plane: Uint8Array, x: number): void => {
-        // Chroma bS follows the corresponding LUMA edge (§8.7.2).
-        const bS = x === 0 ? 4 : 3
+        // Chroma bS follows the corresponding LUMA edge (§8.7.2),
+        // filtered only when ≥ 2.
         const qPav = (qpOf(x === 0 ? mbIndex - 1 : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
         const indexA = clip3(0, 51, qPav + offsetA)
         const indexB = clip3(0, 51, qPav + offsetB)
         const gx = mbCol * 8 + x
-        for (let k = 0; k < 8; k++) {
-          filterEdge(plane, (mbRow * 8 + k) * cw + gx - 1, 1, bS, indexA, indexB, true)
+        // The chroma segments pair with the luma segments (2 chroma
+        // lines per luma segment).
+        for (let seg = 0; seg < 4; seg++) {
+          const qBlk = mbIndex * 16 + seg * 4 + (x >> 2) * 2
+          const pBlk = x === 0 ? (mbIndex - 1) * 16 + seg * 4 + 3 : mbIndex * 16 + seg * 4 + (x >> 2) * 2 - 1
+          const bS = bSof(x === 0 ? mbIndex - 1 : mbIndex, mbIndex, pBlk, qBlk, x === 0)
+          // Chroma filters at EVERY bS ≥ 1 (tc' = tc0 + 1) — ffmpeg's
+          // filter_mb_edgecv / §8.7.2.3: only bS = 0 skips.
+          if (bS === 0) continue
+          for (let k = 0; k < 2; k++) {
+            filterEdge(plane, (mbRow * 8 + (seg * 4) / 2 + k) * cw + gx - 1, 1, bS, indexA, indexB, true)
+          }
         }
       }
       const chromaH = (plane: Uint8Array, yy: number): void => {
-        const bS = yy === 0 ? 4 : 3
         const qPav = (qpOf(yy === 0 ? mbIndex - mbW : mbIndex, true) + qpOf(mbIndex, true) + 1) >> 1
         const indexA = clip3(0, 51, qPav + offsetA)
         const indexB = clip3(0, 51, qPav + offsetB)
         const gy = mbRow * 8 + yy
-        for (let k = 0; k < 8; k++) {
-          filterEdge(plane, (gy - 1) * cw + mbCol * 8 + k, cw, bS, indexA, indexB, true)
+        for (let seg = 0; seg < 4; seg++) {
+          const qBlk = mbIndex * 16 + ((yy >> 1) * 4) + seg
+          const pBlk = yy === 0 ? (mbIndex - mbW) * 16 + 12 + seg : mbIndex * 16 + ((yy >> 1) - 1) * 4 + seg
+          const bS = bSof(yy === 0 ? mbIndex - mbW : mbIndex, mbIndex, pBlk, qBlk, yy === 0)
+          if (bS === 0) continue
+          for (let k = 0; k < 2; k++) {
+            filterEdge(plane, (gy - 1) * cw + mbCol * 8 + (seg * 4) / 2 + k, cw, bS, indexA, indexB, true)
+          }
         }
       }
 
@@ -618,7 +754,7 @@ export interface AvcSliceMbs {
 
 /** The prediction-state bookkeeping the mode derivation reads. */
 interface MbState {
-  kind: '4x4' | '8x8' | '16x16' | 'pcm'
+  kind: '4x4' | '8x8' | '16x16' | 'pcm' | 'inter'
   /** Derived 4x4 modes by raster (I_NxN 4x4). */
   modes4?: number[]
   /** Derived 8x8 modes (I_NxN 8x8). */
@@ -669,12 +805,20 @@ class Construction {
   }
 }
 
+/** The reference pictures an inter frame predicts from (list0 in
+ *  list order) + the explicit weights (null = none present). */
+export interface AvcRefs {
+  list0: AvcDecodedFrame[]
+  weightTable: import('./slice').AvcWeightTable | null
+}
+
 export function reconstructIFrame(
   slices: AvcSliceMbs[],
   mbW: number,
   mbH: number,
   pps: AvcPps,
   sps: AvcSps,
+  refs?: AvcRefs,
 ): AvcDecodedFrames {
   const yPlane: Plane = { data: new Uint8Array(mbW * 16 * mbH * 16), w: mbW * 16, h: mbH * 16 }
   const cbPlane: Plane = { data: new Uint8Array(mbW * 8 * mbH * 8), w: mbW * 8, h: mbH * 8 }
@@ -755,6 +899,184 @@ export function reconstructIFrame(
         predPlane[py * plane.w + px] = pcm[256 + c]!
       }
       modes.push({ mbIndex: mb.mbIndex, mbRow, mbCol, kind: 'pcm', luma: [], chroma: -1, qpY, qpC, cbpLuma: 0, cbpChroma: 0 })
+      built.finishMb(mb.mbIndex)
+      continue
+    }
+
+    if (mb.inter) {
+      // ---- The inter prediction (§8.4.2): motion compensation from
+      //      the reference pictures (weighted per the slice's table),
+      //      then the SAME residual dequantization + inverse
+      //      transform the intra paths use — prediction + residual is
+      //      the reconstruction, by construction. ----
+      const state: MbState = { kind: 'inter' }
+      mbState.set(mb.mbIndex, state)
+      const inter = mb.inter
+      const table = refs?.weightTable ?? null
+      /** The luma/chroma weights of one reference (the defaults make
+       *  the weighting an identity). */
+      const lumaW = (refIdx: number): [number, number] =>
+        table?.luma[refIdx] ?? (table ? [1 << table.lumaLog2WeightDenom, 0] : [64, 0])
+      const lumaDenom = table ? table.lumaLog2WeightDenom : 6
+      const chromaW = (refIdx: number, plane: 1 | 2): [number, number] =>
+        table?.chroma[refIdx]?.[plane - 1] ?? (table ? [1 << table.chromaLog2WeightDenom, 0] : [64, 0])
+      const chromaDenom = table ? table.chromaLog2WeightDenom : 6
+
+      // ---- The luma prediction: per partition MC + weighting. ----
+      const predMb = new Uint8Array(16 * 16)
+      for (const part of inter.partitions) {
+        const px0 = (part.raster % 4) * 4
+        const py0 = Math.floor(part.raster / 4) * 4
+        const refFrame = refs?.list0[part.refIdx]
+        const block = refFrame
+          ? mcLumaBlock(refFrame, x0 + px0, y0 + py0, part.w4 * 4, part.h4 * 4, part.mvX, part.mvY)
+          : new Uint8Array(part.w4 * 4 * part.h4 * 4).fill(128)
+
+        const [w, o] = lumaW(part.refIdx)
+        for (let y = 0; y < part.h4 * 4; y++) {
+          for (let x = 0; x < part.w4 * 4; x++) {
+            predMb[(py0 + y) * 16 + px0 + x] = weightedSample(block[y * (part.w4 * 4) + x]!, w, o, lumaDenom)
+          }
+        }
+      }
+      // ---- The luma residual + reconstruction. ----
+      for (let i8 = 0; i8 < 4; i8++) {
+        if ((mb.cbpLuma & (1 << i8)) === 0) continue
+        if (mb.transform8x8) {
+          const b8x = i8 % 2
+          const b8y = Math.floor(i8 / 2)
+          // The walk splits each 64-coefficient 8×8 block into four
+          // interleaved 16-coefficient sub-records (keyed by raster,
+          // the storage shape the reconstruction reads) — scatter
+          // them back over the 8×8 the same way the intra path does
+          // (§7.3.5.3.1: sub-block `sub`'s zigzag index s lands at
+          // list position 4·s + sub of the 8×8 zigzag).
+          const c = new Array<number>(64).fill(0)
+          for (let sub = 0; sub < 4; sub++) {
+            const raster = BLOCK_ORDER[i8 * 4 + sub]!
+            const ac = lumaCoeff(raster)
+            if (!ac) continue
+            for (let s = 0; s < 16; s++) {
+              const [x, y] = SCAN_8X8[4 * s + sub]!
+              c[y * 8 + x] = ac[s]!
+            }
+          }
+          const r = inverseTransform8x8(scale8x8(c, qpY))
+          for (let y = 0; y < 8; y++) {
+            for (let x = 0; x < 8; x++) {
+              putY(b8x * 8 + x, b8y * 8 + y, predMb[(b8y * 8 + y) * 16 + b8x * 8 + x]!, r[y * 8 + x]!)
+            }
+          }
+        } else {
+          for (let sub = 0; sub < 4; sub++) {
+            const raster = BLOCK_ORDER[i8 * 4 + sub]!
+            const bx = raster % 4
+            const by = Math.floor(raster / 4)
+            const ac = lumaCoeff(raster)
+            let r: number[]
+            if (ac) {
+              const c = new Array<number>(16).fill(0)
+              for (let s = 0; s < 16; s++) {
+                const [x, y] = SCAN_4X4[s]!
+                c[y * 4 + x] = ac[s]!
+              }
+              r = inverseTransform4x4(scale4x4(c, qpY, false))
+            } else {
+              r = new Array<number>(16).fill(0)
+            }
+            for (let y = 0; y < 4; y++) {
+              for (let x = 0; x < 4; x++) {
+                putY(bx * 4 + x, by * 4 + y, predMb[(by * 4 + y) * 16 + bx * 4 + x]!, r[y * 4 + x]!)
+              }
+            }
+          }
+        }
+      }
+      // cbp 0: the prediction IS the reconstruction. The coded check
+      // maps the raster to its 8×8 block: {0,1,4,5}→0, {2,3,6,7}→1,
+      // {8,9,12,13}→2, {10,11,14,15}→3 — NOT floor(raster/4), which
+      // inverts the bottom half's blocks (a real bug: those 4×4s were
+      // never written at all).
+      for (let raster = 0; raster < 16; raster++) {
+        const bx = raster % 4
+        const by = Math.floor(raster / 4)
+        const block8 = Math.floor(raster / 8) * 2 + (raster % 4 >= 2 ? 1 : 0)
+        const coded = (mb.cbpLuma & (1 << block8)) !== 0
+        if (coded) continue
+        for (let y = 0; y < 4; y++) {
+          for (let x = 0; x < 4; x++) {
+            putY(bx * 4 + x, by * 4 + y, predMb[(by * 4 + y) * 16 + bx * 4 + x]!, 0)
+          }
+        }
+      }
+      // ---- Chroma: the MC prediction per partition at half
+      //      resolution + the residual. ----
+      for (const [plane, p] of [[cbPlane, 1], [crPlane, 2]] as const) {
+        const predPlane = p === 1 ? predCb : predCr
+        const resPlane = p === 1 ? resCb : resCr
+        const predC = new Uint8Array(8 * 8)
+        for (const part of inter.partitions) {
+          // The chroma prediction is PER PARTITION: each partition
+          // reads its OWN reference (a real bug: the whole MB's chroma
+          // came from partitions[0]'s ref — MB 118 of lmaos frame 2
+          // has a 16×8 with halves on refs 0 and 2, and its bottom
+          // chroma half was predicted from the wrong picture).
+          const src = p === 1 ? refs?.list0[part.refIdx]?.cb : refs?.list0[part.refIdx]?.cr
+          const [w, o] = chromaW(part.refIdx, p as 1 | 2)
+          const px0 = ((part.raster % 4) * 4) >> 1
+          const py0 = (Math.floor(part.raster / 4) * 4) >> 1
+          const block = src
+            ? mcChromaBlock(src, plane.w, plane.h, mbCol * 8 + px0, mbRow * 8 + py0, part.w4 * 2, part.h4 * 2, part.mvX, part.mvY)
+            : new Uint8Array(part.w4 * 2 * part.h4 * 2).fill(128)
+          for (let y = 0; y < part.h4 * 2; y++) {
+            for (let x = 0; x < part.w4 * 2; x++) {
+              predC[(py0 + y) * 8 + px0 + x] = weightedSample(block[y * (part.w4 * 2) + x]!, w, o, chromaDenom)
+            }
+          }
+        }
+        const putC = (x: number, y: number, pv: number, rv: number): void => {
+          const i = (mbRow * 8 + y) * plane.w + mbCol * 8 + x
+          predPlane[i] = clip255(pv)
+          resPlane[i] = rv
+          plane.data[i] = clip255(pv + rv)
+        }
+        if (mb.cbpChroma > 0) {
+          const dcBlock = mb.blocks.find((b) => b.plane === p && b.isDc)!.result.coeff
+          const dc = dequantChromaDc(dcBlock, qpC)
+          for (let bj = 0; bj < 2; bj++) {
+            for (let bi = 0; bi < 2; bi++) {
+              const block = bj * 2 + bi
+              const ac = mb.cbpChroma === 2
+                ? mb.blocks.find((b) => b.plane === p && !b.isDc && b.block === block + 1)?.result.coeff
+                : undefined
+              const c = new Array<number>(16).fill(0)
+              if (ac) for (let s = 0; s < 15; s++) {
+                const [x, y] = SCAN_4X4[s + 1]!
+                c[y * 4 + x] = ac[s]!
+              }
+              c[0] = dc[block]!
+              const r = inverseTransform4x4(scale4x4(c, qpC, true))
+              for (let y = 0; y < 4; y++) {
+                for (let x = 0; x < 4; x++) {
+                  putC(bi * 4 + x, bj * 4 + y, predC[(bj * 4 + y) * 8 + bi * 4 + x]!, r[y * 4 + x]!)
+                }
+              }
+            }
+          }
+        } else {
+          for (let y = 0; y < 8; y++) {
+            for (let x = 0; x < 8; x++) putC(x, y, predC[y * 8 + x]!, 0)
+          }
+        }
+      }
+      modes.push({
+        mbIndex: mb.mbIndex, mbRow, mbCol,
+        kind: 'inter',
+        luma: [],
+        chroma: -1,
+        qpY, qpC, cbpLuma: mb.cbpLuma, cbpChroma: mb.cbpChroma,
+        inter,
+      })
       built.finishMb(mb.mbIndex)
       continue
     }
@@ -935,11 +1257,25 @@ export function reconstructIFrame(
     mbQps.set(mb.mbIndex, { qpY, qpC })
     sliceOfMb.set(mb.mbIndex, owningSlice.get(mb.mbIndex)!)
   }
+  // The per-slot picture identities for the deblock's ref comparison.
+  const refIdentity: number[] = []
+  if (refs) {
+    const distinct: AvcDecodedFrame[] = []
+    for (const f of refs.list0) {
+      let id = distinct.indexOf(f)
+      if (id < 0) {
+        id = distinct.length
+        distinct.push(f)
+      }
+      refIdentity.push(id)
+    }
+  }
   const frameFiltered = deblockIFrame(
     { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },
     mbQps,
     sliceOfMb,
     pps,
+    refIdentity,
   )
   return {
     frame: { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },

@@ -55,14 +55,56 @@ describe('opening AVC samples (S3, act I)', () => {
     }
   })
 
-  it('the second keyframe of the multi-keyframe file opens too', () => {
+  it('the second keyframe of the multi-keyframe file fails loudly: its chain holds CAVLC P frames', () => {
     const bytes = readFixture('multi-keyframe.mp4')
     const m = decodeMp4(bytes, 'm.mp4')
     const track = m.videoTrack!
     const syncIdx = track.samples.map((s, i) => (s.sync ? i : -1)).filter((i) => i >= 0)
     expect(syncIdx.length).toBe(2)
-    const second = openAvcSample(m, bytes, syncIdx[1]!).steps
-    expect(second.length).toBeGreaterThan(5)
+    // Opening the second keyframe must first silently decode the
+    // frames in between — CAVLC P slices — which S1 does not walk.
+    // The rejection is named, never a garbage parse.
+    expect(() => openAvcSample(m, bytes, syncIdx[1]!)).toThrow(/CAVLC P slices are not decoded yet/)
+  })
+
+  it('a CABAC P sample decodes byte-exact against the ffmpeg oracle (S1)', () => {
+    const cabac = readFixture('high-cabac-p.mp4')
+    const m = decodeMp4(cabac, 'h.mp4')
+    const track = m.videoTrack!
+    // Every sample after the IDR is a CABAC P frame; opening the LAST
+    // silently decodes the whole reference chain first.
+    const opened = openAvcSample(m, cabac, 3)
+    const sps = track.avcC!.parsedSps[0]!
+    expect(opened.steps.filter((s) => s.type === 'avc:mb').length).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
+    expect(opened.steps.at(-1)?.type).toBe('avc:row')
+    // The inter codes are real: ref_idx and mvd fields on the MBs.
+    const interFields = opened.steps.flatMap((s) => (s.type === 'avc:mb' ? s.codes : [])).map((c) => c.field)
+    expect(interFields.some((f) => f.startsWith('ref_idx_l0['))).toBe(true)
+    expect(interFields.some((f) => f.startsWith('mvd_l0['))).toBe(true)
+    // Byte-exact output: the full-decode ffmpeg oracle (the
+    // -skip_loop_filter variant is INVALID for P frames — it also
+    // un-deblocks the references they predict from).
+    const oracle = readFileSync(join(dir, 'high-cabac-p.yuv'))
+    const f = opened.frame.frameFiltered
+    const w = f.mbW * 16
+    const frameSize = w * (f.mbH * 16) * 3 / 2
+    const base = 3 * frameSize
+    let bad = 0
+    for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+      if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+    }
+    const cw = w >> 1
+    for (let j = 0; j < (f.mbH * 16 >> 1) * cw; j++) {
+      if (f.cb[j]! !== oracle[base + w * (f.mbH * 16) + j]!) bad++
+      if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
+    }
+    expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
+  })
+
+  it('inter samples fail loudly, naming the stage', () => {
+    const baseline = readFixture('baseline-cavlc.mp4')
+    const m2 = decodeMp4(baseline, 'b.mp4')
+    expect(() => openAvcSample(m2, baseline, 1)).toThrow(/CAVLC P slices are not decoded yet/)
   })
 
   it('the CABAC keyframe opens with the same shape (S5)', () => {
@@ -85,9 +127,4 @@ describe('opening AVC samples (S3, act I)', () => {
     expect(withBins.length).toBeGreaterThan(0)
   })
 
-  it('inter samples fail loudly, naming the stage', () => {
-    const baseline = readFixture('baseline-cavlc.mp4')
-    const m2 = decodeMp4(baseline, 'b.mp4')
-    expect(() => openAvcSample(m2, baseline, 1)).toThrow(/not a sync sample.*inter-prediction epic/)
-  })
 })

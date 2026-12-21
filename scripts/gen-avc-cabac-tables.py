@@ -50,6 +50,19 @@ def ff_init_table() -> list[list[int]]:
     return [[int(a), int(b)] for a, b in pairs]
 
 
+def ff_init_pb_table() -> list[list[list[int]]]:
+    """ffmpeg's cabac_context_init_PB[3][1024][2] — the spec's
+    Table 9-13 (P, SP and B slices SHARE one table per cabac_init_idc;
+    only contexts 0..104 and the B suffixes differ from I's)."""
+    src = open(FF_CABAC_H264, encoding="latin-1").read()
+    m = re.search(r"cabac_context_init_PB\[3\]\[1024\]\[2\]\s*=\s*\{(.*?)\n\};", src, re.S)
+    assert m
+    pairs = re.findall(r"\{\s*(-?\d+),\s*(-?\d+)\s*\}", m.group(1))
+    assert len(pairs) == 3 * 1024, len(pairs)
+    vals = [[int(a), int(b)] for a, b in pairs]
+    return [vals[i * 1024:(i + 1) * 1024] for i in range(3)]
+
+
 def ff_static_ints(src_name: str, decl: str, count: int) -> list[int]:
     src = open(src_name, encoding="latin-1").read()
     m = re.search(decl + r"\s*=\s*\{(.*?)\};", src, re.S)
@@ -84,6 +97,7 @@ def main() -> None:
     lps = flat_table_of("AC_next_state_LPS_64", 64)
     mps = flat_table_of("AC_next_state_MPS_64", 64)
     ctxInit = ff_init_table()
+    ctxInitPb = ff_init_pb_table()
 
     # ffmpeg's residual machinery tables (h264_cabac.c + cabac.c).
     ff = open(FF_CABAC_H264, encoding="latin-1").read()
@@ -109,6 +123,14 @@ def main() -> None:
     # The init table's anchors (the spec's Table 9-12 spot rows).
     assert ctxInit[0] == [20, -15] and ctxInit[6] == [-28, 127] and ctxInit[67] == [-7, 72]
     assert ctxInit[60] == [0, 41] and ctxInit[399] == [31, 21] and ctxInit[402] == [-17, 120]
+    # The PB table's anchors (the printed source's spot rows): the
+    # skip/type/mvd/ref contexts the inter walk reads.
+    assert ctxInitPb[0][0] == [20, -15] and ctxInitPb[0][11] == [23, 33]
+    assert ctxInitPb[0][20] == [1, 62] and ctxInitPb[0][23] == [17, 50]
+    assert ctxInitPb[0][40] == [-3, 69] and ctxInitPb[0][47] == [0, 58] and ctxInitPb[0][54] == [-7, 67]
+    # The three cabac_init_idc tables genuinely differ (the mvd
+    # contexts at ctxIdx 40: −3/69, −2/69, −11/89).
+    assert ctxInitPb[0][40] == [-3, 69] and ctxInitPb[1][40] == [-2, 69] and ctxInitPb[2][40] == [-11, 89]
 
     out = f"""/**
  * CABAC's arithmetic engine tables — GENERATED from JM 19.0's
@@ -138,6 +160,14 @@ export const TRANS_IDX_MPS: readonly number[] = [
  *  = Clip3(1, 126, ((m * Clip3(0, 51, SliceQPY)) >> 4) + n) — §9.3.1. */
 export const CONTEXT_INIT_I: readonly (readonly [number, number])[] = [
 {chr(10).join('  [' + str(a) + ', ' + str(b) + '],' for a, b in ctxInit)}
+]
+
+/** The P/SP/B-slice context init (slope, intercept) pairs — the spec's
+ *  Table 9-13, one table per cabac_init_idc (P, SP and B slices share
+ *  them; ffmpeg's h264_cabac.c layout — the corpus's oracle version).
+ *  preCtxState = Clip3(1, 126, ((m * Clip3(0, 51, SliceQPY)) >> 4) + n). */
+export const CONTEXT_INIT_PB: readonly (readonly (readonly [number, number])[])[] = [
+{chr(10).join('  [' + chr(10).join('    [' + str(a) + ', ' + str(b) + '],' for a, b in tab) + chr(10) + '  ],' for tab in ctxInitPb)}
 ]
 
 /** The residual machinery's context-offset bases (ffmpeg's tables,

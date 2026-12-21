@@ -65,7 +65,7 @@ export function avcBlockRect(
   step:
     | ({ type: string } & Partial<{ mbRow: number; mbCol: number; plane: number; block: number; isDc?: boolean; cat?: number }>)
     | null,
-  mbKind?: 'pcm' | '4x4' | '8x8' | '16x16',
+  mbKind?: 'pcm' | '4x4' | '8x8' | '16x16' | 'inter',
 ): { x: number; y: number; w: number; h: number } | null {
   if (!step || (step.type !== 'avc:cavlc' && step.type !== 'avc:cabac')) return null
   const mbRow = step.mbRow ?? 0

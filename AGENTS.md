@@ -313,6 +313,21 @@ decision like these is made, append it here AND tell the user (§1.8).
   decision: it changes per substep, so it sits with the substepper —
   and the ~460-context drifting grid is the Contexts tab (the
   LzmaModelPanel treatment).
+- **AVC inter reading order follows ffmpeg exactly, never the spec's
+  prose order:** per partition shape, ALL ref_idx reads first, THEN
+  the mvd pairs; P_8x8 reads the four sub-mb refs then the
+  sub-partition mvds; inter MBs read coded_block_pattern →
+  transform_size_8x8_flag → mb_qp_delta. Inter decode is
+  CABAC-only — CAVLC P slices are rejected by name ("CAVLC P slices
+  are not decoded yet"), never garbage-parsed.
+- **AVC ref lists are ffmpeg's insert-by-shift with DUPLICATE slots**
+  (the same picture may occupy two list entries — x264's weighted
+  duplicate); matching runs on raw frame numbers mod MaxFrameNum;
+  empty tail slots pad with the newest picture. Consequently any
+  "different reference" comparison (the deblock's bS 1 rule) compares
+  PICTURE IDENTITY, not ref_idx — a per-slice slot→picture-identity
+  map threads into the deblock. Chroma MC reads each partition's OWN
+  reference (never partitions[0]'s for the whole MB).
 
 ---
 
@@ -365,3 +380,12 @@ decision like these is made, append it here AND tell the user (§1.8).
 - **A failing e2e may be a stale preview server** — kill port 4173 first.
 - **Debug probes** (`tests/unit/probe*.spec.ts`) are throwaway — delete
   before committing.
+- **A completed CABAC walk proves nothing by itself** — the walk runs
+  inside the slice parse, BEFORE the ref-list build and the
+  reconstruction, so a late throw lands after all the MB debug prints
+  (a "walked 899 MBs" dump can still be garbage end to end). Related:
+  JM's syntax trace prints each frame's slice header one frame EARLY
+  (the decoder reads the next picture's header to flush the current
+  one) — map trace sections to frames accordingly, and never trust a
+  comparison probe without re-checking its own oracle offsets (an
+  offset bug once manufactured a whole phantom Cr mismatch).

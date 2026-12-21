@@ -7,9 +7,11 @@
 import type { DecodeStep } from '../steps'
 import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
 import { splitNals, nalStep } from '../avc/nal'
-import { parseSlice } from '../avc/slice'
+import { parseSlice, type AvcSliceHeader } from '../avc/slice'
 import type { AvcMb } from '../avc/mb-layer'
-import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSliceMbs } from '../avc/reconstruct'
+import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSliceMbs, type AvcRefs } from '../avc/reconstruct'
+import type { AvcSps } from '../avc/param-sets'
+import { MotionField, newMotionCache } from '../avc/motion'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -143,6 +145,158 @@ export interface AvcFrameModel {
  *  parsed field by field, the macroblocks walked, and the frame
  *  RECONSTRUCTED (pre-deblocking): the steps plus the decoded-frame
  *  model the Image tab paints row by row. */
+/** One decoded picture of the sequence (the reference state). */
+interface AvcSeqFrame {
+  /** The DEBLOCKED picture — the MC source for later frames. */
+  frame: AvcDecodedFrame
+  sampleIndex: number
+  frameNum: number
+  /** The short-term picture number (§8.2.4.1's PicNum). */
+  picNum: number
+  poc: number
+  isRef: boolean
+}
+
+/** The per-file sequence state: the decoded pictures, the short-term
+ *  reference buffer (the sliding window), and the POC/frame-number
+ *  accumulators. Keyed on the container model — opening sample N
+ *  silently decodes the frames N depends on (their steps are NOT
+ *  kept: only their pictures; opening a frame re-runs its own decode
+ *  verbosely against the same references). */
+interface AvcSequenceState {
+  frames: Map<number, AvcSeqFrame>
+  shortRef: AvcSeqFrame[]
+  decodedUpTo: number
+  frameNumOffset: number
+  prevFrameNum: number
+  prevPocLsb: number
+  pocMsb: number
+  prevPocMsb: number
+}
+
+const sequences = new WeakMap<Mp4FileModel, AvcSequenceState>()
+
+function newSequenceState(): AvcSequenceState {
+  return {
+    frames: new Map(),
+    shortRef: [],
+    decodedUpTo: -1,
+    frameNumOffset: 0,
+    prevFrameNum: -1,
+    prevPocLsb: -1,
+    pocMsb: 0,
+    prevPocMsb: 0,
+  }
+}
+
+/** The current picture's POC (ffmpeg's ff_h264_init_poc). */
+function computePoc(state: AvcSequenceState, sps: AvcSps, frameNum: number, isIdr: boolean, refIdc: number, pocLsb: number): number {
+  const maxFrameNum = 1 << (sps.log2MaxFrameNumMinus4 + 4)
+  if (isIdr) {
+    state.frameNumOffset = 0
+  } else if (frameNum < state.prevFrameNum) {
+    state.frameNumOffset += maxFrameNum
+  }
+  if (sps.picOrderCntType === 0) {
+    const maxPocLsb = 1 << (sps.log2MaxPicOrderCntLsbMinus4 + 4)
+    if (isIdr) {
+      state.prevPocLsb = -1
+      state.pocMsb = 0
+      state.prevPocMsb = 0
+    }
+    if (state.prevPocLsb < 0) state.prevPocLsb = pocLsb
+    if (pocLsb < state.prevPocLsb && state.prevPocLsb - pocLsb >= maxPocLsb / 2) {
+      state.pocMsb = state.prevPocMsb + maxPocLsb
+    } else if (pocLsb > state.prevPocLsb && state.prevPocLsb - pocLsb < -maxPocLsb / 2) {
+      state.pocMsb = state.prevPocMsb - maxPocLsb
+    } else {
+      state.pocMsb = state.prevPocMsb
+    }
+    const poc = state.pocMsb + pocLsb
+    state.prevPocLsb = pocLsb
+    state.prevPocMsb = state.pocMsb
+    return poc
+  }
+  // Type 2 (type 1's formula needs the SPS cycle fields — a later
+  // stage; x264 emits type 0 or 2).
+  const poc = 2 * (state.frameNumOffset + frameNum)
+  return refIdc === 0 ? poc - 1 : poc
+}
+
+/** The reference list (§8.2.4/§8.3.1): the short-term pictures by
+ *  picNum descending, then the reordering commands — ffmpeg's exact
+ *  algorithm (h264_refs.c ff_h264_build_ref_list):
+ *
+ *  - The list has num_ref_idx_l0_active SLOTS even when the buffer
+ *    holds fewer pictures — the empty tail is filled with the NEWEST
+ *    picture (ffmpeg's default_ref) AFTER the reordering.
+ *  - Each command INSERTS its picture at slot = the command's index
+ *    by shifting the later slots up (the last slot falls off) — it
+ *    does NOT take the picture out of a pool. The same picture can
+ *    land in TWO slots: x264 exploits this to weight one reference
+ *    twice (lmaos frame 2: [f1, f1·weighted, f0]).
+ *  - The arithmetic and matching both run on RAW frame numbers
+ *    modulo MaxFrameNum (`pred &= max_pic_num − 1`) — a wrapped
+ *    buffer matches by the wrapped value. The buffer lookup scans
+ *    from the oldest entry (ffmpeg iterates short_ref downward). */
+function buildRefList(
+  state: AvcSequenceState,
+  sps: AvcSps,
+  currentFrameNum: number,
+  numRefIdx: number,
+  reordering: { idc: number; value: number }[],
+): AvcSeqFrame[] {
+  const sorted = [...state.shortRef].sort((a, b) => b.picNum - a.picNum)
+  if (numRefIdx > 32) throw new Error(`num_ref_idx_l0_active ${numRefIdx} exceeds the maximum list size (32)`)
+  const list: (AvcSeqFrame | undefined)[] = []
+  for (let i = 0; i < numRefIdx; i++) list.push(sorted[i])
+  // The default fill for empty tail slots — captured BEFORE the
+  // reordering (ffmpeg's default_ref = the initial list's slot 0).
+  const newest = sorted[0]
+  const maxFrameNum = 1 << (sps.log2MaxFrameNumMinus4 + 4)
+  const mask = maxFrameNum - 1
+  let pred = currentFrameNum
+  for (let index = 0; index < reordering.length; index++) {
+    const cmd = reordering[index]!
+    if (cmd.idc === 0 || cmd.idc === 1) {
+      pred = cmd.idc === 0 ? pred - cmd.value : pred + cmd.value
+      pred &= mask
+      // The named picture: the OLDEST buffer entry carrying this
+      // wrapped frame_num (ffmpeg scans short_ref from the old end).
+      let pic: AvcSeqFrame | undefined
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        if ((sorted[i]!.frameNum & mask) === pred) {
+          pic = sorted[i]!
+          break
+        }
+      }
+      if (!pic) throw new Error(`reordering references picture frame_num ${pred} (mod ${maxFrameNum}) — not in the buffer; buffer frame_nums: [${sorted.map((f) => f.frameNum).join(',')}], current frame_num ${currentFrameNum}`)
+      // Find the picture's current slot at ≥ index (matching by the
+      // wrapped frame_num), then shift [index, slot) up by one.
+      let i = index
+      for (; i + 1 < numRefIdx; i++) {
+        const cur = list[i]
+        if (cur && (cur.frameNum & mask) === pred) break
+      }
+      for (let j = Math.min(i, numRefIdx - 1); j > index; j--) list[j] = list[j - 1]
+      list[index] = pic
+    } else if (cmd.idc === 2) {
+      throw new Error('reordering references a long-term picture — long-term references (MMCO) are not supported yet')
+    } else {
+      throw new Error(`unsupported reordering_of_pic_nums_idc ${cmd.idc} (POC-based)`)
+    }
+  }
+  // The empty tail slots become the newest picture (ffmpeg: "Missing
+  // reference picture" → default_ref).
+  for (let i = 0; i < numRefIdx; i++) {
+    if (!list[i]) {
+      if (!newest) throw new Error('the reference list is empty — no reference picture to decode a P slice against')
+      list[i] = newest
+    }
+  }
+  return list as AvcSeqFrame[]
+}
+
 export function openAvcSample(
   container: Mp4FileModel,
   bytes: Uint8Array,
@@ -152,18 +306,27 @@ export function openAvcSample(
   if (!track?.avcC) throw new Error('no AVC video track to open samples of')
   const sample = track.samples[sampleIndex]
   if (!sample) throw new Error(`sample ${sampleIndex} does not exist (${track.samples.length} samples)`)
-  if (!sample.sync) {
-    throw new Error(
-      `sample ${sampleIndex + 1} is not a sync sample — inter (P/B) frames are the inter-prediction epic`,
-    )
-  }
   const steps: DecodeStep[] = []
   const lengthSize = track.avcC.lengthSizeMinusOne + 1
   const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
   if (nals.length === 0) throw new Error(`sample ${sampleIndex + 1} contains no NAL units`)
   const sps = track.avcC.parsedSps[0]!
   const pps = track.avcC.parsedPps[0]!
+  const state = sequences.get(container) ?? newSequenceState()
+  sequences.set(container, state)
+
+  // ---- The reference chain: frames this sample depends on decode
+  //      SILENTLY (their pictures cached; their own steps open when
+  //      THEY are clicked). ----
+  for (let i = state.decodedUpTo + 1; i < sampleIndex; i++) {
+    decodeFrameSilently(container, bytes, i, state)
+  }
+
+  const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
+  const cache = newMotionCache()
   const slices: AvcSliceMbs[] = []
+  const sliceHeaders: AvcSliceHeader[] = []
+  let sliceSeq = 0
   for (const nal of nals) {
     steps.push(
       nalStep(
@@ -173,27 +336,71 @@ export function openAvcSample(
       ),
     )
     if (nal.type === 5 || nal.type === 1) {
-      const gen = parseSlice(bytes, nal, sps, pps)
+      const gen = parseSlice(bytes, nal, sps, pps, { refField, cache, sliceId: sliceSeq++ })
       let r = gen.next()
       while (!r.done) {
         steps.push(r.value)
         r = gen.next()
       }
-      slices.push({ qpDelta: r.value.qpDelta, mbs: r.value.mbs })
+      slices.push({ qpDelta: r.value.qpDelta, mbs: r.value.mbs, deblockIdc: r.value.deblockIdc, filterOffsetA: r.value.deblockAlphaOffset, filterOffsetB: r.value.deblockBetaOffset })
+      sliceHeaders.push(r.value)
     }
   }
+  // The picture's own POC/picNum state (BEFORE the reference update —
+  // the reordering sees the pre-update buffer).
+  const firstHeader = sliceHeaders[0]!
+  const isIdr = nals.some((n) => n.type === 5)
+  // nal_ref_idc comes from the SLICE NAL — a sample often starts with an
+  // SEI whose refIdc is 0.
+  const sliceNal = nals.find((n) => n.type === 5 || n.type === 1)!
+  const poc = computePoc(state, sps, firstHeader.frameNum, isIdr, sliceNal.refIdc, firstHeader.picOrderCntLsb)
+  const picNum = state.frameNumOffset + firstHeader.frameNum
+  const isPSliceFrame = sliceHeaders.some((h) => h.sliceType % 5 === 0)
+  const refList = isPSliceFrame
+    ? buildRefList(state, sps, firstHeader.frameNum, firstHeader.numRefIdxL0, firstHeader.refListReordering)
+    : []
 
   // ---- The reconstruction (S4): the frame as constructed prior to
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
+  const refs: AvcRefs | undefined = isPSliceFrame
+    ? {
+        list0: refList.map((f) => f.frame),
+        weightTable: firstHeader.weightTable,
+      }
+    : undefined
   const { frame: framePre, frameFiltered, prediction, residual, modes, derivations } = reconstructIFrame(
     slices,
     sps.picWidthInMbs,
     sps.picHeightInMapUnits,
     pps,
     sps,
+    refs,
   )
+
+  // ---- The sequence state update: this picture becomes a
+  //      reference (the sliding window), its picture cached for the
+  //      frames that follow. ----
+  const nalRef = sliceNal.refIdc
+  state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
+  state.prevFrameNum = firstHeader.frameNum
+  if (nalRef !== 0) {
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true }
+    if (isIdr) state.shortRef = []
+    state.frames.set(sampleIndex, seqFrame)
+    state.shortRef.push(seqFrame)
+    state.shortRef.sort((a, b) => b.picNum - a.picNum)
+    const maxRefs = sps.maxNumRefFrames
+    while (state.shortRef.length > maxRefs) {
+      // The sliding window: the oldest short-term picture drops out.
+      let oldest = 0
+      for (let i = 1; i < state.shortRef.length; i++) {
+        if (state.shortRef[i]!.picNum < state.shortRef[oldest]!.picNum) oldest = i
+      }
+      state.shortRef.splice(oldest, 1)
+    }
+  }
 
   // ---- The intra-mode codes' honest meanings: the derivation (the
   //  neighbors, the predicted min, the skip arithmetic) is captured
@@ -279,6 +486,71 @@ export function openAvcSample(
           ? Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + slices[0]!.qpDelta))
           : undefined,
     },
+  }
+}
+
+/** Decode one frame of the reference chain silently: the slices
+ *  parse (steps built then dropped — the honest fast path), the
+ *  reconstruction runs against the same references, the picture
+ *  cached. NO step of a silent frame is kept — opening IT re-runs
+ *  its decode verbosely (the parity is the consistency check). */
+function decodeFrameSilently(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+  state: AvcSequenceState,
+): void {
+  const track = container.videoTrack!
+  const sample = track.samples[sampleIndex]!
+  const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+  const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
+  const sps = track.avcC!.parsedSps[0]!
+  const pps = track.avcC!.parsedPps[0]!
+  const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
+  const cache = newMotionCache()
+  const slices: AvcSliceMbs[] = []
+  const headers: AvcSliceHeader[] = []
+  let sliceSeq = 0
+  for (const nal of nals) {
+    if (nal.type !== 5 && nal.type !== 1) continue
+    const gen = parseSlice(bytes, nal, sps, pps, {
+      refField, cache, sliceId: sliceSeq++,
+    })
+    let r = gen.next()
+    while (!r.done) r = gen.next()
+    slices.push({ qpDelta: r.value.qpDelta, mbs: r.value.mbs, deblockIdc: r.value.deblockIdc, filterOffsetA: r.value.deblockAlphaOffset, filterOffsetB: r.value.deblockBetaOffset })
+    headers.push(r.value)
+  }
+  const first = headers[0]
+  if (!first) throw new Error(`sample ${sampleIndex + 1} carries no slice`)
+  const isIdr = nals.some((n) => n.type === 5)
+  const poc = computePoc(state, sps, first.frameNum, isIdr, nals.find((n) => n.type === 5 || n.type === 1)!.refIdc, first.picOrderCntLsb)
+  const picNum = state.frameNumOffset + first.frameNum
+  const isPSliceFrame = first.sliceType % 5 === 0
+  const refList = isPSliceFrame
+    ? buildRefList(state, sps, first.frameNum, first.numRefIdxL0, first.refListReordering)
+    : []
+  const refs: AvcRefs | undefined = isPSliceFrame
+    ? { list0: refList.map((f) => f.frame), weightTable: first.weightTable }
+    : undefined
+  const { frameFiltered } = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps, refs)
+  const nalRef = nals.find((n) => n.type === 5 || n.type === 1)!.refIdc
+  state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
+  state.prevFrameNum = first.frameNum
+  if (nalRef !== 0) {
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true }
+    if (isIdr) state.shortRef = []
+    state.frames.set(sampleIndex, seqFrame)
+    state.shortRef.push(seqFrame)
+    state.shortRef.sort((a, b) => b.picNum - a.picNum)
+    const maxRefs = sps.maxNumRefFrames
+    while (state.shortRef.length > maxRefs) {
+      let oldest = 0
+      for (let i = 1; i < state.shortRef.length; i++) {
+        if (state.shortRef[i]!.picNum < state.shortRef[oldest]!.picNum) oldest = i
+      }
+      state.shortRef.splice(oldest, 1)
+    }
   }
 }
 

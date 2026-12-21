@@ -51,16 +51,27 @@ def main():
     make("high-cavlc", ["-c:v", "libx264", "-profile:v", "high", "-x264-params", "cabac=0", "-pix_fmt", "yuv420p", "-crf", "22"])
     # High with CABAC (the real-world default — the later CABAC stage).
     make("high-cabac", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "22"])
+    # High, CABAC, P frames only (no B): the inter-prediction epic's
+    # fixture — every sample after the IDR is a P slice, decode order
+    # equals display order, and the .yuv oracle is valid frame for
+    # frame (the -skip_loop_filter variant is NOT for P frames: it
+    # also un-deblocks the references they predict from).
+    make("high-cabac-p", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                          "-crf", "22", "-bf", "0", "-g", "250"])
     # Fragmented (moof/trun), classic sample tables absent.
     make("fragmented", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "24",
                         "-movflags", "frag_keyframe+empty_moov+default_base_moof"])
     # Two sync samples (more I-frames to open).
     make("multi-keyframe", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "26",
                             "-g", "2", "-keyint_min", "2"])
-    # An audio track alongside (parsed, listed, not decoded).
+    # An audio track alongside (parsed, listed, not decoded). The
+    # explicit -t matters: this fixture has a SECOND input, which
+    # makes the shared -t 4 (placed before it) bind to the audio
+    # input instead of the output on newer ffmpeg builds — the video
+    # then runs uncapped and the sample count drifts.
     make("with-audio", ["-f", "lavfi", "-i", "sine=frequency=440:duration=4",
                         "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "20",
-                        "-c:a", "aac", "-shortest"])
+                        "-c:a", "aac", "-shortest", "-t", "4"])
     print("mp4 corpus done")
 
 

@@ -356,3 +356,214 @@ clear error naming the filter ID.
 - **JPEG channel views show pre-upsampling planes** — the honest
   resolution of each component; the fancy-upsampling smoothing is only
   visible in the RGB view.
+
+## AVC inter prediction — the full-video epic (IN PROGRESS)
+
+**Status:** S1 (P-slices) DONE and committed — every frame of all 78
+lmaos frames decodes BYTE-EXACT against the ffmpeg oracle (both GOPs,
+the frame_num wraps, ref-list reordering with duplicate slots,
+weighted prediction, multi-ref MC, P_8x8 sub-partitions, the sliding
+window), and the committed High-profile I+P fixture
+(`high-cabac-p.mp4` in the mp4 corpus, `-bf 0`) is byte-exact frame
+for frame — it exercises the 8×8-transform inter residual, which
+lmaos (Main) never does. CAVLC P slices are rejected loudly by name
+(only CABAC inter walks). Next: S2 (B-slices). The bugs found and
+fixed are listed below — re-read them before debugging further.
+
+### The plan (user-approved decisions)
+
+1. **Order:** S1 P-slice decode → S2 B-slice decode → S3 Motion tab →
+   S4 Image-tab vectors overlay + reference role chips → S5 playback
+   (a bonus, manual "decode frames" request, the audio-segment
+   precedent; never eager; capped range + honest note for 2060-frame
+   krouzek).
+2. **The Motion tab** (a NEW dedicated tab, per the user's sketch):
+   partition/vector map (ZoomableCanvas, cursor mirrors timeline) →
+   per-MB anatomy (partitions, ref idx, MVP median math with the
+   A/B/C candidates, mvd, mv in ¼px and px) → the reference landing
+   dual-canvas (the selected MB's partitions on the reference picture
+   at exact sub-pel positions, linked hover) → the interpolation view
+   (the six Wiener taps with real samples for the exact phase; the
+   bilinear for quarter-pel/chroma) → the DPB strip (thumbnails in
+   list order, POC labels, sliding-window state; clicking pins the
+   ref in the Image tab).
+3. **Vector colors:** L0 **amber** (copied from the past — matches
+   DEFLATE's amber = match-written), L1 **sky**; arrows at exact
+   sub-pel positions, skip dimmed, bipred draws both.
+4. **Dual-mode decoding:** reference frames decode SILENTLY (steps
+   dropped, only pictures cached — one AvcSequenceState per file,
+   WeakMap on the container model); opening a frame re-runs ITS
+   decode verbosely against the same references (parity = the
+   consistency check).
+5. Playback in DISPLAY order (POC); the player block follows the
+   WebP/GIF precedent (Image tab top); clicking a frame opens that
+   frame's step scope.
+
+### What's implemented (S1, committed)
+
+- `src/lib/avc/motion.ts` (NEW): the picture-wide MotionField (per
+  4×4-block mvX/mvY, per-quadrant refIdx, per-block |mvd|, mbType
+  flags, cbp, sliceId), the scan8 neighbor-cache model (ffmpeg's
+  layout: MB at rows 1–4 cols 4–7, SCAN8 = the 8×8-GROUPED index,
+  left col 3, top row 0, topright slot 8, diagonal D slot 3; the
+  wrapped (r,8) slots below row 0 stay phantom {ref 0, mv 0}),
+  fillMotionCaches (ALWAYS writes every slot — stale slots were a
+  real bug), predictMv/predictMv16x8/predictMv8x16/predictMvSkip
+  with AvcMvpDerivation records, mcLumaBlock (JM's exact rules: 6-tap
+  halves, j = two-stage UNCLIPPED (+512)>>10, quarter samples
+  averaged from the two nearest half-grid neighbors), mcChromaBlock
+  (eighth-pel bilinear, the luma quarter-pel value used as chroma
+  eighth-pels), weightedSample.
+- `slice.ts`: the P-slice header (num_ref_idx override, ref list
+  reordering, pred_weight_table with per-ref luma-then-chroma pairs,
+  MMCO, cabac_init_idc) — VERIFIED bit-exact against JM's trace
+  (numRefIdxL0=1, no reorder, no weights for lmaos frame 1).
+- `cabac-slice.ts`: the P branch of walkCabacMbLayer (mb_skip_flag,
+  P mb_type binarization, intra-in-P at ctx base 17, partitions:
+  ref_idx unary at 54+, mvd UEGk at 40/47 with the amvd context,
+  sub_mb_types, the inter CBP, the 8×8-transform flag for inter,
+  P_Skip with predictMvSkip) + the inter payload on AvcMb/AvcMbStep
+  (partitions with MVP derivations riding the mvd code records).
+- `reconstruct.ts`: the inter MC reconstruction branch (weighted MC +
+  the I_NxN residual path) and the INTER DEBLOCKING (Table 8-15 per
+  EDGE SEGMENT: bS 4 at intra-intra MB edges, 3 at any intra edge,
+  2 when either 4×4 has coefficients, 1 on ref/mv difference ≥ 4
+  quarter-pels, else 0; chroma filtered only at bS ≥ 2; the chromaH
+  segment = 2 samples not 4 — that was a real bug).
+- `mp4-model.ts`: the AvcSequenceState (silent decodeFrameSilently,
+  POC type 0/2, picNum, the sliding window, buildRefList with
+  reordering, openAvcSample accepts ANY sample).
+- Generated `CONTEXT_INIT_PB` (spec Table 9-13, P/SP/B share one
+  table per cabac_init_idc) via the extended gen-avc-cabac-tables.py
+  (ffmpeg n9.1 source at /tmp/opencode/ffmpeg-src/libavcodec —
+  fetched from GitHub raw).
+
+### The desync war story (bugs found + fixed, in order)
+
+The method: decode lmaos frame 1 (sample 1, P, CABAC, qp 25, 1 ref),
+diff against JM 19's trace (trace_dec.txt) and a B-bin dump
+(instrumented biari_decode_symbol, getenv DBGBINS). All fixed:
+
+1. **mb_skip_flag polarity:** bin 1 = SKIPPED (JM's value1 = bin≠1
+   and value1=0 reads no mb_type; ffmpeg branches !bin → skip). The
+   first version had it inverted from misreading the trace.
+2. **mb_skip ctx inc:** only an AVAILABLE, NOT-skipped neighbor
+   contributes 1 (unavailable neighbors contribute nothing).
+3. **sub_mb_type first bin:** bin(21) === 1 → P_L0_8x8 (ffmpeg:
+   `if (get_cabac(state[21])) return 0`).
+4. **mvd first-bin ctx:** amvd<3 → ctx 40 (the BASE), 3–32 → 41,
+   >32 → 42 (ffmpeg's (amvd−3)>>31 form = MINUS one per small band;
+   JM's slots 5k+{0,2,3} map to the same flat ctxs 40/41/42).
+5. **mvd magnitude 0 has NO sign bypass bin** (ffmpeg's early
+   return; JM reads the sign only in the magnitude≠0 branch).
+6. **intra_chroma_pred_mode must NOT be read for inter MBs** (the
+   chroma block wasn't gated — ctx 64 bins were being consumed).
+7. **The neighbor caches must ALWAYS write every slot** (an
+   unavailable neighbor's slots left STALE values from the previous
+   MB — ffmpeg zeroes them; a real desync driver).
+8. **The cbf edge default depends on the current MB:** intra MBs
+   read unavailable neighbors as coded (0x7CF), inter MBs as empty.
+9. **chromaH deblock segments are 2 chroma samples** (not 4).
+
+The S1 finishing war story (the frame-2 walk, then whole-video
+byte-exactness; the method stayed the same — bin-level JM diffs,
+truth-mbs extractions, ffmpeg-source reading):
+
+10. **ffmpeg's read order per partition shape: ALL ref_idx first,
+    THEN all mvd pairs** (a 16×8 reads ref,ref,mvd,mvd — ours
+    interleaved them, desyncing frame 2's first 16×8 with two
+    different refs).
+11. **P_8x8 reads all four SUB-MB refs first, then the
+    sub-partition mvds** (sub-mb by sub-mb, partition by partition),
+    and **P_L0_4x4 sub-mbs have FOUR partitions** (`sub === 0 ? 1 :
+    2` under-read them; lmaos frame 2 died at MB 251).
+12. **The field's per-quadrant refIdx needs a CONTAINMENT test**
+    (the partition covering the quadrant's top-left 4×4 — a plain
+    corner-equality + parts[0] fallback stored the WRONG
+    partition's ref for unaligned quadrants, e.g. an 8×16's
+    bottom-right; the stale quadrant then desynced the NEXT MB's
+    ref_idx context through the left-neighbor cache).
+13. **The ref-list reordering is INSERT-BY-SHIFT, not
+    splice-and-pool** (ffmpeg: find the named picture's slot at ≥
+    the command index, shift up, drop the last; the same picture
+    can occupy TWO slots — x264's weighted-duplicate trick, lmaos
+    frame 2 = [f1, f1·weighted, f0]). The arithmetic runs on RAW
+    frame numbers mod MaxFrameNum; empty tail slots pad with the
+    NEWEST picture (ffmpeg's default_ref).
+14. **The deblock's "different reference pictures" compares
+    PICTURES, not ref_idx** (JM compares ref_pic pointers, ffmpeg
+    its ref2frm buffer identities) — with the duplicate-slot list,
+    ref_idx 0 vs 1 can be the SAME picture and the bS must not see
+    a difference. The identity map is built per slice and threaded
+    into deblockIFrame.
+15. **The chroma MC is PER PARTITION** (each partition reads its
+    OWN reference — the whole MB's chroma came from
+    partitions[0]'s ref before).
+16. **transform_size_8x8_flag for inter MBs reads AFTER the CBP and
+    BEFORE mb_qp_delta** (§7.3.5.3; ours had it before the CBP,
+    where its CodedBlockPatternLuma > 0 guard saw a STALE value and
+    never read the flag — every High-profile inter MB with luma
+    coefficients desynced instantly. lmaos is Main: no 8×8
+    transforms, the flag never fired).
+17. **The inter 8×8 residual scatters the walk's SPLIT sub-records**
+    (each 64-coeff 8×8 block is stored as four interleaved
+    16-coeff sub-records keyed by raster — the same shape the intra
+    path reads; a first version read a 16-entry array as 64).
+18. **The inter-t8x8 nnz for the deblock is the OR of the
+    quadrant's four sub-records, replicated over
+    BLOCK_ORDER.slice(g·4, g·4+4)** — a sub-record alone can read 0
+    while the 8×8 carries its coefficients in another sub-block's
+    positions (that zeroed the bS and left edges unfiltered), and
+    the literal `[0,1,4,5]` index pattern strays into the
+    neighboring quadrant.
+
+Also learned the hard way: **a completed CABAC walk proves nothing**
+(openAvcSample runs the walk INSIDE parseSlice, BEFORE buildRefList
+and the reconstruction — a ref-list throw lands AFTER all the MB
+debug prints); **JM's trace prints each frame's slice header one
+frame EARLY** (the decoder reads the next picture's header to flush
+the current one — map header sections accordingly, e.g. truth rows
+for POC N sit after the banner of POC N, with hdr(fn N+1) in
+between); **p-decode checked luma and cb but never cr** (a probe
+bug that manufactured a whole phantom Cr disaster); and the
+**-skip_loop_filter oracle stays invalid for P frames** (it also
+un-deblocks the references).
+
+With these, MBs 0–9 of frame 1 decode EXACTLY per the JM trace
+(MB 3 = P_8x8 4 partitions mvd (4,0),(0,0),(0,0),(−1,0) cbp 16
+qp −4; MB 6 = 16x16 mvd 12,0 …). The walk still desyncs later —
+find the first diverging MB by diffing our MB dump against the
+truth-mbs.txt extraction (see tools below).
+
+### The dev-time tools (all under /tmp/opencode/bad-mp4/)
+
+- `p-decode.mts` — decode frame 1, diff luma+cb vs frame1.yuv
+  (ffmpeg rawvideo dump; frame1-nofilter.yuv = the pre-deblock one).
+- `p-trace.mts` + `DBGP=1` — per-MB debug prints (type, partitions,
+  mvd, cbp) from the walk; `DBGB=1` — per-bin prints (ctxIdx, state,
+  bin) from our engine.
+- `our-bins.mts <sample>` — the bin dump (frame 0's IDR bins then
+  frame 1's; frame 1 starts at line 71666 of the dump).
+- `truth-mbs.txt` — the JM trace's per-MB syntax values for frame 1
+  (extracted from trace_dec.txt; MB labels are 1-indexed).
+- JM 19 at /tmp/opencode/jm19fresh — BUILT with the DBGBINS
+  instrumentation (B-lines: state+bin; E-anchors in read_skip_flag
+  and read_MVD_CABAC_mbaff; the LPS path prints ONCE — a duplicated
+  print was a red herring). trace_dec.txt = the full syntax trace;
+  jm-out.yuv = the decoded frames (verified == ffmpeg).
+- The ffmpeg n9.1 sources for reference at
+  /tmp/opencode/ffmpeg-src/libavcodec (h264_cabac.c, h264_mvpred.h,
+  h264_slice.c, h264_parse.c, h264dec.h, h264_picture.c).
+
+### Next steps (in order)
+
+1. **S2 — B-slices** (list1, bipred with implicit weights, direct
+   modes — Depression/krouzek are the targets, both
+   weighted_bipred_idc=2). The B branch of the walk, the list1
+   machinery in mp4-model, bipred MC (the two predictions averaged
+   after weighting), the B deblock rules.
+2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
+   chips), S5 (playback).
+3. Along the way: a committed B-frame fixture (extend
+   make-mp4-corpus.py like high-cabac-p) with the .yuv oracle
+   pinned in avc-sample.spec.ts.

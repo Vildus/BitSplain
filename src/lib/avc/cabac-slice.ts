@@ -31,6 +31,42 @@ import {
   ABS_LEVELGT1_CTX,
   ABS_LEVEL_TRANSITION,
 } from './cabac-tables'
+import {
+  MotionField,
+  fillMotionCaches,
+  predictMv,
+  predictMv16x8,
+  predictMv8x16,
+  predictMvSkip,
+  SCAN8,
+  GROUPED_TO_RASTER,
+  PART_NOT_AVAILABLE,
+  MB_16x16,
+  MB_16x8,
+  MB_8x16,
+  MB_8x8,
+  MB_SKIP,
+  MB_INTRA4x4,
+  MB_INTRA16x16,
+  MB_INTRA_PCM,
+  MB_P0L0,
+  MB_P1L0,
+  isSkip,
+  type AvcMbInter,
+  type AvcMbPartition,
+  type AvcMvpDerivation,
+  type MotionCache,
+} from './motion'
+
+/** The P-slice walk context (the slice header's inter fields + the
+ *  picture-wide motion state). */
+export interface CabacInterContext {
+  numRefIdxL0: number
+  cabacInitIdc: number
+  refField: MotionField
+  cache: MotionCache
+  sliceId: number
+}
 
 /** The per-category residual context bases (ffmpeg's frame-picture
  *  offset tables): 0 luma DC16, 1 luma AC16, 2 luma 4x4, 3 chroma
@@ -57,6 +93,7 @@ export function walkCabacMbLayer(
   pps: AvcPps,
   sliceQpY: number,
   map: (copyBit: number) => number,
+  inter?: CabacInterContext,
 ): { mbs: AvcMb[]; steps: DecodeStep[] } {
   const reader = new MsbBitReader(rbsp, 0, rbsp.length)
   reader.pos = startBit
@@ -65,7 +102,7 @@ export function walkCabacMbLayer(
   // from the next byte boundary.
   if (reader.position & 7) reader.pos = (reader.position & ~7) + 8
   let engine = new CabacDecoder(reader)
-  const ctx = initCabacContexts(sliceQpY)
+  const ctx = initCabacContexts(sliceQpY, inter ? inter.cabacInitIdc : null)
 
   const mbs: AvcMb[] = []
   const steps: DecodeStep[] = []
@@ -202,10 +239,68 @@ export function walkCabacMbLayer(
       codes,
     }
 
-    // ---- mb_type (the I-slice FL/TR binarization, ffmpeg's
-    //      decode_cabac_intra_mb_type). ----
+    // ---- mb_skip_flag (P-slices): 1 = P_Skip — the whole
+    //      macroblock is the prediction, no codes, no residual. ----
+    if (inter) {
+      const field = inter.refField
+      field.sliceId[mbIndex] = inter.sliceId
+      const nbType = (mb: number): number =>
+        mb >= 0 && field.sliceId[mb] === inter.sliceId ? field.mbType[mb]! : 0
+      // ffmpeg's slice_table guard column: the left neighbor exists only
+      // when the column is > 0 — mb_xy−1 at col 0 reads the sentinel.
+      const leftType = mbCol > 0 ? nbType(mbIndex - 1) : 0
+      const topType = mbRow > 0 ? nbType(mbIndex - mbW) : 0
+      // ffmpeg's ctx inc: only an AVAILABLE, NOT-skipped neighbor
+      // contributes 1 (unavailable neighbors contribute nothing).
+      const skipCtx =
+        (leftType !== 0 && !isSkip(leftType) ? 1 : 0) + (topType !== 0 && !isSkip(topType) ? 1 : 0)
+      // The bin's polarity: 1 = SKIPPED (JM's read_skip_flag:
+      // value1 = bin != 1, and value1 = 0 means "read no mb_type" —
+      // the skipped macroblock; ffmpeg branches the same way).
+      const skipped = bin(11 + skipCtx) === 1
+      code('mb_skip_flag', skipped ? 1 : 0,
+        skipped
+          ? 'P_Skip — the macroblock copies its reference at the PREDICTED position: no codes, no residual, no quantizer change'
+          : 'not skipped — the macroblock codes its own prediction')
+      if (skipped) {
+        // pred_pskip_motion: the picture-wide neighbor read with the
+        // zero shortcut.
+        const mvp = predictMvSkip(field, mbIndex)
+        const interPayload: AvcMbInter = {
+          skip: true,
+          partition: '16x16',
+          partitions: [{ raster: 0, w4: 4, h4: 4, list: 0, refIdx: 0, mvdX: 0, mvdY: 0, mvp, mvX: mvp.mvpX, mvY: mvp.mvpY }],
+        }
+        mb.inter = interPayload
+        mb.mbType = 0
+        mb.predMode = 0
+        // The field: a 16×16 P_Skip with reference 0 and zero mvd.
+        field.mbType[mbIndex] = MB_16x16 | MB_P0L0 | MB_P1L0 | MB_SKIP
+        field.cbp[mbIndex] = 0
+        for (let b = 0; b < 16; b++) {
+          field.mvX[0]![mbIndex * 16 + b] = mvp.mvpX
+          field.mvY[0]![mbIndex * 16 + b] = mvp.mvpY
+        }
+        field.refIdx[0]![mbIndex * 4] = 0
+        field.refIdx[0]![mbIndex * 4 + 1] = 0
+        field.refIdx[0]![mbIndex * 4 + 2] = 0
+        field.refIdx[0]![mbIndex * 4 + 3] = 0
+        neighborOf.set(mbIndex, { is16: false, cbpLuma: 0, cbpChroma: 0, chromaMode: 0, transform8x8: false })
+        mbs.push(mb)
+        steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
+        steps.push(...readSteps)
+        lastQscaleDiff = 0
+        if (engine.decodeTerminate() === 1) break
+        continue
+      }
+    }
+
+    // ---- mb_type: the I-slice FL/TR binarization, or the P-slice
+    //      forms (ffmpeg's decode_cabac_mb_type). ----
     let mbType: number
-    {
+    let pRawType = 0
+    let interMb = false
+    if (!inter) {
       const nctx = (left?.is16 ? 1 : 0) + (top?.is16 ? 1 : 0)
       if (bin(3 + nctx) === 0) {
         mbType = 0
@@ -221,12 +316,48 @@ export function walkCabacMbLayer(
         mbType += 2 * bin(9)
         mbType += bin(10)
       }
-      mb.mbType = mbType
-      code('mb_type', mbType,
-        mbType === 25 ? 'I_PCM — the samples follow raw'
-          : mbType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction'
-            : `I_16x16 — ${INTRA_16x16_MODES[(mbType - 1) % 4]} prediction (Table 7-11 entry ${mbType})`)
+    } else {
+      if (bin(14) === 0) {
+        if (bin(15) === 0) {
+          // 0: P_L0_16x16, 3: P_8x8.
+          pRawType = 3 * bin(16)
+        } else {
+          // 2: P_L0_8x16, 1: P_L0_L0_16x8.
+          pRawType = 2 - bin(17)
+        }
+        interMb = true
+        mbType = 0
+      } else {
+        // Intra in a P slice: the I-style binarization at the
+        // 17-base contexts (no neighbor inc, no +2 offset), the
+        // value normalized to the I numbering (raw = value + 5).
+        if (bin(17) === 0) mbType = 0
+        else if (term() === 1) mbType = 25
+        else {
+          mbType = 1
+          if (bin(18) === 1) mbType += 12
+          if (bin(19) === 1) {
+            mbType += 4
+            if (bin(19) === 1) mbType += 4
+          }
+          mbType += 2 * bin(20)
+          mbType += bin(20)
+        }
+        pRawType = mbType + 5
+      }
     }
+    mb.mbType = mbType
+    code('mb_type', pRawType !== 0 || interMb ? pRawType : mbType,
+      interMb
+        ? pRawType === 0 ? 'P_L0_16x16 — one partition covering the macroblock, predicted from list 0'
+          : pRawType === 1 ? 'P_L0_L0_16x8 — two 16×8 partitions'
+            : pRawType === 2 ? 'P_L0_8x16 — two 8×16 partitions'
+              : 'P_8x8 — four 8×8 partitions, each with its own sub-shape'
+        : pRawType !== 0
+          ? `intra in a P slice — ${mbType === 25 ? 'I_PCM — the samples follow raw' : mbType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction' : `I_16x16 — ${INTRA_16x16_MODES[(mbType - 1) % 4]} prediction`}`
+          : mbType === 25 ? 'I_PCM — the samples follow raw'
+            : mbType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction'
+              : `I_16x16 — ${INTRA_16x16_MODES[(mbType - 1) % 4]} prediction (Table 7-11 entry ${mbType})`)
 
     // ---- I_PCM: byte-align, 384 raw samples, the engine re-inits. ----
     if (mbType === 25) {
@@ -249,9 +380,268 @@ export function walkCabacMbLayer(
       continue
     }
 
-    const isI16x16 = mbType !== 0
+    // ---- The inter partition reads (§7.3.4, ffmpeg's
+    //      decode_cabac_mb flow): ref_idx per partition, mvd per
+    //      axis per partition, the MVP derivation filling the
+    //      caches as each partition lands. ----
+    if (interMb) {
+      const field = inter!.refField
+      const cache = inter!.cache
+      const numRefs = inter!.numRefIdxL0
+      const shape = pRawType === 0 ? '16x16' : pRawType === 1 ? '16x8' : pRawType === 2 ? '8x16' : '8x8'
+      const flags =
+        (pRawType === 0 ? MB_16x16 : pRawType === 1 ? MB_16x8 : pRawType === 2 ? MB_8x16 : MB_8x8) |
+        MB_P0L0 | MB_P1L0
+      // The neighbor caches for THIS macroblock's shape (fill before
+      // the partition reads; the pre-marked not-yet-decoded right-8x8
+      // C slots ride inside).
+      fillMotionCaches(field, cache, mbIndex, flags)
+      // The not-yet-decoded right 8×8s' top pairs: their slots read
+      // as unavailable with zero MV/mvd — the LEFT-half sub-partitions'
+      // C candidates (§6.4.9's "not yet decoded" rule).
+      for (const n of [4, 5, 12, 13]) {
+        const slot = SCAN8[n]!
+        cache.ref[0]![slot] = PART_NOT_AVAILABLE
+        cache.mvX[0]![slot] = 0
+        cache.mvY[0]![slot] = 0
+        cache.mvdAbsX[0]![slot] = 0
+        cache.mvdAbsY[0]![slot] = 0
+      }
+      const parts: AvcMbPartition[] = []
+      let subMbTypes: number[] | undefined
+      /** Read one partition's ref_idx (unary at 54+, the escalation
+       *  after the first bin) — only when more than one reference. */
+      const readRefIdx = (block: number): number => {
+        const i = SCAN8[block]!
+        const refa = cache.ref[0]![i - 1]!
+        const refb = cache.ref[0]![i - 8]!
+        let c = (refa > 0 ? 1 : 0) + (refb > 0 ? 2 : 0)
+        let ref = 0
+        while (bin(54 + c) === 1) {
+          ref++
+          c = (c >> 2) + 4
+          if (ref >= 32) throw new Error('ref_idx overflow')
+        }
+        return ref
+      }
+      /** Replicate a value over the partition's cache slots
+       *  (fill_rectangle: w×h in 4×4 slots, stride 8). */
+      const fillSlots = (block: number, w: number, h: number, fn: (slot: number) => void): void => {
+        const base = SCAN8[block]!
+        for (let r = 0; r < h; r++) {
+          for (let c2 = 0; c2 < w; c2++) fn(base + r * 8 + c2)
+        }
+      }
+      /** One partition's mvd read (§9.3.3.2 UEGk): the axis contexts
+       *  at 40 (x) / 47 (y), the amvd context from the left/top
+       *  neighbors' |mvd|, bypass beyond 9. */
+      const readMvd = (axis: 0 | 1, block: number): number => {
+        const i = SCAN8[block]!
+        const amvd =
+          (axis === 0 ? cache.mvdAbsX[0] : cache.mvdAbsY[0])![i - 1]! +
+          (axis === 0 ? cache.mvdAbsX[0] : cache.mvdAbsY[0])![i - 8]!
+        const ctxbase = axis === 0 ? 40 : 47
+        let magnitude = 0
+        // ffmpeg's ctx inc: (amvd<3 ? −1 : 0) + (amvd<33 ? −1 : 0) + 2 —
+        // small amvd reads at the BASE context, large at base+2.
+        const firstCtx = ctxbase + (amvd < 3 ? 0 : amvd < 33 ? 1 : 2)
+        if (bin(firstCtx) === 0) {
+          // Magnitude 0 — NO sign bin follows (ffmpeg's early return;
+          // JM reads the sign only inside the magnitude ≠ 0 branch).
+          return 0
+        }
+        magnitude = 1
+        let ctx = ctxbase + 3
+        while (magnitude < 9 && bin(ctx) === 1) {
+          if (magnitude < 4) ctx++
+          magnitude++
+        }
+        if (magnitude >= 9) {
+          let k = 3
+          while (bypass() === 1 && k <= 24) {
+            magnitude += 1 << k
+            k++
+          }
+          while (k-- > 0) magnitude += bypass() << k
+        }
+        const sign = bypass()
+        return sign === 1 ? -magnitude : magnitude
+      }
+      /** The partition template (shape + prediction + cache slot
+       *  geometry). The READ ORDER follows ffmpeg exactly: ALL the
+       * ref_idx reads first (in partition order), THEN all the mvd
+       * pairs — interleaving them desyncs the arithmetic coder (a
+       * real bug: frame 2's 16x8s read ref,mvd,ref,mvd). */
+      interface PartSpec {
+        block: number
+        w4: number
+        h4: number
+        cacheW: number
+        cacheH: number
+        predict: (refIdx: number) => AvcMvpDerivation
+      }
+      /** Read ONE partition's ref_idx (filling its cache slots). */
+      const readRef = (spec: PartSpec): number => {
+        const refIdx = numRefs > 1 ? readRefIdx(spec.block) : 0
+        if (numRefs > 1) {
+          code(`ref_idx_l0[${spec.block}]`, refIdx, `this partition reads reference picture ${refIdx} of list 0`)
+        }
+        fillSlots(spec.block, spec.cacheW, spec.cacheH, (slot) => {
+          cache.ref[0]![slot] = refIdx
+        })
+        return refIdx
+      }
+      /** Read ONE partition's mvd pair + MVP (after its ref was read). */
+      const readMvdPart = (spec: PartSpec, refIdx: number): AvcMbPartition => {
+        const { block, w4, h4, cacheW, cacheH, predict } = spec
+        const mvp = predict(refIdx)
+        const mvdX = readMvd(0, block)
+        const mvdY = readMvd(1, block)
+        const mvX = mvp.mvpX + mvdX
+        const mvY = mvp.mvpY + mvdY
+        const absX = Math.min(70, Math.abs(mvdX))
+        const absY = Math.min(70, Math.abs(mvdY))
+        fillSlots(block, cacheW, cacheH, (slot) => {
+          cache.mvX[0]![slot] = mvX
+          cache.mvY[0]![slot] = mvY
+          cache.mvdAbsX[0]![slot] = absX
+          cache.mvdAbsY[0]![slot] = absY
+        })
+        code(`mvd_l0[${block}]`, mvdX * 0x10000 + (mvdY & 0xffff),
+          `the motion vector difference (${mvdX}, ${mvdY}) quarter-pels — the prediction (mvp) was (${mvp.mvpX}, ${mvp.mvpY}), so the motion is (${mvX}, ${mvY}) = (${(mvX / 4).toFixed(2)}, ${(mvY / 4).toFixed(2)}) pixels`)
+        codes[codes.length - 1]!.mvp = mvp
+        codeBits[codeBits.length - 1] = codeBits[codeBits.length - 1] ?? ''
+        return {
+          raster: GROUPED_TO_RASTER[block]!,
+          w4,
+          h4,
+          list: 0,
+          refIdx,
+          mvdX,
+          mvdY,
+          mvp,
+          mvX,
+          mvY,
+        }
+      }
+      /** Read a shape's partitions: refs first, then mvd pairs. */
+      const readShape = (specs: PartSpec[]): AvcMbPartition[] => {
+        const refs = specs.map(readRef)
+        return specs.map((spec, i) => readMvdPart(spec, refs[i]!))
+      }
+      if (shape === '16x16') {
+        parts.push(...readShape([{ block: 0, w4: 4, h4: 4, cacheW: 4, cacheH: 4, predict: (refIdx) => predictMv(cache, 0, 0, 4, refIdx) }]))
+      } else if (shape === '16x8') {
+        parts.push(...readShape([
+          { block: 0, w4: 4, h4: 2, cacheW: 4, cacheH: 2, predict: (refIdx) => predictMv16x8(cache, 0, 0, refIdx) },
+          { block: 8, w4: 4, h4: 2, cacheW: 4, cacheH: 2, predict: (refIdx) => predictMv16x8(cache, 0, 1, refIdx) },
+        ]))
+      } else if (shape === '8x16') {
+        parts.push(...readShape([
+          { block: 0, w4: 2, h4: 4, cacheW: 2, cacheH: 4, predict: (refIdx) => predictMv8x16(cache, 0, 0, refIdx) },
+          { block: 4, w4: 2, h4: 4, cacheW: 2, cacheH: 4, predict: (refIdx) => predictMv8x16(cache, 0, 1, refIdx) },
+        ]))
+      } else {
+        // P_8x8: four sub-macroblocks, each with its own sub-mb type
+        // (21/22/23 binarization) and its own sub-partitions.
+        subMbTypes = []
+        for (let i = 0; i < 4; i++) {
+          let sub: number
+          // ffmpeg's decode_cabac_p_mb_sub_type: bin 21 = 1 → P_L0_8x8
+          // (one partition); else bin 22 = 0 → 8x4; else bin 23 = 1 →
+          // 4x8; else 4x4.
+          if (bin(21) === 1) sub = 0
+          else if (bin(22) === 0) sub = 1
+          else if (bin(23) === 1) sub = 2
+          else sub = 3
+          subMbTypes.push(sub)
+          code(`sub_mb_type[${i}]`, sub,
+            sub === 0 ? 'P_L0_8x8 — the 8×8 block is one partition'
+              : sub === 1 ? 'P_L0_8x4 — two 8×4 partitions'
+                : sub === 2 ? 'P_L0_4x8 — two 4×8 partitions'
+                  : 'P_L0_4x4 — four 4×4 partitions')
+        }
+        // ffmpeg's P_8x8 order (h264_cabac.c): ALL FOUR sub-mb
+        // ref_idx reads first — one per 8×8 sub-mb, at block 4·i,
+        // each filling its whole 2×2 slot area — THEN the
+        // sub-partition mvd pairs, sub-mb by sub-mb. Interleaving
+        // ref/mvd per sub-mb desyncs the arithmetic coder (a real
+        // bug: lmaos frame 2 died at MB 251, whose 8×4 sub-mbs read
+        // r0 m0 m1 r1 … instead of r0 r1 r2 r3 m0 m1 …).
+        const dummyMvp: AvcMvpDerivation = { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'median', mvpX: 0, mvpY: 0 }
+        const subRefs: number[] = []
+        for (let i = 0; i < 4; i++) {
+          subRefs.push(readRef({ block: 4 * i, w4: 2, h4: 2, cacheW: 2, cacheH: 2, predict: () => dummyMvp }))
+        }
+        for (let i = 0; i < 4; i++) {
+          const sub = subMbTypes[i]!
+          const blockWidth = sub === 0 || sub === 1 ? 2 : 1
+          const cacheH = sub === 0 || sub === 2 ? 2 : 1
+          // P_L0_8x8 is one partition; 8x4/4x8 are two; P_L0_4x4 is
+          // FOUR (the old `sub === 0 ? 1 : 2` under-read 4x4s).
+          const subCount = sub === 0 ? 1 : sub === 3 ? 4 : 2
+          for (let j = 0; j < subCount; j++) {
+            const block = 4 * i + blockWidth * j
+            parts.push(readMvdPart({
+              block,
+              w4: blockWidth === 2 ? 2 : 1,
+              h4: cacheH,
+              cacheW: blockWidth,
+              cacheH,
+              predict: (refIdx) => predictMv(cache, 0, block, blockWidth, refIdx),
+            }, subRefs[i]!))
+          }
+        }
+      }
+      // The 8×8-transform flag for P_8x8 (after the CBP — read
+      // below; ffmpeg reads it there): placeholder, handled after CBP.
+      mb.inter = { skip: false, partition: shape as '16x16' | '16x8' | '8x16' | '8x8', subMbTypes, partitions: parts }
+      // The picture-wide fields: the mv/mvd replication and the
+      // per-quadrant refs.
+      field.mbType[mbIndex] = flags
+      for (const p of parts) {
+        for (let r = 0; r < p.h4; r++) {
+          for (let c2 = 0; c2 < p.w4; c2++) {
+            const raster = p.raster + r * 4 + c2
+            const b = mbIndex * 16 + raster
+            field.mvX[0]![b] = p.mvX
+            field.mvY[0]![b] = p.mvY
+            field.mvdAbsX[0]![b] = Math.min(70, Math.abs(p.mvdX))
+            field.mvdAbsY[0]![b] = Math.min(70, Math.abs(p.mvdY))
+          }
+        }
+      }
+      // The per-quadrant refs for the picture-wide field: the
+      // partition COVERING each quadrant's top-left 4×4 (a plain
+      // corner match misses unaligned quadrants — e.g. an 8×16's
+      // bottom-right quadrant — and the old parts[0] fallback then
+      // stored the WRONG partition's ref, desyncing the next MB's
+      // ref_idx context through the left-neighbor cache).
+      for (let q = 0; q < 4; q++) {
+        const r = [0, 2, 8, 10][q]!
+        const row = r >> 2
+        const col = r & 3
+        const part = parts.find((p) =>
+          row >= (p.raster >> 2) && row < (p.raster >> 2) + p.h4 &&
+          col >= (p.raster & 3) && col < (p.raster & 3) + p.w4)
+        field.refIdx[0]![mbIndex * 4 + q] = part ? part.refIdx : parts[0]!.refIdx
+      }
+    }
+
+
+    const isI16x16 = !interMb && mbType !== 0
     mb.isI16x16 = isI16x16
-    if (isI16x16) {
+    if (interMb) {
+      // ---- The per-MB cbp field for the neighbor caches (the flag
+      //      itself is read below, AFTER the CBP — the spec's order:
+      //      coded_block_pattern, transform_size_8x8_flag, then
+      //      mb_qp_delta; a real bug had it before the CBP read,
+      //      where its CodedBlockPatternLuma > 0 guard saw a stale
+      //      value and the flag was never read — desyncing every
+      //      High-profile inter MB with luma coefficients). ----
+      const field = inter!.refField
+      field.cbp[mbIndex] = (mb.cbpLuma & 15) | (mb.cbpChroma << 4)
+    } else if (isI16x16) {
       mb.predMode = (mbType - 1) % 4
       mb.cbpChroma = ((mbType - 1) >> 2) % 3
       mb.cbpLuma = mbType >= 13 ? 15 : 0
@@ -278,10 +668,11 @@ export function walkCabacMbLayer(
       }
     }
 
-    // ---- intra_chroma_pred_mode (TR cMax 3). The ctx inc: BOTH
-    //      neighbors contribute 1 (the corpus oracle's form — each
-    //      side's chroma-mode-nonzero flag adds one). ----
-    {
+    // ---- intra_chroma_pred_mode (TR cMax 3) — INTRA macroblocks
+    //      only: an inter MB never predicts its chroma. The ctx
+    //      inc: BOTH neighbors contribute 1 (the corpus oracle's
+    //      form — each side's chroma-mode-nonzero flag adds one). ----
+    if (!interMb) {
       const nctx = (left && left.chromaMode !== 0 ? 1 : 0) + (top && top.chromaMode !== 0 ? 1 : 0)
       let chroma: number
       if (bin(64 + nctx) === 0) chroma = 0
@@ -314,6 +705,24 @@ export function walkCabacMbLayer(
       mb.cbpChroma = chromaCbp
       code('coded_block_pattern', luma | (chromaCbp << 4),
         `luma AC 0x${luma.toString(16)}, chroma ${chromaCbp === 0 ? 'none' : chromaCbp === 1 ? 'DC only' : 'DC + AC'} (the bins ARE the pattern — one context bin per 8×8 block)`)
+    }
+
+    // ---- transform_size_8x8_flag for INTER macroblocks: after the
+    //      CBP (its CodedBlockPatternLuma > 0 guard needs the value
+    //      just read), before mb_qp_delta — §7.3.5.3's order. It is
+    //      read for ANY inter macroblock with luma coefficients (it
+    //      sizes the residual's transform, not the motion
+    //      partitions). ----
+    if (interMb) {
+      const dct8x8Allowed =
+        pps.transform8x8Mode &&
+        (mb.inter!.partition !== '8x8' || (mb.inter!.subMbTypes ?? []).every((s) => s === 0))
+      if (dct8x8Allowed && (mb.cbpLuma & 15) !== 0) {
+        const nctx = (left?.transform8x8 ? 1 : 0) + (top?.transform8x8 ? 1 : 0)
+        mb.transform8x8 = bin(399 + nctx) === 1
+        code('transform_size_8x8_flag', mb.transform8x8 ? 1 : 0,
+          mb.transform8x8 ? '8×8 transforms this macroblock (one 64-coefficient block per coded 8×8)' : '4×4 transforms this macroblock')
+      }
     }
 
     // ---- mb_qp_delta (UEG0) — CUMULATIVE within the slice. ----
@@ -362,17 +771,22 @@ export function walkCabacMbLayer(
       return v === 1
     }
 
+    /** The unavailable-neighbor default of the coded_block_flag
+     *  contexts: an INTRA macroblock reads unavailable neighbors as
+     *  coded (ffmpeg's 0x7CF fill); an INTER macroblock reads them as
+     *  empty (the inter fill's 0x00F/nnz-0). */
+    const edgeCoded = !mb.inter
     /** The left/top neighbor blocks' coded state for a luma block at
      *  raster `r` (nnz > 0), the picture-wide lookups. */
     const lumaNeighborCoded = (side: 'left' | 'top', r: number): boolean => {
       if (side === 'left') {
         if (r % 4 > 0) return (lumaNnz.get(mbIndex)?.[r - 1] ?? 0) > 0
         if (mbCol > 0) return (lumaNnz.get(mbIndex - 1)?.[r + 3] ?? 0) > 0
-        return true
+        return edgeCoded
       }
       if (r >= 4) return (lumaNnz.get(mbIndex)?.[r - 4] ?? 0) > 0
       if (mbRow > 0) return (lumaNnz.get(mbIndex - mbW)?.[r + 12] ?? 0) > 0
-      return true
+      return edgeCoded
     }
     /** The chroma AC neighbor lookups (per plane, the 2x2 grid). */
     const chromaNeighborCoded = (plane: number, b: number, side: 'left' | 'top'): boolean => {
@@ -380,11 +794,11 @@ export function walkCabacMbLayer(
       if (side === 'left') {
         if (b % 2 === 1) return (own?.[b - 1] ?? 0) > 0
         if (mbCol > 0) return (chromaNnz.get(mbIndex - 1)?.[plane][b + 1] ?? 0) > 0
-        return true
+        return edgeCoded
       }
       if (b >= 2) return (own?.[b - 2] ?? 0) > 0
       if (mbRow > 0) return (chromaNnz.get(mbIndex - mbW)?.[plane][b + 2] ?? 0) > 0
-      return true
+      return edgeCoded
     }
 
     const blockOf = (
@@ -406,12 +820,12 @@ export function walkCabacMbLayer(
         // block (cbp 0 / I_NxN for the luma DC16) is NOT coded — only
         // the picture-edge default reads as coded (ffmpeg's 0x7CF).
         if (cat === 0) {
-          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.luma ?? false) : true
-          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.luma ?? false) : true
+          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.luma ?? false) : edgeCoded
+          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.luma ?? false) : edgeCoded
         } else if (cat === 3) {
           const p = plane - 1
-          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.chroma[p] ?? false) : true
-          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.chroma[p] ?? false) : true
+          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.chroma[p] ?? false) : edgeCoded
+          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.chroma[p] ?? false) : edgeCoded
         } else if (cat === 4) {
           leftCoded = chromaNeighborCoded(plane - 1, block - 1, 'left')
           topCoded = chromaNeighborCoded(plane - 1, block - 1, 'top')
@@ -588,6 +1002,13 @@ export function walkCabacMbLayer(
       chromaMode: mb.chromaMode,
       transform8x8: mb.transform8x8,
     })
+    if (inter && !interMb) {
+      // Intra macroblocks inside P slices: the field records their
+      // kind for the next MB's skip context and cache fills.
+      inter.refField.mbType[mbIndex] =
+        mbType === 25 ? MB_INTRA_PCM : isI16x16 ? MB_INTRA16x16 : MB_INTRA4x4
+      inter.refField.cbp[mbIndex] = (mb.cbpLuma & 15) | (mb.cbpChroma << 4)
+    }
     mbs.push(mb)
     steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
     // The residual reads — exactly where CAVLC's avc:cavlc steps sit.
@@ -626,6 +1047,7 @@ function mbStep(
     cbpLuma: mb.cbpLuma,
     cbpChroma: mb.cbpChroma,
     qpDelta: mb.qpDelta,
+    inter: mb.inter,
     codes: mb.codes.map((c, i) => ({
       field: c.field,
       bitStart: c.bitStart,
@@ -634,18 +1056,23 @@ function mbStep(
       value: c.value,
       meaning: c.meaning,
       kind: c.kind,
+      mvp: c.mvp,
       bins: c.bins,
       rangeAfter: c.rangeAfter,
       offsetAfter: c.offsetAfter,
     })),
     description:
       `Macroblock (${mb.mbRow},${mb.mbCol}): ` +
-      (mb.pcm
-        ? 'I_PCM — raw sample bytes'
-        : mb.isI16x16
-          ? `I_16x16, ${INTRA_16x16_MODES[mb.predMode]} prediction, chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`
-          : `I_NxN (${mb.transform8x8 ? '8×8' : '4×4'} blocks), chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`) +
-      `, ${mb.blocks.length} residual block${mb.blocks.length === 1 ? '' : 's'} (CABAC)`,
+      (mb.inter
+        ? mb.inter.skip
+          ? `P_Skip — copied from the reference at the predicted motion (${mb.inter.partitions[0]!.mvX}, ${mb.inter.partitions[0]!.mvY}) quarter-pels`
+          : `P ${mb.inter.partition}${mb.inter.subMbTypes ? ` (${mb.inter.subMbTypes.map((s) => ['8×8', '8×4', '4×8', '4×4'][s]).join(' · ')})` : ''}, ${mb.inter.partitions.length} partition${mb.inter.partitions.length === 1 ? '' : 's'}, ${mb.inter.partitions[0]!.refIdx} reference${mb.inter.partitions.length === 1 ? '' : 's…'}`
+        : mb.pcm
+          ? 'I_PCM — raw sample bytes'
+          : mb.isI16x16
+            ? `I_16x16, ${INTRA_16x16_MODES[mb.predMode]} prediction, chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`
+            : `I_NxN (${mb.transform8x8 ? '8×8' : '4×4'} blocks), chroma ${INTRA_CHROMA_MODES[mb.chromaMode]}`) +
+      (mb.inter ? `, ${mb.blocks.length} residual block${mb.blocks.length === 1 ? '' : 's'}` : `, ${mb.blocks.length} residual block${mb.blocks.length === 1 ? '' : 's'} (CABAC)`),
   } as DecodeStep
   return step
 }

@@ -10,17 +10,21 @@
  * against the walk's ACTUALLY-USED contexts.
  */
 import type { DecodeStep, AvcCodeBin } from '../steps'
-import { TRANS_IDX_LPS, TRANS_IDX_MPS, RANGE_TAB_LPS, CONTEXT_INIT_I } from './cabac-tables'
+import { TRANS_IDX_LPS, TRANS_IDX_MPS, RANGE_TAB_LPS, CONTEXT_INIT_I, CONTEXT_INIT_PB } from './cabac-tables'
 import type { CabacContext } from './cabac'
 
 const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > hi ? hi : v)
 
-/** Initialize the I-slice context set per §9.3.1 (preCtxState =
+/** Initialize the context set per §9.3.1 (preCtxState =
  * Clip3(1, 126, ((m × Clip3(0, 51, SliceQPY)) >> 4) + n)) — the ONE
- * source the walk and the views share. */
-export function initCabacContexts(qpY: number): CabacContext[] {
+ * source the walk and the views share. `initIdc` = null selects the
+ * I-slice table (spec Table 9-12); a number selects the P/SP/B
+ * table of that cabac_init_idc (Table 9-13 — P, SP and B share it). */
+export function initCabacContexts(qpY: number, initIdc: number | null = null): CabacContext[] {
+  let table = initIdc === null ? CONTEXT_INIT_I : CONTEXT_INIT_PB[initIdc] ?? CONTEXT_INIT_I
+  if (initIdc !== null && process.env.DBGO1) table = table.slice(1)
   const out: CabacContext[] = []
-  for (const [m, n] of CONTEXT_INIT_I) {
+  for (const [m, n] of table) {
     const pre = clip3(1, 126, ((m * clip3(0, 51, qpY)) >> 4) + n)
     out.push(pre <= 63 ? { state: 63 - pre, valMps: 0 } : { state: pre - 64, valMps: 1 })
   }
@@ -160,9 +164,10 @@ export function buildCabacStates(
   steps: readonly DecodeStep[],
   upto: number,
   sliceQp: number,
+  initIdc: number | null = null,
 ): CabacContext[] {
   const tl = cabacTimeline(steps)
-  const states = initCabacContexts(sliceQp)
+  const states = initCabacContexts(sliceQp, initIdc)
   // The replay boundary: the end of step `upto`'s bins.
   const end = tl.stepBins[Math.min(upto + 1, tl.stepBins.length - 1)]!
   for (let i = 0; i < end; i++) {

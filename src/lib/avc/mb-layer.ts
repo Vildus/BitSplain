@@ -31,6 +31,9 @@ export interface AvcMbCodeRead {
   /** The intra-mode derivations, merged at reconstruction time
    *  (mp4-model rewrites the meaning to the honest derivation). */
   derivation?: import('../steps').AvcModeDerivation
+  /** The motion-vector prediction derivation (mvd codes): the A/B/C
+   *  candidates and the rule that produced the MVP. */
+  mvp?: import('./motion').AvcMvpDerivation
   /** CABAC: this element's bins (the EC strip's payload). */
   bins?: import('../steps').AvcCodeBin[]
   /** CABAC: the engine state after the element's last bin. */
@@ -106,6 +109,9 @@ export interface AvcMb {
   isI16x16: boolean
   transform8x8: boolean
   pcm?: Uint8Array
+  /** The inter payload (P-slices' inter macroblocks): the
+   *  partitions, references and motion vectors. */
+  inter?: import('./motion').AvcMbInter
   /** The MB's own code reads (the codes tab's scrub). */
   codes: AvcMbCodeRead[]
 }

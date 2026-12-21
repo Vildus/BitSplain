@@ -11,6 +11,25 @@ import type { AvcSps, AvcPps } from './param-sets'
 import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES, type AvcMb } from './mb-layer'
 import { CavlcReader } from './cavlc'
 import { walkCabacMbLayer } from './cabac-slice'
+import { MotionField, newMotionCache, type MotionCache } from './motion'
+
+/** One reference-picture-list reordering command (§7.3.3.1.1). */
+export interface AvcRefListReorder {
+  idc: number
+  /** idc 0/1: the short-term delta; idc 2: long_term_pic_num;
+   *  idc 4: the POC delta (abs_diff_poc). */
+  value: number
+}
+
+/** The explicit weighted-prediction table (§7.3.3.2). */
+export interface AvcWeightTable {
+  lumaLog2WeightDenom: number
+  chromaLog2WeightDenom: number
+  /** Per reference index: [weight, offset] — undefined = the flag
+   *  was 0 (default weighting: weight 1 << denom, offset 0). */
+  luma: ([number, number] | null)[]
+  chroma: ([number, number] | null)[][]
+}
 
 export interface AvcSliceHeader {
   firstMbInSlice: number
@@ -35,6 +54,16 @@ export interface AvcSliceHeader {
   sliceDataConsumed: boolean
   /** The parsed macroblocks (the reconstruction's input — S4). */
   mbs: AvcMb[]
+  /** ---- Inter (P-slice) context. ---- */
+  /** num_ref_idx_l0_active_minus1 + 1 (the PPS default unless the
+   *  slice overrode it). */
+  numRefIdxL0: number
+  /** The reference-list reordering commands (empty = none). */
+  refListReordering: AvcRefListReorder[]
+  /** The weighted prediction table (null = not present). */
+  weightTable: AvcWeightTable | null
+  /** cabac_init_idc (CABAC P/B slices only; 0 for I). */
+  cabacInitIdc: number
 }
 
 function fieldStep(
@@ -63,23 +92,44 @@ function fieldStep(
   }
 }
 
-/** Parse an I-slice NAL (header + data as far as this stage walks). */
+/** The per-picture inter state the P-slice walk reads and fills: the
+ *  picture-wide motion fields (the neighbor contexts) and the
+ *  per-slice neighbor cache. One MotionField per picture — the walk
+ *  records every decoded macroblock into it as it goes. */
+export interface AvcInterWalkContext {
+  refField: MotionField
+  cache: MotionCache
+  sliceId: number
+}
+
+/** Parse a slice NAL (I or P; header + data as far as this stage walks). */
 export function* parseSlice(
   bytes: Uint8Array,
   nal: AvcNal,
   sps: AvcSps,
   pps: AvcPps,
+  inter?: AvcInterWalkContext,
 ): Generator<DecodeStep, AvcSliceHeader> {
+  let refField: MotionField = new MotionField(1, 1)
+  let cache: MotionCache = newMotionCache()
+  let sliceId = 0
+  if (inter) {
+    refField = inter.refField
+    cache = inter.cache
+    sliceId = inter.sliceId
+  }
   const { rbsp, origin } = removeEmulationPrevention(nal, bytes)
   const reader = new ExpGolombReader(rbsp, 1, rbsp.length)
   const firstMb = reader.readUe()
   yield fieldStep(firstMb, origin, 'first_mb_in_slice', firstMb.value, `the slice starts at macroblock ${firstMb.value} (row ${Math.floor(firstMb.value / sps.picWidthInMbs)}, column ${firstMb.value % sps.picWidthInMbs})`)
   const sliceType = reader.readUe()
-  const typeName = sliceType.value === 2 ? 'I' : sliceType.value === 4 ? 'SI' : sliceType.value === 7 ? 'I (all slices)' : sliceType.value === 9 ? 'SI (all slices)' : `type ${sliceType.value}`
-  yield fieldStep(sliceType, origin, 'slice_type', sliceType.value, `an ${typeName}-slice — intra-coded only (no motion): ${typeName === 'I' || typeName.startsWith('I') ? 'every macroblock predicts from its neighbors' : ''}`)
-  if (sliceType.value !== 2 && sliceType.value !== 4 && sliceType.value !== 7 && sliceType.value !== 9) {
-    throw new Error(`not an I/SI slice (slice_type = ${sliceType.value}) — inter slices are a later stage`)
+  const sliceTypeNum = sliceType.value % 5
+  const typeName = ['P', 'B', 'I', 'SP', 'SI'][sliceTypeNum] ?? `type ${sliceType.value}`
+  yield fieldStep(sliceType, origin, 'slice_type', sliceType.value, `a ${typeName}-slice — ${sliceTypeNum === 0 ? 'inter-coded: macroblocks may predict from the reference pictures' : sliceTypeNum === 2 ? 'intra-coded only (no motion): every macroblock predicts from its neighbors' : '…'}`)
+  if (sliceTypeNum !== 2 && sliceTypeNum !== 0) {
+    throw new Error(`unsupported slice_type ${sliceType.value} (${typeName}) — B/SP/SI slices are a later stage`)
   }
+  const isPSlice = sliceTypeNum === 0
   const ppsId = reader.readUe()
   yield fieldStep(ppsId, origin, 'pic_parameter_set_id', ppsId.value, `this slice uses picture parameter set ${ppsId.value}`)
   const frameNum = reader.readBits(sps.log2MaxFrameNumMinus4 + 4)
@@ -97,16 +147,138 @@ export function* parseSlice(
     picOrderCntLsb = read.value
     yield fieldStep(read, origin, 'pic_order_cnt_lsb', picOrderCntLsb, `the display-order counter (${picOrderCntLsb})`)
   }
+  // ---- The P-slice reference management (§7.3.3.1): the number of
+  //      references, the list reordering, the weights — the spec's
+  //      order: the ref-count override and reordering FIRST, then
+  //      the weight table; the reference marking and cabac_init_idc
+  //      follow below. ----
+  let numRefIdxL0 = pps.numRefIdxL0DefaultActive
+  const refListReordering: AvcRefListReorder[] = []
+  let weightTable: AvcWeightTable | null = null
+  let cabacInitIdc = 0
+  if (isPSlice) {
+    const override = reader.readBit()
+    yield fieldStep(override, origin, 'num_ref_idx_active_override_flag', override.value, override.value ? 'this slice overrides how many reference pictures it uses' : `use the PPS default (${pps.numRefIdxL0DefaultActive} reference${pps.numRefIdxL0DefaultActive === 1 ? '' : 's'})`)
+    if (override.value === 1) {
+      const read = reader.readUe()
+      numRefIdxL0 = read.value + 1
+      yield fieldStep(read, origin, 'num_ref_idx_l0_active_minus1', read.value, `this slice predicts from ${numRefIdxL0} reference picture${numRefIdxL0 === 1 ? '' : 's'}`)
+    }
+    // ---- ref_pic_list_reordering (§7.3.3.1.1).
+    const reorderFlag = reader.readBit()
+    yield fieldStep(reorderFlag, origin, 'ref_pic_list_reordering_flag_l0', reorderFlag.value, reorderFlag.value ? 'the reference list is REORDERED before use (the commands follow)' : 'the reference list stays in decode order (newest first)')
+    if (reorderFlag.value === 1) {
+      for (;;) {
+        const idc = reader.readUe()
+        if (idc.value === 3) {
+          yield fieldStep(idc, origin, 'reordering_of_pic_nums_idc', 3, 'the end of the reordering commands')
+          break
+        }
+        let value = 0
+        let meaning = ''
+        if (idc.value === 0 || idc.value === 1) {
+          const d = reader.readUe()
+          value = d.value + 1
+          meaning = `the next list slot points at the short-term picture ${idc.value === 0 ? 'before' : 'after'} this one by ${value} frame number${value === 1 ? '' : 's'} (abs_diff_pic_num_minus1 + 1 = ${value})`
+        } else if (idc.value === 2) {
+          value = reader.readUe().value
+          meaning = `the next list slot points at long-term picture ${value}`
+        } else if (idc.value === 4) {
+          const d = reader.readUe()
+          value = d.value + 1
+          meaning = `the next list slot points at the short-term picture with POC difference ${value}`
+        } else {
+          throw new Error(`invalid reordering_of_pic_nums_idc ${idc.value}`)
+        }
+        refListReordering.push({ idc: idc.value, value })
+        yield fieldStep(idc, origin, 'reordering_of_pic_nums_idc', idc.value, meaning)
+      }
+    }
+    // ---- pred_weight_table (§7.3.3.2) — when the PPS allows
+    //      explicit weighting in P slices. Per reference: the luma
+    //      pair, then the chroma pairs (each plane's weight and
+    //      offset).
+    if (pps.weightedPred) {
+      const lumaDenom = reader.readUe()
+      yield fieldStep(lumaDenom, origin, 'luma_log2_weight_denom', lumaDenom.value, `the luma weights divide by 2^${lumaDenom.value} (${1 << lumaDenom.value})`)
+      const chromaDenom = reader.readUe()
+      yield fieldStep(chromaDenom, origin, 'chroma_log2_weight_denom', chromaDenom.value, `the chroma weights divide by 2^${chromaDenom.value} (${1 << chromaDenom.value})`)
+      const table: AvcWeightTable = {
+        lumaLog2WeightDenom: lumaDenom.value,
+        chromaLog2WeightDenom: chromaDenom.value,
+        luma: new Array(numRefIdxL0).fill(null),
+        chroma: Array.from({ length: numRefIdxL0 }, () => [] as [number, number][]),
+      }
+      for (let i = 0; i < numRefIdxL0; i++) {
+        const flag = reader.readBit()
+        if (flag.value === 1) {
+          const w = reader.readSe()
+          const o = reader.readSe()
+          table.luma[i] = [w.value, o.value]
+          yield fieldStep(flag, origin, `luma_weight_l0_flag[${i}]`, 1, `reference ${i}: luma is weighted — pred = (${w.value} × sample + ${1 << lumaDenom.value}) >> ${lumaDenom.value} ${o.value >= 0 ? '+' : '−'} ${Math.abs(o.value)}`)
+        } else {
+          yield fieldStep(flag, origin, `luma_weight_l0_flag[${i}]`, 0, `reference ${i}: default luma weighting (the samples copy unchanged)`)
+        }
+        const cflag = reader.readBit()
+        if (cflag.value === 1) {
+          const wCb = reader.readSe()
+          const oCb = reader.readSe()
+          const wCr = reader.readSe()
+          const oCr = reader.readSe()
+          table.chroma[i] = [[wCb.value, oCb.value], [wCr.value, oCr.value]]
+          yield fieldStep(cflag, origin, `chroma_weight_l0_flag[${i}]`, 1, `reference ${i}: chroma is weighted (Cb ${wCb.value}/${oCb.value}, Cr ${wCr.value}/${oCr.value})`)
+        } else {
+          yield fieldStep(cflag, origin, `chroma_weight_l0_flag[${i}]`, 0, `reference ${i}: default chroma weighting`)
+        }
+      }
+      weightTable = table
+    }
+  }
+
   // dec_ref_pic_marking (present when nal_ref_idc != 0 — parameter
   // sets and reference pictures). For IDR: two flags; the non-IDR
-  // forms are the inter epic.
+  // forms are the adaptive marking commands (MMCO).
+  const mmcoCommands: { mmco: number; value: number }[] = []
   if (nal.refIdc !== 0) {
     if (isIdr) {
       const noOutput = reader.readBit()
       yield fieldStep(noOutput, origin, 'no_output_of_prior_pics_flag', noOutput.value, noOutput.value ? 'prior pictures are not output — rare' : 'prior pictures stay in the output buffer (the usual)')
       const longTerm = reader.readBit()
       yield fieldStep(longTerm, origin, 'long_term_reference_flag', longTerm.value, longTerm.value ? 'this IDR becomes a long-term reference' : 'references stay short-term (the usual)')
+    } else {
+      const adaptive = reader.readBit()
+      yield fieldStep(adaptive, origin, 'adaptive_ref_pic_marking_mode_flag', adaptive.value, adaptive.value ? 'reference marking is commanded per-slice (MMCO commands follow)' : 'the sliding window marks references (the usual)')
+      if (adaptive.value === 1) {
+        for (;;) {
+          const mmco = reader.readUe()
+          if (mmco.value === 0) {
+            yield fieldStep(mmco, origin, 'mmco_command', 0, 'the end of the marking commands')
+            break
+          }
+          let value = 0
+          if (mmco.value === 1 || mmco.value === 3) value = reader.readUe().value + 1
+          if (mmco.value === 2 || mmco.value === 3 || mmco.value === 6) value = reader.readUe().value
+          if (mmco.value === 4) value = reader.readUe().value + 1
+          mmcoCommands.push({ mmco: mmco.value, value })
+          const names: Record<number, string> = {
+            1: 'mark a short-term picture unused',
+            2: 'mark a long-term picture unused',
+            3: 'assign a long-term frame index to a short-term picture',
+            4: 'set the maximum long-term frame index',
+            5: 'the current picture becomes a long-term reference',
+            6: 'the current picture becomes a long-term reference at an index',
+          }
+          yield fieldStep(mmco, origin, 'mmco_command', mmco.value, `memory management control operation ${mmco.value}: ${names[mmco.value] ?? '?'} (${value})`)
+        }
+      }
     }
+  }
+
+  // ---- cabac_init_idc (§7.3.3): the P/B context model.
+  if (pps.entropyCodingMode === 1 && isPSlice) {
+    const read = reader.readUe()
+    cabacInitIdc = read.value
+    yield fieldStep(read, origin, 'cabac_init_idc', read.value, `the CABAC context model's initialization table ${read.value} (the P-slice probabilities)`)
   }
   let qpDelta = 0
   let deblockDisabled: boolean | null = null
@@ -162,6 +334,7 @@ export function* parseSlice(
       rbsp, reader.position, mbW, mbH, pps,
       Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + qpDelta)),
       map,
+      isPSlice ? { numRefIdxL0, cabacInitIdc, refField, cache, sliceId } : undefined,
     )
     for (const s of walked.steps) yield s
     return {
@@ -180,7 +353,18 @@ export function* parseSlice(
       sliceDataConsumed: true,
       mbs: walked.mbs,
       deblockIdc,
+      numRefIdxL0,
+      refListReordering,
+      weightTable,
+      cabacInitIdc,
     }
+  }
+
+  // ---- CAVLC P slices are not decoded yet: only CABAC inter slices
+  //      have a walk (S1). The rejection is NAMED, per the
+  //      house rule — a silent garbage parse is a lie. ----
+  if (isPSlice) {
+    throw new Error('CAVLC P slices are not decoded yet — only CABAC inter slices walk (the inter-prediction epic, S1 covers CABAC)')
   }
 
   const cavlc = new CavlcReader(rbsp, reader.position)
@@ -300,5 +484,9 @@ export function* parseSlice(
     sliceDataConsumed,
     mbs,
     deblockIdc,
+    numRefIdxL0,
+    refListReordering,
+    weightTable,
+    cabacInitIdc,
   }
 }

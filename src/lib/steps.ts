@@ -2631,6 +2631,10 @@ export interface AvcMbStep extends StepBase {
   cbpChroma: number
   /** The quantizer delta this MB applies (its qp = pic_init + this). */
   qpDelta: number
+  /** The inter payload (P-slices' inter macroblocks): the
+   *  partitions, their references and motion vectors — the Motion
+   *  tab's and the Image tab's vector overlay read this. */
+  inter?: import('./avc/motion').AvcMbInter
   /** The MB's own code reads (mb_type, mode signals, chroma mode,
    *  CBP, qp delta) — the codes tab scrubs these. */
   codes: AvcMbCode[]
@@ -2658,6 +2662,9 @@ export interface AvcMbCode {
    *  neighbors and the skip arithmetic, captured where the
    *  reconstruction actually derives the mode. */
   derivation?: AvcModeDerivation
+  /** The motion-vector prediction derivation (mvd codes): the A/B/C
+   *  candidates and the rule that produced the MVP. */
+  mvp?: import('./avc/motion').AvcMvpDerivation
   /** CABAC: this element's bins, in decode order (the EC strip's
    *  payload — one record per bin the engine decoded). */
   bins?: AvcCodeBin[]
