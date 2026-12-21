@@ -328,6 +328,13 @@ decision like these is made, append it here AND tell the user (§1.8).
   PICTURE IDENTITY, not ref_idx — a per-slice slot→picture-identity
   map threads into the deblock. Chroma MC reads each partition's OWN
   reference (never partitions[0]'s for the whole MB).
+- **AVC sample opening is random-access at IDRs:** opening an IDR
+  decodes NOTHING before it (a fresh sequence state — it references
+  nothing and nothing before it can be a reference after it). For a
+  non-IDR sample, the state must hold EXACTLY its decode-order
+  predecessors: a click that runs ahead or behind replays the GOP
+  from its sync sample with a fresh state — a stale ahead-buffer
+  would leak newer pictures into the target's reference list.
 
 ---
 

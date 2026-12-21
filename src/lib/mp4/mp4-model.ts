@@ -312,15 +312,44 @@ export function openAvcSample(
   if (nals.length === 0) throw new Error(`sample ${sampleIndex + 1} contains no NAL units`)
   const sps = track.avcC.parsedSps[0]!
   const pps = track.avcC.parsedPps[0]!
-  const state = sequences.get(container) ?? newSequenceState()
-  sequences.set(container, state)
+  let state = sequences.get(container) ?? newSequenceState()
 
   // ---- The reference chain: frames this sample depends on decode
   //      SILENTLY (their pictures cached; their own steps open when
-  //      THEY are clicked). ----
-  for (let i = state.decodedUpTo + 1; i < sampleIndex; i++) {
-    decodeFrameSilently(container, bytes, i, state)
+  //      THEY are clicked). An IDR needs NOTHING — it is a clean
+  //      random-access point that starts a new coded sequence:
+  //      nothing before it can be a reference and its own decode
+  //      reads none, so the state RESETS at one (opening a keyframe
+  //      mid-file behaves exactly like the file started there).
+  //      Without this, the silent chain decoded the whole prior GOP
+  //      pointlessly and died on frames the IDR never depends on —
+  //      a real bug: a CAVLC video's second keyframe refused to
+  //      open with a "CAVLC P slices" error about frames it does
+  //      not reference. ----
+  const idrSample = nals.some((n) => n.type === 5)
+  if (idrSample) {
+    state = newSequenceState()
+  } else if (state.decodedUpTo < sampleIndex - 1) {
+    // Behind: continue forward — every picture in the buffer
+    // predates the target, so the chain is exactly its
+    // predecessors-in-waiting.
+    for (let i = state.decodedUpTo + 1; i < sampleIndex; i++) {
+      decodeFrameSilently(container, bytes, i, state)
+    }
+  } else if (state.decodedUpTo > sampleIndex - 1) {
+    // Ahead — a backward or repeated click. The buffer holds NEWER
+    // pictures than the target was encoded against, which would
+    // poison its reference list: replay the GOP from its sync
+    // sample with a fresh state, so the decoder sees exactly the
+    // frames the target was encoded against.
+    let start = sampleIndex
+    while (start > 0 && !track.samples[start]!.sync) start--
+    state = newSequenceState()
+    for (let i = start; i < sampleIndex; i++) {
+      decodeFrameSilently(container, bytes, i, state)
+    }
   }
+  sequences.set(container, state)
 
   const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
   const cache = newMotionCache()
