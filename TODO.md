@@ -367,8 +367,45 @@ window), and the committed High-profile I+P fixture
 (`high-cabac-p.mp4` in the mp4 corpus, `-bf 0`) is byte-exact frame
 for frame — it exercises the 8×8-transform inter residual, which
 lmaos (Main) never does. CAVLC P slices are rejected loudly by name
-(only CABAC inter walks). Next: S2 (B-slices). The bugs found and
-fixed are listed below — re-read them before debugging further.
+(only CABAC inter walks).
+
+**S2 (B-slices) stage 1 landed:** the B slice header parses
+COMPLETELY and bit-exactly (verified against JM's Depression trace;
+all 241 Depression headers parse clean) — direct_spatial_mv_pred_flag,
+both lists' num_ref_idx + reordering, the B-explicit weight table
+(both lists; Depression is implicit idc 2 so it reads nothing), and
+cabac_init_idc. The sequence state builds LIST 1 (ffmpeg's
+add_sorted: futures-nearest-first then pasts — a B frame's list-0
+initial order is ALSO POC-sorted, not picNum-desc) with the full
+reordering machinery, AvcRefs carries list1, and every reference
+frame's finished MotionField is cached on the AvcSeqFrame (the
+COLOCATED data the direct modes will read). The B macroblock walk is
+NOT built — B frames reject loudly by name at the walk (the header
+steps render first; pinned by the high-cabac corpus test — its
+samples 2/3 are B frames).
+
+**S2 remaining, in order:**
+1. The B WALK: B mb_type 0-22 (ffmpeg's binarization at ctx 27+;
+   intra via bits==13 at base 32), B sub_mb_types (ctx 36-39:
+   B_Direct_8x8 / L0 / L1 / Bi shapes), ref_idx for both lists (the
+   B ref-ctx EXCLUDES direct-predicted neighbors — MB_TYPE_DIRECT2
+   in the direct_cache), mvd per used list, mb_skip_flag = B_Direct
+   (ctx 24+, not P's copy-skip!), B_Skip + B_Direct_16x16 via
+   SPATIAL direct (§8.4.1.2.1: the A/B/C candidates, colZero from
+   the colocated field, the 13/37 POC scaling) or TEMPORAL direct
+   (§8.4.1.2.2: the colocated's MVs scaled by POC distance) — the
+   colocated = list1[0] (its MotionField rides AvcSeqFrame now).
+2. Bipred MC: the two predictions averaged (implicit weights when
+   weighted_bipred_idc 2: w0 from the POC distances, (w0·p0 +
+   (64−w0)·p1 + 32) >> 6; explicit uses the weight table's luma1/
+   chroma1). Both luma and CHROMA per partition per list.
+3. The B deblock (check_mv compares BOTH lists in both orders —
+   JM's get_strength ver).
+4. Then the JM-diff loop on Depression frame by frame (decode
+   order: POC 0, 8, 4, 2, 6, 16, 12 …), a B-frame corpus fixture,
+   and the byte-exactness run over all 242 Depression frames (the
+   oracle yuv is in DISPLAY order — compare by POC, not sample
+   index!).
 
 ### The plan (user-approved decisions)
 
@@ -557,11 +594,11 @@ truth-mbs.txt extraction (see tools below).
 
 ### Next steps (in order)
 
-1. **S2 — B-slices** (list1, bipred with implicit weights, direct
-   modes — Depression/krouzek are the targets, both
-   weighted_bipred_idc=2). The B branch of the walk, the list1
-   machinery in mp4-model, bipred MC (the two predictions averaged
-   after weighting), the B deblock rules.
+1. **S2 — the B walk, bipred, the B deblock** (the detailed plan is
+   in the Status block above; Depression is the target, JM's trace
+   and B-bin dump are ready at /tmp/opencode/jm19fresh/bin —
+   decoder.cfg points at depression.264, trace_dec.txt holds the
+   syntax trace, depression-bins.txt the B-bin dump).
 2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
    chips), S5 (playback).
 3. Along the way: a committed B-frame fixture (extend

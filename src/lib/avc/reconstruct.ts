@@ -809,6 +809,8 @@ class Construction {
  *  list order) + the explicit weights (null = none present). */
 export interface AvcRefs {
   list0: AvcDecodedFrame[]
+  /** List 1 (B slices — the display-order future; undefined for P). */
+  list1?: AvcDecodedFrame[]
   weightTable: import('./slice').AvcWeightTable | null
 }
 

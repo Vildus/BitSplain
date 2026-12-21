@@ -12,6 +12,9 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeMp4, openAvcSample } from '@/lib/mp4/mp4-model'
+import { parseSlice } from '@/lib/avc/slice'
+import { splitNals } from '@/lib/avc/nal'
+import { MotionField, newMotionCache } from '@/lib/avc/motion'
 
 const dir = ensureCorpus('mp4-corpus', () => {
   runScript('make-mp4-corpus.py')
@@ -19,6 +22,32 @@ const dir = ensureCorpus('mp4-corpus', () => {
 
 function readFixture(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(dir, name)))
+}
+
+
+/** Collect a sample's slice-header field steps by parsing its slice
+ * NAL directly — the header yields its field steps BEFORE the walk's
+ * named rejection (the B walk is S2's next stage). */
+function headerFields(bytes: Uint8Array, idx: number): string[] {
+  const m = decodeMp4(bytes, 'h.mp4')
+  const track = m.videoTrack!
+  const sample = track.samples[idx]!
+  const sps = track.avcC!.parsedSps[0]!
+  const pps = track.avcC!.parsedPps[0]!
+  const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, track.avcC!.lengthSizeMinusOne + 1)
+  const nal = nals.find((n) => n.type === 1 || n.type === 5)!
+  const gen = parseSlice(bytes, nal, sps, pps, { refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits), cache: newMotionCache(), sliceId: 0 })
+  const fields: string[] = []
+  try {
+    let r = gen.next()
+    while (!r.done) {
+      if (r.value.type === 'avc:field') fields.push(`${(r.value as unknown as { field: string }).field}=${(r.value as unknown as { value: number }).value}`)
+      r = gen.next()
+    }
+  } catch {
+    // The walk's named rejection — expected; the header parsed.
+  }
+  return fields
 }
 
 describe('opening AVC samples (S3, act I)', () => {
@@ -119,6 +148,27 @@ describe('opening AVC samples (S3, act I)', () => {
       if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
     }
     expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
+  })
+
+  it('a B frame parses its slice header (both reference lists) and fails loudly at the walk (S2 act I)', () => {
+    const cabac = readFixture('high-cabac.mp4')
+    const m = decodeMp4(cabac, 'h.mp4')
+    // The samples after the IDR are a P frame then B frames (decode
+    // order): the B header parses COMPLETELY — direct_spatial_mv_pred_flag,
+    // both lists' ref counts and reordering — before the named
+    // rejection at the macroblock walk (the B walk is S2's next
+    // stage; never a garbage parse).
+    let err: unknown
+    try {
+      openAvcSample(m, cabac, 2)
+    } catch (e) {
+      err = e
+    }
+    expect((err as Error).message).toMatch(/B-slice macroblocks are not decoded yet/)
+    const fields = headerFields(cabac, 2)
+    expect(fields.some((f) => f.startsWith('direct_spatial_mv_pred_flag='))).toBe(true)
+    expect(fields.some((f) => f.startsWith('num_ref_idx_l1_active_minus1='))).toBe(true)
+    expect(fields.some((f) => f.startsWith('ref_pic_list_reordering_flag_l1='))).toBe(true)
   })
 
   it('inter samples fail loudly, naming the stage', () => {

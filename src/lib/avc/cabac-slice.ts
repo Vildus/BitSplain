@@ -17,6 +17,7 @@
 import type { DecodeStep, AvcCodeBin } from '../steps'
 import type { AvcMb, AvcMbCodeRead } from './mb-layer'
 import type { AvcPps } from './param-sets'
+import type { AvcRefListReorder } from './slice'
 import { LUMA_BLOCK_ORDER, INTRA_16x16_MODES, INTRA_CHROMA_MODES } from './mb-layer'
 import { MsbBitReader } from '../msb-bit-reader'
 import { CabacDecoder, type CabacBinRecord } from './cabac'
@@ -66,6 +67,12 @@ export interface CabacInterContext {
   refField: MotionField
   cache: MotionCache
   sliceId: number
+  /** B-slice context: both lists, the list-1 reordering, and the
+   *  direct-mode flavor (§8.4.1.2). */
+  isBSlice: boolean
+  numRefIdxL1: number
+  refListReorderingL1: AvcRefListReorder[]
+  directSpatialMvPred: boolean
 }
 
 /** The per-category residual context bases (ffmpeg's frame-picture
@@ -241,6 +248,13 @@ export function walkCabacMbLayer(
 
     // ---- mb_skip_flag (P-slices): 1 = P_Skip — the whole
     //      macroblock is the prediction, no codes, no residual. ----
+    if (inter?.isBSlice) {
+      // S2's next stage: the B macroblock walk (B_Skip is a DIRECT
+      // prediction here, not a copy — the P machinery above does not
+      // apply). The header parsed; reject by name, never
+      // garbage-parse.
+      throw new Error("B-slice macroblocks are not decoded yet — the B walk (direct modes, bipred) is S2's next stage; the slice header above parsed fine")
+    }
     if (inter) {
       const field = inter.refField
       field.sliceId[mbIndex] = inter.sliceId

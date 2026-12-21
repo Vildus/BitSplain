@@ -155,6 +155,9 @@ interface AvcSeqFrame {
   picNum: number
   poc: number
   isRef: boolean
+  /** The finished per-4×4 motion field — the COLOCATED data the B
+   *  slices' direct modes read (list 1's slot 0). */
+  motionField?: MotionField
 }
 
 /** The per-file sequence state: the decoded pictures, the short-term
@@ -223,11 +226,22 @@ function computePoc(state: AvcSequenceState, sps: AvcSps, frameNum: number, isId
   return refIdc === 0 ? poc - 1 : poc
 }
 
+/** ffmpeg's add_sorted (h264_refs.c): B-slice initial orders by POC —
+ *  list 0 = the PASTS nearest-first (descending POC), then the
+ *  futures ascending; list 1 the reverse. (A B frame's list-0 order
+ *  is NOT picNum-descending: with reordering in decode order the
+ *  display-order pasts and picNum order differ.) */
+function pocSorted(frames: AvcSeqFrame[], curPoc: number, futuresFirst: boolean): AvcSeqFrame[] {
+  const pasts = frames.filter((f) => f.poc <= curPoc).sort((a, b) => b.poc - a.poc)
+  const futures = frames.filter((f) => f.poc > curPoc).sort((a, b) => a.poc - b.poc)
+  return futuresFirst ? [...futures, ...pasts] : [...pasts, ...futures]
+}
+
 /** The reference list (§8.2.4/§8.3.1): the short-term pictures by
  *  picNum descending, then the reordering commands — ffmpeg's exact
  *  algorithm (h264_refs.c ff_h264_build_ref_list):
  *
- *  - The list has num_ref_idx_l0_active SLOTS even when the buffer
+ *  - The list has num_ref_idx_active SLOTS even when the buffer
  *    holds fewer pictures — the empty tail is filled with the NEWEST
  *    picture (ffmpeg's default_ref) AFTER the reordering.
  *  - Each command INSERTS its picture at slot = the command's index
@@ -238,15 +252,19 @@ function computePoc(state: AvcSequenceState, sps: AvcSps, frameNum: number, isId
  *  - The arithmetic and matching both run on RAW frame numbers
  *    modulo MaxFrameNum (`pred &= max_pic_num − 1`) — a wrapped
  *    buffer matches by the wrapped value. The buffer lookup scans
- *    from the oldest entry (ffmpeg iterates short_ref downward). */
+ *    from the oldest entry (ffmpeg iterates short_ref downward).
+ *  - `initial` overrides the pre-reorder order (B slices pass the
+ *    POC-sorted form; the default is the P slice's picNum
+ *    descending). */
 function buildRefList(
   state: AvcSequenceState,
   sps: AvcSps,
   currentFrameNum: number,
   numRefIdx: number,
   reordering: { idc: number; value: number }[],
+  initial?: AvcSeqFrame[],
 ): AvcSeqFrame[] {
-  const sorted = [...state.shortRef].sort((a, b) => b.picNum - a.picNum)
+  const sorted = initial ?? [...state.shortRef].sort((a, b) => b.picNum - a.picNum)
   if (numRefIdx > 32) throw new Error(`num_ref_idx_l0_active ${numRefIdx} exceeds the maximum list size (32)`)
   const list: (AvcSeqFrame | undefined)[] = []
   for (let i = 0; i < numRefIdx; i++) list.push(sorted[i])
@@ -385,17 +403,33 @@ export function openAvcSample(
   const poc = computePoc(state, sps, firstHeader.frameNum, isIdr, sliceNal.refIdc, firstHeader.picOrderCntLsb)
   const picNum = state.frameNumOffset + firstHeader.frameNum
   const isPSliceFrame = sliceHeaders.some((h) => h.sliceType % 5 === 0)
-  const refList = isPSliceFrame
-    ? buildRefList(state, sps, firstHeader.frameNum, firstHeader.numRefIdxL0, firstHeader.refListReordering)
+  const isBSliceFrame = sliceHeaders.some((h) => h.sliceType % 5 === 1)
+  const refList = isPSliceFrame || isBSliceFrame
+    ? buildRefList(
+        state, sps, firstHeader.frameNum, firstHeader.numRefIdxL0, firstHeader.refListReordering,
+        isBSliceFrame ? pocSorted(state.shortRef, poc, false) : undefined,
+      )
+    : []
+  // List 1 (B): futures nearest-first (ascending POC), then the
+  // pasts descending — the display-order future relative to this
+  // frame. The COLOCATED picture (list 1's slot 0, after
+  // reordering) feeds the direct modes; its finished motion field
+  // is cached in the sequence state when it decoded.
+  const refList1 = isBSliceFrame
+    ? buildRefList(
+        state, sps, firstHeader.frameNum, firstHeader.numRefIdxL1, firstHeader.refListReorderingL1,
+        pocSorted(state.shortRef, poc, true),
+      )
     : []
 
   // ---- The reconstruction (S4): the frame as constructed prior to
   //  the deblocking filter, plus one step per macroblock row placed
   //  right after the row's last VLC code — the Image tab reveals the
   //  rows with the timeline cursor.
-  const refs: AvcRefs | undefined = isPSliceFrame
+  const refs: AvcRefs | undefined = isPSliceFrame || isBSliceFrame
     ? {
         list0: refList.map((f) => f.frame),
+        list1: isBSliceFrame ? refList1.map((f) => f.frame) : undefined,
         weightTable: firstHeader.weightTable,
       }
     : undefined
@@ -415,7 +449,7 @@ export function openAvcSample(
   state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
   state.prevFrameNum = firstHeader.frameNum
   if (nalRef !== 0) {
-    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true }
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true, motionField: refField }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)
     state.shortRef.push(seqFrame)
@@ -556,18 +590,32 @@ function decodeFrameSilently(
   const poc = computePoc(state, sps, first.frameNum, isIdr, nals.find((n) => n.type === 5 || n.type === 1)!.refIdc, first.picOrderCntLsb)
   const picNum = state.frameNumOffset + first.frameNum
   const isPSliceFrame = first.sliceType % 5 === 0
-  const refList = isPSliceFrame
-    ? buildRefList(state, sps, first.frameNum, first.numRefIdxL0, first.refListReordering)
+  const isBSliceFrame = first.sliceType % 5 === 1
+  const refList = isPSliceFrame || isBSliceFrame
+    ? buildRefList(
+        state, sps, first.frameNum, first.numRefIdxL0, first.refListReordering,
+        isBSliceFrame ? pocSorted(state.shortRef, poc, false) : undefined,
+      )
     : []
-  const refs: AvcRefs | undefined = isPSliceFrame
-    ? { list0: refList.map((f) => f.frame), weightTable: first.weightTable }
+  const refList1 = isBSliceFrame
+    ? buildRefList(
+        state, sps, first.frameNum, first.numRefIdxL1, first.refListReorderingL1,
+        pocSorted(state.shortRef, poc, true),
+      )
+    : []
+  const refs: AvcRefs | undefined = isPSliceFrame || isBSliceFrame
+    ? {
+        list0: refList.map((f) => f.frame),
+        list1: isBSliceFrame ? refList1.map((f) => f.frame) : undefined,
+        weightTable: first.weightTable,
+      }
     : undefined
   const { frameFiltered } = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps, refs)
   const nalRef = nals.find((n) => n.type === 5 || n.type === 1)!.refIdc
   state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
   state.prevFrameNum = first.frameNum
   if (nalRef !== 0) {
-    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true }
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)
     state.shortRef.push(seqFrame)
