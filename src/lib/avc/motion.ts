@@ -79,6 +79,10 @@ export class MotionField {
   readonly mvdAbsY: [Uint8Array, Uint8Array]
   /** The CBP per MB (luma bits 0–3, chroma bits 4–5). */
   readonly cbp: Int16Array
+  /** Direct-predicted marker per 8×8 quadrant (B slices — ffmpeg's
+   *  direct_table): a B_8x8's direct SUBS mark only their quadrant,
+   *  and the next MB's ref_idx context excludes those refs. */
+  readonly direct: Uint8Array
   /** The slice id per MB (cross-slice neighbors are unavailable). */
   readonly sliceId: Int32Array
 
@@ -94,6 +98,7 @@ export class MotionField {
     this.mvdAbsX = [new Uint8Array(blocks), new Uint8Array(blocks)]
     this.mvdAbsY = [new Uint8Array(blocks), new Uint8Array(blocks)]
     this.cbp = new Int16Array(mbs)
+    this.direct = new Uint8Array(mbs * 4)
     this.sliceId = new Int32Array(mbs).fill(-1)
   }
 }
@@ -132,6 +137,10 @@ export interface MotionCache {
   /** The per-slot |mvd| magnitudes (both axes — packed per axis). */
   mvdAbsX: [Uint8Array, Uint8Array]
   mvdAbsY: [Uint8Array, Uint8Array]
+  /** Direct-predicted marker per slot (the B ref_idx context rule:
+   *  a DIRECT-predicted neighbor's ref does not count toward the
+   *  context — ffmpeg's direct_cache / MB_TYPE_DIRECT2). */
+  direct: Uint8Array
 }
 
 export function newMotionCache(): MotionCache {
@@ -143,6 +152,7 @@ export function newMotionCache(): MotionCache {
     ref: [new Int8Array(48).fill(PART_NOT_AVAILABLE), new Int8Array(48).fill(PART_NOT_AVAILABLE)],
     mvdAbsX: pair8(),
     mvdAbsY: pair8(),
+    direct: new Uint8Array(48),
   }
 }
 
@@ -266,6 +276,43 @@ export function fillMotionCaches(
       }
     }
   }
+
+  // ---- The direct-predicted markers (list-independent — one per
+  //      slot): the top row, the top-right slot, the diagonal D and
+  //      the left column carry their neighbor MB's DIRECT2 flag.
+  //      The B ref_idx context ignores a direct neighbor's ref. ----
+  const dir = cache.direct
+  // ffmpeg's fill_decode_caches: a DIRECT 16×16/skip neighbor marks
+  // all its slots; an 8×8-shaped neighbor marks PER QUADRANT (the
+  // direct_table — only its direct sub-macroblocks); anything else
+  // marks none.
+  const markTop = (type: number, mb: number): void => {
+    if (isDirect(type)) {
+      for (const s of [4, 5, 6, 7]) dir[s] = 1
+    } else if ((type & MB_8x8) !== 0) {
+      // The top row's four slots = the top MB's quadrants 2, 3.
+      dir[4] = dir[5] = field.direct[mb * 4 + 2]!
+      dir[6] = dir[7] = field.direct[mb * 4 + 3]!
+    } else {
+      for (const s of [4, 5, 6, 7]) dir[s] = 0
+    }
+  }
+  if (topType !== 0) markTop(topType, top)
+  else for (const s of [4, 5, 6, 7]) dir[s] = 0
+  dir[8] = topType !== 0 && (trType & MB_8x8) === 0 && isDirect(trType) ? 1 : 0
+  dir[3] = tlType !== 0 && isDirect(tlType) ? 1 : 0
+  const dirLeft = (slots: number[], type: number, mb: number, quad: number): void => {
+    for (const s of slots) {
+      dir[s] = isDirect(type) ? 1 : (type & MB_8x8) !== 0 ? field.direct[mb * 4 + quad]! : 0
+    }
+  }
+  const dirBothPairs = (mbType & (MB_16x8 | MB_8x8)) !== 0
+  if (leftType !== 0) {
+    dirLeft([11, 19], leftType, left, 1)
+    if (dirBothPairs) dirLeft([27, 35], leftType, left, 3)
+  } else {
+    for (const s of dirBothPairs ? [11, 19, 27, 35] : [11, 19]) dir[s] = 0
+  }
 }
 
 /** One left-column pair fill (slots 11/19 for pair 0, 27/35 for
@@ -326,7 +373,7 @@ export interface AvcMvpDerivation {
   b: AvcMvpCandidate
   c: AvcMvpCandidate
   /** Which rule produced the prediction (the honest "why"). */
-  rule: 'median' | 'match-a' | 'match-b' | 'match-c' | 'only-a' | 'median-forced' | 'zero'
+  rule: 'median' | 'match-a' | 'match-b' | 'match-c' | 'only-a' | 'median-forced' | 'zero' | 'direct'
   mvpX: number
   mvpY: number
 }
@@ -499,8 +546,184 @@ export function predictMv8x16(
  *  ZERO MOTION (mv (0,0), ref 0), and any zero-motion neighbor
  *  forces the whole prediction to (0,0); only when both neighbors
  *  exist with nonzero motion does the normal 16×16 median apply. */
-export function predictMvSkip(field: MotionField, mbIndex: number): AvcMvpDerivation {
-  const mbW = field.mbW
+// ---------------------------------------------------------------------------
+// The B-slice direct modes (§8.4.1.2) — spatial form.
+// ---------------------------------------------------------------------------
+
+/** The spatial direct candidates (JM's prepare_direct_params):
+ *  per list, the MINIMUM reference over the A/B/C neighbors — an
+ *  unused list reads −1 and only wins when EVERY neighbor skips the
+ *  list — and the matching-neighbor motion (the same median rule as
+ *  the MVP derivation, but per list at 16×16 granularity). */
+export interface AvcDirectCandidates {
+  /** −1 = no neighbor uses the list (the list is OFF for the whole
+   *  macroblock's direct prediction). */
+  l0Ref: number
+  l1Ref: number
+  pmvL0X: number
+  pmvL0Y: number
+  pmvL1X: number
+  pmvL1Y: number
+}
+
+export function deriveDirectCandidates(cache: MotionCache): AvcDirectCandidates {
+  const out: AvcDirectCandidates = { l0Ref: -1, l1Ref: -1, pmvL0X: 0, pmvL0Y: 0, pmvL1X: 0, pmvL1Y: 0 }
+  for (const list of [0, 1] as const) {
+    // A = left of block 0 (slot 11), B = above (slot 4), C = the
+    // top-right (slot 8) falling back to the diagonal D (slot 3).
+    const refA = cache.ref[list]![11]!
+    const refB = cache.ref[list]![4]!
+    let refC = cache.ref[list]![8]!
+    let mvCX = cache.mvX[list]![8]!
+    let mvCY = cache.mvY[list]![8]!
+    if (refC === PART_NOT_AVAILABLE) {
+      refC = cache.ref[list]![3]!
+      mvCX = cache.mvX[list]![3]!
+      mvCY = cache.mvY[list]![3]!
+    }
+    const mvAX = cache.mvX[list]![11]!
+    const mvAY = cache.mvY[list]![11]!
+    const mvBX = cache.mvX[list]![4]!
+    const mvBY = cache.mvY[list]![4]!
+    // The unsigned-min: negative sentinels lose to any real ref.
+    const u = (r: number): number => (r < 0 ? r + 256 : r)
+    const ref = Math.min(u(refA), u(refB), u(refC))
+    if (ref >= 0) {
+      const matchCount = (refA === ref ? 1 : 0) + (refB === ref ? 1 : 0) + (refC === ref ? 1 : 0)
+      let mx: number
+      let my: number
+      if (matchCount > 1) {
+        mx = mid3(mvAX, mvBX, mvCX)
+        my = mid3(mvAY, mvBY, mvCY)
+      } else if (refA === ref) {
+        mx = mvAX
+        my = mvAY
+      } else if (refB === ref) {
+        mx = mvBX
+        my = mvBY
+      } else {
+        mx = mvCX
+        my = mvCY
+      }
+      if (list === 0) {
+        out.l0Ref = ref
+        out.pmvL0X = mx
+        out.pmvL0Y = my
+      } else {
+        out.l1Ref = ref
+        out.pmvL1X = mx
+        out.pmvL1Y = my
+      }
+    }
+  }
+  return out
+}
+
+/** The colocated "moving" check for one 8×8 sub (JM's
+ *  get_colocated_info_8x8, the RSD-representative top-left 4×4):
+ *  colZero = the colocated quadrant sits still — list-0 ref 0 with
+ *  |mv| ≤ 1 both axes, or list-0 unused with list-1 ref 0 and |mv|
+ *  ≤ 1. (A long-term colocated always counts as moving.) */
+export function colocatedColZero(colocated: MotionField, mbIndex: number, quadrant: number): boolean {
+  const rb = mbIndex * 4 + quadrant
+  const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4]!
+  const tiny = (x: number, y: number): boolean => Math.abs(x) <= 1 && Math.abs(y) <= 1
+  const l0 = colocated.refIdx[0]![rb]!
+  const l1 = colocated.refIdx[1]![rb]!
+  return (
+    (l0 === 0 && tiny(colocated.mvX[0]![raster]!, colocated.mvY[0]![raster]!)) ||
+    (l0 === -1 && l1 === 0 && tiny(colocated.mvX[1]![raster]!, colocated.mvY[1]![raster]!))
+  )
+}
+
+/** One direct sub-block's derived motion (§8.4.1.2.1): the per-list
+ *  assignment from the candidates and the colocated colZero. */
+export interface AvcDirectSub {
+  /** −1 = the list is not used by this sub. */
+  l0RefIdx: number
+  l1RefIdx: number
+  mvL0X: number
+  mvL0Y: number
+  mvL1X: number
+  mvL1Y: number
+  colZero: boolean
+}
+
+/** Derive one 8×8 direct sub's motion and fill BOTH lists' caches
+ *  (2×2 slots) and the field (the quadrant's refs, the four rasters'
+ *  mvs, zero mvd, the direct marker). JM's
+ *  update_direct_mv_info_spatial_8x8 per-quadrant assignment. */
+export function applyDirectSub(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  quadrant: number,
+  cand: AvcDirectCandidates,
+  colocated: MotionField | undefined,
+): AvcDirectSub {
+  const colZero = colocated ? colocatedColZero(colocated, mbIndex, quadrant) : false
+  let l0RefIdx: number
+  let l1RefIdx: number
+  let mvL0X = 0
+  let mvL0Y = 0
+  let mvL1X = 0
+  let mvL1Y = 0
+  if (cand.l0Ref < 0 && cand.l1Ref < 0) {
+    // No neighbor uses either list: both lists at ref 0, zero motion.
+    l0RefIdx = 0
+    l1RefIdx = 0
+  } else {
+    const zero0 = colZero && cand.l0Ref === 0
+    const zero1 = colZero && cand.l1Ref === 0
+    l0RefIdx = cand.l0Ref < 0 ? -1 : cand.l0Ref
+    l1RefIdx = cand.l1Ref < 0 ? -1 : cand.l1Ref
+    if (cand.l0Ref >= 0) {
+      mvL0X = zero0 ? 0 : cand.pmvL0X
+      mvL0Y = zero0 ? 0 : cand.pmvL0Y
+    }
+    if (cand.l1Ref >= 0) {
+      mvL1X = zero1 ? 0 : cand.pmvL1X
+      mvL1Y = zero1 ? 0 : cand.pmvL1Y
+    }
+  }
+  // The cache fill: the quadrant's 2×2 slots per list.
+  const base = SCAN8[quadrant * 4]!
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    const mx = list === 0 ? mvL0X : mvL1X
+    const my = list === 0 ? mvL0Y : mvL1Y
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 2; c++) {
+        const slot = base + r * 8 + c
+        cache.ref[list]![slot] = ref
+        cache.mvX[list]![slot] = mx
+        cache.mvY[list]![slot] = my
+        cache.mvdAbsX[list]![slot] = 0
+        cache.mvdAbsY[list]![slot] = 0
+        cache.direct[slot] = 1
+      }
+    }
+  }
+  // The picture-wide field.
+  const rb = mbIndex * 4 + quadrant
+  field.refIdx[0]![rb] = l0RefIdx
+  field.refIdx[1]![rb] = l1RefIdx
+  field.direct[rb] = 1
+  for (let s = 0; s < 4; s++) {
+    const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
+    field.mvX[0]![raster] = mvL0X
+    field.mvY[0]![raster] = mvL0Y
+    field.mvX[1]![raster] = mvL1X
+    field.mvY[1]![raster] = mvL1Y
+    field.mvdAbsX[0]![raster] = 0
+    field.mvdAbsY[0]![raster] = 0
+    field.mvdAbsX[1]![raster] = 0
+    field.mvdAbsY[1]![raster] = 0
+  }
+  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero }
+}
+
+export function predictMvSkip(field: MotionField, mbIndex: number): AvcMvpDerivation {  const mbW = field.mbW
   const mbRow = Math.floor(mbIndex / mbW)
   const mbCol = mbIndex % mbW
   const slice = field.sliceId[mbIndex]!
@@ -778,6 +1001,21 @@ export interface AvcMbPartition {
   /** The final MV (mvp + mvd). */
   mvX: number
   mvY: number
+  /** ---- B slices ---- */
+  /** The list-1 twin (bipred partitions predict from BOTH lists —
+   *  the reconstruction averages the two). Direct subs carry the
+   *  DERIVED motion (no mvd; the mvp is a placeholder). */
+  l1?: {
+    refIdx: number
+    mvX: number
+    mvY: number
+    mvdX: number
+    mvdY: number
+    mvp?: AvcMvpDerivation
+  }
+  /** Direct-predicted sub (B_Direct): the motion came from the
+   *  direct derivation, not from ref_idx/mvd reads. */
+  direct?: boolean
 }
 
 /** The inter payload of a parsed macroblock (P-slices; B extends it

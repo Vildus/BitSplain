@@ -384,28 +384,49 @@ NOT built — B frames reject loudly by name at the walk (the header
 steps render first; pinned by the high-cabac corpus test — its
 samples 2/3 are B frames).
 
+**S2 (B-slices) stage 2 landed — the B WALK is BIN-EXACT:** every
+frame of Depression (242: I, P, B with B_Skip/B_Direct, all 22 B
+mb_types, all 13 B sub_mb_types, both lists' ref_idx/mvd, spatial
+direct with the colocated field) matches JM's arithmetic decoder
+bin-for-bin — 10,748,334 bins, ZERO divergences (the B-bin dump at
+/tmp/opencode/jm19fresh/bin/depression-bins.txt with DBGMV E-anchors).
+The reconstruction rejects list-1/bipred partitions BY NAME (the
+averaged two-list prediction + implicit weights is the next stage —
+list-0-only B MBs already reconstruct through the P path).
+
+The S2 walk war story (all found by the bin-diff drill):
+1. **The B mb_type table's 14–17 were mis-ordered** (my memory of the
+   spec vs ffmpeg's ff_h264_b_mb_type_info — 14/15 = B_L1_Bi, 16/17 =
+   B_Bi_L0; a swapped pair desynced every [Bi,L0] MB).
+2. **The pre-parse must NOT run the walk** (the stopAfterHeader
+   return has to come BEFORE the walkCabacMbLayer call — the walk
+   double-read the arithmetic stream).
+3. **The direct-predicted markers are PER QUADRANT** (ffmpeg's
+   direct_table — a B_8x8 with mixed direct/non-direct subs marks
+   only its direct quadrants; a whole-MB MB_DIRECT2 flag over-excludes
+   and desyncs), and the current MB's OWN markers are rewritten per
+   sub type after the direct fills (a stale marker from the previous
+   MB excluded a just-read ref).
+4. **Partitions not using a list must ZERO that list's cache area**
+   (ffmpeg's else-branch fills — a stale slot poisons the next
+   partition's amvd context).
+5. **The 8×8-transform gate for B_8x8** reads the flag when every
+   sub is 8×8-shaped — for B that's sub types 0..3 (incl.
+   B_Direct_8x8), not just type 0 as in P.
+
 **S2 remaining, in order:**
-1. The B WALK: B mb_type 0-22 (ffmpeg's binarization at ctx 27+;
-   intra via bits==13 at base 32), B sub_mb_types (ctx 36-39:
-   B_Direct_8x8 / L0 / L1 / Bi shapes), ref_idx for both lists (the
-   B ref-ctx EXCLUDES direct-predicted neighbors — MB_TYPE_DIRECT2
-   in the direct_cache), mvd per used list, mb_skip_flag = B_Direct
-   (ctx 24+, not P's copy-skip!), B_Skip + B_Direct_16x16 via
-   SPATIAL direct (§8.4.1.2.1: the A/B/C candidates, colZero from
-   the colocated field, the 13/37 POC scaling) or TEMPORAL direct
-   (§8.4.1.2.2: the colocated's MVs scaled by POC distance) — the
-   colocated = list1[0] (its MotionField rides AvcSeqFrame now).
-2. Bipred MC: the two predictions averaged (implicit weights when
-   weighted_bipred_idc 2: w0 from the POC distances, (w0·p0 +
-   (64−w0)·p1 + 32) >> 6; explicit uses the weight table's luma1/
-   chroma1). Both luma and CHROMA per partition per list.
-3. The B deblock (check_mv compares BOTH lists in both orders —
-   JM's get_strength ver).
-4. Then the JM-diff loop on Depression frame by frame (decode
-   order: POC 0, 8, 4, 2, 6, 16, 12 …), a B-frame corpus fixture,
-   and the byte-exactness run over all 242 Depression frames (the
-   oracle yuv is in DISPLAY order — compare by POC, not sample
-   index!).
+1. **Bipred MC** (the reconstruction): per partition per list the MC
+   source from refs.list1; the two predictions averaged — implicit
+   weights when weighted_bipred_idc 2 (w0 = 32 + distScaleFactor/2
+   from the POC distances, (w0·p0 + (64−w0)·p1 + 32) >> 6), explicit
+   from the table's luma1/chroma1). AvcRefs needs the lists' POCs.
+2. The B deblock (check_mv compares BOTH lists in both orders —
+   JM's get_strength ver; the bS mv arrays are per 4×4 per list).
+3. The byte-exactness run over all 242 Depression frames (the oracle
+   yuv is in DISPLAY order — compare by POC, not sample index!),
+   then krouzek (2060 frames).
+4. Temporal direct (direct_spatial_mv_pred_flag 0) — a named
+   rejection for now; Depression/krouzek are spatial.
 
 ### The plan (user-approved decisions)
 
@@ -594,11 +615,12 @@ truth-mbs.txt extraction (see tools below).
 
 ### Next steps (in order)
 
-1. **S2 — the B walk, bipred, the B deblock** (the detailed plan is
-   in the Status block above; Depression is the target, JM's trace
-   and B-bin dump are ready at /tmp/opencode/jm19fresh/bin —
+1. **S2 — bipred MC + the B deblock** (the walk is DONE and
+   bin-exact; the detailed plan is in the Status block above; the
+   JM oracles are ready at /tmp/opencode/jm19fresh/bin —
    decoder.cfg points at depression.264, trace_dec.txt holds the
-   syntax trace, depression-bins.txt the B-bin dump).
+   syntax trace, depression-bins.txt the B-bin dump with DBGMV
+   E-anchors).
 2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
    chips), S5 (playback).
 3. Along the way: a committed B-frame fixture (extend

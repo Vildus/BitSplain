@@ -150,21 +150,21 @@ describe('opening AVC samples (S3, act I)', () => {
     expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
   })
 
-  it('a B frame parses its slice header (both reference lists) and fails loudly at the walk (S2 act I)', () => {
+  it('a B frame walks its macroblocks and fails loudly at the bipred reconstruction (S2 act II)', () => {
     const cabac = readFixture('high-cabac.mp4')
     const m = decodeMp4(cabac, 'h.mp4')
-    // The samples after the IDR are a P frame then B frames (decode
-    // order): the B header parses COMPLETELY — direct_spatial_mv_pred_flag,
-    // both lists' ref counts and reordering — before the named
-    // rejection at the macroblock walk (the B walk is S2's next
-    // stage; never a garbage parse).
+    // The B header parses COMPLETELY and the macroblock WALK runs
+    // (B_Skip/Direct, both lists' ref_idx and mvd, the B mb_type
+    // table) — the frame fails at the RECONSTRUCTION, by name: the
+    // averaged two-list prediction (bipred) is S2's next stage.
+    // Never a garbage parse, never a silently wrong picture.
     let err: unknown
     try {
       openAvcSample(m, cabac, 2)
     } catch (e) {
       err = e
     }
-    expect((err as Error).message).toMatch(/B-slice macroblocks are not decoded yet/)
+    expect((err as Error).message).toMatch(/bipred\/list-1 reconstruction is not decoded yet/)
     const fields = headerFields(cabac, 2)
     expect(fields.some((f) => f.startsWith('direct_spatial_mv_pred_flag='))).toBe(true)
     expect(fields.some((f) => f.startsWith('num_ref_idx_l1_active_minus1='))).toBe(true)

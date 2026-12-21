@@ -911,6 +911,15 @@ export function reconstructIFrame(
       //      then the SAME residual dequantization + inverse
       //      transform the intra paths use — prediction + residual is
       //      the reconstruction, by construction. ----
+      // B partitions that use list 1 (single-list L1 or bipred) are
+      // S2's NEXT stage (the bipred MC: two predictions averaged,
+      // with the implicit weighted_bipred weights from the POC
+      // distances). Rejected BY NAME — a wrong-picture decode is a
+      // lie. List-0-only B macroblocks reconstruct through the same
+      // path as P.
+      if (mb.inter.partitions.some((p) => p.list === 1 || p.l1)) {
+        throw new Error('bipred/list-1 reconstruction is not decoded yet — the B macroblock walk parsed (see the steps); the averaged two-list prediction is S2\u2019s next stage')
+      }
       const state: MbState = { kind: 'inter' }
       mbState.set(mb.mbIndex, state)
       const inter = mb.inter

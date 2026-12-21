@@ -111,9 +111,20 @@ export interface AvcInterWalkContext {
   refField: MotionField
   cache: MotionCache
   sliceId: number
+  /** Stop after the slice header (no macroblock walk): the mp4 model
+   *  pre-parses the first slice's header this way to build the
+   *  reference lists BEFORE the real parse — the B walk's direct
+   *  modes read the COLOCATED picture (list 1's slot 0) during the
+   *  walk, and that picture is only known once list 1 is built. */
+  stopAfterHeader?: boolean
+  /** The colocated picture's finished motion field (B slices —
+   *  list 1's slot 0; spatial/temporal direct read it). */
+  colocatedField?: MotionField
+  /** The colocated picture's POC (temporal direct's scaling). */
+  colocatedPoc?: number
 }
 
-/** Parse a slice NAL (I or P; header + data as far as this stage walks). */
+/** Parse a slice NAL (I, P or B; header + data as far as this stage walks). */
 export function* parseSlice(
   bytes: Uint8Array,
   nal: AvcNal,
@@ -380,6 +391,34 @@ export function* parseSlice(
     //  Exp-Golomb regardless; the macroblock layer's bins start at
     //  slice_data's first bit. For I-slices cabac_init_idc is absent
     //  (P/B only) — the engine's 9-bit init reads from here. ----
+    if (inter?.stopAfterHeader) {
+      // The pre-pass: header only, no macroblock walk (the walk must
+      // not run — its bins would double-read the arithmetic stream).
+      return {
+        firstMbInSlice: firstMb.value,
+        sliceType: sliceType.value,
+        picParameterSetId: ppsId.value,
+        frameNum: frameNum.value,
+        idrPicId,
+        picOrderCntLsb,
+        qpDelta,
+        deblockDisabled,
+        deblockAlphaOffset,
+        deblockBetaOffset,
+        isIdr,
+        mbCount: 0,
+        sliceDataConsumed: false,
+        mbs: [],
+        deblockIdc,
+        numRefIdxL0,
+        numRefIdxL1,
+        refListReorderingL1,
+        directSpatialMvPred,
+        refListReordering,
+        weightTable,
+        cabacInitIdc,
+      }
+    }
     const walked = walkCabacMbLayer(
       rbsp, reader.position, mbW, mbH, pps,
       Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + qpDelta)),
@@ -391,6 +430,8 @@ export function* parseSlice(
             directSpatialMvPred,
             cabacInitIdc, refField, cache, sliceId,
             isBSlice,
+            colocatedField: inter?.colocatedField,
+            colocatedPoc: inter?.colocatedPoc,
           }
         : undefined,
     )

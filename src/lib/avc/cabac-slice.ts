@@ -42,6 +42,7 @@ import {
   SCAN8,
   GROUPED_TO_RASTER,
   PART_NOT_AVAILABLE,
+  LIST_NOT_USED,
   MB_16x16,
   MB_16x8,
   MB_8x16,
@@ -52,12 +53,49 @@ import {
   MB_INTRA_PCM,
   MB_P0L0,
   MB_P1L0,
+  MB_P0L1,
+  MB_P1L1,
+  MB_DIRECT2,
+  MB_L0,
+  MB_L1,
   isSkip,
+  isDirect,
+  deriveDirectCandidates,
+  applyDirectSub,
+  type AvcDirectSub,
   type AvcMbInter,
   type AvcMbPartition,
   type AvcMvpDerivation,
   type MotionCache,
 } from './motion'
+
+/** The B mb_type table (spec Table 7-11, types 1..21 — 0 is direct,
+ *  22 is B_8x8, intra is 23+): per type, the partition shape and
+ *  each partition's list usage (bit 1 = list 0, bit 2 = list 1 —
+ *  both = bipred). */
+const B_MB_TYPES: { shape: '16x16' | '16x8' | '8x16'; lists: number[] }[] = [
+  { shape: '16x16', lists: [1] },      // 1 B_L0_16x16
+  { shape: '16x16', lists: [2] },      // 2 B_L1_16x16
+  { shape: '16x16', lists: [3] },      // 3 B_Bi_16x16
+  { shape: '16x8', lists: [1, 1] },    // 4 B_L0_L0_16x8
+  { shape: '8x16', lists: [1, 1] },    // 5 B_L0_L0_8x16
+  { shape: '16x8', lists: [2, 2] },    // 6 B_L1_L1_16x8
+  { shape: '8x16', lists: [2, 2] },    // 7 B_L1_L1_8x16
+  { shape: '16x8', lists: [1, 2] },    // 8 B_L0_L1_16x8
+  { shape: '8x16', lists: [1, 2] },    // 9 B_L0_L1_8x16
+  { shape: '16x8', lists: [2, 1] },    // 10 B_L1_L0_16x8
+  { shape: '8x16', lists: [2, 1] },    // 11 B_L1_L0_8x16
+  { shape: '16x8', lists: [1, 3] },    // 12 B_L0_Bi_16x8
+  { shape: '8x16', lists: [1, 3] },    // 13 B_L0_Bi_8x16
+  { shape: '16x8', lists: [2, 3] },    // 14 B_L1_Bi_16x8
+  { shape: '8x16', lists: [2, 3] },    // 15 B_L1_Bi_8x16
+  { shape: '16x8', lists: [3, 1] },    // 16 B_Bi_L0_16x8
+  { shape: '8x16', lists: [3, 1] },    // 17 B_Bi_L0_8x16
+  { shape: '16x8', lists: [3, 2] },    // 18 B_Bi_L1_16x8
+  { shape: '8x16', lists: [3, 2] },    // 19 B_Bi_L1_8x16
+  { shape: '16x8', lists: [3, 3] },    // 20 B_Bi_Bi_16x8
+  { shape: '8x16', lists: [3, 3] },    // 21 B_Bi_Bi_8x16
+]
 
 /** The P-slice walk context (the slice header's inter fields + the
  *  picture-wide motion state). */
@@ -73,6 +111,10 @@ export interface CabacInterContext {
   numRefIdxL1: number
   refListReorderingL1: AvcRefListReorder[]
   directSpatialMvPred: boolean
+  /** The colocated picture's finished motion field (list 1 slot 0)
+   *  — the direct modes' data source. */
+  colocatedField?: MotionField
+  colocatedPoc?: number
 }
 
 /** The per-category residual context bases (ffmpeg's frame-picture
@@ -132,6 +174,15 @@ export function walkCabacMbLayer(
    *  record-then-copy double allocation was a fifth of the walk). */
   let elStart = reader.position
   let elBins: AvcCodeBin[] = []
+
+  /** Replicate a value over a partition's cache slots
+   *  (fill_rectangle: w×h in 4×4 slots, stride 8). */
+  const fillSlots = (block: number, w: number, h: number, fn: (slot: number) => void): void => {
+    const base = SCAN8[block]!
+    for (let r = 0; r < h; r++) {
+      for (let c2 = 0; c2 < w; c2++) fn(base + r * 8 + c2)
+    }
+  }
 
   /** Decision with logging. */
   const bin = (ctxIdx: number): 0 | 1 => {
@@ -246,15 +297,9 @@ export function walkCabacMbLayer(
       codes,
     }
 
-    // ---- mb_skip_flag (P-slices): 1 = P_Skip — the whole
-    //      macroblock is the prediction, no codes, no residual. ----
-    if (inter?.isBSlice) {
-      // S2's next stage: the B macroblock walk (B_Skip is a DIRECT
-      // prediction here, not a copy — the P machinery above does not
-      // apply). The header parsed; reject by name, never
-      // garbage-parse.
-      throw new Error("B-slice macroblocks are not decoded yet — the B walk (direct modes, bipred) is S2's next stage; the slice header above parsed fine")
-    }
+    // ---- mb_skip_flag (P/B slices): P — 1 = P_Skip (the whole
+    //      macroblock is the prediction, no codes, no residual);
+    //      B — 1 = B_Skip (a DIRECT 16×16 prediction, cbp 0). ----
     if (inter) {
       const field = inter.refField
       field.sliceId[mbIndex] = inter.sliceId
@@ -268,15 +313,57 @@ export function walkCabacMbLayer(
       // contributes 1 (unavailable neighbors contribute nothing).
       const skipCtx =
         (leftType !== 0 && !isSkip(leftType) ? 1 : 0) + (topType !== 0 && !isSkip(topType) ? 1 : 0)
+      const isB = inter.isBSlice
+      if (isB && !inter.directSpatialMvPred) {
+        // Temporal direct: a later stage (Depression/krouzek are
+        // spatial — direct_spatial_mv_pred_flag 1).
+        throw new Error('B_Skip with TEMPORAL direct prediction (direct_spatial_mv_pred_flag 0) is not decoded yet — only the spatial form')
+      }
       // The bin's polarity: 1 = SKIPPED (JM's read_skip_flag:
       // value1 = bin != 1, and value1 = 0 means "read no mb_type" —
       // the skipped macroblock; ffmpeg branches the same way).
-      const skipped = bin(11 + skipCtx) === 1
+      const skipped = bin((isB ? 24 : 11) + skipCtx) === 1
       code('mb_skip_flag', skipped ? 1 : 0,
         skipped
-          ? 'P_Skip — the macroblock copies its reference at the PREDICTED position: no codes, no residual, no quantizer change'
+          ? isB
+            ? 'B_Skip — a DIRECT 16×16 prediction: the motion is derived from the neighbors and the colocated picture, no codes, no residual'
+            : 'P_Skip — the macroblock copies its reference at the PREDICTED position: no codes, no residual, no quantizer change'
           : 'not skipped — the macroblock codes its own prediction')
       if (skipped) {
+        if (isB) {
+          // ---- B_Skip = B_Direct_16x16 with cbp 0 (§8.4.1.2.1):
+          //      ffmpeg's decode_mb_skip — the placeholder type
+          //      (both lists, DIRECT2) fills the caches, then the
+          //      direct derivation per 8×8 quadrant. ----
+          const bcache = inter.cache
+          fillMotionCaches(field, bcache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1 | MB_SKIP)
+          const cand = deriveDirectCandidates(bcache)
+          const subs = [0, 1, 2, 3].map((q) => applyDirectSub(bcache, field, mbIndex, q, cand, inter.colocatedField))
+          const useL0 = subs.some((s) => s.l0RefIdx >= 0)
+          const useL1 = subs.some((s) => s.l1RefIdx >= 0)
+          mb.inter = {
+            skip: true,
+            partition: '16x16',
+            partitions: subs.map((s, q) => ({
+              raster: q === 0 ? 0 : q === 1 ? 1 : q === 2 ? 4 : 5,
+              w4: 2, h4: 2, list: 0, refIdx: s.l0RefIdx, mvdX: 0, mvdY: 0,
+              mvp: { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'direct', mvpX: 0, mvpY: 0 },
+              mvX: s.mvL0X, mvY: s.mvL0Y, direct: true,
+              l1: s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
+            })),
+          }
+          mb.mbType = 0
+          mb.predMode = 0
+          field.mbType[mbIndex] = MB_DIRECT2 | (useL0 ? MB_L0 : 0) | (useL1 ? MB_L1 : 0) | MB_SKIP
+          field.cbp[mbIndex] = 0
+          neighborOf.set(mbIndex, { is16: false, cbpLuma: 0, cbpChroma: 0, chromaMode: 0, transform8x8: false })
+          mbs.push(mb)
+          steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
+          steps.push(...readSteps)
+          lastQscaleDiff = 0
+          if (engine.decodeTerminate() === 1) break
+          continue
+        }
         // pred_pskip_motion: the picture-wide neighbor read with the
         // zero shortcut.
         const mvp = predictMvSkip(field, mbIndex)
@@ -299,6 +386,10 @@ export function walkCabacMbLayer(
         field.refIdx[0]![mbIndex * 4 + 1] = 0
         field.refIdx[0]![mbIndex * 4 + 2] = 0
         field.refIdx[0]![mbIndex * 4 + 3] = 0
+        field.refIdx[1]![mbIndex * 4] = -1
+        field.refIdx[1]![mbIndex * 4 + 1] = -1
+        field.refIdx[1]![mbIndex * 4 + 2] = -1
+        field.refIdx[1]![mbIndex * 4 + 3] = -1
         neighborOf.set(mbIndex, { is16: false, cbpLuma: 0, cbpChroma: 0, chromaMode: 0, transform8x8: false })
         mbs.push(mb)
         steps.push(mbStep(mb, map, mbStart, reader.position - 1, codeBits))
@@ -309,8 +400,9 @@ export function walkCabacMbLayer(
       }
     }
 
-    // ---- mb_type: the I-slice FL/TR binarization, or the P-slice
-    //      forms (ffmpeg's decode_cabac_mb_type). ----
+    // ---- mb_type: the I-slice FL/TR binarization, the P-slice
+    //      forms, or the B-slice table (ffmpeg's
+    //      decode_cabac_mb_type). ----
     let mbType: number
     let pRawType = 0
     let interMb = false
@@ -329,6 +421,67 @@ export function walkCabacMbLayer(
         }
         mbType += 2 * bin(9)
         mbType += bin(10)
+      }
+    } else if (inter.isBSlice) {
+      // The B table (Table 7-11): 0 B_Direct_16x16 … 22 B_8x8, intra
+      // from 23. The first bin's context counts NON-direct neighbors
+      // (ffmpeg: !IS_DIRECT(left_type − 1) — an unavailable neighbor
+      // reads as all-ones and does not count).
+      const field = inter.refField
+      const nbType = (mb: number): number =>
+        mb >= 0 && field.sliceId[mb] === inter.sliceId ? field.mbType[mb]! : 0
+      const leftType = mbCol > 0 ? nbType(mbIndex - 1) : 0
+      const topType = mbRow > 0 ? nbType(mbIndex - mbW) : 0
+      const nctx =
+        (leftType !== 0 && !isDirect(leftType) ? 1 : 0) + (topType !== 0 && !isDirect(topType) ? 1 : 0)
+      if (bin(27 + nctx) === 0) {
+        pRawType = 0
+        interMb = true
+        mbType = 0
+      } else if (bin(27 + 3) === 0) {
+        pRawType = 1 + bin(27 + 5)
+        interMb = true
+        mbType = 0
+      } else {
+        let bits = bin(27 + 4) << 3
+        bits += bin(27 + 5) << 2
+        bits += bin(27 + 5) << 1
+        bits += bin(27 + 5)
+        if (bits < 8) {
+          pRawType = bits + 3
+          interMb = true
+          mbType = 0
+        } else if (bits === 13) {
+          // Intra in a B slice: the I-style binarization at the
+          // 32-base contexts (no neighbor inc, no +2 offset), the
+          // value normalized to the I numbering (raw = value + 23).
+          if (bin(32) === 0) mbType = 0
+          else if (term() === 1) mbType = 25
+          else {
+            mbType = 1
+            if (bin(33) === 1) mbType += 12
+            if (bin(34) === 1) {
+              mbType += 4
+              if (bin(34) === 1) mbType += 4
+            }
+            mbType += 2 * bin(35)
+            mbType += bin(35)
+          }
+          pRawType = mbType + 23
+        } else if (bits === 14) {
+          pRawType = 11
+          interMb = true
+          mbType = 0
+        } else if (bits === 15) {
+          pRawType = 22
+          interMb = true
+          mbType = 0
+        } else {
+          bits = (bits << 1) + bin(27 + 5)
+          pRawType = bits - 4
+          interMb = true
+          mbType = 0
+        }
       }
     } else {
       if (bin(14) === 0) {
@@ -398,7 +551,377 @@ export function walkCabacMbLayer(
     //      decode_cabac_mb flow): ref_idx per partition, mvd per
     //      axis per partition, the MVP derivation filling the
     //      caches as each partition lands. ----
-    if (interMb) {
+    if (interMb && inter!.isBSlice) {
+      // ================= The B-slice partition machinery =================
+      const field = inter!.refField
+      const cache = inter!.cache
+      const colocated = inter!.colocatedField
+      const numRefsL0 = inter!.numRefIdxL0
+      const numRefsL1 = inter!.numRefIdxL1
+
+      /** ref_idx for B (§9.3.3.6): the context's neighbor rule
+       *  EXCLUDES direct-predicted slots (ffmpeg's direct_cache —
+       *  a direct neighbor's ref does not count). */
+      const readRefIdxB = (block: number, list: 0 | 1): number => {
+        const i = SCAN8[block]!
+        const refa = cache.ref[list]![i - 1]!
+        const refb = cache.ref[list]![i - 8]!
+        let c = (refa > 0 && cache.direct[i - 1] === 0 ? 1 : 0) + (refb > 0 && cache.direct[i - 8] === 0 ? 2 : 0)
+        let ref = 0
+        while (bin(54 + c) === 1) {
+          ref++
+          c = (c >> 2) + 4
+          if (ref >= 32) throw new Error('ref_idx overflow')
+        }
+        return ref
+      }
+      /** One mvd axis for B — per LIST (the amvd comes from that
+       *  list's mvd cache; the contexts stay 40/47 for both lists). */
+      const readMvdB = (axis: 0 | 1, block: number, list: 0 | 1): number => {
+        const i = SCAN8[block]!
+        const amvd =
+          (axis === 0 ? cache.mvdAbsX[list] : cache.mvdAbsY[list])![i - 1]! +
+          (axis === 0 ? cache.mvdAbsX[list] : cache.mvdAbsY[list])![i - 8]!
+        const ctxbase = axis === 0 ? 40 : 47
+        let magnitude = 0
+        const firstCtx = ctxbase + (amvd < 3 ? 0 : amvd < 33 ? 1 : 2)
+        if (bin(firstCtx) === 0) {
+          return 0
+        }
+        magnitude = 1
+        let ctx = ctxbase + 3
+        while (magnitude < 9 && bin(ctx) === 1) {
+          if (magnitude < 4) ctx++
+          magnitude++
+        }
+        if (magnitude >= 9) {
+          let k = 3
+          while (bypass() === 1 && k <= 24) {
+            magnitude += 1 << k
+            k++
+          }
+          while (k-- > 0) magnitude += bypass() << k
+        }
+        const sign = bypass()
+        return sign === 1 ? -magnitude : magnitude
+      }
+
+      const parts: AvcMbPartition[] = []
+      let subMbTypes: number[] | undefined
+      const bType = pRawType
+
+      /** The direct derivation for all four quadrants (shared by
+       *  B_Direct_16x16, B_Skip and B_8x8's direct subs). */
+      const runDirect = (): AvcDirectSub[] => {
+        const cand = deriveDirectCandidates(cache)
+        return [0, 1, 2, 3].map((q) => applyDirectSub(cache, field, mbIndex, q, cand, colocated))
+      }
+      /** One direct quadrant's partition record. */
+      const directRecord = (quadrant: number, s: AvcDirectSub): AvcMbPartition => {
+        const raster = GROUPED_TO_RASTER[quadrant * 4]!
+        return {
+          raster, w4: 2, h4: 2,
+          list: s.l0RefIdx >= 0 ? 0 : 1,
+          refIdx: s.l0RefIdx >= 0 ? s.l0RefIdx : s.l1RefIdx,
+          mvdX: 0, mvdY: 0,
+          mvp: { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'direct', mvpX: 0, mvpY: 0 },
+          mvX: s.mvL0X, mvY: s.mvL0Y, direct: true,
+          l1: s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
+        }
+      }
+
+      let shape: '16x16' | '16x8' | '8x16' | '8x8'
+      let flags = 0
+      if (bType === 0) {
+        // ---- B_Direct_16x16: the placeholder fill, the direct
+        //      derivation, then the shared CBP/qp/residual reads. ----
+        shape = '16x16'
+        fillMotionCaches(field, cache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1)
+        const subs = runDirect()
+        for (let q = 0; q < 4; q++) parts.push(directRecord(q, subs[q]!))
+        const useL0 = subs.some((s) => s.l0RefIdx >= 0)
+        const useL1 = subs.some((s) => s.l1RefIdx >= 0)
+        flags = MB_DIRECT2 | (useL0 ? MB_L0 : 0) | (useL1 ? MB_L1 : 0)
+      } else if (bType === 22) {
+        // ---- B_8x8: the four sub-mb types (B_Direct_8x8 first),
+        //      the direct fills for the direct subs (BEFORE the
+        //      refs — their cache markers feed the ref contexts),
+        //      then the refs and mvds per list per sub-partition. ----
+        shape = '8x8'
+        subMbTypes = []
+        for (let i = 0; i < 4; i++) {
+          let sub: number
+          if (bin(36) === 0) sub = 0
+          else if (bin(37) === 0) sub = 1 + bin(39)
+          else if (bin(38) === 1) {
+            if (bin(39) === 1) sub = 11 + bin(39)
+            else sub = 7 + 2 * bin(39) + bin(39)
+          } else {
+            sub = 3 + 2 * bin(39) + bin(39)
+          }
+          subMbTypes.push(sub)
+          code(`sub_mb_type[${i}]`, sub,
+            sub === 0 ? 'B_Direct_8x8 — the sub-macroblock takes the direct prediction'
+              : sub === 1 ? 'B_L0_8x8'
+                : sub === 2 ? 'B_L1_8x8'
+                  : sub === 3 ? 'B_Bi_8x8'
+                    : sub === 4 ? 'B_L0_8x4'
+                      : sub === 5 ? 'B_L0_4x8'
+                        : sub === 6 ? 'B_L1_8x4'
+                          : sub === 7 ? 'B_L1_4x8'
+                            : sub === 8 ? 'B_Bi_8x4'
+                              : sub === 9 ? 'B_Bi_4x8'
+                                : sub === 10 ? 'B_L0_4x4'
+                                  : sub === 11 ? 'B_L1_4x4'
+                                    : 'B_Bi_4x4')
+        }
+        // The placeholder fill: both lists, the DIRECT2 marker, the
+        // 8×8 shape (four left pairs).
+        fillMotionCaches(field, cache, mbIndex, MB_8x8 | MB_DIRECT2 | MB_L0 | MB_L1)
+        // The not-yet-decoded right 8×8s' top pairs read as
+        // unavailable (§6.4.9) — the left-half subs' C candidates.
+        for (const n of [4, 5, 12, 13]) {
+          const slot = SCAN8[n]!
+          cache.ref[0]![slot] = PART_NOT_AVAILABLE
+          cache.ref[1]![slot] = PART_NOT_AVAILABLE
+          cache.mvX[0]![slot] = 0
+          cache.mvY[0]![slot] = 0
+          cache.mvX[1]![slot] = 0
+          cache.mvY[1]![slot] = 0
+        }
+        // The direct subs' fills (before the refs).
+        const directSubs: (AvcDirectSub | undefined)[] = subMbTypes.map((s, i) =>
+          s === 0 ? runDirect()[i] : undefined)
+        // The current MB's OWN direct markers, per sub type (ffmpeg's
+        // fill_rectangle of direct_cache after the direct fills — a
+        // stale marker from the previous MB would wrongly exclude a
+        // just-read neighbor ref from the context).
+        for (let i = 0; i < 4; i++) {
+          for (let r = 0; r < 2; r++) {
+            for (let c = 0; c < 2; c++) {
+              cache.direct[SCAN8[4 * i]! + r * 8 + c] = subMbTypes[i] === 0 ? 1 : 0
+            }
+          }
+        }
+        // ---- Stage 1: the refs per list (skipping the direct subs). ----
+        const subRefs: (number | undefined)[][] = [[], [], [], []]
+        for (const list of [0, 1] as const) {
+          for (let i = 0; i < 4; i++) {
+            const sub = subMbTypes[i]!
+            if (sub === 0) continue
+            const listMask = sub === 1 || sub === 4 || sub === 5 || sub === 10 ? 1 : sub === 3 || sub === 8 || sub === 9 || sub === 12 ? 3 : 2
+            if ((listMask & (list + 1)) === 0) {
+              // This sub-mb does not use the list: unused cache fill
+              // (ffmpeg's else branch — a stale slot would poison the
+              // next sub's amvd context).
+              fillSlots(4 * i, 2, 2, (slot) => {
+                cache.ref[list]![slot] = LIST_NOT_USED
+                cache.mvX[list]![slot] = 0
+                cache.mvY[list]![slot] = 0
+                cache.mvdAbsX[list]![slot] = 0
+                cache.mvdAbsY[list]![slot] = 0
+              })
+              continue
+            }
+            const numRefs = list === 0 ? numRefsL0 : numRefsL1
+            let refIdx = 0
+            if (numRefs > 1) {
+              refIdx = readRefIdxB(4 * i, list)
+              code(`ref_idx_l${list}[${4 * i}]`, refIdx, `this 8×8 sub-macroblock reads list-${list} reference picture ${refIdx}`)
+            }
+            subRefs[i]![list] = refIdx
+            fillSlots(4 * i, 2, 2, (slot) => {
+              cache.ref[list]![slot] = refIdx
+            })
+          }
+        }
+        // ---- Stage 2: the mvds per list per sub-partition. ----
+        for (const list of [0, 1] as const) {
+          for (let i = 0; i < 4; i++) {
+            const sub = subMbTypes[i]!
+            if (sub === 0) continue
+            const listMask = sub === 1 || sub === 4 || sub === 5 || sub === 10 ? 1 : sub === 3 || sub === 8 || sub === 9 || sub === 12 ? 3 : 2
+            if ((listMask & (list + 1)) === 0) continue
+            const blockWidth = sub === 1 || sub === 2 || sub === 3 || sub === 4 || sub === 6 || sub === 8 ? 2 : 1
+            const subH = sub === 1 || sub === 2 || sub === 3 || sub === 5 || sub === 7 || sub === 9 ? 2 : 1
+            const subCount = sub <= 3 ? 1 : sub <= 9 ? 2 : 4
+            const refIdx = subRefs[i]![list] ?? 0
+            for (let j = 0; j < subCount; j++) {
+              const block = 4 * i + blockWidth * j
+              const mvp = predictMv(cache, list, block, blockWidth, refIdx)
+              const mvdX = readMvdB(0, block, list)
+              const mvdY = readMvdB(1, block, list)
+              const mvX = mvp.mvpX + mvdX
+              const mvY = mvp.mvpY + mvdY
+              fillSlots(block, blockWidth, subH, (slot) => {
+                cache.mvX[list]![slot] = mvX
+                cache.mvY[list]![slot] = mvY
+                cache.mvdAbsX[list]![slot] = Math.min(70, Math.abs(mvdX))
+                cache.mvdAbsY[list]![slot] = Math.min(70, Math.abs(mvdY))
+              })
+              code(`mvd_l${list}[${block}]`, mvdX * 0x10000 + (mvdY & 0xffff),
+                `the list-${list} motion vector difference (${mvdX}, ${mvdY}) quarter-pels — the prediction was (${mvp.mvpX}, ${mvp.mvpY}), so the motion is (${mvX}, ${mvY})`)
+              codes[codes.length - 1]!.mvp = mvp
+              codeBits[codeBits.length - 1] = codeBits[codeBits.length - 1] ?? ''
+              parts.push({
+                raster: GROUPED_TO_RASTER[block]!,
+                w4: blockWidth === 2 ? 2 : 1,
+                h4: subH,
+                list,
+                refIdx, mvdX, mvdY, mvp, mvX, mvY,
+              })
+            }
+          }
+        }
+        // The direct subs' partition records (one per direct quadrant).
+        for (let i = 0; i < 4; i++) {
+          if (subMbTypes[i] === 0) parts.push(directRecord(i, directSubs[i]!))
+        }
+        flags = MB_8x8 |
+          (parts.some((p) => p.list === 0 || p.l1) ? MB_L0 : 0) |
+          (parts.some((p) => p.list === 1 || p.l1) ? MB_L1 : 0)
+        // The per-quadrant direct markers (ffmpeg's direct_table —
+        // NOT a whole-MB flag: only the direct sub-macroblocks mark).
+        for (let i = 0; i < 4; i++) field.direct[mbIndex * 4 + i] = subMbTypes[i] === 0 ? 1 : 0
+      } else {
+        // ---- The explicit B types 1..21: refs for both lists first,
+        //      then the mvds for both lists (ffmpeg's per-list
+        //      loops). ----
+        const t = B_MB_TYPES[bType - 1]!
+        shape = t.shape
+        flags = shape === '16x16' ? MB_16x16 : shape === '16x8' ? MB_16x8 : MB_8x16
+        for (let p = 0; p < t.lists.length; p++) {
+          if ((t.lists[p]! & 1) !== 0) flags |= p === 0 ? MB_P0L0 : MB_P1L0
+          if ((t.lists[p]! & 2) !== 0) flags |= p === 0 ? MB_P0L1 : MB_P1L1
+        }
+        fillMotionCaches(field, cache, mbIndex, flags)
+        // None of the explicit types is direct — clear the quadrant
+        // markers and the current MB's own cache slots.
+        for (let i = 0; i < 4; i++) field.direct[mbIndex * 4 + i] = 0
+        for (let slot = SCAN8[0]!; slot < SCAN8[15]! + 1; slot++) {
+          if (slot % 8 >= 4 && slot % 8 <= 7 && Math.floor(slot / 8) >= 1) cache.direct[slot] = 0
+        }
+        // The partition geometry: 16×16 block 0; 16×8 blocks 0, 8;
+        // 8×16 blocks 0, 4.
+        const blocks = shape === '16x16' ? [0] : shape === '16x8' ? [0, 8] : [0, 4]
+        const w4 = shape === '8x16' ? 2 : 4
+        const h4 = shape === '16x8' ? 2 : 4
+        const partRefs: (number | undefined)[][] = t.lists.map(() => [])
+        // Stage 1: refs per list.
+        for (const list of [0, 1] as const) {
+          for (let p = 0; p < t.lists.length; p++) {
+            const blockP = blocks[p]!
+            if ((t.lists[p]! & (list + 1)) === 0) {
+              // The partition does not use this list: its cache area
+              // reads as unused (ref −1, zero mv/mvd) — ffmpeg's
+              // else-branch fill. A stale slot would poison the NEXT
+              // partition's amvd context.
+              fillSlots(blockP, w4, h4, (slot) => {
+                cache.ref[list]![slot] = LIST_NOT_USED
+                cache.mvX[list]![slot] = 0
+                cache.mvY[list]![slot] = 0
+                cache.mvdAbsX[list]![slot] = 0
+                cache.mvdAbsY[list]![slot] = 0
+              })
+              continue
+            }
+            const numRefs = list === 0 ? numRefsL0 : numRefsL1
+            let refIdx = 0
+            if (numRefs > 1) {
+              refIdx = readRefIdxB(blocks[p]!, list)
+              code(`ref_idx_l${list}[${blocks[p]!}]`, refIdx, `this partition reads list-${list} reference picture ${refIdx}`)
+            }
+            partRefs[p]![list] = refIdx
+            fillSlots(blocks[p]!, w4, h4, (slot) => {
+              cache.ref[list]![slot] = refIdx
+            })
+          }
+        }
+        // Stage 2: mvds per list per partition.
+        for (const list of [0, 1] as const) {
+          for (let p = 0; p < t.lists.length; p++) {
+            if ((t.lists[p]! & (list + 1)) === 0) continue
+            const block = blocks[p]!
+            const refIdx = partRefs[p]![list] ?? 0
+            const mvp = predictMv(cache, list, block, w4, refIdx)
+            const mvdX = readMvdB(0, block, list)
+            const mvdY = readMvdB(1, block, list)
+            const mvX = mvp.mvpX + mvdX
+            const mvY = mvp.mvpY + mvdY
+            fillSlots(block, w4, h4, (slot) => {
+              cache.mvX[list]![slot] = mvX
+              cache.mvY[list]![slot] = mvY
+              cache.mvdAbsX[list]![slot] = Math.min(70, Math.abs(mvdX))
+              cache.mvdAbsY[list]![slot] = Math.min(70, Math.abs(mvdY))
+            })
+            code(`mvd_l${list}[${block}]`, mvdX * 0x10000 + (mvdY & 0xffff),
+              `the list-${list} motion vector difference (${mvdX}, ${mvdY}) quarter-pels — the prediction was (${mvp.mvpX}, ${mvp.mvpY}), so the motion is (${mvX}, ${mvY})`)
+            codes[codes.length - 1]!.mvp = mvp
+            codeBits[codeBits.length - 1] = codeBits[codeBits.length - 1] ?? ''
+            // The partition record: the list-0 read is the primary,
+            // the list-1 read rides as the l1 twin (bipred).
+            const rec: AvcMbPartition = {
+              raster: GROUPED_TO_RASTER[block]!, w4, h4, list,
+              refIdx, mvdX, mvdY, mvp, mvX, mvY,
+            }
+            if (list === 1) {
+              const existing = parts.find((q) => q.raster === GROUPED_TO_RASTER[block]!)
+              if (existing && existing.list === 0) {
+                existing.l1 = { refIdx, mvX, mvY, mvdX, mvdY, mvp }
+              } else {
+                parts.push(rec)
+              }
+            } else {
+              parts.push(rec)
+            }
+          }
+        }
+      }
+
+      // ---- The picture-wide field: the mv/mvd replication, the
+      //      per-quadrant refs (the containment rule, per list —
+      //      an unused list reads −1). ----
+      field.mbType[mbIndex] = flags
+      for (const p of parts) {
+        for (let r = 0; r < p.h4; r++) {
+          for (let c2 = 0; c2 < p.w4; c2++) {
+            const raster = p.raster + r * 4 + c2
+            const b = mbIndex * 16 + raster
+            field.mvX[p.list]![b] = p.mvX
+            field.mvY[p.list]![b] = p.mvY
+            field.mvdAbsX[p.list]![b] = Math.min(70, Math.abs(p.mvdX))
+            field.mvdAbsY[p.list]![b] = Math.min(70, Math.abs(p.mvdY))
+            if (p.l1) {
+              field.mvX[1]![b] = p.l1.mvX
+              field.mvY[1]![b] = p.l1.mvY
+              field.mvdAbsX[1]![b] = Math.min(70, Math.abs(p.l1.mvdX))
+              field.mvdAbsY[1]![b] = Math.min(70, Math.abs(p.l1.mvdY))
+            }
+          }
+        }
+      }
+      for (let q = 0; q < 4; q++) {
+        const r = [0, 2, 8, 10][q]!
+        const row = r >> 2
+        const col = r & 3
+        for (const list of [0, 1] as const) {
+          const part = parts.find((p) =>
+            row >= (p.raster >> 2) && row < (p.raster >> 2) + p.h4 &&
+            col >= (p.raster & 3) && col < (p.raster & 3) + p.w4 &&
+            (list === 0 ? p.list === 0 || p.l1 : p.list === 1 || (p.l1 && p.list === 0)))
+          if (part) {
+            field.refIdx[list]![mbIndex * 4 + q] = list === 0
+              ? (part.list === 0 ? part.refIdx : part.l1!.refIdx)
+              : (part.list === 1 ? part.refIdx : part.l1!.refIdx)
+          } else {
+            field.refIdx[list]![mbIndex * 4 + q] = -1
+          }
+        }
+      }
+
+      mb.inter = { skip: false, partition: shape, subMbTypes, partitions: parts }
+      // (The shared CBP / 8×8-flag / qp / residual reads follow.)
+    } else if (interMb) {
       const field = inter!.refField
       const cache = inter!.cache
       const numRefs = inter!.numRefIdxL0
@@ -437,14 +960,6 @@ export function walkCabacMbLayer(
           if (ref >= 32) throw new Error('ref_idx overflow')
         }
         return ref
-      }
-      /** Replicate a value over the partition's cache slots
-       *  (fill_rectangle: w×h in 4×4 slots, stride 8). */
-      const fillSlots = (block: number, w: number, h: number, fn: (slot: number) => void): void => {
-        const base = SCAN8[block]!
-        for (let r = 0; r < h; r++) {
-          for (let c2 = 0; c2 < w; c2++) fn(base + r * 8 + c2)
-        }
       }
       /** One partition's mvd read (§9.3.3.2 UEGk): the axis contexts
        *  at 40 (x) / 47 (y), the amvd context from the left/top
@@ -730,7 +1245,11 @@ export function walkCabacMbLayer(
     if (interMb) {
       const dct8x8Allowed =
         pps.transform8x8Mode &&
-        (mb.inter!.partition !== '8x8' || (mb.inter!.subMbTypes ?? []).every((s) => s === 0))
+        (mb.inter!.partition !== '8x8' ||
+          // P_8x8/B_8x8 read the flag only when EVERY sub-mb is
+          // 8×8-shaped: P's P_L0_8x8 (0); B's B_Direct_8x8,
+          // B_L0_8x8, B_L1_8x8, B_Bi_8x8 (0..3) — §7.3.5.3.
+          (mb.inter!.subMbTypes ?? []).every((s) => (inter!.isBSlice ? s <= 3 : s === 0)))
       if (dct8x8Allowed && (mb.cbpLuma & 15) !== 0) {
         const nctx = (left?.transform8x8 ? 1 : 0) + (top?.transform8x8 ? 1 : 0)
         mb.transform8x8 = bin(399 + nctx) === 1

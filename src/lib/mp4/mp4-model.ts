@@ -371,6 +371,50 @@ export function openAvcSample(
 
   const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
   const cache = newMotionCache()
+
+  // ---- The B pre-pass: the direct modes read the COLOCATED picture
+  //      (list 1's slot 0) DURING the walk, but list 1 is only known
+  //      once the header is parsed — so inter frames pre-parse the
+  //      first slice's header (stopAfterHeader, a cheap throwaway),
+  //      compute the POC and build the reference lists BEFORE the
+  //      real parse, and thread the colocated through. ----
+  const firstSliceNal = nals.find((n) => n.type === 1 || n.type === 5)!
+  let preParsed: {
+    poc: number
+    picNum: number
+    isB: boolean
+    refList: AvcSeqFrame[]
+    refList1: AvcSeqFrame[]
+  } | undefined
+  if (firstSliceNal.type === 1) {
+    const preGen = parseSlice(bytes, firstSliceNal, sps, pps, {
+      refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits),
+      cache: newMotionCache(),
+      sliceId: 0,
+      stopAfterHeader: true,
+    })
+    let r = preGen.next()
+    while (!r.done) r = preGen.next()
+    const h = r.value
+    const poc = computePoc(state, sps, h.frameNum, false, firstSliceNal.refIdc, h.picOrderCntLsb)
+    const picNum = state.frameNumOffset + h.frameNum
+    const isB = h.sliceType % 5 === 1
+    const isP = h.sliceType % 5 === 0
+    const refList = isP || isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL0, h.refListReordering,
+          isB ? pocSorted(state.shortRef, poc, false) : undefined,
+        )
+      : []
+    const refList1 = isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL1, h.refListReorderingL1,
+          pocSorted(state.shortRef, poc, true),
+        )
+      : []
+    preParsed = { poc, picNum, isB, refList, refList1 }
+  }
+
   const slices: AvcSliceMbs[] = []
   const sliceHeaders: AvcSliceHeader[] = []
   let sliceSeq = 0
@@ -383,7 +427,11 @@ export function openAvcSample(
       ),
     )
     if (nal.type === 5 || nal.type === 1) {
-      const gen = parseSlice(bytes, nal, sps, pps, { refField, cache, sliceId: sliceSeq++ })
+      const gen = parseSlice(bytes, nal, sps, pps, {
+        refField, cache, sliceId: sliceSeq++,
+        colocatedField: preParsed?.isB ? preParsed.refList1[0]?.motionField : undefined,
+        colocatedPoc: preParsed?.isB ? preParsed.refList1[0]?.poc : undefined,
+      })
       let r = gen.next()
       while (!r.done) {
         steps.push(r.value)
@@ -394,28 +442,28 @@ export function openAvcSample(
     }
   }
   // The picture's own POC/picNum state (BEFORE the reference update —
-  // the reordering sees the pre-update buffer).
+  // the reordering sees the pre-update buffer). Inter frames
+  // pre-parsed (the POC is stateful — computed exactly once).
   const firstHeader = sliceHeaders[0]!
   const isIdr = nals.some((n) => n.type === 5)
   // nal_ref_idc comes from the SLICE NAL — a sample often starts with an
   // SEI whose refIdc is 0.
   const sliceNal = nals.find((n) => n.type === 5 || n.type === 1)!
-  const poc = computePoc(state, sps, firstHeader.frameNum, isIdr, sliceNal.refIdc, firstHeader.picOrderCntLsb)
-  const picNum = state.frameNumOffset + firstHeader.frameNum
+  const poc = preParsed
+    ? preParsed.poc
+    : computePoc(state, sps, firstHeader.frameNum, isIdr, sliceNal.refIdc, firstHeader.picOrderCntLsb)
+  const picNum = preParsed ? preParsed.picNum : state.frameNumOffset + firstHeader.frameNum
   const isPSliceFrame = sliceHeaders.some((h) => h.sliceType % 5 === 0)
   const isBSliceFrame = sliceHeaders.some((h) => h.sliceType % 5 === 1)
-  const refList = isPSliceFrame || isBSliceFrame
-    ? buildRefList(
-        state, sps, firstHeader.frameNum, firstHeader.numRefIdxL0, firstHeader.refListReordering,
-        isBSliceFrame ? pocSorted(state.shortRef, poc, false) : undefined,
-      )
-    : []
   // List 1 (B): futures nearest-first (ascending POC), then the
   // pasts descending — the display-order future relative to this
   // frame. The COLOCATED picture (list 1's slot 0, after
   // reordering) feeds the direct modes; its finished motion field
   // is cached in the sequence state when it decoded.
-  const refList1 = isBSliceFrame
+  const refList = preParsed ? preParsed.refList : isPSliceFrame
+    ? buildRefList(state, sps, firstHeader.frameNum, firstHeader.numRefIdxL0, firstHeader.refListReordering)
+    : []
+  const refList1 = preParsed?.isB ? preParsed.refList1 : isBSliceFrame && !preParsed
     ? buildRefList(
         state, sps, firstHeader.frameNum, firstHeader.numRefIdxL1, firstHeader.refListReorderingL1,
         pocSorted(state.shortRef, poc, true),
@@ -571,6 +619,40 @@ function decodeFrameSilently(
   const pps = track.avcC!.parsedPps[0]!
   const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
   const cache = newMotionCache()
+
+  // The B pre-pass (see openAvcSample): the colocated must exist
+  // before the walk runs.
+  const firstSliceNal = nals.find((n) => n.type === 1 || n.type === 5)!
+  let preParsed: { poc: number; picNum: number; isB: boolean; refList: AvcSeqFrame[]; refList1: AvcSeqFrame[] } | undefined
+  if (firstSliceNal.type === 1) {
+    const preGen = parseSlice(bytes, firstSliceNal, sps, pps, {
+      refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits),
+      cache: newMotionCache(),
+      sliceId: 0,
+      stopAfterHeader: true,
+    })
+    let r = preGen.next()
+    while (!r.done) r = preGen.next()
+    const h = r.value
+    const poc = computePoc(state, sps, h.frameNum, false, firstSliceNal.refIdc, h.picOrderCntLsb)
+    const picNum = state.frameNumOffset + h.frameNum
+    const isB = h.sliceType % 5 === 1
+    const isP = h.sliceType % 5 === 0
+    const refList = isP || isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL0, h.refListReordering,
+          isB ? pocSorted(state.shortRef, poc, false) : undefined,
+        )
+      : []
+    const refList1 = isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL1, h.refListReorderingL1,
+          pocSorted(state.shortRef, poc, true),
+        )
+      : []
+    preParsed = { poc, picNum, isB, refList, refList1 }
+  }
+
   const slices: AvcSliceMbs[] = []
   const headers: AvcSliceHeader[] = []
   let sliceSeq = 0
@@ -578,6 +660,8 @@ function decodeFrameSilently(
     if (nal.type !== 5 && nal.type !== 1) continue
     const gen = parseSlice(bytes, nal, sps, pps, {
       refField, cache, sliceId: sliceSeq++,
+      colocatedField: preParsed?.isB ? preParsed.refList1[0]?.motionField : undefined,
+      colocatedPoc: preParsed?.isB ? preParsed.refList1[0]?.poc : undefined,
     })
     let r = gen.next()
     while (!r.done) r = gen.next()
@@ -587,17 +671,17 @@ function decodeFrameSilently(
   const first = headers[0]
   if (!first) throw new Error(`sample ${sampleIndex + 1} carries no slice`)
   const isIdr = nals.some((n) => n.type === 5)
-  const poc = computePoc(state, sps, first.frameNum, isIdr, nals.find((n) => n.type === 5 || n.type === 1)!.refIdc, first.picOrderCntLsb)
-  const picNum = state.frameNumOffset + first.frameNum
+  const sliceNal = nals.find((n) => n.type === 5 || n.type === 1)!
+  const poc = preParsed
+    ? preParsed.poc
+    : computePoc(state, sps, first.frameNum, isIdr, sliceNal.refIdc, first.picOrderCntLsb)
+  const picNum = preParsed ? preParsed.picNum : state.frameNumOffset + first.frameNum
   const isPSliceFrame = first.sliceType % 5 === 0
   const isBSliceFrame = first.sliceType % 5 === 1
-  const refList = isPSliceFrame || isBSliceFrame
-    ? buildRefList(
-        state, sps, first.frameNum, first.numRefIdxL0, first.refListReordering,
-        isBSliceFrame ? pocSorted(state.shortRef, poc, false) : undefined,
-      )
+  const refList = preParsed ? preParsed.refList : isPSliceFrame
+    ? buildRefList(state, sps, first.frameNum, first.numRefIdxL0, first.refListReordering)
     : []
-  const refList1 = isBSliceFrame
+  const refList1 = preParsed?.isB ? preParsed.refList1 : isBSliceFrame && !preParsed
     ? buildRefList(
         state, sps, first.frameNum, first.numRefIdxL1, first.refListReorderingL1,
         pocSorted(state.shortRef, poc, true),
