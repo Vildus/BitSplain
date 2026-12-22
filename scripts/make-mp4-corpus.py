@@ -74,6 +74,15 @@ def main():
     make("high-cabac-long", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
                               "-crf", "24"],
          src="testsrc2=size=96x64:rate=15")
+    # High, CABAC, B frames, MANY frames — the far NON-REFERENCE B
+    # frame's fixture: a non-ref target (nal_ref_idc 0) with a large
+    # uncached closure (the target must never be a member of its own
+    # reference closure — a real bug: the first click threw "produced
+    # no reference picture", the second worked because the failed
+    # attempt had cached every dependency).
+    make("high-cabac-bt-long", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                                  "-crf", "24", "-bf", "3"],
+         src="testsrc2=size=96x64:rate=15")
     # Fragmented (moof/trun), classic sample tables absent.
     make("fragmented", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "24",
                         "-movflags", "frag_keyframe+empty_moov+default_base_moof"])

@@ -78,4 +78,30 @@ describe('AVC far-click opens (the lazy reference closure)', () => {
     expect(fileStore.activeAvcSampleIndex).toBe(2)
     expect(fileStore.avcDecodeProgress).toBeNull()
   })
+
+  it('a far NON-REFERENCE B frame opens on the FIRST click (the target is never its own closure)', async () => {
+    // A non-ref target (nal_ref_idc 0 — B frames typically are) with
+    // a large uncached closure: the chunked pre-decode must decode
+    // only the DEPENDENCIES. The first version walked the closure
+    // from the TARGET ITSELF — a non-reference frame never enters the
+    // picture cache, so the pre-decode threw "produced no reference
+    // picture", and the SECOND click worked only because the failed
+    // attempt had cached every dependency (the "closure" then
+    // collapsed to the target alone, under the sync threshold).
+    const bytes = new Uint8Array(readFileSync(join(dir, 'high-cabac-bt-long.mp4')))
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'bt-long.mp4')
+    // Sample 50: refIdc 0, closure of 31 (fresh) — the async path.
+    fileStore.openAvcSampleAt(50)
+    expect(fileStore.avcDecodeProgress).not.toBeNull()
+    await settle()
+    // The FIRST click opens — no error, the frame is real.
+    expect(fileStore.avcSampleOk).toBe(true)
+    expect(fileStore.activeAvcSampleIndex).toBe(50)
+    expect(fileStore.avcDecodeProgress).toBeNull()
+    if (fileStore.model?.kind === 'mp4') {
+      expect(fileStore.model.error).toBeUndefined()
+    }
+    expect(fileStore.activeAvcFrame!.mbs.length).toBe(6 * 4)
+  })
 })

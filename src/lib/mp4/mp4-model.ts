@@ -1041,7 +1041,17 @@ export function avcReferenceClosure(
     needed.add(idx)
     for (const d of [...rec.l0, ...rec.l1]) visit(d)
   }
-  visit(sampleIndex)
+  // The closure is the target's DEPENDENCIES — the target itself is
+  // NEVER a member: it is decoded as the sample, not through
+  // ensureDecoded, and a NON-REFERENCE target (B frames are
+  // typically nal_ref_idc 0) never enters the picture cache —
+  // including it made the chunked pre-decode throw "produced no
+  // reference picture" on the FIRST click of a far B frame, while
+  // the SECOND click worked only because the failed attempt had
+  // already cached every dependency (the closure then collapsed to
+  // the target alone and fell under the sync threshold).
+  const target = sim.get(sampleIndex)!
+  for (const d of [...target.l0, ...target.l1]) visit(d)
   return [...needed].sort((a, b) => a - b)
 }
 

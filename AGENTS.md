@@ -339,7 +339,15 @@ decision like these is made, append it here AND tell the user (§1.8).
   extended per segment), and only the pictures the target ACTUALLY
   references — recursively, exactly the buffer it was encoded
   against — decode silently (memoized in a capped picture cache; a
-  cache miss just re-decodes). A far click in a real video (whose P
+  cache miss just re-decodes). The closure is the target's
+  DEPENDENCIES, never the target itself: a NON-REFERENCE target (B
+  frames are typically nal_ref_idc 0) never enters the picture
+  cache, and walking the closure from the target made the chunked
+  pre-decode throw "produced no reference picture" — the first
+  click of a far B frame failed while the SECOND worked only
+  because the failed attempt had cached every dependency (the
+  "closure" then collapsed to the target alone, under the sync
+  threshold). A far click in a real video (whose P
   frames reference a dozen pictures — the ancestry of a mid-GOP
   frame can be a hundred pictures) runs CHUNKED with a visible
   progress state (never a synchronous freeze), and any newer click
