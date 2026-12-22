@@ -345,11 +345,22 @@ export function walkCabacMbLayer(
             skip: true,
             partition: '16x16',
             partitions: subs.map((s, q) => ({
-              raster: q === 0 ? 0 : q === 1 ? 1 : q === 2 ? 4 : 5,
-              w4: 2, h4: 2, list: 0, refIdx: s.l0RefIdx, mvdX: 0, mvdY: 0,
+              raster: GROUPED_TO_RASTER[q * 4]!,
+              w4: 2, h4: 2,
+              // The record's PRIMARY list: list 0 when it is used,
+              // list 1 otherwise (the L1 ref rides as the primary —
+              // NOT "list 0 with refIdx −1": the deblock flatten
+              // maps refIdx through the identity array, and −1 read
+              // as an index coerced to 0 in the Int8Array — flipping
+              // every crossed-list comparison at L0-off skips).
+              list: s.l0RefIdx >= 0 ? 0 as const : 1 as const,
+              refIdx: s.l0RefIdx >= 0 ? s.l0RefIdx : s.l1RefIdx,
+              mvdX: 0, mvdY: 0,
               mvp: { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'direct', mvpX: 0, mvpY: 0 },
-              mvX: s.mvL0X, mvY: s.mvL0Y, direct: true,
-              l1: s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
+              mvX: s.l0RefIdx >= 0 ? s.mvL0X : s.mvL1X,
+              mvY: s.l0RefIdx >= 0 ? s.mvL0Y : s.mvL1Y,
+              direct: true,
+              l1: s.l0RefIdx >= 0 && s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
             })),
           }
           mb.mbType = 0
@@ -619,14 +630,17 @@ export function walkCabacMbLayer(
       /** One direct quadrant's partition record. */
       const directRecord = (quadrant: number, s: AvcDirectSub): AvcMbPartition => {
         const raster = GROUPED_TO_RASTER[quadrant * 4]!
+        const l0On = s.l0RefIdx >= 0
         return {
           raster, w4: 2, h4: 2,
-          list: s.l0RefIdx >= 0 ? 0 : 1,
-          refIdx: s.l0RefIdx >= 0 ? s.l0RefIdx : s.l1RefIdx,
+          list: l0On ? 0 : 1,
+          refIdx: l0On ? s.l0RefIdx : s.l1RefIdx,
           mvdX: 0, mvdY: 0,
           mvp: { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'direct', mvpX: 0, mvpY: 0 },
-          mvX: s.mvL0X, mvY: s.mvL0Y, direct: true,
-          l1: s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
+          mvX: l0On ? s.mvL0X : s.mvL1X,
+          mvY: l0On ? s.mvL0Y : s.mvL1Y,
+          direct: true,
+          l1: l0On && s.l1RefIdx >= 0 ? { refIdx: s.l1RefIdx, mvX: s.mvL1X, mvY: s.mvL1Y, mvdX: 0, mvdY: 0 } : undefined,
         }
       }
 
@@ -689,9 +703,14 @@ export function walkCabacMbLayer(
           cache.mvX[1]![slot] = 0
           cache.mvY[1]![slot] = 0
         }
-        // The direct subs' fills (before the refs).
+        // The direct subs' fills (before the refs). The derivation
+        // runs for ALL four quadrants (the cache fills feed the
+        // other subs' ref contexts), but only the DIRECT quadrants
+        // write the field — the non-direct subs' partition records
+        // own their field slots.
+        const dCand = deriveDirectCandidates(cache)
         const directSubs: (AvcDirectSub | undefined)[] = subMbTypes.map((s, i) =>
-          s === 0 ? runDirect()[i] : undefined)
+          s === 0 ? applyDirectSub(cache, field, mbIndex, i, dCand, colocated, true) : applyDirectSub(cache, field, mbIndex, i, dCand, colocated, false))
         // The current MB's OWN direct markers, per sub type (ffmpeg's
         // fill_rectangle of direct_cache after the direct fills — a
         // stale marker from the previous MB would wrongly exclude a
@@ -763,6 +782,20 @@ export function walkCabacMbLayer(
                 `the list-${list} motion vector difference (${mvdX}, ${mvdY}) quarter-pels — the prediction was (${mvp.mvpX}, ${mvp.mvpY}), so the motion is (${mvX}, ${mvY})`)
               codes[codes.length - 1]!.mvp = mvp
               codeBits[codeBits.length - 1] = codeBits[codeBits.length - 1] ?? ''
+              // A BIPRED sub-partition (both lists, listMask 3) gets
+              // ONE record: the list-0 read is the primary, the
+              // list-1 read rides as the l1 twin — two separate
+              // records would paint the same area twice and the
+              // second would REPLACE the first instead of the two
+              // predictions combining (the weighted average).
+              if (list === 1 && listMask === 3) {
+                const raster0 = GROUPED_TO_RASTER[block]!
+                const twin = parts.find((p) => p.list === 0 && p.raster === raster0 && p.w4 === (blockWidth === 2 ? 2 : 1) && p.h4 === subH)
+                if (twin) {
+                  twin.l1 = { refIdx, mvX, mvY, mvdX, mvdY }
+                  continue
+                }
+              }
               parts.push({
                 raster: GROUPED_TO_RASTER[block]!,
                 w4: blockWidth === 2 ? 2 : 1,
@@ -837,13 +870,25 @@ export function walkCabacMbLayer(
             })
           }
         }
-        // Stage 2: mvds per list per partition.
+        // Stage 2: mvds per list per partition. The 16×8 and 8×16
+        // shapes use the DIRECTIONAL predictors (§8.4.1.2/.3, JM's
+        // GetMotionVectorPredictorNormal: for 16×8, the TOP partition
+        // takes B on a ref match and the BOTTOM takes A; for 8×16,
+        // the LEFT takes A and the RIGHT takes the diagonal C) — the
+        // plain median is only the fallback when that neighbor does
+        // not match. Using the general median for these shapes
+        // mispredicted every differing-halves B MB (Depression frame
+        // 44, MB 122: mvp (0,0) vs the true A match (−3,0)).
         for (const list of [0, 1] as const) {
           for (let p = 0; p < t.lists.length; p++) {
             if ((t.lists[p]! & (list + 1)) === 0) continue
             const block = blocks[p]!
             const refIdx = partRefs[p]![list] ?? 0
-            const mvp = predictMv(cache, list, block, w4, refIdx)
+            const mvp = shape === '16x8'
+              ? predictMv16x8(cache, list, p as 0 | 1, refIdx)
+              : shape === '8x16'
+                ? predictMv8x16(cache, list, p as 0 | 1, refIdx)
+                : predictMv(cache, list, block, w4, refIdx)
             const mvdX = readMvdB(0, block, list)
             const mvdY = readMvdB(1, block, list)
             const mvX = mvp.mvpX + mvdX

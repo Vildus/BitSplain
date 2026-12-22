@@ -335,6 +335,24 @@ decision like these is made, append it here AND tell the user (§1.8).
   predecessors: a click that runs ahead or behind replays the GOP
   from its sync sample with a fresh state — a stale ahead-buffer
   would leak newer pictures into the target's reference list.
+- **B-slice reconstruction precedents (the Depression hunt):**
+  the two-partition B mb_types (4..21) use the DIRECTIONAL MVPs
+  exactly like P (16×8: top takes B on a ref match, bottom takes A;
+  8×16: left takes A, right takes the diagonal C) — never a
+  shape-blind median; a bipred sub-partition is ONE record
+  (primary + l1 twin — two records over the same area paint twice
+  and the second REPLACES instead of combining); a B_8x8's direct
+  derivation may fill all four quadrants' CACHES (they feed the
+  other subs' ref contexts) but only its DIRECT quadrants write the
+  picture FIELD (the non-direct subs' records own their slots); the
+  sequence state applies MMCO (§8.2.5.4) against the pre-current
+  buffer with the CURRENT picture's PicNum as the difference base;
+  the deblock's ref comparison uses ONE picture-identity space
+  across BOTH lists (list 0's POC 84 and list 1's POC 92 are
+  different references); and the bS<4 luma filter follows ffmpeg's
+  exact order (p1/q1 corrections applied FIRST with the original
+  p0/q0, each applied side incrementing tc, pix AT q0 — the p1 slot
+  is base−stride, not base−2·stride).
 
 ---
 

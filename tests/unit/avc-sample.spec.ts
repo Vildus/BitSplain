@@ -150,21 +150,59 @@ describe('opening AVC samples (S3, act I)', () => {
     expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
   })
 
-  it('a B frame walks its macroblocks and fails loudly at the bipred reconstruction (S2 act II)', () => {
+  it('a B frame decodes byte-exact against the ffmpeg oracle (S2)', () => {
     const cabac = readFixture('high-cabac.mp4')
     const m = decodeMp4(cabac, 'h.mp4')
-    // The B header parses COMPLETELY and the macroblock WALK runs
-    // (B_Skip/Direct, both lists' ref_idx and mvd, the B mb_type
-    // table) — the frame fails at the RECONSTRUCTION, by name: the
-    // averaged two-list prediction (bipred) is S2's next stage.
-    // Never a garbage parse, never a silently wrong picture.
-    let err: unknown
-    try {
-      openAvcSample(m, cabac, 2)
-    } catch (e) {
-      err = e
+    // The first three samples are the IDR, a P and a B — the B's
+    // walk covers skip/direct, both lists' ref_idx and mvd, and the
+    // B mb_type table; the reconstruction now predicts from either
+    // list (or the weighted average of both) and deblocks with the
+    // per-list bS rules.
+    const opened = openAvcSample(m, cabac, 2)
+    const interFields = opened.steps.flatMap((s) => (s.type === 'avc:mb' ? s.codes : [])).map((c) => c.field)
+    expect(interFields.some((f) => f.startsWith('ref_idx_l1[')) || interFields.some((f) => f.startsWith('mvd_l1['))).toBe(true)
+    // Byte-exact against the display-ordered oracle: the B's display
+    // index is the rank of its POC among every sample's POC.
+    const oracle = readFileSync(join(dir, 'high-cabac.yuv'))
+    const track = m.videoTrack!
+    const sps = track.avcC!.parsedSps[0]!
+    const w = sps.picWidthInMbs * 16
+    const frameSize = w * (sps.picHeightInMapUnits * 16) * 3 / 2
+    const pocs: number[] = []
+    let msb = 0, prevLsb = -1
+    const maxPocLsb = 1 << (sps.log2MaxPicOrderCntLsbMinus4 + 4)
+    for (let i = 0; i < track.samples.length; i++) {
+      const sample = track.samples[i]!
+      const nals = splitNals(cabac, sample.byteStart, sample.byteStart + sample.size, track.avcC!.lengthSizeMinusOne + 1)
+      const gen = parseSlice(cabac, nals.find(n => n.type === 1 || n.type === 5)!, sps, track.avcC!.parsedPps[0]!,
+        { refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits), cache: newMotionCache(), sliceId: 0, stopAfterHeader: true })
+      let r = gen.next()
+      while (!r.done) r = gen.next()
+      const lsb = r.value.picOrderCntLsb
+      if (nals.some(n => n.type === 5)) { msb = 0; prevLsb = -1 }
+      else if (prevLsb >= 0) {
+        if (lsb < prevLsb && prevLsb - lsb >= maxPocLsb / 2) msb += maxPocLsb
+        else if (lsb > prevLsb && prevLsb - lsb < -maxPocLsb / 2) msb -= maxPocLsb
+      }
+      pocs.push(msb + lsb)
+      prevLsb = lsb
     }
-    expect((err as Error).message).toMatch(/bipred\/list-1 reconstruction is not decoded yet/)
+    const sorted = [...pocs].sort((a, b) => a - b)
+    for (let i = 0; i < 3; i++) {
+      const f = openAvcSample(m, cabac, i).frame.frameFiltered
+      const base = sorted.indexOf(pocs[i]!) * frameSize
+      let bad = 0
+      for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+        if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+      }
+      const cw = w >> 1
+      for (let j = 0; j < (f.mbH * 16 >> 1) * cw; j++) {
+        if (f.cb[j]! !== oracle[base + w * (f.mbH * 16) + j]!) bad++
+        if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
+      }
+      expect(bad, `sample ${i} byte-exact vs the ffmpeg oracle`).toBe(0)
+    }
+    // The B header still parses completely (both lists).
     const fields = headerFields(cabac, 2)
     expect(fields.some((f) => f.startsWith('direct_spatial_mv_pred_flag='))).toBe(true)
     expect(fields.some((f) => f.startsWith('num_ref_idx_l1_active_minus1='))).toBe(true)

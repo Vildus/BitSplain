@@ -436,17 +436,26 @@ function filterEdge(
     }
     return
   }
-
-  const tc0 = TC0[indexA]![bS - 1]!
-  const tc = chroma ? tc0 + 1 : tc0 + (ap < beta ? 1 : 0) + (aq < beta ? 1 : 0)
-  // (8-467..8-469): the edge delta.
+  const tc0v = chroma ? TC0[indexA]![bS - 1]! + 1 : TC0[indexA]![bS - 1]!
+  // ffmpeg's exact bS<4 filter (h264dsp_template.c): the p1/q1
+  // corrections are computed AND APPLIED FIRST (with the ORIGINAL
+  // p0/q0 — the sample variables are captured before any store), and
+  // each applied side INCREMENTS tc for the p0/q0 delta's clip.
+  // Chroma stops after the delta (no p1/q1 stage).
+  let tc = tc0v
+  if (!chroma && ap < beta) {
+    // ffmpeg's pix[-2·xstride] with pix AT q0 = OUR base − stride (p1).
+    if (tc0v > 0) buf[base - stride] = clip3(0, 255, p1 + clip3(-tc0v, tc0v, ((p2 + ((p0 + q0 + 1) >> 1)) >> 1) - p1))
+    tc++
+  }
+  if (!chroma && aq < beta) {
+    if (tc0v > 0) buf[base + 2 * stride] = clip3(0, 255, q1 + clip3(-tc0v, tc0v, ((q2 + ((p0 + q0 + 1) >> 1)) >> 1) - q1))
+    tc++
+  }
+  // (8-467): the edge delta, clipped to the possibly-incremented tc.
   const delta = clip3(-tc, tc, ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3))
   buf[base] = clip3(0, 255, p0 + delta)
   buf[base + stride] = clip3(0, 255, q0 - delta)
-  if (chroma) return
-  // (8-470..8-473): the p1/q1 smoothing, luma only, gated by ap/aq.
-  if (ap < beta) buf[base - stride] = clip3(0, 255, p1 + clip3(-tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1))
-  if (aq < beta) buf[base + 2 * stride] = clip3(0, 255, q1 + clip3(-tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1))
 }
 
 /** Filter one picture's macroblocks in raster order (§8.7): vertical
@@ -473,6 +482,7 @@ export function deblockIFrame(
    *  ref_idx 0 vs 1 then still reference the SAME picture (JM
    *  compares ref_pic pointers; ffmpeg its ref2frm identities). */
   refIdentity: number[] = [],
+  refIdentity1: number[] = [],
 ): AvcDecodedFrame {
   const y = new Uint8Array(pre.y)
   const cb = new Uint8Array(pre.cb)
@@ -506,6 +516,12 @@ export function deblockIFrame(
   const mvXArr = new Int16Array(mbCount * 16)
   const mvYArr = new Int16Array(mbCount * 16)
   const refArr = new Int8Array(mbCount * 16).fill(-1)
+  // B frames: the list-1 motion per 4×4 (check_mv compares BOTH
+  // lists, and the CROSSED pairs when the same-list refs differ).
+  let anyB = false
+  const mvX1Arr = new Int16Array(mbCount * 16)
+  const mvY1Arr = new Int16Array(mbCount * 16)
+  const ref1Arr = new Int8Array(mbCount * 16).fill(-1)
   const seenSlices = new Set<AvcSliceMbs>()
   let sliceSeq = 0
   for (const slice of sliceOfMb.values()) {
@@ -573,15 +589,30 @@ export function deblockIFrame(
       }
       // The motion per 4×4 block. The ref becomes the slot's PICTURE
       // identity — the bS comparison must see through duplicate list
-      // entries naming the same frame.
+      // entries naming the same frame. B partitions also fill the
+      // list-1 twin (or are list-1-only: the primary rides list 1
+      // and list 0 stays at ref −1 / zero mv, ffmpeg's unused-list
+      // fill).
       if (mb.inter) {
+        if (mb.inter.partitions.some((p) => p.list === 1 || p.l1)) anyB = true
         for (const part of mb.inter.partitions) {
           for (let r = 0; r < part.h4; r++) {
             for (let c = 0; c < part.w4; c++) {
               const raster = part.raster + r * 4 + c
-              mvXArr[i * 16 + raster] = part.mvX
-              mvYArr[i * 16 + raster] = part.mvY
-              refArr[i * 16 + raster] = refIdentity.length > 0 ? refIdentity[part.refIdx]! : part.refIdx
+              if (part.list === 0) {
+                mvXArr[i * 16 + raster] = part.mvX
+                mvYArr[i * 16 + raster] = part.mvY
+                refArr[i * 16 + raster] = refIdentity.length > 0 && part.refIdx >= 0 ? refIdentity[part.refIdx]! : part.refIdx
+              } else {
+                mvX1Arr[i * 16 + raster] = part.mvX
+                mvY1Arr[i * 16 + raster] = part.mvY
+                ref1Arr[i * 16 + raster] = refIdentity1.length > 0 && part.refIdx >= 0 ? refIdentity1[part.refIdx]! : part.refIdx
+              }
+              if (part.l1) {
+                mvX1Arr[i * 16 + raster] = part.l1.mvX
+                mvY1Arr[i * 16 + raster] = part.l1.mvY
+                ref1Arr[i * 16 + raster] = refIdentity1.length > 0 && part.l1.refIdx >= 0 ? refIdentity1[part.l1.refIdx]! : part.l1.refIdx
+              }
             }
           }
         }
@@ -603,6 +634,31 @@ export function deblockIFrame(
     if (pIntra || qIntra) return mbEdge ? 4 : 3
     // Both inter: nonzero coefficients → 2.
     if (nnzLuma[pBlk]! > 0 || nnzLuma[qBlk]! > 0) return 2
+    if (anyB) {
+      // ffmpeg's check_mv for B (h264_loopfilter.c): the same-list
+      // comparison, then — when it flags a difference — the CROSSED
+      // pair: if the lists swapped still match, the edge is NOT
+      // different (the two blocks agree, just labeling the lists
+      // oppositely). The X check's unsigned trick ≡ |diff| ≥ 4.
+      const big = (a: number, b: number): boolean => Math.abs(a - b) >= 4
+      const r0p = refArr[pBlk]!
+      const r0q = refArr[qBlk]!
+      const r1p = ref1Arr[pBlk]!
+      const r1q = ref1Arr[qBlk]!
+      let v = r0p !== r0q
+      if (!v && r0p !== -1) {
+        v = big(mvXArr[pBlk]!, mvXArr[qBlk]!) || big(mvYArr[pBlk]!, mvYArr[qBlk]!)
+      }
+      if (!v) {
+        v = r1p !== r1q || big(mvX1Arr[pBlk]!, mvX1Arr[qBlk]!) || big(mvY1Arr[pBlk]!, mvY1Arr[qBlk]!)
+      }
+      if (v) {
+        if (r0p !== r1q || r1p !== r0q) return 1
+        return big(mvXArr[pBlk]!, mvX1Arr[qBlk]!) || big(mvYArr[pBlk]!, mvY1Arr[qBlk]!)
+          || big(mvX1Arr[pBlk]!, mvXArr[qBlk]!) || big(mvY1Arr[pBlk]!, mvYArr[qBlk]!) ? 1 : 0
+      }
+      return 0
+    }
     // Same reference and small MV difference → 0; else 1.
     const refP = refArr[pBlk]!
     const refQ = refArr[qBlk]!
@@ -812,6 +868,15 @@ export interface AvcRefs {
   /** List 1 (B slices — the display-order future; undefined for P). */
   list1?: AvcDecodedFrame[]
   weightTable: import('./slice').AvcWeightTable | null
+  /** B slices: the lists' POCs and the current picture's — the
+   *  implicit weighted-bipred factors derive from the POC distances
+   *  (§8.4.2.3.2), per reference pair. */
+  list0Poc?: number[]
+  list1Poc?: number[]
+  currentPoc?: number
+  /** The PPS's weighted_bipred_idc (0 default average, 1 explicit
+   *  weights, 2 implicit POC-derived). */
+  weightedBipredIdc?: number
 }
 
 export function reconstructIFrame(
@@ -911,42 +976,98 @@ export function reconstructIFrame(
       //      then the SAME residual dequantization + inverse
       //      transform the intra paths use — prediction + residual is
       //      the reconstruction, by construction. ----
-      // B partitions that use list 1 (single-list L1 or bipred) are
-      // S2's NEXT stage (the bipred MC: two predictions averaged,
-      // with the implicit weighted_bipred weights from the POC
-      // distances). Rejected BY NAME — a wrong-picture decode is a
-      // lie. List-0-only B macroblocks reconstruct through the same
-      // path as P.
-      if (mb.inter.partitions.some((p) => p.list === 1 || p.l1)) {
-        throw new Error('bipred/list-1 reconstruction is not decoded yet — the B macroblock walk parsed (see the steps); the averaged two-list prediction is S2\u2019s next stage')
-      }
       const state: MbState = { kind: 'inter' }
       mbState.set(mb.mbIndex, state)
       const inter = mb.inter
       const table = refs?.weightTable ?? null
       /** The luma/chroma weights of one reference (the defaults make
        *  the weighting an identity). */
-      const lumaW = (refIdx: number): [number, number] =>
-        table?.luma[refIdx] ?? (table ? [1 << table.lumaLog2WeightDenom, 0] : [64, 0])
+      const lumaW = (refIdx: number, list: 0 | 1 = 0): [number, number] => {
+        if (list === 0) return table?.luma[refIdx] ?? (table ? [1 << table.lumaLog2WeightDenom, 0] : [64, 0])
+        return table?.luma1?.[refIdx] ?? (table ? [1 << table.lumaLog2WeightDenom, 0] : [64, 0])
+      }
       const lumaDenom = table ? table.lumaLog2WeightDenom : 6
-      const chromaW = (refIdx: number, plane: 1 | 2): [number, number] =>
-        table?.chroma[refIdx]?.[plane - 1] ?? (table ? [1 << table.chromaLog2WeightDenom, 0] : [64, 0])
+      const chromaW = (refIdx: number, plane: 1 | 2, list: 0 | 1 = 0): [number, number] => {
+        const arr = list === 0 ? table?.chroma[refIdx] : table?.chroma1?.[refIdx]
+        return arr?.[plane - 1] ?? (table ? [1 << table.chromaLog2WeightDenom, 0] : [64, 0])
+      }
       const chromaDenom = table ? table.chromaLog2WeightDenom : 6
 
-      // ---- The luma prediction: per partition MC + weighting. ----
+      /** The BIPRED weight pair for one (list-0, list-1) reference
+       *  pair (§8.4.2.3.2, JM's fill_wp_params): implicit derives the
+       *  factors from the POC distances; explicit halves the table's
+       *  weights; default is the plain average. The combine:
+       *  (w0·p0 + w1·p1 + 2^(shift−1)) >> shift + offset. */
+      const biWeights = (l0Ref: number, l1Ref: number, chroma: boolean): { w0: number; w1: number; offset: number; shift: number } => {
+        const idc = refs?.weightedBipredIdc ?? 0
+        if (idc === 2) {
+          // Implicit: denom 5 → shift 6, offset 0.
+          const l0Poc = refs!.list0Poc![l0Ref]!
+          const l1Poc = refs!.list1Poc![l1Ref]!
+          const td = clip3(-128, 127, l1Poc - l0Poc)
+          if (td === 0) return { w0: 32, w1: 32, offset: 0, shift: 6 }
+          const tb = clip3(-128, 127, refs!.currentPoc! - l0Poc)
+          // C truncation semantics, per JM: tx = (16384 + |td/2|) / td.
+          const tx = Math.trunc((16384 + Math.abs(Math.trunc(td / 2))) / td)
+          const dsf = clip3(-1024, 1023, (tx * tb + 32) >> 6)
+          let w1 = dsf >> 2
+          let w0 = 64 - w1
+          if (w1 < -64 || w1 > 128) {
+            w0 = 32
+            w1 = 32
+          }
+          return { w0, w1, offset: 0, shift: 6 }
+        }
+        if (idc === 1 && table) {
+          const d = chroma ? table.chromaLog2WeightDenom : table.lumaLog2WeightDenom
+          const e0 = chroma ? chromaW(l0Ref, 1, 0) : lumaW(l0Ref, 0)
+          const e1 = chroma ? chromaW(l1Ref, 1, 1) : lumaW(l1Ref, 1)
+          return { w0: e0[0], w1: e1[0], offset: (e0[1] + e1[1] + 1) >> 1, shift: d + 1 }
+        }
+        // Default: (p0 + p1 + 1) >> 1.
+        return { w0: 1, w1: 1, offset: 0, shift: 1 }
+      }
+
+      // ---- The luma prediction: per partition MC + weighting. B
+      //      partitions may read BOTH lists (bipred — the two
+      //      predictions combined with the weight pair) or list 1
+      //      alone. ----
       const predMb = new Uint8Array(16 * 16)
       for (const part of inter.partitions) {
         const px0 = (part.raster % 4) * 4
         const py0 = Math.floor(part.raster / 4) * 4
-        const refFrame = refs?.list0[part.refIdx]
-        const block = refFrame
-          ? mcLumaBlock(refFrame, x0 + px0, y0 + py0, part.w4 * 4, part.h4 * 4, part.mvX, part.mvY)
-          : new Uint8Array(part.w4 * 4 * part.h4 * 4).fill(128)
-
-        const [w, o] = lumaW(part.refIdx)
-        for (let y = 0; y < part.h4 * 4; y++) {
-          for (let x = 0; x < part.w4 * 4; x++) {
-            predMb[(py0 + y) * 16 + px0 + x] = weightedSample(block[y * (part.w4 * 4) + x]!, w, o, lumaDenom)
+        // The list-0 half: the primary read for list-0/bipred
+        // partitions.
+        const usesL0 = part.list === 0
+        const l1Twin = part.l1
+        const refL0 = usesL0 ? refs?.list0[part.refIdx] : undefined
+        const refL1 = part.list === 1 ? refs?.list1?.[part.refIdx] : l1Twin ? refs?.list1?.[l1Twin.refIdx] : undefined
+        const blockL0 = refL0
+          ? mcLumaBlock(refL0, x0 + px0, y0 + py0, part.w4 * 4, part.h4 * 4, part.mvX, part.mvY)
+          : undefined
+        const blockL1 = refL1
+          ? mcLumaBlock(refL1, x0 + px0, y0 + py0, part.w4 * 4, part.h4 * 4,
+              part.list === 1 ? part.mvX : l1Twin!.mvX,
+              part.list === 1 ? part.mvY : l1Twin!.mvY)
+          : undefined
+        if (blockL0 && blockL1) {
+          // Bipred: the two predictions combined with the weight pair.
+          const bi = biWeights(part.refIdx, l1Twin!.refIdx, false)
+          for (let y = 0; y < part.h4 * 4; y++) {
+            for (let x = 0; x < part.w4 * 4; x++) {
+              const i = y * (part.w4 * 4) + x
+              predMb[(py0 + y) * 16 + px0 + x] = clip255(
+                ((bi.w0 * blockL0[i]! + bi.w1 * blockL1[i]! + (1 << (bi.shift - 1))) >> bi.shift) + bi.offset,
+              )
+            }
+          }
+        } else {
+          const block = blockL1 ?? blockL0 ?? new Uint8Array(part.w4 * 4 * part.h4 * 4).fill(128)
+          const [w, o] = lumaW(part.refIdx, part.list)
+          for (let y = 0; y < part.h4 * 4; y++) {
+            for (let x = 0; x < part.w4 * 4; x++) {
+              predMb[(py0 + y) * 16 + px0 + x] = weightedSample(block[y * (part.w4 * 4) + x]!, w, o, lumaDenom)
+            }
           }
         }
       }
@@ -1031,17 +1152,44 @@ export function reconstructIFrame(
           // reads its OWN reference (a real bug: the whole MB's chroma
           // came from partitions[0]'s ref — MB 118 of lmaos frame 2
           // has a 16×8 with halves on refs 0 and 2, and its bottom
-          // chroma half was predicted from the wrong picture).
-          const src = p === 1 ? refs?.list0[part.refIdx]?.cb : refs?.list0[part.refIdx]?.cr
-          const [w, o] = chromaW(part.refIdx, p as 1 | 2)
+          // chroma half was predicted from the wrong picture). B
+          // partitions may read BOTH lists (the bipred combine, with
+          // the same weight pair as luma) or list 1 alone.
+          const usesL0 = part.list === 0
+          const l1Twin = part.l1
+          const srcL0 = usesL0 ? (p === 1 ? refs?.list0[part.refIdx]?.cb : refs?.list0[part.refIdx]?.cr) : undefined
+          const srcL1 = part.list === 1
+            ? (p === 1 ? refs?.list1?.[part.refIdx]?.cb : refs?.list1?.[part.refIdx]?.cr)
+            : l1Twin
+              ? (p === 1 ? refs?.list1?.[l1Twin.refIdx]?.cb : refs?.list1?.[l1Twin.refIdx]?.cr)
+              : undefined
           const px0 = ((part.raster % 4) * 4) >> 1
           const py0 = (Math.floor(part.raster / 4) * 4) >> 1
-          const block = src
-            ? mcChromaBlock(src, plane.w, plane.h, mbCol * 8 + px0, mbRow * 8 + py0, part.w4 * 2, part.h4 * 2, part.mvX, part.mvY)
-            : new Uint8Array(part.w4 * 2 * part.h4 * 2).fill(128)
-          for (let y = 0; y < part.h4 * 2; y++) {
-            for (let x = 0; x < part.w4 * 2; x++) {
-              predC[(py0 + y) * 8 + px0 + x] = weightedSample(block[y * (part.w4 * 2) + x]!, w, o, chromaDenom)
+          const mvL1x = part.list === 1 ? part.mvX : l1Twin?.mvX ?? 0
+          const mvL1y = part.list === 1 ? part.mvY : l1Twin?.mvY ?? 0
+          const blockL0 = srcL0
+            ? mcChromaBlock(srcL0, plane.w, plane.h, mbCol * 8 + px0, mbRow * 8 + py0, part.w4 * 2, part.h4 * 2, part.mvX, part.mvY)
+            : undefined
+          const blockL1 = srcL1
+            ? mcChromaBlock(srcL1, plane.w, plane.h, mbCol * 8 + px0, mbRow * 8 + py0, part.w4 * 2, part.h4 * 2, mvL1x, mvL1y)
+            : undefined
+          if (blockL0 && blockL1) {
+            const bi = biWeights(part.refIdx, l1Twin!.refIdx, true)
+            for (let y = 0; y < part.h4 * 2; y++) {
+              for (let x = 0; x < part.w4 * 2; x++) {
+                const i = y * (part.w4 * 2) + x
+                predC[(py0 + y) * 8 + px0 + x] = clip255(
+                  ((bi.w0 * blockL0[i]! + bi.w1 * blockL1[i]! + (1 << (bi.shift - 1))) >> bi.shift) + bi.offset,
+                )
+              }
+            }
+          } else {
+            const block = blockL1 ?? blockL0 ?? new Uint8Array(part.w4 * 2 * part.h4 * 2).fill(128)
+            const [w, o] = chromaW(part.refIdx, p as 1 | 2, part.list)
+            for (let y = 0; y < part.h4 * 2; y++) {
+              for (let x = 0; x < part.w4 * 2; x++) {
+                predC[(py0 + y) * 8 + px0 + x] = weightedSample(block[y * (part.w4 * 2) + x]!, w, o, chromaDenom)
+              }
             }
           }
         }
@@ -1269,17 +1417,24 @@ export function reconstructIFrame(
     sliceOfMb.set(mb.mbIndex, owningSlice.get(mb.mbIndex)!)
   }
   // The per-slot picture identities for the deblock's ref comparison.
+  // ONE shared id space across BOTH lists (the bS rule compares the
+  // actual PICTURES — list 0's POC 0 and list 1's POC 4 are DIFFERENT
+  // references; mapping list-1 entries through the list-0 identity
+  // array made them collide and dropped bS to 0 on crossed-list edges).
   const refIdentity: number[] = []
+  const refIdentity1: number[] = []
   if (refs) {
     const distinct: AvcDecodedFrame[] = []
-    for (const f of refs.list0) {
+    const idOf = (f: AvcDecodedFrame): number => {
       let id = distinct.indexOf(f)
       if (id < 0) {
         id = distinct.length
         distinct.push(f)
       }
-      refIdentity.push(id)
+      return id
     }
+    for (const f of refs.list0) refIdentity.push(idOf(f))
+    for (const f of refs.list1 ?? []) refIdentity1.push(idOf(f))
   }
   const frameFiltered = deblockIFrame(
     { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },
@@ -1287,6 +1442,7 @@ export function reconstructIFrame(
     sliceOfMb,
     pps,
     refIdentity,
+    refIdentity1,
   )
   return {
     frame: { mbW, mbH, y: yPlane.data, cb: cbPlane.data, cr: crPlane.data },

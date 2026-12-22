@@ -175,6 +175,8 @@ interface AvcSequenceState {
   prevPocLsb: number
   pocMsb: number
   prevPocMsb: number
+  /** Long-term references by LongTermFrameIdx. */
+  longTerm: Map<number, AvcSeqFrame>
 }
 
 const sequences = new WeakMap<Mp4FileModel, AvcSequenceState>()
@@ -189,6 +191,7 @@ function newSequenceState(): AvcSequenceState {
     prevPocLsb: -1,
     pocMsb: 0,
     prevPocMsb: 0,
+    longTerm: new Map<number, AvcSeqFrame>(),
   }
 }
 
@@ -313,6 +316,37 @@ function buildRefList(
     }
   }
   return list as AvcSeqFrame[]
+}
+
+
+/** Apply the adaptive reference marking (§8.2.5.4) — the MMCO
+ *  commands run against the sequence state's short-term buffer
+ *  BEFORE the current picture is added (a real gap: Depression's
+ *  later GOPs mark two pictures unused per frame, and the unapplied
+ *  commands left stale pictures in the lists — desyncing every
+ *  prediction built on them). Only the commands our files use are
+ *  implemented; the rest reject by name. */
+function applyMmco(state: AvcSequenceState, currPicNum: number, commands: { mmco: number; value: number }[]): void {
+  for (const c of commands) {
+    if (c.mmco === 1) {
+      // Mark a short-term picture unused: value = the picNum
+      // difference (parsed as difference_of_pic_nums_minus1 + 1),
+      // subtracted from the CURRENT picture's PicNum (§8.2.5.4).
+      const target = currPicNum - c.value
+      const idx = state.shortRef.findIndex((f) => f.picNum === target)
+      if (idx >= 0) state.shortRef.splice(idx, 1)
+    } else if (c.mmco === 2) {
+      throw new Error('MMCO 2 (mark long-term unused) is not supported yet')
+    } else if (c.mmco === 3) {
+      throw new Error('MMCO 3 (assign long-term frame index) is not supported yet')
+    } else if (c.mmco === 4) {
+      // Max long-term frame index: 0 = no long-term pictures.
+      if (c.value === 0) state.longTerm.clear()
+      else throw new Error('MMCO 4 with a nonzero index is not supported yet')
+    } else if (c.mmco === 5 || c.mmco === 6) {
+      throw new Error(`MMCO ${c.mmco} (current picture becomes long-term) is not supported yet`)
+    }
+  }
 }
 
 export function openAvcSample(
@@ -479,6 +513,10 @@ export function openAvcSample(
         list0: refList.map((f) => f.frame),
         list1: isBSliceFrame ? refList1.map((f) => f.frame) : undefined,
         weightTable: firstHeader.weightTable,
+        list0Poc: refList.map((f) => f.poc),
+        list1Poc: isBSliceFrame ? refList1.map((f) => f.poc) : undefined,
+        currentPoc: poc,
+        weightedBipredIdc: pps.weightedBipredIdc,
       }
     : undefined
   const { frame: framePre, frameFiltered, prediction, residual, modes, derivations } = reconstructIFrame(
@@ -497,6 +535,9 @@ export function openAvcSample(
   state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
   state.prevFrameNum = firstHeader.frameNum
   if (nalRef !== 0) {
+    // The adaptive marking runs against the PRE-current buffer
+    // (§8.2.5.4), then this picture joins it.
+    applyMmco(state, picNum, firstHeader.mmcoCommands)
     const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true, motionField: refField }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)
@@ -692,6 +733,10 @@ function decodeFrameSilently(
         list0: refList.map((f) => f.frame),
         list1: isBSliceFrame ? refList1.map((f) => f.frame) : undefined,
         weightTable: first.weightTable,
+        list0Poc: refList.map((f) => f.poc),
+        list1Poc: isBSliceFrame ? refList1.map((f) => f.poc) : undefined,
+        currentPoc: poc,
+        weightedBipredIdc: pps.weightedBipredIdc,
       }
     : undefined
   const { frameFiltered } = reconstructIFrame(slices, sps.picWidthInMbs, sps.picHeightInMapUnits, pps, sps, refs)
@@ -699,6 +744,7 @@ function decodeFrameSilently(
   state.decodedUpTo = Math.max(state.decodedUpTo, sampleIndex)
   state.prevFrameNum = first.frameNum
   if (nalRef !== 0) {
+    applyMmco(state, picNum, first.mmcoCommands)
     const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)

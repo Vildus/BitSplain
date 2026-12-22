@@ -414,19 +414,58 @@ The S2 walk war story (all found by the bin-diff drill):
    sub is 8×8-shaped — for B that's sub types 0..3 (incl.
    B_Direct_8x8), not just type 0 as in P.
 
+**S2 (B-slices) stage 3 landed — DEPRESSION IS BYTE-EXACT, ALL 242
+FRAMES** (post-deblock, cropped, display-mapped vs the ffmpeg
+oracle): bipred MC (implicit weights from the POC distances — JM's
+fill_wp_params formula with C truncation semantics; explicit table
+weights; the plain average otherwise), single-list L1 prediction,
+and the B deblock (ffmpeg's check_mv: the same-list compare, then
+the CROSSED pair rescinding; per-4×4 list-1 arrays). The high-cabac
+corpus test now pins a real B frame BYTE-EXACT against its oracle.
+
+The stage-3 war story (each found by oracle-hunting with the
+instrumented JM — the bS-strength dump, the pre-deblock picture
+dump, the MVP-input dump):
+1. **The B two-partition types (mb_type 4..21) MUST use the
+   directional MVPs** — predictMv16x8/predictMv8x16, exactly like
+   the P path (16×8: top takes B on a ref match, bottom takes A;
+   8×16: left takes A, right takes the diagonal C). The B path had
+   wired the plain median into every shape (Depression frame 44, MB
+   122: mvp (0,0) where A matched at (−3,0) — every differing-halves
+   B MB was wrong from there on).
+2. **A B_8x8's direct derivation runs for ALL FOUR quadrants** (the
+   cache fills feed the other subs' ref contexts) but only the
+   DIRECT quadrants may write the picture field — the non-direct
+   subs' partition records own their slots. A phantom field write
+   left a stale derived mv in the unused-list slots, which the next
+   MB's neighbor read used as an MVP candidate (frame 44, MB 684
+   read MB 683's list-1-off slot as (1,1) instead of (0,0)).
+3. **A bipred sub-partition is ONE record** (primary + l1 twin), not
+   two — two separate records covering the same area painted twice
+   and the second REPLACED the first instead of the two predictions
+   combining (the weighted average).
+4. **MMCO (adaptive marking, §8.2.5.4) must be applied to the
+   sequence state** — the commands run against the PRE-current
+   short-term buffer, the difference subtracted from the CURRENT
+   picture's PicNum. Depression's later GOPs mark two pictures
+   unused per frame; the unapplied commands left stale pictures in
+   every list built after them. MMCO 2/3/5/6 reject by name.
+5. **The deblock's ref identity is ONE id space across BOTH lists**
+   (list 0's POC 84 and list 1's POC 92 are DIFFERENT references;
+   mapping list-1 entries through the list-0 identity array collided
+   them and dropped bS to 0 on crossed-list edges).
+6. **The bS<4 luma filter follows ffmpeg's exact order** (the
+   h264dsp_template): the p1/q1 corrections are computed and applied
+   FIRST with the ORIGINAL p0/q0, each applied side INCREMENTS tc,
+   and ffmpeg's pix points AT q0 (the p1 slot is base−stride, not
+   base−2·stride). A tc of −1 (the 8-bit skip sentinel) aborts the
+   line. Chroma stops after the delta (tc0+1).
+
 **S2 remaining, in order:**
-1. **Bipred MC** (the reconstruction): per partition per list the MC
-   source from refs.list1; the two predictions averaged — implicit
-   weights when weighted_bipred_idc 2 (w0 = 32 + distScaleFactor/2
-   from the POC distances, (w0·p0 + (64−w0)·p1 + 32) >> 6), explicit
-   from the table's luma1/chroma1). AvcRefs needs the lists' POCs.
-2. The B deblock (check_mv compares BOTH lists in both orders —
-   JM's get_strength ver; the bS mv arrays are per 4×4 per list).
-3. The byte-exactness run over all 242 Depression frames (the oracle
-   yuv is in DISPLAY order — compare by POC, not sample index!),
-   then krouzek (2060 frames).
-4. Temporal direct (direct_spatial_mv_pred_flag 0) — a named
-   rejection for now; Depression/krouzek are spatial.
+1. **Temporal direct (direct_spatial_mv_pred_flag 0)** — a named
+   rejection for now. Depression is spatial; **krouzek turned out to
+   be TEMPORAL** (the earlier note that it was spatial was wrong) —
+   its B frames reject by name, its P/IDR chain verified fine.
 
 ### The plan (user-approved decisions)
 
@@ -615,12 +654,8 @@ truth-mbs.txt extraction (see tools below).
 
 ### Next steps (in order)
 
-1. **S2 — bipred MC + the B deblock** (the walk is DONE and
-   bin-exact; the detailed plan is in the Status block above; the
-   JM oracles are ready at /tmp/opencode/jm19fresh/bin —
-   decoder.cfg points at depression.264, trace_dec.txt holds the
-   syntax trace, depression-bins.txt the B-bin dump with DBGMV
-   E-anchors).
+1. **S2 act IV — temporal direct** (krouzek's direct form; the
+   spatial form is done and Depression is 242/242 byte-exact).
 2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
    chips), S5 (playback).
 3. Along the way: a committed B-frame fixture (extend

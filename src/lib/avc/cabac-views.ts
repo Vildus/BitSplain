@@ -22,7 +22,6 @@ const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > 
  * table of that cabac_init_idc (Table 9-13 — P, SP and B share it). */
 export function initCabacContexts(qpY: number, initIdc: number | null = null): CabacContext[] {
   let table = initIdc === null ? CONTEXT_INIT_I : CONTEXT_INIT_PB[initIdc] ?? CONTEXT_INIT_I
-  if (initIdc !== null && process.env.DBGO1) table = table.slice(1)
   const out: CabacContext[] = []
   for (const [m, n] of table) {
     const pre = clip3(1, 126, ((m * clip3(0, 51, qpY)) >> 4) + n)

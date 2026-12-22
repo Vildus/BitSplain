@@ -587,7 +587,11 @@ export function deriveDirectCandidates(cache: MotionCache): AvcDirectCandidates 
     const mvBY = cache.mvY[list]![4]!
     // The unsigned-min: negative sentinels lose to any real ref.
     const u = (r: number): number => (r < 0 ? r + 256 : r)
-    const ref = Math.min(u(refA), u(refB), u(refC))
+    const refUnsigned = Math.min(u(refA), u(refB), u(refC))
+    // ffmpeg's int8_t reinterpretation: the sentinel that wins the
+    // unsigned min still reads NEGATIVE (a real bug in the JS port —
+    // 254 stayed ≥ 0 and became a "reference index").
+    const ref = refUnsigned > 127 ? refUnsigned - 256 : refUnsigned
     if (ref >= 0) {
       const matchCount = (refA === ref ? 1 : 0) + (refB === ref ? 1 : 0) + (refC === ref ? 1 : 0)
       let mx: number
@@ -660,6 +664,9 @@ export function applyDirectSub(
   quadrant: number,
   cand: AvcDirectCandidates,
   colocated: MotionField | undefined,
+  /** Write the derived motion into the picture field? False for a
+   *  B_8x8's NON-direct quadrants (their records own the field). */
+  writeField: boolean = true,
 ): AvcDirectSub {
   const colZero = colocated ? colocatedColZero(colocated, mbIndex, quadrant) : false
   let l0RefIdx: number
@@ -706,19 +713,30 @@ export function applyDirectSub(
   }
   // The picture-wide field.
   const rb = mbIndex * 4 + quadrant
-  field.refIdx[0]![rb] = l0RefIdx
-  field.refIdx[1]![rb] = l1RefIdx
-  field.direct[rb] = 1
-  for (let s = 0; s < 4; s++) {
-    const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
-    field.mvX[0]![raster] = mvL0X
-    field.mvY[0]![raster] = mvL0Y
-    field.mvX[1]![raster] = mvL1X
-    field.mvY[1]![raster] = mvL1Y
-    field.mvdAbsX[0]![raster] = 0
-    field.mvdAbsY[0]![raster] = 0
-    field.mvdAbsX[1]![raster] = 0
-    field.mvdAbsY[1]![raster] = 0
+  if (writeField) {
+    // The picture-wide field write — ONLY for quadrants that are
+    // really direct. In a B_8x8 macroblock the derivation runs for
+    // all four quadrants (their cache fills feed the other subs'
+    // ref contexts), but the non-direct subs' partition records
+    // write the field for their OWN lists only — a phantom write
+    // here left a stale derived mv in the unused-list slots, which
+    // the next macroblock's neighbor read then used as an MVP
+    // candidate (Depression frame 44, MB 684 read MB 683's
+    // list-1-off slot as (1,1) instead of (0,0)).
+    field.refIdx[0]![rb] = l0RefIdx
+    field.refIdx[1]![rb] = l1RefIdx
+    field.direct[rb] = 1
+    for (let s = 0; s < 4; s++) {
+      const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
+      field.mvX[0]![raster] = mvL0X
+      field.mvY[0]![raster] = mvL0Y
+      field.mvX[1]![raster] = mvL1X
+      field.mvY[1]![raster] = mvL1Y
+      field.mvdAbsX[0]![raster] = 0
+      field.mvdAbsY[0]![raster] = 0
+      field.mvdAbsX[1]![raster] = 0
+      field.mvdAbsY[1]![raster] = 0
+    }
   }
   return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero }
 }

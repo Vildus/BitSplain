@@ -75,6 +75,9 @@ export interface AvcSliceHeader {
   weightTable: AvcWeightTable | null
   /** cabac_init_idc (CABAC P/B slices only; 0 for I). */
   cabacInitIdc: number
+  /** The adaptive marking commands (MMCO) — the sequence state
+   *  applies them to its reference buffer (§8.2.5.4). */
+  mmcoCommands: { mmco: number; value: number }[]
 }
 
 function fieldStep(
@@ -417,6 +420,7 @@ export function* parseSlice(
         refListReordering,
         weightTable,
         cabacInitIdc,
+        mmcoCommands,
       }
     }
     const walked = walkCabacMbLayer(
@@ -459,6 +463,7 @@ export function* parseSlice(
       refListReordering,
       weightTable,
       cabacInitIdc,
+      mmcoCommands,
     }
   }
 
@@ -593,5 +598,6 @@ export function* parseSlice(
     refListReordering,
     weightTable,
     cabacInitIdc,
+    mmcoCommands,
   }
 }
