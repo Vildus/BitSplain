@@ -98,12 +98,14 @@ const hoverPos = ref<{ x: number; y: number } | null>( null)
  *  null = follow the timeline's decoding MB. */
 const pinnedMb = ref<number | null>(null)
 
-/** The static vector map — every partition rect and arrow of the
- *  WHOLE frame, pre-rendered ONCE into an offscreen canvas (the
- *  §7 rule: the vectors never change per cursor, so per-cursor work
- *  is a placeholder fill + a row-prefix blit + two outlines — the
- *  AvcModesPanel mapCanvas pattern; drawing ~2700 partitions and
- *  ~4000 arrows per cursor move froze the scrub on a 720p video). */
+/** The fills map — the partition LISTS as OPAQUE, integer-aligned
+ *  rectangles at frame resolution, pre-rendered ONCE into an
+ *  offscreen canvas. ONLY the fills: no borders, no arrows (those
+ *  are vector overlays per paint — anything hairline-ish baked into
+ *  pixels here antialiases into dark seams when the map rescales,
+ *  and the first version of this panel baked its 0.25-px strokeRects
+ *  and 0.5-px arrows in exactly that way). Bipred partitions split
+ *  left/right amber/sky; skip partitions use the dim variant. */
 const mapCanvas = computed<HTMLCanvasElement | null>(() => {
   const m = model.value
   if (!m || mapW.value === 0) return null
@@ -112,71 +114,65 @@ const mapCanvas = computed<HTMLCanvasElement | null>(() => {
   canvas.height = mapH.value
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
-  drawVectors(ctx, { rows: m.frame.mbH, cols: m.frame.mbW })
-  return canvas
-})
-
-/** Draw every inter macroblock's partition rects and motion arrows
- *  (the shared body of the full map and the cursor-following paint). */
-function drawVectors(ctx: CanvasRenderingContext2D, extent: { rows: number; cols: number }): void {
-  ctx.lineWidth = 0.5
+  const L0 = '#451a03' // amber-950
+  const L1 = '#082f49' // sky-950
+  const L0_DIM = '#292524' // stone-800
+  const L1_DIM = '#1e3a5f'
   for (const { mb } of interMbs.value) {
-    if (mb.mbRow >= extent.rows || (mb.mbRow === extent.rows && mb.mbCol >= extent.cols)) continue
     const dim = mb.inter?.skip ?? false
     for (const rect of partitionRects(mb)) {
       const p = rect.part
       const l1 = p.l1
-      // L0 amber, L1 sky; bipred partitions draw one rect per list
-      // (offset by a pixel so both stay visible).
-      const fills: { color: string; dx: number }[] = []
-      if (p.list === 0 || l1) fills.push({ color: 'rgba(245, 158, 11, 0.30)', dx: 0 })
-      if (p.list === 1) fills.push({ color: 'rgba(56, 189, 248, 0.30)', dx: l1 ? 1 : 0 })
-      else if (l1) fills.push({ color: 'rgba(56, 189, 248, 0.18)', dx: 1 })
-      for (const f of fills) {
-        ctx.fillStyle = dim ? f.color.replace(/0\.\d+\)/, '0.12)') : f.color
-        ctx.fillRect(rect.x + f.dx, rect.y, rect.w, rect.h)
+      if (l1 && p.list === 0) {
+        // Bipred: the left half carries L0's color, the right L1's
+        // (integer-aligned at the block grid).
+        const halfW = Math.ceil(rect.w / 2)
+        ctx.fillStyle = dim ? L0_DIM : L0
+        ctx.fillRect(rect.x, rect.y, halfW, rect.h)
+        ctx.fillStyle = dim ? L1_DIM : L1
+        ctx.fillRect(rect.x + halfW, rect.y, rect.w - halfW, rect.h)
+      } else if (p.list === 1) {
+        ctx.fillStyle = dim ? L1_DIM : L1
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h)
+      } else {
+        ctx.fillStyle = dim ? L0_DIM : L0
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h)
       }
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
-      ctx.lineWidth = 0.25
-      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
     }
-    // The motion arrows: one per (partition, list).
+  }
+  return canvas
+})
+
+/** The motion arrows, flattened ONCE per frame into typed arrays
+ *  (the §7 rule — the per-cursor paint loop must never touch the
+ *  reactive model). One arrow per (partition, list), pixel-true
+ *  length (mv/4). Stride 7: x0, y0, x1, y1, mbRow, mbCol, dim —
+ *  the position fields let the paint clip to the decoded raster
+ *  prefix (decode order is raster order). */
+const vectors = computed(() => {
+  const m = model.value
+  if (!m) return null
+  const a0: number[] = []
+  const a1: number[] = []
+  for (const { mb } of interMbs.value) {
+    const dim = mb.inter?.skip ?? false
     for (const rect of partitionRects(mb)) {
       const p = rect.part
       const cx = rect.x + rect.w / 2
       const cy = rect.y + rect.h / 2
-      const arrows: Arrow[] = []
-      if (p.list === 0 || p.l1) arrows.push({ x0: cx, y0: cy, x1: cx + p.mvX / 4, y1: cy + p.mvY / 4, color: '#f59e0b', dim })
+      if (p.list === 0 || p.l1) a0.push(cx, cy, cx + p.mvX / 4, cy + p.mvY / 4, mb.mbRow, mb.mbCol, dim ? 1 : 0)
       if (p.list === 1 || p.l1) {
         const lx = p.list === 1 ? p.mvX : p.l1!.mvX
         const ly = p.list === 1 ? p.mvY : p.l1!.mvY
-        arrows.push({ x0: cx + 1, y0: cy, x1: cx + 1 + lx / 4, y1: cy + ly / 4, color: '#38bdf8', dim })
-      }
-      for (const a of arrows) {
-        ctx.strokeStyle = a.dim ? 'rgba(100, 116, 139, 0.5)' : a.color
-        ctx.lineWidth = 0.5
-        ctx.beginPath()
-        ctx.moveTo(a.x0, a.y0)
-        ctx.lineTo(a.x1, a.y1)
-        ctx.stroke()
-        // Arrowhead: two short lines back from the tip.
-        const dx = a.x1 - a.x0
-        const dy = a.y1 - a.y0
-        const len = Math.hypot(dx, dy)
-        if (len > 3) {
-          const ux = dx / len
-          const uy = dy / len
-          ctx.beginPath()
-          ctx.moveTo(a.x1, a.y1)
-          ctx.lineTo(a.x1 - ux * 4 + uy * 2, a.y1 - uy * 4 - ux * 2)
-          ctx.moveTo(a.x1, a.y1)
-          ctx.lineTo(a.x1 - ux * 4 - uy * 2, a.y1 - uy * 4 + ux * 2)
-          ctx.stroke()
-        }
+        a1.push(cx, cy, cx + lx / 4, cy + ly / 4, mb.mbRow, mb.mbCol, dim ? 1 : 0)
       }
     }
   }
-}
+  return {
+    l0: new Float32Array(a0),
+    l1: new Float32Array(a1),
+  }
+})
 
 watch([() => timeline.current, mapCanvas], () => zoomable.value?.repaint())
 
@@ -186,16 +182,8 @@ const anatomyMb = computed<AvcMbModes | null>(() => {
   return currentMb.value
 })
 
-/** One partition's arrow: from its center to mv/4 pixels away. */
-interface Arrow {
-  x0: number
-  y0: number
-  x1: number
-  y1: number
-  color: string
-  dim: boolean
-}
-
+/** One partition's geometry (the arrows' centers and the landing
+ *  canvas's rectangles). */
 function partitionRects(mb: AvcMbModes): { x: number; y: number; w: number; h: number; part: AvcMbPartition }[] {
   const out: { x: number; y: number; w: number; h: number; part: AvcMbPartition }[] = []
   if (!mb.inter) return out
@@ -207,33 +195,82 @@ function partitionRects(mb: AvcMbModes): { x: number; y: number; w: number; h: n
   return out
 }
 
-function paintContent(ctx: CanvasRenderingContext2D): void {
+function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const m = model.value
   const map = mapCanvas.value
-  if (!m || !map) return
+  const vecs = vectors.value
+  if (!m || !map || !vecs) return
   const w = mapW.value
   const h = mapH.value
   // Undecoded macroblocks: the dark placeholder.
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
   // The decoded raster prefix: whole rows plus the partial row,
-  // blitted from the pre-rendered vector map (one drawImage per row —
-  // never a re-draw of the vectors).
+  // blitted from the pre-rendered fills map (one drawImage per row).
   const { rows, cols } = decodedExtent()
   if (rows > 0) ctx.drawImage(map, 0, 0, w, rows * 16, 0, 0, w, rows * 16)
   if (cols > 0) ctx.drawImage(map, 0, rows * 16, cols * 16, 16, 0, rows * 16, cols * 16, 16)
+  // The motion arrows — VECTOR overlays, drawn per paint (never
+  // baked into the bitmap: a baked hairline antialiases into dark
+  // seams when the map rescales). Batched: ONE path per color over
+  // all arrows (the canvas tessellates a batched path in C — the
+  // pixel-grid precedent), with CONSTANT SCREEN width (lineWidth in
+  // image units = px / zoom) and screen-sized arrowheads, exactly
+  // like the pixel grid stays 1 screen pixel at any zoom.
+  const zoom = vp.zoom || 1
+  const lw = 1.5 / zoom
+  const head = 5 / zoom
+  const drawBatch = (arr: Float32Array, bright: string, dimColor: string): void => {
+    for (const [color, wantDim] of [[bright, 0], [dimColor, 1]] as const) {
+      ctx.strokeStyle = color
+      ctx.lineWidth = lw
+      ctx.beginPath()
+      let any = false
+      for (let i = 0; i < arr.length; i += 7) {
+        if (arr[i + 6]! !== wantDim) continue
+        const mbRow = arr[i + 4]!
+        const mbCol = arr[i + 5]!
+        if (mbRow > rows || (mbRow === rows && mbCol >= cols)) continue
+        const x0 = arr[i]!
+        const y0 = arr[i + 1]!
+        const x1 = arr[i + 2]!
+        const y1 = arr[i + 3]!
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        // Arrowhead: two short lines back from the tip, skipped
+        // when the arrow is too short on SCREEN to carry one.
+        const dx = x1 - x0
+        const dy = y1 - y0
+        const len = Math.hypot(dx, dy)
+        if (len * zoom > head * 2.5) {
+          const ux = (dx / len) * head
+          const uy = (dy / len) * head
+          const px = (-uy / head) * (head * 0.45)
+          const py = (ux / head) * (head * 0.45)
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x1 - ux + px, y1 - uy + py)
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x1 - ux - px, y1 - uy - py)
+        }
+        any = true
+      }
+      if (any) ctx.stroke()
+    }
+  }
+  drawBatch(vecs.l0, '#f59e0b', 'rgba(100, 116, 139, 0.55)')
+  drawBatch(vecs.l1, '#38bdf8', 'rgba(100, 116, 139, 0.55)')
   // The cursor's macroblock (the white outline).
   const cur = currentMb.value
   if (cur) {
     ctx.strokeStyle = '#f8fafc'
-    ctx.lineWidth = 0.8
+    ctx.lineWidth = 1.25 / zoom
     ctx.strokeRect(cur.mbCol * 16, cur.mbRow * 16, 16, 16)
   }
   // The pinned macroblock (the amber outline).
   const pin = pinnedMb.value !== null ? modesByMb.value.get(pinnedMb.value) : null
   if (pin && pin !== cur) {
     ctx.strokeStyle = '#f59e0b'
-    ctx.lineWidth = 0.8
+    ctx.lineWidth = 1.25 / zoom
     ctx.strokeRect(pin.mbCol * 16, pin.mbRow * 16, 16, 16)
   }
 }
@@ -309,15 +346,22 @@ const landingRef = computed<{ list: 0 | 1; frame: typeof model.value extends nev
 
 const landingZoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
 
-function paintLanding(ctx: CanvasRenderingContext2D): void {
-  const mb = anatomyMb.value
-  const lr = landingRef.value
-  if (!mb?.inter || !lr) return
-  const f = lr.frame?.frame
-  if (!f) return
+/** The reference picture, dimmed and tinted — pre-rendered into an
+ *  offscreen canvas ONCE per reference (putImageData IGNORES the
+ *  canvas transform — it writes device pixels at (0,0) regardless
+ *  of zoom/pan, which is exactly the "image stuck top-left"
+ *  symptom; drawImage respects the transform, so the picture goes
+ *  through an offscreen canvas and gets drawn, not put). */
+const landingPicture = computed<HTMLCanvasElement | null>(() => {
+  const f = landingRef.value?.frame?.frame
+  if (!f) return null
   const w = f.mbW * 16
   const h = f.mbH * 16
-  // The reference picture, dimmed.
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
   const img = ctx.createImageData(w, h)
   for (let i = 0; i < w * h; i++) {
     const v = f.y[i]!
@@ -328,6 +372,17 @@ function paintLanding(ctx: CanvasRenderingContext2D): void {
     img.data[o + 3] = 255
   }
   ctx.putImageData(img, 0, 0)
+  return canvas
+})
+
+function paintLanding(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
+  const mb = anatomyMb.value
+  if (!mb?.inter) return
+  const pic = landingPicture.value
+  if (!pic) return
+  const zoom = vp.zoom || 1
+  // The reference picture, dimmed — drawn (transform-respecting).
+  ctx.drawImage(pic, 0, 0)
   // The anatomy MB's partitions at their landing positions: source
   // position + mv/4, quarter-pel exact (fractional coordinates —
   // zoom in to see the sub-pel offset).
@@ -340,7 +395,9 @@ function paintLanding(ctx: CanvasRenderingContext2D): void {
       const x = rect.x + mvX / 4 + dx
       const y = rect.y + mvY / 4
       ctx.strokeStyle = color
-      ctx.lineWidth = i === sel ? 1 : 0.4
+      // Constant SCREEN width (image units / zoom) — a fixed image
+      // width would thicken with zoom.
+      ctx.lineWidth = (i === sel ? 1.5 : 0.9) / zoom
       ctx.setLineDash(i === sel ? [] : [1, 1])
       ctx.strokeRect(x, y, rect.w, rect.h)
       ctx.setLineDash([])
@@ -362,7 +419,7 @@ function paintLanding(ctx: CanvasRenderingContext2D): void {
 const landingW = computed(() => landingRef.value?.frame?.frame.mbW !== undefined ? landingRef.value.frame.frame.mbW * 16 : 0)
 const landingH = computed(() => landingRef.value?.frame?.frame.mbH !== undefined ? landingRef.value.frame.frame.mbH * 16 : 0)
 
-watch([anatomyMb, selectedPartitionIndex], () => landingZoomable.value?.repaint())
+watch([anatomyMb, selectedPartitionIndex, landingPicture], () => landingZoomable.value?.repaint())
 
 /** A partition's quarter-pel phase (its mv mod 4 — the interpolation
  *  taps' position between samples). */

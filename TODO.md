@@ -706,6 +706,22 @@ regenerate as needed; never referenced by committed code)
    straightforward way). The reference-landing canvas mounts with
    `v-if`, never `v-show` (a hidden container measures zero; the
    fit lands on a broken viewport — see AGENTS.md).
+   **The visual pass (the follow-up report):** the fills map holds
+   ONLY opaque integer-aligned partition fills — no borders, no
+   arrows baked into pixels (the first version baked its 0.25-px
+   strokeRects and 0.5-px arrows in, and every baked hairline
+   antialiased into dark seams when the map rescaled). The arrows
+   and outlines are VECTOR overlays per paint, BATCHED into one
+   path per color (the pixel-grid precedent — the canvas
+   tessellates a batched path in C), with constant SCREEN line
+   width (image units / zoom) and screen-sized arrowheads; the
+   arrow geometry is flattened once per frame into typed arrays
+   (§7 — the paint loop never touches the reactive model). The
+   landing picture goes through an offscreen canvas + drawImage,
+   never putImageData — putImageData IGNORES the canvas transform
+   (device pixels at (0,0)), which was the real "image stuck
+   top-left" bug; ZoomableCanvas's own pixel grid is now
+   viewport-clipped (it drew every line in the image per paint).
    **The far-click rework (the freeze report):** opens are LAZY —
    see AGENTS.md's "random-access, and LAZY" decision. The metadata
    simulation + reference closure replaced the decode-every-

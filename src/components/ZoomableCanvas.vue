@@ -172,19 +172,26 @@ function repaint(): void {
 
   props.paint(ctx, viewport.value)
 
-  // The pixel grid at high zoom.
+  // The pixel grid at high zoom — CLIPPED to the visible image range
+  // (the unclipped loop drew every line in the image on every paint:
+  // fine at 4 px per macroblock, a 1280×720 vector map would stroke
+  // 2000 lines per repaint).
   if (zoom >= GRID_THRESHOLD) {
     ctx.save()
     ctx.imageSmoothingEnabled = false
     ctx.lineWidth = 1 / zoom
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
-    for (let x = 0; x <= props.imageWidth; x++) {
+    const vx0 = Math.max(0, Math.floor(-offsetX / zoom))
+    const vx1 = Math.min(props.imageWidth, Math.ceil((cssW - offsetX) / zoom))
+    const vy0 = Math.max(0, Math.floor(-offsetY / zoom))
+    const vy1 = Math.min(props.imageHeight, Math.ceil((cssH - offsetY) / zoom))
+    for (let x = vx0; x <= vx1; x++) {
       ctx.beginPath()
       ctx.moveTo(x, 0)
       ctx.lineTo(x, props.imageHeight)
       ctx.stroke()
     }
-    for (let y = 0; y <= props.imageHeight; y++) {
+    for (let y = vy0; y <= vy1; y++) {
       ctx.beginPath()
       ctx.moveTo(0, y)
       ctx.lineTo(props.imageWidth, y)

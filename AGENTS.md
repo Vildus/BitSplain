@@ -376,6 +376,17 @@ decision like these is made, append it here AND tell the user (§1.8).
   measures zero, and the ResizeObserver repaints but never refits:
   the canvas renders stuck top-left, ignoring zoom/pan. Swap
   canvases with `v-if` (mount at the moment of visibility).
+- **`putImageData` IGNORES the canvas transform** — it writes
+  device pixels at the given (x,y) regardless of zoom/pan, so a
+  pannable picture drawn with it is stuck top-left (the reference
+  landing canvas shipped exactly that bug). Pictures that must
+  pan/zoom go through an offscreen canvas + `drawImage` (which
+  respects the transform). Related: anything hairline-ish (borders,
+  arrows) must be VECTOR overlays with constant SCREEN width
+  (image units / zoom), never baked into the bitmap — a baked
+  hairline antialiases into a dark seam the moment the map
+  rescales; batch them into one path per color (the pixel-grid
+  precedent — the canvas tessellates a batched path in C).
 
 ---
 
