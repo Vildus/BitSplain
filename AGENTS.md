@@ -371,11 +371,19 @@ decision like these is made, append it here AND tell the user (§1.8).
   carries different motion per half), and the per-MB QP
   accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
   never clamp).
-- **Never mount a ZoomableCanvas under `v-show`** — it measures its
-  container at mount (`applyFit`), a `display:none` container
-  measures zero, and the ResizeObserver repaints but never refits:
-  the canvas renders stuck top-left, ignoring zoom/pan. Swap
-  canvases with `v-if` (mount at the moment of visibility).
+- **Never mount a ZoomableCanvas under `v-show`** — it measures
+  its container at mount (`applyFit`), a `display:none` container
+  measures zero, and the fit lands on a broken viewport: the canvas
+  renders stuck top-left, ignoring zoom/pan. Swap canvases with
+  `v-if` (mount at the moment of visibility).
+- **ZoomableCanvas re-fits on GEOMETRY changes** (the PixelCanvas
+  rule): its ResizeObserver refits when the container size changes
+  and only repaints otherwise. The old repaint-only behavior kept
+  the viewport fitted to a container that no longer existed — the
+  Motion tab's anatomy table appearing below the canvas shrank it
+  mid-walk, the map drew cropped, and clicks mapped through the
+  stale fit onto the WRONG macroblock (an e2e pinned one MB and
+  "unpinned" a different one).
 - **`putImageData` IGNORES the canvas transform** — it writes
   device pixels at the given (x,y) regardless of zoom/pan, so a
   pannable picture drawn with it is stuck top-left (the reference
@@ -439,6 +447,14 @@ decision like these is made, append it here AND tell the user (§1.8).
 - **A failing e2e may be a stale preview server** — kill port 4173 first.
 - **Debug probes** (`tests/unit/probe*.spec.ts`) are throwaway — delete
   before committing.
+- **A field mutated on a shallowRef's object does not re-render
+  dependents whose computed returns the same object** — the CAVLC
+  rejection set `m.error` + `triggerRef(model)`, the sidebar's
+  `model` computed re-evaluated to the SAME object identity, Vue
+  skipped the update, and the rose error box never appeared: the
+  user clicked a CAVLC inter frame and saw literally NOTHING happen.
+  Errors that can appear after load live in their own store REF
+  (`avcOpenError`), never as a late mutation of the model.
 - **A completed CABAC walk proves nothing by itself** — the walk runs
   inside the slice parse, BEFORE the ref-list build and the
   reconstruction, so a late throw lands after all the MB debug prints

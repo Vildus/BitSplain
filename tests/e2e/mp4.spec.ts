@@ -41,6 +41,25 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('bitstream-panel')).toContainText('isom')
   })
 
+  test('clicking a P frame of the BASELINE (CAVLC) video fails visibly — the named error', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The P frames are CAVLC inter — out of scope by name (S1/S2
+    // implemented the CABAC inter walk). The click must FAIL
+    // VISIBLY: the sidebar's rose box names the rejection, never a
+    // silent no-op.
+    await page.locator('[data-testid="mp4-sample-1"]').click()
+    await expect(page.getByTestId('mp4-open-error')).toBeVisible()
+    await expect(page.getByTestId('mp4-open-error')).toContainText('CAVLC P slices are not decoded yet')
+
+    // A subsequent SUCCESSFUL open clears the error (the box must
+    // not outlive its cause).
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+    await expect(page.getByTestId('mp4-open-error')).toHaveCount(0)
+  })
+
   test('clicking the I-frame opens its AVC decode (the slice header walks)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-baseline').click()
@@ -442,18 +461,29 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-motion-anatomy')).toBeVisible()
     await expect(page.getByTestId('avc-motion-anatomy')).toContainText('mvp rule')
 
-    // Click the vector map: the MB pins (the anatomy says so) and
-    // the reference-landing view mounts.
+    // Click the vector map at an IMAGE point, re-derived from the
+    // live canvas box via the fit each time: the anatomy table below
+    // the canvas GROWS when a macroblock pins, which shrinks and
+    // REFITS the canvas — a fixed screen point would drift onto a
+    // different macroblock between clicks (the map is 96×64, the
+    // frame's own resolution).
     const canvas = page.getByTestId('avc-motion-panel').locator('canvas').first()
-    const box = await canvas.boundingBox()
-    expect(box).not.toBeNull()
-    await page.mouse.click(box!.x + box!.width * 0.4, box!.y + box!.height * 0.4)
+    const clickAtImage = async (x: number, y: number): Promise<void> => {
+      const b = await canvas.boundingBox()
+      expect(b).not.toBeNull()
+      const zoom = Math.min(b!.width / 96, b!.height / 64)
+      const ox = (b!.width - 96 * zoom) / 2
+      const oy = (b!.height - 64 * zoom) / 2
+      await page.mouse.click(b!.x + ox + x * zoom, b!.y + oy + y * zoom)
+    }
+    await clickAtImage(40, 24) // the center of macroblock (1, 2)
     await expect(page.getByTestId('avc-motion-anatomy')).toContainText('pinned')
     await page.getByTestId('avc-motion-view-landing').click()
     await expect(page.getByTestId('avc-motion-panel')).toContainText('reference landing')
-    // Back to the vector map and unpin with a second click.
+    // Back to the vector map and unpin with a second click on the
+    // SAME macroblock.
     await page.getByTestId('avc-motion-view-vector').click()
-    await page.mouse.click(box!.x + box!.width * 0.4, box!.y + box!.height * 0.4)
+    await clickAtImage(40, 24)
     await expect(page.getByTestId('avc-motion-anatomy')).not.toContainText('pinned')
   })
 })

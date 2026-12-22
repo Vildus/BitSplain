@@ -77,6 +77,15 @@ export const useFileStore = defineStore('file', () => {
   const error = ref<string | null>(null)
   /** Dismissible "this file is big" warning. */
   const warning = ref<string | null>(null)
+  /** MP4 only: the last AVC sample-open failure. This is a real ref
+   *  (not a field on the shallow model) on purpose: mutating
+   *  `model.error` and triggerRef-ing does NOT re-render the
+   *  sidebar — its computed re-evaluates to the SAME object
+   *  identity, so Vue skips the update and the rose box never
+   *  appears (the user saw literally nothing happen on a failed
+   *  inter-frame click; the model field still rides along for
+   *  fresh mounts). */
+  const avcOpenError = ref<string | null>(null)
   /** MP4 only: an in-flight chunked reference-closure decode (a far
    *  click whose ancestry is genuinely large) — the picture count
    *  progress, shown while the open decodes. `token` identifies the
@@ -617,6 +626,7 @@ export const useFileStore = defineStore('file', () => {
   function closeAvcSample(): void {
     avcDecodeToken++
     avcDecodeProgress.value = null
+    avcOpenError.value = null
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcFrame.value = null
@@ -664,6 +674,15 @@ export const useFileStore = defineStore('file', () => {
       activeAvcSample.value = opened.steps
       activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
+      // A successful open clears a previous open's named error (the
+      // rose box must not outlive its cause — a later click on a
+      // CAVLC inter frame leaves the error, and a subsequent good
+      // open must clear it, or every open after looks failed).
+      avcOpenError.value = null
+      if (m.error) {
+        m.error = undefined
+        triggerRef(model)
+      }
     } catch (error) {
       reportOpenError(m, error)
     }
@@ -701,8 +720,8 @@ export const useFileStore = defineStore('file', () => {
     const msg = error instanceof Error ? error.message : String(error)
     activeAvcSample.value = null
     activeAvcFrame.value = null
-    activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
+    avcOpenError.value = msg
     m.error = msg
     triggerRef(model)
   }
@@ -892,6 +911,7 @@ export const useFileStore = defineStore('file', () => {
     avcSampleCabac,
     avcSampleInter,
     avcDecodeProgress,
+    avcOpenError,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,

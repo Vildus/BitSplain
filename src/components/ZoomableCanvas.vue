@@ -242,10 +242,27 @@ watch([viewport, () => props.imageWidth, () => props.imageHeight], () => {
 })
 
 let resizeObserver: ResizeObserver | null = null
+let lastContainer = { w: 0, h: 0 }
 onMounted(() => {
   applyFit()
+  lastContainer = containerSize()
   if (containerRef.value && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(requestRepaint)
+    resizeObserver = new ResizeObserver(() => {
+      // A GEOMETRY change re-fits (the PixelCanvas rule: refit on
+      // geometry, repaint only on buffer changes). The old behavior —
+      // repaint but never refit — kept the viewport fitted to a
+      // container that no longer existed: the anatomy section
+      // appearing below the canvas shrank it mid-walk, the map drew
+      // cropped, and clicks mapped through the stale fit onto the
+      // wrong macroblock.
+      const size = containerSize()
+      if (size.w !== lastContainer.w || size.h !== lastContainer.h) {
+        lastContainer = size
+        applyFit()
+      } else {
+        requestRepaint()
+      }
+    })
     resizeObserver.observe(containerRef.value)
   }
   requestRepaint()

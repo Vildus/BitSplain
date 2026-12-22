@@ -112,6 +112,58 @@ describe('AvcMotionPanel', () => {
     expect(wrapper.find('[data-testid="avc-motion-anatomy"]').text()).not.toContain('(pinned')
   })
 
+  it('the reference-landing canvas NEVER unmounts — intra MBs and row steps deactivate it (no CLS)', async () => {
+    const timeline = openInter('high-cabac-p', 3)
+    const fileStore = useFileStore()
+    const wrapper = mount(AvcMotionPanel)
+    await nextTick()
+    // Locate an inter-MB step, an intra-MB step, and a row step.
+    const modes = new Map((fileStore.activeAvcFrame?.modes ?? []).map((m) => [m.mbIndex, m]))
+    let interStep = -1
+    let intraStep = -1
+    let rowStep = -1
+    for (let i = 0; i < timeline.steps.length; i++) {
+      const s = timeline.steps[i]!
+      if (s.type === 'avc:mb') {
+        const mb = modes.get(s.mbIndex)
+        if (mb?.inter && interStep < 0) interStep = i
+        if (!mb?.inter && intraStep < 0) intraStep = i
+      } else if (s.type === 'avc:row' && rowStep < 0) {
+        rowStep = i
+      }
+    }
+    expect(interStep).toBeGreaterThan(-1)
+    expect(intraStep).toBeGreaterThan(-1) // the P frame carries one intra MB
+    expect(rowStep).toBeGreaterThan(-1)
+    const note = () => wrapper.find('[data-testid="avc-motion-landing-note"]')
+    // On an inter MB: switch to the landing view — live, no dim note.
+    timeline.goTo(interStep)
+    await nextTick()
+    await wrapper.find('[data-testid="avc-motion-view-landing"]').trigger('click')
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ZoomableCanvas' }).exists()).toBe(true)
+    expect(note().exists()).toBe(true)
+    expect(note().text()).not.toContain('dimmed')
+    // A row step: the canvas STAYS mounted, the note names why.
+    timeline.goTo(rowStep)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ZoomableCanvas' }).exists()).toBe(true)
+    expect(note().text()).toContain('between macroblocks')
+    expect(note().text()).toContain('dimmed')
+    // An intra MB: the canvas STAYS mounted, the note names why.
+    timeline.goTo(intraStep)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ZoomableCanvas' }).exists()).toBe(true)
+    expect(note().text()).toContain('intra-coded')
+    expect(note().text()).toContain('dimmed')
+    // Back to an inter MB: live again — the SAME canvas, no remount
+    // (a remount would reset the zoom/pan).
+    timeline.goTo(interStep)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ZoomableCanvas' }).exists()).toBe(true)
+    expect(note().text()).not.toContain('dimmed')
+  })
+
   it('shows the intra placeholder for an I frame', async () => {
     const bytes = new Uint8Array(readFileSync(join(dir, 'baseline-cavlc.mp4')))
     const fileStore = useFileStore()

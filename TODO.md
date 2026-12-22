@@ -722,6 +722,23 @@ regenerate as needed; never referenced by committed code)
    (device pixels at (0,0)), which was the real "image stuck
    top-left" bug; ZoomableCanvas's own pixel grid is now
    viewport-clipped (it drew every line in the image per paint).
+   **The landing/CLS pass (the follow-up report):** the landing
+   canvas NEVER unmounts — it follows a STICKY landing (the last
+   reference the cursor selected, falling back to the frame's
+   first inter MB) and DEACTIVATES when the anatomy is an intra MB
+   or the cursor sits on a row/header step: dimmed picture, a note
+   naming why (§4.2's "blocks deactivate" rule; the first version
+   null'd the landing on intra MBs and v-if-unmounted the canvas —
+   extreme CLS, and every remount reset the zoom/pan). Along the
+   way: ZoomableCanvas now REFITS on container geometry changes
+   (the anatomy table growing below the canvas used to leave the
+   viewport fitted to a dead size — cropped map, wrong-MB clicks);
+   the CAVLC inter rejection's rose box actually RENDERS now (the
+   error was mutated onto the shallow model and the sidebar's
+   computed returned the same object identity — Vue skipped the
+   update, so failed inter clicks showed literally nothing; the
+   error is a store ref, `avcOpenError`); and a successful open
+   clears the error.
    **The far-click rework (the freeze report):** opens are LAZY —
    see AGENTS.md's "random-access, and LAZY" decision. The metadata
    simulation + reference closure replaced the decode-every-

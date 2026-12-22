@@ -20,7 +20,7 @@
  * MB's partitions overlaid on the reference picture at their exact
  * sub-pel landing positions.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
@@ -355,11 +355,13 @@ function refPoc(list: 0 | 1, refIdx: number): number | null {
 const hoveredPartition = ref<number | null>(null)
 const selectedPartitionIndex = computed(() => hoveredPartition.value ?? 0)
 
-/** The landing view's reference: the anatomy MB's selected partition. */
-const landingRef = computed<{ list: 0 | 1; frame: typeof model.value extends never ? never : NonNullable<typeof refs.value>['list0'][number] } | null>(() => {
+/** A macroblock's selected partition's landing: the reference-list
+ *  entry it reads (null for intra MBs — they reference nothing). */
+type AvcLanding = { list: 0 | 1; frame: typeof model.value extends never ? never : NonNullable<typeof refs.value>['list0'][number] }
+
+function landingOf(mb: AvcMbModes): AvcLanding | null {
   const r = refs.value
-  const mb = anatomyMb.value
-  if (!r || !mb?.inter) return null
+  if (!r || !mb.inter) return null
   const parts = mb.inter.partitions
   const i = Math.min(selectedPartitionIndex.value, parts.length - 1)
   const p = parts[i]
@@ -367,7 +369,63 @@ const landingRef = computed<{ list: 0 | 1; frame: typeof model.value extends nev
   const list: 0 | 1 = p.list === 0 ? 0 : 1
   const arr = list === 0 ? r.list0 : r.list1
   const refIdx = p.list === 1 ? p.refIdx : list === 0 ? p.refIdx : p.l1?.refIdx ?? 0
-  return { list, frame: arr[refIdx] ?? null }
+  const entry = arr[refIdx]
+  if (!entry?.frame) return null
+  return { list, frame: entry }
+}
+
+/** The landing the cursor implies: the anatomy MB's selected
+ *  partition — null on intra MBs and on row/header steps (no
+ *  macroblock under the cursor). */
+const landingRef = computed<AvcLanding | null>(() => {
+  const mb = anatomyMb.value
+  return mb ? landingOf(mb) : null
+})
+
+/** The STICKY landing: the last one the cursor actually selected.
+ *  The landing canvas must NEVER unmount — it disappearing when the
+ *  cursor crosses an intra MB or a row step is extreme CLS (and
+ *  every remount resets the zoom/pan). Instead the view
+ *  DEACTIVATES (§4.2): the last landing stays, dimmed, with a note
+ *  naming why. */
+const lastLanding = shallowRef<AvcLanding | null>(null)
+watch(landingRef, (r) => {
+  if (r) lastLanding.value = r
+}, { immediate: true })
+// A new sample's landing state is its own — the sticky never leaks
+// the previous sample's reference picture.
+watch(model, () => {
+  lastLanding.value = landingRef.value
+})
+
+/** What the landing view shows: the live landing, else the sticky
+ *  one, else the frame's first inter MB's landing (so the view has
+ *  something even before the cursor reaches an inter macroblock). */
+const shownLanding = computed<AvcLanding | null>(
+  () =>
+    landingRef.value ??
+    lastLanding.value ??
+    (() => {
+      const first = interMbs.value[0]
+      return first ? landingOf(first.mb) : null
+    })(),
+)
+/** Whether the landing follows the cursor (false = deactivated:
+ *  dimmed, the note names why). */
+const landingActive = computed(() => landingRef.value !== null)
+
+/** The landing view's caption — NEVER empty while the view is shown
+ *  (§4.2: the line renders always, so text appearing between states
+ *  never pushes the canvas; each state names itself honestly). */
+const landingNote = computed(() => {
+  if (canvasView.value !== 'landing') return ''
+  if (landingActive.value) {
+    return 'the anatomy macroblock’s partitions on its reference picture — source position + mv/4, quarter-pel exact (dashed = unselected)'
+  }
+  if (anatomyMb.value && !anatomyMb.value.inter) {
+    return 'this macroblock is intra-coded — it references nothing; the last landing stays, dimmed'
+  }
+  return 'the cursor is between macroblocks (a row or header step) — the last landing stays, dimmed'
 })
 
 const landingZoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
@@ -379,7 +437,7 @@ const landingZoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
  *  symptom; drawImage respects the transform, so the picture goes
  *  through an offscreen canvas and gets drawn, not put). */
 const landingPicture = computed<HTMLCanvasElement | null>(() => {
-  const f = landingRef.value?.frame?.frame
+  const f = shownLanding.value?.frame?.frame
   if (!f) return null
   const w = f.mbW * 16
   const h = f.mbH * 16
@@ -403,12 +461,19 @@ const landingPicture = computed<HTMLCanvasElement | null>(() => {
 
 function paintLanding(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const mb = anatomyMb.value
-  if (!mb?.inter) return
   const pic = landingPicture.value
   if (!pic) return
   const zoom = vp.zoom || 1
   // The reference picture, dimmed — drawn (transform-respecting).
   ctx.drawImage(pic, 0, 0)
+  // Deactivated (an intra MB under the cursor, or a row/header
+  // step): the last landing stays, DIMMED — the canvas never
+  // disappears (§4.2); the note below names why.
+  if (!mb?.inter || !landingActive.value) {
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)'
+    ctx.fillRect(0, 0, pic.width, pic.height)
+    return
+  }
   // The anatomy MB's partitions at their landing positions: source
   // position + mv/4, quarter-pel exact (fractional coordinates —
   // zoom in to see the sub-pel offset).
@@ -441,9 +506,11 @@ function paintLanding(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   }
 }
 
-/** The landing canvas's size (the reference picture's). */
-const landingW = computed(() => landingRef.value?.frame?.frame.mbW !== undefined ? landingRef.value.frame.frame.mbW * 16 : 0)
-const landingH = computed(() => landingRef.value?.frame?.frame.mbH !== undefined ? landingRef.value.frame.frame.mbH * 16 : 0)
+/** The landing canvas's size (the shown reference picture's — from
+ *  the sticky landing when the cursor's own MB has none, so the
+ *  canvas never unmounts mid-walk). */
+const landingW = computed(() => shownLanding.value?.frame?.frame.mbW !== undefined ? shownLanding.value.frame.frame.mbW * 16 : 0)
+const landingH = computed(() => shownLanding.value?.frame?.frame.mbH !== undefined ? shownLanding.value.frame.frame.mbH * 16 : 0)
 
 watch([anatomyMb, selectedPartitionIndex, landingPicture], () => landingZoomable.value?.repaint())
 
@@ -520,6 +587,13 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       :image-height="landingH"
       :paint="paintLanding"
     />
+    <!-- The landing caption — rendered for the WHOLE landing view
+         (never conditionally per step: text appearing must not push
+         the canvas — §4.2), naming what is shown or why it is
+         deactivated. -->
+    <p v-if="canvasView === 'landing'" class="font-mono text-[11px] text-slate-500" data-testid="avc-motion-landing-note">
+      {{ landingNote }}
+    </p>
 
     <p class="font-mono text-[11px] text-slate-500" data-testid="avc-motion-readout">
       <template v-if="hovered && hovered.inter">

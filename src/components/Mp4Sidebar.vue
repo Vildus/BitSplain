@@ -60,6 +60,12 @@ function backToContainer(): void {
 
 const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
+/** The open/container error: the STORE's ref carries errors set
+ *  after the model loaded (a field mutated on the shallow model
+ *  never re-renders — the sidebar's computed returns the same
+ *  object identity, so Vue skips the update), the model's own
+ *  field carries parse-time errors (present at first render). */
+const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ?? null)
 </script>
 
 <template>
@@ -78,9 +84,9 @@ const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length
           ← back to the container (sample {{ fileStore.activeAvcSampleIndex + 1 }} is open)
         </button>
       </section>
-      <section v-if="model.error">
+      <section v-if="openError">
         <p class="rounded border border-rose-900 bg-rose-950/30 p-2 text-[11px] leading-relaxed text-rose-300" data-testid="mp4-open-error">
-          {{ model.error }}
+          {{ openError }}
         </p>
       </section>
       <section>
@@ -90,7 +96,7 @@ const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length
           <span class="text-slate-500">· {{ model.tracks.length }} track{{ model.tracks.length === 1 ? '' : 's' }} ·
             {{ model.durationSec.toFixed(2) }} s</span>
         </p>
-        <p v-if="model.error" class="text-rose-400">{{ model.error }}</p>
+        <p v-if="openError" class="text-rose-400">{{ openError }}</p>
       </section>
 
       <section>
