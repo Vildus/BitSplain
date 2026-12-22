@@ -154,12 +154,16 @@ const vectors = computed(() => {
   if (!m) return null
   const a0: number[] = []
   const a1: number[] = []
+  const b: number[] = []
   for (const { mb } of interMbs.value) {
     const dim = mb.inter?.skip ?? false
     for (const rect of partitionRects(mb)) {
       const p = rect.part
       const cx = rect.x + rect.w / 2
       const cy = rect.y + rect.h / 2
+      // The partition boundary rect (a vector overlay — the paint
+      // strokes it batched, at constant screen width).
+      b.push(rect.x, rect.y, rect.w, rect.h, mb.mbRow, mb.mbCol)
       if (p.list === 0 || p.l1) a0.push(cx, cy, cx + p.mvX / 4, cy + p.mvY / 4, mb.mbRow, mb.mbCol, dim ? 1 : 0)
       if (p.list === 1 || p.l1) {
         const lx = p.list === 1 ? p.mvX : p.l1!.mvX
@@ -171,6 +175,7 @@ const vectors = computed(() => {
   return {
     l0: new Float32Array(a0),
     l1: new Float32Array(a1),
+    bounds: new Float32Array(b),
   }
 })
 
@@ -202,6 +207,7 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   if (!m || !map || !vecs) return
   const w = mapW.value
   const h = mapH.value
+  const zoom = vp.zoom || 1
   // Undecoded macroblocks: the dark placeholder.
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
@@ -210,6 +216,27 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   const { rows, cols } = decodedExtent()
   if (rows > 0) ctx.drawImage(map, 0, 0, w, rows * 16, 0, 0, w, rows * 16)
   if (cols > 0) ctx.drawImage(map, 0, rows * 16, cols * 16, 16, 0, rows * 16, cols * 16, 16)
+  // The partition boundaries — vector overlays, ONE batched path
+  // over all decoded partitions (stroking each rect separately, or
+  // baking the borders into the fills bitmap, were the two shapes
+  // this tab already shipped and dropped: separate strokes lag,
+  // baked hairlines antialias into dark seams on rescale).
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)'
+  ctx.lineWidth = 1 / zoom
+  ctx.beginPath()
+  {
+    const b = vecs.bounds
+    let any = false
+    for (let i = 0; i < b.length; i += 6) {
+      const mbRow = b[i + 4]!
+      const mbCol = b[i + 5]!
+      if (mbRow > rows || (mbRow === rows && mbCol >= cols)) continue
+      // The four edges of the rect, as one sub-path.
+      ctx.rect(b[i]!, b[i + 1]!, b[i + 2]!, b[i + 3]!)
+      any = true
+    }
+    if (any) ctx.stroke()
+  }
   // The motion arrows — VECTOR overlays, drawn per paint (never
   // baked into the bitmap: a baked hairline antialiases into dark
   // seams when the map rescales). Batched: ONE path per color over
@@ -217,7 +244,6 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   // pixel-grid precedent), with CONSTANT SCREEN width (lineWidth in
   // image units = px / zoom) and screen-sized arrowheads, exactly
   // like the pixel grid stays 1 screen pixel at any zoom.
-  const zoom = vp.zoom || 1
   const lw = 1.5 / zoom
   const head = 5 / zoom
   const drawBatch = (arr: Float32Array, bright: string, dimColor: string): void => {
