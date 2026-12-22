@@ -322,6 +322,15 @@ describe('WebpImagePanel', () => {
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('predictor map')
     expect(wrapper.find('[data-testid="webp-view-chips"]').text()).toContain('color map')
     expect(wrapper.find('[data-testid="auto-follow-chip"]').text()).toBe('auto')
+    // The auto chip looks EXACTLY like its siblings in the row — a
+    // real regression shipped it with color classes only (no border,
+    // no rounding, no padding: a naked text label).
+    const auto = wrapper.find('[data-testid="auto-follow-chip"]')
+    expect(auto.classes()).toContain('rounded-full')
+    expect(auto.classes()).toContain('border')
+    expect(auto.classes()).toContain('px-2')
+    expect(auto.classes()).toContain('py-0.5')
+    expect(auto.classes()).toContain('bg-sky-600')
 
     // Jump onto a pixel step of the predictor map: auto-follow shows it,
     // and the decode cursor (the byteRange the canvas highlights) is

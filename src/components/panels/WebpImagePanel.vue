@@ -1375,8 +1375,8 @@ function roleOutlineCss(role: ViewRole): string {
     <div class="flex flex-wrap items-center gap-1 text-[10px]" data-testid="webp-view-chips">
         <AutoFollowChip
           :active="viewMode === 'auto'"
-          active-class="border-sky-600 bg-sky-600 text-white"
-          idle-class="border-slate-700 text-slate-400 hover:bg-slate-800"
+          active-class="rounded-full border border-sky-600 bg-sky-600 px-2 py-0.5 text-white transition-colors"
+          idle-class="rounded-full border border-slate-700 px-2 py-0.5 text-slate-400 hover:bg-slate-800 transition-colors"
           title="Follow whichever image the timeline is currently decoding"
           @select="viewMode = 'auto'"
         />
