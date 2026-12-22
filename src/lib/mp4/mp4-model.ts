@@ -131,6 +131,16 @@ export interface AvcFrameModel {
   /** One record per macroblock row: the timeline step index at which
    *  the row's macroblocks are all constructed. */
   rows: { mbRow: number; stepIndex: number }[]
+  /** The reference lists this frame predicted from (the Motion
+   *  tab's DPB strip and reference-landing canvases): the DEBLOCKED
+   *  pictures with their POCs, in list order. Undefined for
+   *  I-slices (nothing was predicted). */
+  refs?: {
+    list0: { frame: AvcDecodedFrame; poc: number }[]
+    list1: { frame: AvcDecodedFrame; poc: number }[]
+    currentPoc: number
+    isBSlice: boolean
+  }
   /** The sample's index (which frame of the video this is). */
   sampleIndex: number
   /** The slice's entropy coder — which codes-tab view this frame
@@ -642,6 +652,14 @@ export function openAvcSample(
       mbSteps,
       mbs: slices.flatMap((s) => s.mbs).sort((a, b) => a.mbIndex - b.mbIndex),
       rows,
+      refs: refs
+        ? {
+            list0: refList.map((f, i) => ({ frame: refs.list0[i]!, poc: f.poc })),
+            list1: isBSliceFrame ? refList1.map((f, i) => ({ frame: refs.list1![i]!, poc: f.poc })) : [],
+            currentPoc: poc,
+            isBSlice: isBSliceFrame,
+          }
+        : undefined,
       sampleIndex,
       entropy: pps.entropyCodingMode === 1 ? 'cabac' : 'cavlc',
       cabacSliceQp:

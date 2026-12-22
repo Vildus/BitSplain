@@ -410,4 +410,50 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-dct-panel')).toBeVisible()
     await expect(page.getByTestId('avc-coeff-blocks')).toBeVisible()
   })
+
+  test('the Motion tab maps a B frame\'s vectors, lists and anatomy (S3)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    // Samples: 0=I, 1=P (POC 6), 2=B (POC 2), 3=B (POC 4) — open
+    // the first B frame.
+    await page.locator('[data-testid="mp4-sample-2"]').click()
+
+    // The Motion tab appears for an inter frame.
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-motion-panel')).toContainText('B-frame motion')
+    // The DPB strip names both lists with POCs.
+    await expect(page.getByTestId('avc-motion-dpb')).toContainText('list 0')
+    await expect(page.getByTestId("avc-motion-dpb")).toContainText('list 1')
+    await expect(page.getByTestId('avc-motion-dpb')).toContainText('this picture: POC')
+    await expect(page.getByTestId('avc-motion-readout')).toContainText('no macroblocks decoded yet')
+
+    // Scrub into the walk: the readout follows, the anatomy shows
+    // the partitions with the MVP rule and A/B/C candidates.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const idx = timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb')
+      timeline.goTo(idx)
+    })
+    await expect(page.getByTestId('avc-motion-readout')).toContainText('decoding MB')
+    await expect(page.getByTestId('avc-motion-anatomy')).toBeVisible()
+    await expect(page.getByTestId('avc-motion-anatomy')).toContainText('mvp rule')
+
+    // Click the vector map: the MB pins (the anatomy says so) and
+    // the reference-landing view mounts.
+    const canvas = page.getByTestId('avc-motion-panel').locator('canvas').first()
+    const box = await canvas.boundingBox()
+    expect(box).not.toBeNull()
+    await page.mouse.click(box!.x + box!.width * 0.4, box!.y + box!.height * 0.4)
+    await expect(page.getByTestId('avc-motion-anatomy')).toContainText('pinned')
+    await page.getByTestId('avc-motion-view-landing').click()
+    await expect(page.getByTestId('avc-motion-panel')).toContainText('reference landing')
+    // Back to the vector map and unpin with a second click.
+    await page.getByTestId('avc-motion-view-vector').click()
+    await page.mouse.click(box!.x + box!.width * 0.4, box!.y + box!.height * 0.4)
+    await expect(page.getByTestId('avc-motion-anatomy')).not.toContainText('pinned')
+  })
 })

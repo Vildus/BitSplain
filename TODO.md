@@ -684,8 +684,19 @@ regenerate as needed; never referenced by committed code)
 
 ### Next steps (in order)
 
-1. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
-   chips), S5 (playback).
+1. **S3 stage 1 landed — the Motion tab**: the vector map at frame
+   resolution (L0 amber / L1 sky, pixel-true arrows, skip dimmed,
+   bipred draws both), the click-to-pin per-MB anatomy (partitions
+   with refs + POCs, mv in ¼px, mvd, the MVP rule and A/B/C
+   candidates), the DPB strip (both lists with POCs, the current
+   picture marked), and the reference-landing view (the pinned MB's
+   partitions on the reference picture at their exact sub-pel
+   positions, dashed = unselected). The sidebar's inter samples are
+   CLICKABLE now (they were disabled spans). **Remaining S3 depth:**
+   the interpolation view (the six-tap Wiener with real samples at
+   the exact phase), DPB thumbnails (paint the reference pictures,
+   not just the POC chips), and the landing canvas's linked hover.
+2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
    (libx264 direct=temporal) pins the temporal form.)
