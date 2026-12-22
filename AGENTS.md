@@ -164,7 +164,11 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   `border-slate-700 text-slate-400 hover:bg-slate-800`. The image-selector
   chips (multi-image files) use `rounded-full` chips with sky-400 borders.
   Amber/sky = the error-tint pair for residual views. Blue = literal/copied,
-  amber = match-written bytes in Output.
+  amber = match-written bytes in Output. In the video track's lists amber
+  also marks the OPEN sample (the Motion tab's "this picture" language) —
+  sky stays reserved for keyframes, so an open row can never look like an
+  I-frame; the picture-kind letters are I = sky, B = violet, P = slate
+  everywhere (sidebar, frame strip).
 
 ### 4.2 No Cumulative Layout Shift — the exact mechanics
 
@@ -299,6 +303,21 @@ lives at a path negotiated per session (`h264-spec/`), not in the repo.
 Durable user-decided design choices a new stage must respect. When a new
 decision like these is made, append it here AND tell the user (§1.8).
 
+- **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
+  parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past
+  in-band SPS/PPS to the first slice NAL and reads two ue(v)s
+  (first_mb_in_slice, slice_type — they need no parameter sets), costing
+  microseconds per sample; `Mp4Sample.sliceKind` labels the whole track at
+  container decode. The oracle is ffprobe's per-frame `pict_type` joined
+  through the decode-order packet list — the sample table is DECODE order
+  (stts; no ctts is parsed), so a PRESENTATION-order strip needs
+  composition offsets and belongs to the S5 player. The Image tab's frame
+  strip is therefore the sample-table order, a plain selector with NO auto
+  chip (nothing but an explicit open moves the selection — a follow chip
+  would be a lie until the S5 player exists); the MP4 sidebar shares the
+  letters and marks the open row AMBER (never keyframe blue — the old
+  sky-on-sky made the open row and every I row indistinguishable).
+
 - **AVC timeline shape:** one hot `avc:cavlc` step per VLC read; the MB's
   own codes (mb_type, mode signals, CBP, qp) ride the `avc:mb` step as
   scrubbable code records; one `avc:row` step per MB row right after the
@@ -383,11 +402,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   carries different motion per half), and the per-MB QP
   accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
   never clamp).
-- **Never mount a ZoomableCanvas under `v-show`** — it measures
-  its container at mount (`applyFit`), a `display:none` container
-  measures zero, and the fit lands on a broken viewport: the canvas
-  renders stuck top-left, ignoring zoom/pan. Swap canvases with
-  `v-if` (mount at the moment of visibility).
+- **A ZoomableCanvas must FIT at a real size — but `v-show` is safe once
+  fitted.** Mounting under `display:none` measures a zero-size container
+  (`applyFit`), the fit lands on a broken viewport (stuck top-left,
+  ignoring zoom/pan) — a canvas that mounts hidden stays `v-if`. A canvas
+  that is VISIBLE at mount may switch with `v-show`: the ResizeObserver
+  IGNORES zero-size observations (keeping the last non-zero fit, and
+  repaint skips while hidden), so hide/show preserves the viewport — the
+  Motion tab's vector map keeps its zoom across view switches this way
+  (a `v-if` swap would remount and re-fit; the observer's old zero-size
+  handling re-fit on every show, resetting the zoom too).
 - **A tab whose content outgrows its column SCROLLS (fixed-height
   canvas), never squeezes the flex-1 canvas away.** The Motion tab's
   canvas collapsed to ~1px tall the moment the anatomy grew a

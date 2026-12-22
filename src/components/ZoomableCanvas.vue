@@ -154,6 +154,11 @@ function repaint(): void {
   paintFrame = null
   const canvas = canvasRef.value
   if (!canvas) return
+  // A HIDDEN canvas (display:none) reports 0×0 client size: painting
+  // would flap the backing store to the 300×200 fallback. Skip — the
+  // ResizeObserver repaints at the real size on show. (jsdom has no
+  // ResizeObserver and reports 0 everywhere: keep its fallback paint.)
+  if (typeof ResizeObserver !== 'undefined' && canvas.clientWidth === 0 && canvas.clientHeight === 0) return
   const ctx = canvas.getContext('2d')
   if (!ctx) return // jsdom
   const dpr = window.devicePixelRatio || 1
@@ -256,6 +261,13 @@ onMounted(() => {
       // cropped, and clicks mapped through the stale fit onto the
       // wrong macroblock.
       const size = containerSize()
+      // A HIDDEN container (display:none — a v-show'd canvas behind
+      // the sibling view) reports 0×0. That is not a geometry change
+      // the user made: ignore it and keep the viewport (and the
+      // zero-size in lastContainer) — otherwise the show transition
+      // (0×0 → the same real size) would be counted as a change and
+      // re-fit, resetting the zoom on every view switch.
+      if (size.w === 0 || size.h === 0) return
       if (size.w !== lastContainer.w || size.h !== lastContainer.h) {
         lastContainer = size
         applyFit()
@@ -306,7 +318,10 @@ defineExpose({ applyFit, repaint: requestRepaint })
       </button>
     </div>
     <!-- The zoom readout. -->
-    <span class="absolute right-2 top-2 rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+    <span
+      class="absolute right-2 top-2 rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+      data-testid="zoom-ratio"
+    >
       {{ viewport.zoom >= 1 ? `${viewport.zoom.toFixed(1)}×` : `${viewport.zoom.toFixed(2)}×` }}
     </span>
     <!-- The minimap. -->

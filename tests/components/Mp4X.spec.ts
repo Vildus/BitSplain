@@ -32,10 +32,38 @@ describe('Mp4Sidebar', () => {
     expect(m.error).toBeUndefined()
     expect(wrapper.text()).toContain('MP4')
     expect(wrapper.text()).toContain('1 track')
-    // The video samples with the I-frame marked.
-    expect(wrapper.text()).toContain('4 samples · 1 sync (I-frame)')
-    const first = wrapper.find('[title*="a sync sample (I-frame)"]')
+    // The video samples with each picture kind labelled (from the
+    // slice headers — the header line counts them).
+    expect(wrapper.text()).toContain('4 samples · 1 I · 3 P')
+    const first = wrapper.find('[title*="an I picture — intra-coded"]')
     expect(first.exists()).toBe(true)
+    // The rows carry the letters: the sync sample 'I', the rest 'P'
+    // (from each slice header's slice_type, not the sync flag).
+    expect(wrapper.find('[data-testid="mp4-sample-0"]').text()).toContain('· I')
+    expect(wrapper.find('[data-testid="mp4-sample-1"]').text()).toContain('· P')
+    expect(wrapper.find('[data-testid="mp4-sample-3"]').text()).toContain('· P')
+  })
+
+  it('marks the OPEN sample amber — never the keyframe blue (the two must stay distinguishable)', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Open a P sample (decode index 1).
+    fileStore.openAvcSampleAt(1)
+    await nextTick()
+    const active = wrapper.find('[data-testid="mp4-sample-1"]')
+    const keyframe = wrapper.find('[data-testid="mp4-sample-0"]')
+    expect(active.exists()).toBe(true)
+    expect(keyframe.exists()).toBe(true)
+    // The open row is amber ("this picture"); the I row stays sky —
+    // the class STRINGS must differ (they were once indistinguishable).
+    expect(active.classes().join(' ')).toContain('border-amber-600')
+    expect(keyframe.classes().join(' ')).toContain('border-sky-800')
+    expect(active.classes().join(' ')).not.toContain('border-sky')
+    // The active marker is a permanent slot — always in the DOM, only
+    // its OPACITY changes (no layout shift on open, §4.2).
+    expect(active.find('span').classes()).not.toContain('opacity-0')
+    expect(keyframe.find('span').classes()).toContain('opacity-0')
   })
 
   it('the box tree expands and jumps to a box step', async () => {

@@ -10,7 +10,7 @@
  * pattern: one step per box + one step per meaningful field.
  */
 import type { DecodeStep, StepBitField } from '../steps'
-import { splitNals, nalStep } from '../avc/nal'
+import { splitNals, nalStep, peekSliceType, sliceKindOf, type AvcSliceKind } from '../avc/nal'
 import { parseSps, parsePps, type AvcSps, type AvcPps } from '../avc/param-sets'
 
 // ---------------------------------------------------------------------------
@@ -28,6 +28,10 @@ export interface Mp4Sample {
   timeStart: number
   /** A sync sample (an I-frame, for video tracks). */
   sync: boolean
+  /** The picture's slice kind (I/P/B — the sidebar's label), from the
+   *  slice header's slice_type; undefined when the peek failed on a
+   *  non-sync sample. Filled in after the avcC is known. */
+  sliceKind?: AvcSliceKind
   /** From a fragmented track (moof/trun) rather than stsc/stco. */
   fragmented: boolean
 }
@@ -684,6 +688,19 @@ export function* decodeMp4Steps(
   for (const t of trackList) {
     t.samples.sort((a, b) => a.timeStart - b.timeStart)
     t.samples.forEach((s, i) => (s.index = i))
+  }
+
+  // Label every AVC sample's picture kind (I/P/B) — the sidebar shows
+  // real letters, not just "inter". A 24-byte peek per sample (the
+  // slice header's first two fields need no parameter sets), so even
+  // a 2 000-sample track costs microseconds. A failed peek falls back
+  // to the container's sync flag (a sync sample is an I-frame).
+  for (const t of trackList) {
+    if (!t.avcC) continue
+    const lengthSize = t.avcC.lengthSizeMinusOne + 1
+    for (const s of t.samples) {
+      s.sliceKind = sliceKindOf(peekSliceType(bytes, s.byteStart, s.byteStart + s.size, lengthSize), s.sync)
+    }
   }
 
   return {

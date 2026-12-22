@@ -10,10 +10,10 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('overview-panel')).toContainText('MP4 (ISO BMFF)')
     await expect(page.getByTestId('overview-panel')).toContainText('1 track')
     await expect(page.getByTestId('overview-panel')).not.toContainText('error')
-    await expect(page.getByTestId('overview-panel')).toContainText('sync samples (I-frames)')
+    await expect(page.getByTestId('overview-panel')).toContainText('1 I · 3 P')
 
     // The sidebar: the box tree and the sample list with the I-frame.
-    await expect(page.getByTestId('mp4-sidebar')).toContainText('4 samples · 1 sync (I-frame)')
+    await expect(page.getByTestId('mp4-sidebar')).toContainText('4 samples · 1 I · 3 P')
     // Expand the path down to stsd (moov → trak → mdia → minf → stbl).
     for (const type of ['moov', 'trak', 'mdia', 'minf', 'stbl']) {
       await page.locator(`[data-testid^="mp4-box-toggle-${type}-"]`).first().click()
@@ -327,7 +327,7 @@ test.describe('MP4 files', () => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-cabac').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
-    await expect(page.getByTestId('mp4-sidebar')).toContainText('4 samples · 1 sync (I-frame)')
+    await expect(page.getByTestId('mp4-sidebar')).toContainText('4 samples · 1 I · 1 P · 2 B')
 
     // Click the I-frame: the CABAC slice opens (no S5 rejection
     // anymore) and the timeline walks the sample only.
@@ -581,14 +581,16 @@ test.describe('MP4 files', () => {
     await page.mouse.click(b!.x + ox + mbX * zoom, b!.y + oy + mbY * zoom)
     await expect(page.getByTestId('avc-motion-anatomy')).toContainText('pinned')
     // Switch to the landing view and hover the SECOND partition's
-    // landing center. (The canvas REMOUNTS on the view switch —
-    // recapture its box; the landing view also adds the note line,
-    // so the geometry differs from the vector view's.)
+    // landing center. (The vector canvas now stays mounted under
+    // v-show — HIDDEN — so the landing canvas is the VISIBLE one;
+    // the landing view also adds the note line, so the geometry
+    // differs from the vector view's.)
     await page.getByTestId('avc-motion-view-landing').click()
     await expect(page.getByTestId('avc-motion-panel')).toContainText('reference landing')
     // The landing canvas is SHORTER (the note line) — recompute the
     // fit for its own box.
-    b = await canvas.boundingBox()
+    const landingCanvas = page.getByTestId('avc-motion-panel').locator('canvas:visible').first()
+    b = await landingCanvas.boundingBox()
     expect(b).not.toBeNull()
     const zoomL = Math.min(b!.width / 96, b!.height / 64)
     const oxL = (b!.width - 96 * zoomL) / 2
@@ -599,5 +601,63 @@ test.describe('MP4 files', () => {
     // partition 0).
     await page.mouse.move(b!.x + oxL + 95.5 * zoomL, b!.y + oyL + 0.5 * zoomL)
     await expect(interp).toContainText('interpolation — partition 0 of')
+  })
+
+  test('the vector map keeps its zoom across view switches (§4.3)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await page.locator('[data-testid="mp4-sample-2"]').click()
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+
+    // The VECTOR canvas's own readout — the FIRST zoomable canvas in
+    // the panel (it stays mounted under v-show; the landing canvas
+    // mounts and unmounts around it).
+    const panel = page.getByTestId('avc-motion-panel')
+    const readout = panel.getByTestId('zoom-ratio').first()
+    const fitted = ((await readout.textContent()) ?? '').trim()
+    // Zoom in past the fit.
+    await panel.getByTestId('zoom-in').first().click()
+    await panel.getByTestId('zoom-in').first().click()
+    const zoomed = ((await readout.textContent()) ?? '').trim()
+    expect(zoomed).not.toBe(fitted)
+    // Switching to the reference landing and back must NOT reset the
+    // zoom — the old behavior (an unmount/remount, and the ResizeObserver
+    // counting the 0×0 → real-size show transition as a geometry change)
+    // re-fitted on every switch.
+    await page.getByTestId('avc-motion-view-landing').click()
+    await expect(page.getByTestId('avc-motion-panel')).toContainText('reference landing')
+    await page.getByTestId('avc-motion-view-vector').click()
+    expect(((await readout.textContent()) ?? '').trim()).toBe(zoomed)
+    // The fit button still restores the fit (a real re-fit works).
+    await panel.getByTestId('zoom-fit').first().click()
+    expect(((await readout.textContent()) ?? '').trim()).toBe(fitted)
+  })
+
+  test('the Image tab\'s frame strip opens samples with their kind letters', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await page.locator('[data-testid="mp4-sample-2"]').click()
+    await page.getByTestId('tab-image').click()
+
+    // The strip lists every sample of the track with the slice-kind
+    // letter (the sample-table order: I, P, B, B for this file).
+    const strip = page.getByTestId('avc-image-frame-strip')
+    await expect(strip).toBeVisible()
+    await expect(page.getByTestId('avc-image-frame-chip-0')).toContainText('I')
+    await expect(page.getByTestId('avc-image-frame-chip-1')).toContainText('P')
+    await expect(page.getByTestId('avc-image-frame-chip-2')).toContainText('B')
+    await expect(page.getByTestId('avc-image-frame-chip-3')).toContainText('B')
+    // The open chip (sample 2) carries the full fill.
+    await expect(page.getByTestId('avc-image-frame-chip-2')).toHaveClass(/bg-sky-600/)
+
+    // Clicking a chip opens that sample's decode (the payload
+    // REPLACES the container steps — the sidebar's open, from the
+    // Image tab).
+    await page.getByTestId('avc-image-frame-chip-1').click()
+    await expect(page.getByTestId('avc-image-frame-chip-1')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('avc-image-frame-chip-2')).not.toHaveClass(/bg-sky-600/)
+    // The sidebar's active marker followed (both selectors agree).
+    await expect(page.locator('[data-testid="mp4-sample-1"]')).toHaveClass(/border-amber-600/)
   })
 })

@@ -232,4 +232,35 @@ describe('AvcImagePanel', () => {
     expect(step?.type === 'avc:row' ? step.mbRow : -1).toBe(2)
     expect(timeline.current).toBe(rowSteps.find(({ s }) => s.type === 'avc:row' && s.mbRow === 2)!.i)
   })
+
+  it('the frame strip lists every sample with its kind letter; clicking opens it', async () => {
+    // A B-video fixture: the letters cover I, P and B.
+    const bytes = new Uint8Array(readFileSync(join(dir, 'high-cabac-bt.mp4')))
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'bt.mp4')
+    fileStore.openAvcSampleAt(0)
+    const wrapper = mount(AvcImagePanel)
+    await nextTick()
+    const strip = wrapper.find('[data-testid="avc-image-frame-strip"]')
+    expect(strip.exists()).toBe(true)
+    // The sample-table (decode) order is I, P, B, B — the letters
+    // come from each slice header, not the sync flag.
+    const letters = [0, 1, 2, 3].map((i) => wrapper.find(`[data-testid="avc-image-frame-chip-${i}"]`).text())
+    expect(letters[0]).toContain('I')
+    expect(letters[1]).toContain('P')
+    expect(letters[2]).toContain('B')
+    expect(letters[3]).toContain('B')
+    // The OPEN chip carries the full sky fill; the others don't.
+    expect(wrapper.find('[data-testid="avc-image-frame-chip-0"]').classes().join(' ')).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="avc-image-frame-chip-1"]').classes().join(' ')).not.toContain('bg-sky-600')
+    // Clicking a chip opens that sample (the fill moves).
+    await wrapper.find('[data-testid="avc-image-frame-chip-1"]').trigger('click')
+    expect(fileStore.activeAvcSampleIndex).toBe(1)
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-image-frame-chip-1"]').classes().join(' ')).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="avc-image-frame-chip-0"]').classes().join(' ')).not.toContain('bg-sky-600')
+    // The timeline followed the open (the payload REPLACES the
+    // container steps — the strip opens like the sidebar does).
+    expect(useTimelineStore().current).toBe(0)
+  })
 })

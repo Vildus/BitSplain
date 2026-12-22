@@ -14,7 +14,7 @@
  * pixel — the raw samples of the shown stage, or the signed residual
  * delta.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { useFileStore } from '@/stores/file-store'
@@ -28,11 +28,58 @@ import {
   qpColor,
 } from '@/lib/avc/colors'
 import { INTRA_16x16_MODES, INTRA_4x4_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
+import { SLICE_KIND_LABELS } from '@/lib/avc/nal'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const model = computed(() => fileStore.activeAvcFrame)
+
+// ---- the frame strip (every sample, the sample table's order) ----
+
+/** The container model — the strip lists the video track's samples,
+ *  not just the open one. */
+const mp4 = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mp4' ? m : null
+})
+const frameStripSamples = computed(() => mp4.value?.videoTrack?.samples ?? [])
+/** A chunked-async open in flight (far frames): its chip shows the
+ *  outline state until the decode completes and the fill moves. */
+const pendingSampleIndex = computed(() => fileStore.avcDecodeProgress?.sampleIndex ?? -1)
+
+/** Open a sample from the strip (the Opus lesson: the payload
+ *  REPLACES the container steps — same as the sidebar's open). */
+function openFromStrip(index: number): void {
+  if (index === fileStore.activeAvcSampleIndex) return
+  timeline.pause()
+  fileStore.openAvcSampleAt(index)
+  if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
+}
+
+/** The letter color inside a chip (the open chip is white-on-sky, so
+ *  its letter stays legible). */
+function stripLetterClass(s: { index: number; sliceKind?: string }): string {
+  if (s.index === fileStore.activeAvcSampleIndex) return 'text-sky-100'
+  if (!s.sliceKind) return 'text-slate-500'
+  return s.sliceKind === 'I' ? 'text-sky-400' : s.sliceKind === 'B' ? 'text-violet-300' : 'text-slate-300'
+}
+
+/** Keep the open chip in view (mount + every open — a 2 000-frame
+ *  strip scrolls). */
+const stripRef = ref<HTMLElement | null>(null)
+watch(
+  () => fileStore.activeAvcSampleIndex,
+  async (idx) => {
+    if (idx < 0 || !stripRef.value) return
+    await nextTick()
+    stripRef.value.querySelector<HTMLElement>(`[data-chip="${idx}"]`)?.scrollIntoView?.({
+      inline: 'nearest',
+      block: 'nearest',
+    })
+  },
+  { immediate: true, flush: 'post' },
+)
 
 type ViewMode = 'filtered' | 'image' | 'prediction' | 'residual' | 'y' | 'cb' | 'cr'
 /** The final (post-loop-filter) picture by default — the WebP
@@ -530,6 +577,40 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
          appearing controls grow left, the chips never move. -->
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">
+        <!-- The frame strip: every sample in the SAMPLE TABLE's order
+             (the stts decode order — B videos DISPLAY in a different
+             order, via ctts composition offsets; a presentation-order
+             strip is the S5 player's job). The kind letter comes from
+             each slice header. Always rendered while a sample is open
+             (never appears/disappears per step — §4.2). The OPEN
+             sample carries the full sky fill (§4.1 — concrete chips
+             pin); a chunked-async open in flight shows the outline
+             until the decode lands; I chips keep the sky border
+             (sky = keyframe, everywhere). -->
+        <div v-if="frameStripSamples.length > 1" class="flex items-center gap-2" data-testid="avc-image-frame-strip">
+          <span class="shrink-0 text-[10px] uppercase tracking-wider text-slate-600">frames</span>
+          <div ref="stripRef" class="flex min-w-0 flex-1 gap-1 overflow-x-auto pb-0.5">
+            <button
+              v-for="s in frameStripSamples"
+              :key="s.index"
+              type="button"
+              :data-chip="s.index"
+              :data-testid="`avc-image-frame-chip-${s.index}`"
+              class="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+              :class="[
+                s.index === fileStore.activeAvcSampleIndex
+                  ? 'border-sky-400 bg-sky-600 text-white'
+                  : s.index === pendingSampleIndex
+                    ? 'border-sky-400 bg-sky-950/40 text-sky-300'
+                    : s.sliceKind === 'I'
+                      ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+                      : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
+              ]"
+              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.sync ? ' · a sync sample — a random-access point' : ''}; click to open its decode`"
+              @click="openFromStrip(s.index)"
+            >{{ s.index + 1 }}<span v-if="s.sliceKind" class="ml-1" :class="stripLetterClass(s)">{{ s.sliceKind }}</span></button>
+          </div>
+        </div>
         <div class="flex items-center gap-2 text-[11px] text-slate-500">
           <span>
             {{ model.width }}×{{ model.height }},

@@ -197,6 +197,32 @@ describe('AvcMotionPanel', () => {
     const cells = section.findAll('[data-testid="avc-motion-interp-grid"] > .grid > div')
     expect(cells.length).toBe(49)
     expect(cells[0]!.attributes('title')).toMatch(/^reference sample \(-?\d+, -?\d+\) = \d+$/)
+    // The landing cell (the sample the phase-0 position reads) is
+    // RINGED and says so — it is the centre of the window, the main
+    // (×20) tap, always the same relative cell by construction.
+    const landing = cells.filter((c) => c.attributes('title')?.includes('the integer landing sample'))
+    expect(landing.length).toBe(1)
+    expect(landing[0]!.classes()).toContain('ring-2')
+    // The fractional-landing DOT sits at the CENTRE of the landing
+    // sample (grid index 2 + half a cell), sliding fx/4 of a cell
+    // toward the next sample — the old anchor (the cell's top-left
+    // corner) made the phase invisible: the dot sat on the cell's
+    // edge and never visibly moved.
+    const pinnedPart = frame.modes.find((m) => m.mbIndex === target)!.inter!.partitions[0]!
+    const fx = ((pinnedPart.mvX % 4) + 4) % 4
+    const fy = ((pinnedPart.mvY % 4) + 4) % 4
+    const dot = section.find('[data-testid="avc-motion-interp-grid"] > span')
+    const m = /left: ([\d.]+)rem; top: ([\d.]+)rem;/.exec(dot.attributes('style') ?? '')
+    expect(m, `the dot's style: ${dot.attributes('style')}`).not.toBeNull()
+    expect(parseFloat(m![1]!)).toBeCloseTo((2.5 + fx / 4) * 2.1, 3)
+    expect(parseFloat(m![2]!)).toBeCloseTo((2.5 + fy / 4) * 2.1, 3)
+    // The anchor is the landing cell's CENTRE (2.5 cells = 5.25rem),
+    // never its top-left corner (2 cells = 4.2rem — the old bug: the
+    // dot sat on the cell's edge and never visibly moved).
+    expect(parseFloat(m![1]!)).toBeGreaterThanOrEqual(5.25)
+    expect(parseFloat(m![2]!)).toBeGreaterThanOrEqual(5.25)
+    // And the caption explains the cell and the dot.
+    expect(section.text()).toContain('the ringed cell is the integer landing sample')
     // The derivation names the phase and the landing (fractional).
     expect(section.text()).toMatch(/reads the\s+reference at \(-?\d+ \+ \d\/4, -?\d+ \+ \d\/4\) — phase \d\/\d ¼px/)
     // The math: the six-tap weights are the Wiener's, with the

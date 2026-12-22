@@ -138,6 +138,23 @@ const mp4Model = computed(() => {
   return m?.kind === 'mp4' ? m : null
 })
 
+/** The video track's picture-kind mix: "5 I · 1471 P · 595 B" (from
+ *  each sample's slice header; sync-only fallback when the peek
+ *  failed). */
+const mp4SliceSummary = computed(() => {
+  const samples = mp4Model.value?.videoTrack?.samples
+  if (!samples) return ''
+  const counts = new Map<string, number>()
+  for (const s of samples) {
+    const k = s.sliceKind ?? (s.sync ? 'I' : '?')
+    counts.set(k, (counts.get(k) ?? 0) + 1)
+  }
+  return ['I', 'P', 'B', 'SP', 'SI', '?']
+    .filter((k) => counts.get(k))
+    .map((k) => `${counts.get(k)!.toLocaleString()} ${k}`)
+    .join(' · ')
+})
+
 // ---- mp3 summary stats ----
 const mp3Stats = computed(() => {
   const m = mp3Model.value
@@ -868,11 +885,8 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p v-else class="mt-1 font-mono text-sm text-rose-400">no AVC video track</p>
           <p class="text-xs text-slate-500">
             <template v-if="mp4Model.videoTrack">
-              {{
-                mp4Model.videoTrack.samples.filter((s) => s.sync).length
-              }}
-              sync samples (I-frames) ·
-              {{ mp4Model.videoTrack.samples.length }} total ·
+              {{ mp4SliceSummary }} ·
+              {{ mp4Model.videoTrack.samples.length.toLocaleString() }} total ·
               {{ mp4Model.durationSec.toFixed(2) }} s
             </template>
             <template v-else>the AVC decoder arrives in the next stages</template>

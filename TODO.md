@@ -785,6 +785,25 @@ regenerate as needed; never referenced by committed code)
    outgrew the column and squeezed the flex-1 canvas to zero — see
    AGENTS.md's layout lesson). Remaining: the chroma interpolation
    (eighth-pel 2×2 bilinear — the view names the scope honestly).
+    **The polish pass (the user's four reports):** the interpolation
+    dot is anchored at the landing sample's CENTRE (it sat on the
+    cell's top-left corner and never visibly moved); the landing
+    cell is ringed with a caption explaining it is the phase-0/main
+    tap (the (2,2) the user asked about — correct by construction,
+    now labeled). The vector map KEEPS ITS ZOOM across view
+    switches (the canvas is v-show-mounted; ZoomableCanvas ignores
+    zero-size observations — see AGENTS.md's amended rule). Frames
+    are labelled with their real picture kind — `peekSliceType`
+    (nal.ts) reads slice_type from a 24-byte peek per sample, and
+    the sidebar and the Overview count I/P/B (oracle: ffprobe's
+    pict_type, in the corpus as .types/.pkt-order sidecars). The
+    open sample is AMBER in the sidebar (it used to look exactly
+    like an I-frame's blue). The Image tab gained the FRAME STRIP:
+    every sample as a chip with its kind letter, the open one
+    filled sky, chunked opens outlined while running — click to
+    open (see AGENTS.md's recorded decision for why there is no
+    auto chip and why the order is the sample table's, not
+    presentation order).
 2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt

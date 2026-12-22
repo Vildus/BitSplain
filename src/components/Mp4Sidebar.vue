@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 
 import Mp4BoxRow from '@/components/Mp4BoxRow.vue'
 import type { Mp4BoxNode } from '@/lib/mp4/decode-mp4'
+import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -60,6 +61,31 @@ function backToContainer(): void {
 
 const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
+
+/** The picture kinds (I/P/B — the sidebar's letters). */
+const KIND_COLORS: Record<AvcSliceKind, string> = {
+  I: 'text-sky-400',
+  P: 'text-slate-300',
+  B: 'text-violet-300',
+  SP: 'text-slate-300',
+  SI: 'text-slate-300',
+}
+/** "5 I · 1471 P · 595 B" for the header line. */
+const kindSummary = computed(() => {
+  const counts = new Map<AvcSliceKind, number>()
+  let unknown = 0
+  for (const s of videoSamples.value) {
+    if (s.sliceKind) counts.set(s.sliceKind, (counts.get(s.sliceKind) ?? 0) + 1)
+    else unknown++
+  }
+  const parts: string[] = []
+  for (const kind of ['I', 'P', 'B', 'SP', 'SI'] as const) {
+    const n = counts.get(kind)
+    if (n) parts.push(`${n.toLocaleString()} ${kind}`)
+  }
+  if (unknown) parts.push(`${unknown.toLocaleString()} ?`)
+  return parts.join(' · ')
+})
 /** The open/container error: the STORE's ref carries errors set
  *  after the model loaded (a field mutated on the shallow model
  *  never re-renders — the sidebar's computed returns the same
@@ -130,28 +156,38 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
       <section v-if="videoSamples.length">
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">video samples</h3>
         <p class="mb-1 text-slate-500">
-          {{ videoSamples.length }} samples · {{ syncCount }} sync (I-frame{{ syncCount === 1 ? '' : 's' }})
-          — click any sample to open its decode (sync = I, inter = P/B)
+          {{ videoSamples.length.toLocaleString() }} samples · {{ kindSummary || `${syncCount} sync` }}
+          — click any sample to open its decode
         </p>
         <ul class="max-h-72 space-y-0.5 overflow-y-auto">
           <li v-for="s in videoSamples" :key="s.index">
+            <!-- AMBER marks the sample you are looking at (the Motion
+                 tab's "this picture" language); sky stays reserved for
+                 keyframes — the old sky-on-sky made the active row and
+                 every I row indistinguishable. -->
             <button
               type="button"
               class="block w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors"
               :class="[
                 s.index === fileStore.activeAvcSampleIndex
-                  ? 'border-sky-600 bg-sky-950/40 text-sky-300'
+                  ? 'border-amber-600 bg-amber-950/40 text-amber-200'
                   : s.sync
                     ? 'border-sky-800 bg-sky-950/30 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
                     : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
               ]"
               :data-testid="`mp4-sample-${s.index}`"
-              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — ${s.sync ? 'a sync sample (I-frame); click to open its AVC decode' : 'an inter-coded sample (P or B — predicts from the reference pictures); click to open its AVC decode'}`"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${s.sync ? ' · a sync sample — a random-access point' : ''}; click to open its AVC decode`"
               @click="openSample(s.index)"
             >
-              {{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
+              <!-- A PERMANENT marker slot (never appears/disappears —
+                   the row must not shift when selected, §4.2). -->
+              <span
+                class="mr-0.5 inline-block w-3 text-center text-amber-400"
+                :class="s.index === fileStore.activeAvcSampleIndex ? '' : 'opacity-0'"
+              >▸</span>{{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
               {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s
-              <span v-if="s.sync" class="text-sky-400">· I</span>
+              <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
+              <span v-else-if="s.sync" class="text-sky-400">· I</span>
               <span v-else-if="model.videoTrack?.avcC" class="text-slate-500">· inter</span>
               <span v-if="s.fragmented" class="text-slate-600">· frag</span>
             </button>

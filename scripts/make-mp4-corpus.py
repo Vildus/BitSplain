@@ -25,6 +25,24 @@ def make(name: str, args: list, src: str | None = None) -> None:
     src = src or SRC
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", src, "-t", "4"] + args + [path]
     subprocess.run(cmd, check=True)
+    # The picture-kind oracle: ffprobe's per-frame pict_type with its
+    # presentation time, PLUS the decode-order packet list — the
+    # sample table (stts, our timeStart) is in DECODE order, the
+    # decoder's frame list is in PRESENTATION order; the pts joins
+    # them. The slice labels (I/P/B) must match it picture for
+    # picture.
+    frames = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "frame=pict_type,pts_time", "-of", "csv=p=0", path],
+        check=True, capture_output=True, text=True).stdout
+    with open(f"{OUT}/{name}.types", "w") as f:
+        f.write(frames)
+    packets = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "packet=pts_time", "-of", "csv=p=0", path],
+        check=True, capture_output=True, text=True).stdout
+    with open(f"{OUT}/{name}.pkt-order", "w") as f:
+        f.write(packets)
     # The elementary-stream oracle.
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-c", "copy",

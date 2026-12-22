@@ -729,8 +729,12 @@ const canvasView = ref<'vector' | 'landing'>('vector')
     <!-- The canvas: a FIXED height (the scroll root can't feed a
          flex-1 child — it would collapse). -->
     <div class="flex h-[45vh] min-h-[240px]">
+      <!-- v-show, NOT v-if: the vector canvas stays mounted across
+           view switches so its zoom survives (the §4.3 rule — a
+           remount re-fits). ZoomableCanvas ignores the 0×0 size a
+           display:none container reports, keeping the viewport. -->
       <ZoomableCanvas
-        v-if="canvasView === 'vector'"
+        v-show="canvasView === 'vector'"
         ref="zoomable"
         :image-width="mapW"
         :image-height="mapH"
@@ -741,8 +745,9 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       />
       <!-- v-if, NOT v-show: mounting a ZoomableCanvas while display:none
            measures a zero-size container (the fit lands on a broken
-           viewport; the ResizeObserver repaints but never refits) — the
-           landing canvas must mount at the moment it becomes visible. -->
+           viewport) — the landing canvas must mount at the moment it
+           becomes visible. Its zoom is transient (each landing is a new
+           reference picture), so remounting costs nothing. -->
       <ZoomableCanvas
         v-if="canvasView === 'landing' && landingW > 0"
         ref="landingZoomable"
@@ -909,22 +914,35 @@ const canvasView = ref<'vector' | 'landing'>('vector')
                 v-for="cell of interpGrid.flat()"
                 :key="`${cell.x},${cell.y}`"
                 class="flex h-[2.1rem] w-[2.1rem] items-center justify-center border font-mono text-[10px]"
-                :class="cell.hot
-                  ? (cell.floor ? 'border-amber-500 bg-amber-950/60 text-amber-200' : 'border-amber-800 bg-amber-950/30 text-amber-300')
-                  : 'border-slate-800 bg-slate-900/40 text-slate-600'"
-                :title="`reference sample (${cell.x}, ${cell.y}) = ${cell.value}`"
+                :class="[
+                  cell.hot
+                    ? (cell.floor ? 'border-amber-500 bg-amber-950/60 text-amber-200' : 'border-amber-800 bg-amber-950/30 text-amber-300')
+                    : 'border-slate-800 bg-slate-900/40 text-slate-600',
+                  cell.floor ? 'ring-2 ring-amber-300/70' : '',
+                ]"
+                :title="`reference sample (${cell.x}, ${cell.y}) = ${cell.value}${cell.floor ? ' — the integer landing sample (the phase-0 position; the block pixel reads here when the fraction is zero)' : ''}`"
               >{{ cell.value }}</div>
             </div>
-            <!-- The fractional landing: (refX + fx/4, refY + fy/4),
-                 marked at the exact position BETWEEN the cells. -->
+            <!-- The fractional landing: the sub-pel position between
+                 the samples. Anchored at the CENTRE of the landing
+                 sample (grid cell index 2 — the block pixel's own
+                 integer position in the reference), it slides fx/4
+                 of a cell toward the next sample; fx=fy=0 sits
+                 exactly ON the landing sample (a pure copy). -->
             <span
               class="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-400 ring-1 ring-sky-200"
               :style="{
-                left: `${(2 + interpTrace.trace.fx / 4) * 2.1}rem`,
-                top: `${(2 + interpTrace.trace.fy / 4) * 2.1}rem`,
+                left: `${((2.5 + interpTrace.trace.fx / 4) * 2.1).toFixed(3)}rem`,
+                top: `${((2.5 + interpTrace.trace.fy / 4) * 2.1).toFixed(3)}rem`,
               }"
             />
           </div>
+          <p class="mt-2 max-w-[15.4rem] text-[10px] leading-relaxed text-slate-500">
+            the ringed cell is the integer landing sample ({{ interpTrace.trace.refX }}, {{ interpTrace.trace.refY }}) —
+            the sample this block pixel reads at phase 0; the amber cross is the halo the six-tap
+            filter reaches around it; the dot is the quarter-pel phase, sliding from the landing
+            sample toward the next one.
+          </p>
           <!-- The derivation: each term's taps (weight · sample =
                product), the sums, the rounding. -->
           <div class="min-w-[20rem] flex-1 space-y-2 font-mono text-[10px] leading-relaxed">
