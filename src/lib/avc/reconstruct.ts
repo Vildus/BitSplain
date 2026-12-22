@@ -470,6 +470,7 @@ function filterEdge(
  *  decode (5 s on a 720p frame; now the filter is a small fraction).
  *  The QP average is k-invariant, computed once per edge, and the
  *  sample addressing is stride-based (no closures). */
+let dbsFrame = 0
 export function deblockIFrame(
   pre: AvcDecodedFrame,
   mbQps: Map<number, { qpY: number; qpC: number }>,
@@ -781,6 +782,7 @@ export function deblockIFrame(
     }
   }
   void pps
+  dbsFrame++
   return { mbW, mbH: pre.mbH, y, cb, cr }
 }
 
@@ -911,7 +913,9 @@ export function reconstructIFrame(
   for (const s of slices) {
     let qpRun = Math.min(51, Math.max(0, 26 + pps.picInitQpMinus26 + s.qpDelta))
     for (const mb of s.mbs) {
-      qpRun = Math.min(51, Math.max(0, qpRun + mb.qpDelta))
+      // The QP accumulation WRAPS MODULO 52 (ffmpeg's qscale wrap,
+      // not a clamp — a +21 delta at QP 50 lands at 19).
+      qpRun = (((qpRun + mb.qpDelta) % 52) + 52) % 52
       const qpC = QP_SCALE_CR[Math.min(51, Math.max(0, qpRun + pps.chromaQpIndexOffset))]!
       merged.push({ mb, qpY: qpRun, qpC })
       mbQpRecords.push({ mb, qpY: qpRun, qpC })

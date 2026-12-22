@@ -125,6 +125,19 @@ export interface AvcInterWalkContext {
   colocatedField?: MotionField
   /** The colocated picture's POC (temporal direct's scaling). */
   colocatedPoc?: number
+  /** The colocated picture's list-0 POCs at ITS decode time
+   *  (temporal direct: the colocated refIdx indexes this list). */
+  colocatedList0Poc?: number[]
+  /** The colocated picture's list-1 POCs at ITS decode time. */
+  colocatedList1Poc?: number[]
+  /** The current picture's list-0 POCs (temporal direct remaps the
+   *  colocated block's reference into this list). */
+  list0Poc?: number[]
+  /** The current picture's POC (temporal direct's iTRb). */
+  currentPoc?: number
+  /** The SPS's direct_8x8_inference_flag (temporal direct's
+   *  colocated granularity; per-4×4 is rejected by name). */
+  direct8x8Inference?: boolean
 }
 
 /** Parse a slice NAL (I, P or B; header + data as far as this stage walks). */
@@ -432,10 +445,15 @@ export function* parseSlice(
             numRefIdxL0, numRefIdxL1,
             refListReorderingL1,
             directSpatialMvPred,
+            direct8x8Inference: inter?.direct8x8Inference ?? sps.direct8x8Inference,
             cabacInitIdc, refField, cache, sliceId,
             isBSlice,
             colocatedField: inter?.colocatedField,
             colocatedPoc: inter?.colocatedPoc,
+            colocatedList0Poc: inter?.colocatedList0Poc,
+            colocatedList1Poc: inter?.colocatedList1Poc,
+            list0Poc: inter?.list0Poc,
+            currentPoc: inter?.currentPoc,
           }
         : undefined,
     )

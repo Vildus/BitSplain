@@ -158,6 +158,13 @@ interface AvcSeqFrame {
   /** The finished per-4×4 motion field — the COLOCATED data the B
    *  slices' direct modes read (list 1's slot 0). */
   motionField?: MotionField
+  /** This picture's list-0 slot POCs at ITS decode time — temporal
+   *  direct maps a colocated block's refIdx (an index into the
+   *  COLOCATED picture's list) back to a picture, then forward into
+   *  the CURRENT picture's list 0. */
+  list0Pocs: number[]
+  /** This picture's list-1 slot POCs at its decode time. */
+  list1Pocs: number[]
 }
 
 /** The per-file sequence state: the decoded pictures, the short-term
@@ -465,6 +472,10 @@ export function openAvcSample(
         refField, cache, sliceId: sliceSeq++,
         colocatedField: preParsed?.isB ? preParsed.refList1[0]?.motionField : undefined,
         colocatedPoc: preParsed?.isB ? preParsed.refList1[0]?.poc : undefined,
+        colocatedList0Poc: preParsed?.isB ? preParsed.refList1[0]?.list0Pocs : undefined,
+        colocatedList1Poc: preParsed?.isB ? preParsed.refList1[0]?.list1Pocs : undefined,
+        list0Poc: preParsed?.refList.map((f) => f.poc),
+        currentPoc: preParsed?.poc,
       })
       let r = gen.next()
       while (!r.done) {
@@ -538,7 +549,7 @@ export function openAvcSample(
     // The adaptive marking runs against the PRE-current buffer
     // (§8.2.5.4), then this picture joins it.
     applyMmco(state, picNum, firstHeader.mmcoCommands)
-    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true, motionField: refField }
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true, motionField: refField, list0Pocs: refList.map((f) => f.poc), list1Pocs: isBSliceFrame ? refList1.map((f) => f.poc) : [] }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)
     state.shortRef.push(seqFrame)
@@ -703,6 +714,10 @@ function decodeFrameSilently(
       refField, cache, sliceId: sliceSeq++,
       colocatedField: preParsed?.isB ? preParsed.refList1[0]?.motionField : undefined,
       colocatedPoc: preParsed?.isB ? preParsed.refList1[0]?.poc : undefined,
+      colocatedList0Poc: preParsed?.isB ? preParsed.refList1[0]?.list0Pocs : undefined,
+      colocatedList1Poc: preParsed?.isB ? preParsed.refList1[0]?.list1Pocs : undefined,
+      list0Poc: preParsed?.refList.map((f) => f.poc),
+      currentPoc: preParsed?.poc,
     })
     let r = gen.next()
     while (!r.done) r = gen.next()
@@ -745,7 +760,7 @@ function decodeFrameSilently(
   state.prevFrameNum = first.frameNum
   if (nalRef !== 0) {
     applyMmco(state, picNum, first.mmcoCommands)
-    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField }
+    const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField, list0Pocs: refList.map((f) => f.poc), list1Pocs: first.sliceType % 5 === 1 ? refList1.map((f) => f.poc) : [] }
     if (isIdr) state.shortRef = []
     state.frames.set(sampleIndex, seqFrame)
     state.shortRef.push(seqFrame)

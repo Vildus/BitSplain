@@ -353,6 +353,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   exact order (p1/q1 corrections applied FIRST with the original
   p0/q0, each applied side incrementing tc, pix AT q0 — the p1 slot
   is base−stride, not base−2·stride).
+- **Temporal direct + cache/QP precedents (the temporal hunt):**
+  the mv_cache's not-yet-decoded slots keep the PREVIOUS MB's stale
+  motion (never zero placeholders), the 8×8 sub-ref stage writes
+  only the three NON-CORNER slots (the corner lands at the sub's
+  own mvd turn — a later sub's C candidate lands on that corner),
+  the colocated checks read the RSD representative rasters
+  {0,3,12,15} (not the quadrant origins — a split colocated block
+  carries different motion per half), and the per-MB QP
+  accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
+  never clamp).
 
 ---
 

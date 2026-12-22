@@ -447,11 +447,48 @@ dump, the MVP-input dump):
    line. Chroma stops after the delta (tc0+1).
 
 **S2 remaining, in order:**
-1. **Temporal direct (direct_spatial_mv_pred_flag 0)** — a named
-   rejection for now. The 242-frame test video is spatial; the
-   OTHER dev sample (the 2060-frame one) turned out to be TEMPORAL
-   (the earlier note that it was spatial was wrong) — its B frames
-   reject by name, its P/IDR chain verified fine.
+1. **Temporal direct: DONE (act IV below).**
+
+**S2 (B-slices) stage 4 landed — TEMPORAL DIRECT, the 2060-frame
+dev sample BYTE-EXACT (all 2060 frames)**: §8.4.1.2.3 — the colocated
+block's motion, its reference REMAPPED into the current picture's
+list 0 (JM's mapped_idx via picture identity; POCs identify pictures
+uniquely here), and the mvs scaled by the POC distance (mvL0 =
+(scale·colMv + 128) >> 8, mvL1 = mvL0 − colMv; the scale is JM's
+mvscale — iTRb/iTRp with C-truncated prescale). A colocated block
+with no reference (intra): zero-motion bipred on both slots 0. The
+colocated picture's list-0/list-1 POCs at ITS decode time cache on
+the sequence frame (the walk threads them); iTRp = 0 copies the
+motion unscaled. The B walk is BIN-EXACT over the whole 2060-frame
+video (73,329,619 decision bins vs the instrumented JM dump, zero
+divergences). direct_8x8_inference_flag 0 (per-4×4 colocated reads)
+still rejects by name — forbidden in High profile, unseen.
+
+The act-IV war story (each found by the bin/motion/picture diff
+drill — the walk stayed bin-exact throughout, every bug was pure
+computation):
+1. **The mv_cache's not-yet-decoded slots keep the PREVIOUS
+   macroblock's stale motion** (ffmpeg's fill_decode_caches touches
+   only the neighbor rows) — our placeholder ZEROED them, and a
+   later sub-partition's C candidate read (0,0) where both oracles
+   keep the stale value. The ref_idx stage also writes only the
+   THREE non-corner slots of each 8×8 (scan8[4i]+1/+8/+9) — the
+   quadrant's corner ref lands at the sub's own mvd turn, and a
+   later sub's C candidate lands exactly on that corner (its
+   already-read ref there flipped the match count and the median
+   rule).
+2. **The colocated checks read the RSD representative 4×4 — rasters
+   {0, 3, 12, 15} per quadrant, NOT the quadrant origins {0,2,8,10}**
+   (JM's RSD(x) = (x&2) ? x|1 : x&~1 — the right column of the top
+   row, the bottom row of the left column). An 8×4/4×8-split
+   colocated block carries different motion in its halves; reading
+   the origin quadrant missed the split (frame 36, MB 275; frame
+   1534's residuals).
+3. **The per-MB QP accumulation WRAPS MODULO 52, not clamps** — a
+   +21 mb_qp_delta at QP 50 lands at 19 (JM's T-dump showed qp=19
+   where our clamp sat at 51; ffmpeg: qscale > 51 → −52, < 0 → +52).
+   The clamp broke the intra16x16 DC scale for every MB after the
+   wrap point.
 
 ### The plan (user-approved decisions)
 
@@ -647,11 +684,8 @@ regenerate as needed; never referenced by committed code)
 
 ### Next steps (in order)
 
-1. **S2 act IV — temporal direct** (the 2060-frame dev sample's
-   direct form; the spatial form is done and the B sample is
-   242/242 byte-exact).
-2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
+1. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
    chips), S5 (playback).
-   (The committed B-frame fixture item is DONE — the high-cabac
-   corpus fixture already carries B frames and its test pins one
-   byte-exact against the .yuv oracle.)
+   (The committed B-frame fixtures are DONE — the high-cabac corpus
+   fixture pins a spatial-direct B byte-exact, and high-cabac-bt
+   (libx264 direct=temporal) pins the temporal form.)

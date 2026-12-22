@@ -58,6 +58,11 @@ def main():
     # also un-deblocks the references they predict from).
     make("high-cabac-p", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
                           "-crf", "22", "-bf", "0", "-g", "250"])
+    # High, CABAC, B frames with TEMPORAL direct (direct_spatial_mv_pred_flag 0)
+    # — the temporal-direct epic's fixture: the B frames derive their
+    # motion from the colocated picture scaled by the POC distance.
+    make("high-cabac-bt", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                            "-crf", "24", "-bf", "3", "-x264-params", "direct=temporal"])
     # Fragmented (moof/trun), classic sample tables absent.
     make("fragmented", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "24",
                         "-movflags", "frag_keyframe+empty_moov+default_base_moof"])

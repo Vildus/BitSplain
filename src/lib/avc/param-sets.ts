@@ -25,6 +25,9 @@ export interface AvcSps {
   picWidthInMbs: number
   picHeightInMapUnits: number
   frameMbsOnly: boolean
+  /** direct_8x8_inference_flag — the direct modes' colocated
+   *  granularity (true = per 8×8; the only form implemented). */
+  direct8x8Inference: boolean
   /** The cropped display size, in pixels. */
   width: number
   height: number
@@ -175,7 +178,7 @@ export function* parseSps(
   if (!frameMbsOnly) {
     yield* u(1, 'mb_adaptive_frame_field_flag', (v) => (v ? 'macroblocks may switch frame/field' : 'whole pictures are frame or field'))
   }
-  yield* u(1, 'direct_8x8_inference_flag', (v) => (v ? 'direct-mode motion uses 8×8 blocks' : 'direct-mode motion uses the coarser inference'))
+  const direct8x8Inference = yield* u(1, 'direct_8x8_inference_flag', (v) => (v ? 'direct-mode motion uses 8×8 blocks' : 'direct-mode motion uses the coarser inference'))
   let cropLeft = 0
   let cropRight = 0
   let cropTop = 0
@@ -220,6 +223,7 @@ export function* parseSps(
     picWidthInMbs: picWidthInMbsMinus1 + 1,
     picHeightInMapUnits: picHeightInMapUnitsMinus1 + 1,
     frameMbsOnly: frameMbsOnly === 1,
+    direct8x8Inference: direct8x8Inference === 1,
     width,
     height,
     frameCropLeft: cropLeft,

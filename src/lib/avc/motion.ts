@@ -623,14 +623,24 @@ export function deriveDirectCandidates(cache: MotionCache): AvcDirectCandidates 
   return out
 }
 
+/** The RSD representative 4×4 per 8×8 quadrant (JM's
+ *  `RSD(x) = (x & 2) ? (x | 1) : (x & ~1)` on the quadrant's top-left
+ *  4×4 position): q0 → raster 0, q1 → the RIGHT column of the top
+ *  row (raster 3), q2 → the BOTTOM row of the left column (raster
+ *  12), q3 → the bottom-right (raster 15). NOT the quadrant's
+ *  top-left — a colocated 8×4/4×8 split carries different motion in
+ *  the two halves, and the colocated checks read exactly this
+ *  representative. */
+const RSD_RASTER: readonly number[] = [0, 3, 12, 15]
+
 /** The colocated "moving" check for one 8×8 sub (JM's
- *  get_colocated_info_8x8, the RSD-representative top-left 4×4):
+ *  get_colocated_info_8x8, the RSD-representative 4×4):
  *  colZero = the colocated quadrant sits still — list-0 ref 0 with
  *  |mv| ≤ 1 both axes, or list-0 unused with list-1 ref 0 and |mv|
  *  ≤ 1. (A long-term colocated always counts as moving.) */
 export function colocatedColZero(colocated: MotionField, mbIndex: number, quadrant: number): boolean {
   const rb = mbIndex * 4 + quadrant
-  const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4]!
+  const raster = mbIndex * 16 + RSD_RASTER[quadrant]!
   const tiny = (x: number, y: number): boolean => Math.abs(x) <= 1 && Math.abs(y) <= 1
   const l0 = colocated.refIdx[0]![rb]!
   const l1 = colocated.refIdx[1]![rb]!
@@ -739,6 +749,157 @@ export function applyDirectSub(
     }
   }
   return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero }
+}
+
+/** The temporal direct inputs: everything §8.4.1.2.3's derivation
+ *  needs beyond the colocated motion field itself. */
+export interface AvcTemporalDirectInputs {
+  colocated: MotionField
+  /** The colocated picture's list-0 POCs at ITS decode time (the
+   *  refIdx the colocated blocks carry indexes THIS list). */
+  colocatedList0Poc: number[]
+  /** The colocated picture's list-1 POCs at ITS decode time. */
+  colocatedList1Poc: number[]
+  /** The current picture's list-0 POCs (the colocated block's
+   *  reference is re-found here — the "mapping"). */
+  list0Poc: number[]
+  /** The current picture's POC (iTRb) and the colocated's (L1[0],
+   *  iTRp) — the POC-distance scaling. */
+  currentPoc: number
+  colocatedPoc: number
+  /** This slice's num_ref_idx_l0_active — the mapping only searches
+   *  the ACTIVE entries (JM's imin(num_ref_idx_active, listXsize)). */
+  numRefsL0: number
+}
+
+/** One 8×8 direct sub's TEMPORAL derivation (§8.4.1.2.3, JM's
+ *  update_direct_mv_info_temporal / ffmpeg's
+ *  pred_temp_direct_motion, the progressive + direct_8x8_inference
+ *  form): the colocated block's motion, its reference REMAPPED into
+ *  the current picture's list 0, and the mvs scaled by the POC
+ *  distance (mvL0 = scale·mvCol, mvL1 = mvL0 − mvCol — the L1
+ *  prediction lands on the same place in the colocated picture).
+ *  A colocated block with no reference at all (intra): zero-motion
+ *  bipred on both lists' slot 0. Writes the same caches and field
+ *  slots as the spatial form. */
+export function applyTemporalDirectSub(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  quadrant: number,
+  t: AvcTemporalDirectInputs,
+  /** Write the derived motion into the picture field? False for a
+   *  B_8x8's NON-direct quadrants (their records own the field). */
+  writeField: boolean = true,
+): AvcDirectSub {
+  const rb = mbIndex * 4 + quadrant
+  // The colocated mv read at the RSD representative 4×4 (JM's
+  // mv_info[RSD(j)][RSD(i)] — rasters {0,3,12,15} per quadrant, not
+  // the quadrant origins: an 8×4/4×8-split colocated block carries
+  // different motion in its halves).
+  const raster = mbIndex * 16 + RSD_RASTER[quadrant]!
+  // Which list the colocated block used: L0 unless it is unused.
+  const colRef0 = t.colocated.refIdx[0]![rb]!
+  const colRef1 = t.colocated.refIdx[1]![rb]!
+  const refList: 0 | 1 = colRef0 === -1 ? 1 : 0
+  const colRefIdx = refList === 0 ? colRef0 : colRef1
+  let l0RefIdx: number
+  let l1RefIdx: number
+  let mvL0X = 0
+  let mvL0Y = 0
+  let mvL1X = 0
+  let mvL1Y = 0
+  if (colRefIdx === -1) {
+    // The colocated block references nothing (intra or unused):
+    // zero-motion bipred on both lists' slot 0.
+    l0RefIdx = 0
+    l1RefIdx = 0
+  } else {
+    // The colocated block's reference PICTURE, re-found in the
+    // current picture's list 0 (JM's mapped_idx: a POINTER
+    // comparison; POCs identify pictures just as uniquely here).
+    const colPoc = (refList === 0 ? t.colocatedList0Poc : t.colocatedList1Poc)[colRefIdx]
+    if (colPoc === undefined) {
+      throw new Error(`temporal direct: the colocated block's list-${refList} reference ${colRefIdx} is not in the colocated picture's list`)
+    }
+    let mappedIdx = -1
+    const search = Math.min(t.numRefsL0, t.list0Poc.length)
+    for (let i = 0; i < search; i++) {
+      if (t.list0Poc[i] === colPoc) {
+        mappedIdx = i
+        break
+      }
+    }
+    if (mappedIdx < 0) {
+      throw new Error(`temporal direct: the colocated block's reference (POC ${colPoc}) is not in this picture's list 0 — only the first ${search} entries were searched`)
+    }
+    // The POC-distance scale (JM's mvscale / fill_wp_params form):
+    // iTRb = current − L0[mapped], iTRp = L1[0] − L0[mapped];
+    // prescale with C truncation, then clip((iTRb·prescale + 32) >> 6).
+    const l0Poc = t.list0Poc[mappedIdx]!
+    const iTRb = clip3n(-128, 127, t.currentPoc - l0Poc)
+    const iTRp = clip3n(-128, 127, t.colocatedPoc - l0Poc)
+    const colMvX = t.colocated.mvX[refList]![raster]!
+    const colMvY = t.colocated.mvY[refList]![raster]!
+    l0RefIdx = mappedIdx
+    l1RefIdx = 0
+    if (iTRp === 0) {
+      // JM's mvscale 9999: no distance — copy the colocated motion,
+      // the L1 prediction is zero.
+      mvL0X = colMvX
+      mvL0Y = colMvY
+    } else {
+      const prescale = Math.trunc((16384 + Math.abs(Math.trunc(iTRp / 2))) / iTRp)
+      const scale = clip3n(-1024, 1023, (iTRb * prescale + 32) >> 6)
+      mvL0X = toShort((scale * colMvX + 128) >> 8)
+      mvL0Y = toShort((scale * colMvY + 128) >> 8)
+      mvL1X = toShort(mvL0X - colMvX)
+      mvL1Y = toShort(mvL0Y - colMvY)
+    }
+  }
+  // The same cache/field writes as the spatial form.
+  const base = SCAN8[quadrant * 4]!
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    const mx = list === 0 ? mvL0X : mvL1X
+    const my = list === 0 ? mvL0Y : mvL1Y
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 2; c++) {
+        const slot = base + r * 8 + c
+        cache.ref[list]![slot] = ref
+        cache.mvX[list]![slot] = mx
+        cache.mvY[list]![slot] = my
+        cache.mvdAbsX[list]![slot] = 0
+        cache.mvdAbsY[list]![slot] = 0
+        cache.direct[slot] = 1
+      }
+    }
+  }
+  if (writeField) {
+    field.refIdx[0]![rb] = l0RefIdx
+    field.refIdx[1]![rb] = l1RefIdx
+    field.direct[rb] = 1
+    for (let s = 0; s < 4; s++) {
+      const raster2 = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
+      field.mvX[0]![raster2] = mvL0X
+      field.mvY[0]![raster2] = mvL0Y
+      field.mvX[1]![raster2] = mvL1X
+      field.mvY[1]![raster2] = mvL1Y
+      field.mvdAbsX[0]![raster2] = 0
+      field.mvdAbsY[0]![raster2] = 0
+      field.mvdAbsX[1]![raster2] = 0
+      field.mvdAbsY[1]![raster2] = 0
+    }
+  }
+  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero: false }
+}
+
+/** JM's int16 wrap (the (short) casts on the scaled motion). */
+function toShort(v: number): number {
+  return (v << 16) >> 16
+}
+function clip3n(lo: number, hi: number, v: number): number {
+  return v < lo ? lo : v > hi ? hi : v
 }
 
 export function predictMvSkip(field: MotionField, mbIndex: number): AvcMvpDerivation {  const mbW = field.mbW

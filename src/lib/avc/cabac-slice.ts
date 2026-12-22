@@ -62,7 +62,9 @@ import {
   isDirect,
   deriveDirectCandidates,
   applyDirectSub,
+  applyTemporalDirectSub,
   type AvcDirectSub,
+  type AvcTemporalDirectInputs,
   type AvcMbInter,
   type AvcMbPartition,
   type AvcMvpDerivation,
@@ -111,10 +113,22 @@ export interface CabacInterContext {
   numRefIdxL1: number
   refListReorderingL1: AvcRefListReorder[]
   directSpatialMvPred: boolean
+  /** The SPS's direct_8x8_inference_flag (the temporal form's
+   *  colocated granularity — per 8×8 is the only one implemented). */
+  direct8x8Inference: boolean
   /** The colocated picture's finished motion field (list 1 slot 0)
    *  — the direct modes' data source. */
   colocatedField?: MotionField
   colocatedPoc?: number
+  /** The current picture's list-0 POCs (temporal direct remaps the
+   *  colocated block's reference into this list). */
+  list0Poc?: number[]
+  /** The current picture's POC (temporal direct's iTRb). */
+  currentPoc?: number
+  /** The colocated picture's list-0 POCs at ITS decode time. */
+  colocatedList0Poc?: number[]
+  /** The colocated picture's list-1 POCs at ITS decode time. */
+  colocatedList1Poc?: number[]
 }
 
 /** The per-category residual context bases (ffmpeg's frame-picture
@@ -127,9 +141,6 @@ const ABS_BASE: readonly number[] = [0, 1, 2, 3, 4, 5].map((c) => ABS_LEVEL_OFFS
 /** The scans as natural-index tables: scan[s] = the coefficient
  *  array position of scan index s (from the reconstruction's
  *  canonical [x, y] tables — ONE source for CAVLC and CABAC). */
-const clip3 = (lo: number, hi: number, v: number): number => (v < lo ? lo : v > hi ? hi : v)
-
-
 /** The CABAC macroblock-layer walk. `map` translates copy-space bits
  *  to file bits (the emulation-prevention origin table); `startBit`
  *  is slice_data's first bit in copy space (the engine's 9-bit init
@@ -203,6 +214,36 @@ export function walkCabacMbLayer(
     const b = engine.decodeTerminate(rec)
     elBins.push(rec)
     return b
+  }
+
+  /** The direct derivation (§8.4.1.2) for all four quadrants — SPATIAL
+   *  from the neighbor candidates + the colocated colZero, TEMPORAL
+   *  from the colocated picture's motion remapped into this
+   *  picture's list 0 and scaled by the POC distance (§8.4.1.2.3).
+   *  `writeMask` (the B_8x8 form) keeps the NON-direct quadrants
+   *  from writing the field — their records own their slots (the
+   *  cache fills still run: they feed the other subs' ref
+   *  contexts). */
+  const directSubsFor = (mbIndex: number, useCache: MotionCache, writeMask?: boolean[]): AvcDirectSub[] => {
+    const fld = inter!.refField
+    const wq = (q: number): boolean => (writeMask ? writeMask[q]! : true)
+    if (!inter!.directSpatialMvPred) {
+      if (!inter!.colocatedField || !inter!.list0Poc || inter!.currentPoc === undefined || inter!.colocatedPoc === undefined) {
+        throw new Error('temporal direct: the colocated picture and the current list-0 POCs must be threaded into the walk (the mp4 model pre-parse provides them)')
+      }
+      const t: AvcTemporalDirectInputs = {
+        colocated: inter!.colocatedField,
+        colocatedList0Poc: inter!.colocatedList0Poc ?? [],
+        colocatedList1Poc: inter!.colocatedList1Poc ?? [],
+        list0Poc: inter!.list0Poc,
+        currentPoc: inter!.currentPoc,
+        colocatedPoc: inter!.colocatedPoc,
+        numRefsL0: inter!.numRefIdxL0,
+      }
+      return [0, 1, 2, 3].map((q) => applyTemporalDirectSub(useCache, fld, mbIndex, q, t, wq(q)))
+    }
+    const cand = deriveDirectCandidates(useCache)
+    return [0, 1, 2, 3].map((q) => applyDirectSub(useCache, fld, mbIndex, q, cand, inter!.colocatedField, wq(q)))
   }
 
   /** Close the current syntax element into a code record (the bins as
@@ -314,11 +355,11 @@ export function walkCabacMbLayer(
       const skipCtx =
         (leftType !== 0 && !isSkip(leftType) ? 1 : 0) + (topType !== 0 && !isSkip(topType) ? 1 : 0)
       const isB = inter.isBSlice
-      if (isB && !inter.directSpatialMvPred) {
-        // Temporal direct: a later stage (the B test video is
-        // spatial — direct_spatial_mv_pred_flag 1; the 2060-frame
-        // dev sample is the temporal one).
-        throw new Error('B_Skip with TEMPORAL direct prediction (direct_spatial_mv_pred_flag 0) is not decoded yet — only the spatial form')
+      if (isB && !inter.directSpatialMvPred && !inter.direct8x8Inference) {
+        // The one temporal form out of scope: direct_8x8_inference 0
+        // derives per 4×4 (forbidden in High profile, unseen in the
+        // wild) — named, never garbage-parsed.
+        throw new Error('TEMPORAL direct with direct_8x8_inference_flag 0 (per-4×4 colocated reads) is not decoded yet')
       }
       // The bin's polarity: 1 = SKIPPED (JM's read_skip_flag:
       // value1 = bin != 1, and value1 = 0 means "read no mb_type" —
@@ -338,8 +379,7 @@ export function walkCabacMbLayer(
           //      direct derivation per 8×8 quadrant. ----
           const bcache = inter.cache
           fillMotionCaches(field, bcache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1 | MB_SKIP)
-          const cand = deriveDirectCandidates(bcache)
-          const subs = [0, 1, 2, 3].map((q) => applyDirectSub(bcache, field, mbIndex, q, cand, inter.colocatedField))
+          const subs = directSubsFor(mbIndex, bcache)
           const useL0 = subs.some((s) => s.l0RefIdx >= 0)
           const useL1 = subs.some((s) => s.l1RefIdx >= 0)
           mb.inter = {
@@ -567,7 +607,6 @@ export function walkCabacMbLayer(
       // ================= The B-slice partition machinery =================
       const field = inter!.refField
       const cache = inter!.cache
-      const colocated = inter!.colocatedField
       const numRefsL0 = inter!.numRefIdxL0
       const numRefsL1 = inter!.numRefIdxL1
 
@@ -623,11 +662,10 @@ export function walkCabacMbLayer(
       const bType = pRawType
 
       /** The direct derivation for all four quadrants (shared by
-       *  B_Direct_16x16, B_Skip and B_8x8's direct subs). */
-      const runDirect = (): AvcDirectSub[] => {
-        const cand = deriveDirectCandidates(cache)
-        return [0, 1, 2, 3].map((q) => applyDirectSub(cache, field, mbIndex, q, cand, colocated))
-      }
+       *  B_Direct_16x16, B_Skip and B_8x8's direct subs) — spatial
+       *  or temporal, per the slice's direct_spatial_mv_pred_flag. */
+      const runDirect = (writeMask?: boolean[]): AvcDirectSub[] =>
+        directSubsFor(mbIndex, cache, writeMask)
       /** One direct quadrant's partition record. */
       const directRecord = (quadrant: number, s: AvcDirectSub): AvcMbPartition => {
         const raster = GROUPED_TO_RASTER[quadrant * 4]!
@@ -699,19 +737,21 @@ export function walkCabacMbLayer(
           const slot = SCAN8[n]!
           cache.ref[0]![slot] = PART_NOT_AVAILABLE
           cache.ref[1]![slot] = PART_NOT_AVAILABLE
-          cache.mvX[0]![slot] = 0
-          cache.mvY[0]![slot] = 0
-          cache.mvX[1]![slot] = 0
-          cache.mvY[1]![slot] = 0
+          // NOT the motion: ffmpeg's mv_cache keeps the PREVIOUS
+          // macroblock's stale values in the not-yet-decoded slots
+          // (fill_decode_caches touches only the neighbor rows), and
+          // a later sub-partition's C candidate reads exactly that
+          // stale value — zeroing it diverged from both oracles (the
+          // 2060-frame sample's frame 36, MB 275: C read (0,0) where
+          // the stale/JM-diagonal value was (−8,−123)).
         }
         // The direct subs' fills (before the refs). The derivation
         // runs for ALL four quadrants (the cache fills feed the
         // other subs' ref contexts), but only the DIRECT quadrants
         // write the field — the non-direct subs' partition records
         // own their field slots.
-        const dCand = deriveDirectCandidates(cache)
-        const directSubs: (AvcDirectSub | undefined)[] = subMbTypes.map((s, i) =>
-          s === 0 ? applyDirectSub(cache, field, mbIndex, i, dCand, colocated, true) : applyDirectSub(cache, field, mbIndex, i, dCand, colocated, false))
+        const writeMask = subMbTypes.map((s) => s === 0)
+        const directSubs: AvcDirectSub[] = directSubsFor(mbIndex, cache, writeMask)
         // The current MB's OWN direct markers, per sub type (ffmpeg's
         // fill_rectangle of direct_cache after the direct fills — a
         // stale marker from the previous MB would wrongly exclude a
@@ -750,8 +790,11 @@ export function walkCabacMbLayer(
               code(`ref_idx_l${list}[${4 * i}]`, refIdx, `this 8×8 sub-macroblock reads list-${list} reference picture ${refIdx}`)
             }
             subRefs[i]![list] = refIdx
+            // ffmpeg's B_8x8 ref stage: only the three non-corner
+            // slots (scan8[4i]+1/+8/+9) — the corner keeps its stale
+            // value until the sub's own mvd turn (stage 2 writes it).
             fillSlots(4 * i, 2, 2, (slot) => {
-              cache.ref[list]![slot] = refIdx
+              if (slot !== SCAN8[4 * i]) cache.ref[list]![slot] = refIdx
             })
           }
         }
@@ -766,6 +809,9 @@ export function walkCabacMbLayer(
             const subH = sub === 1 || sub === 2 || sub === 3 || sub === 5 || sub === 7 || sub === 9 ? 2 : 1
             const subCount = sub <= 3 ? 1 : sub <= 9 ? 2 : 4
             const refIdx = subRefs[i]![list] ?? 0
+            // ffmpeg's mvd loop writes the quadrant's corner ref at
+            // the sub's own turn (the ref stage deferred it).
+            cache.ref[list]![SCAN8[4 * i]!] = refIdx
             for (let j = 0; j < subCount; j++) {
               const block = 4 * i + blockWidth * j
               const mvp = predictMv(cache, list, block, blockWidth, refIdx)
@@ -982,12 +1028,13 @@ export function walkCabacMbLayer(
       fillMotionCaches(field, cache, mbIndex, flags)
       // The not-yet-decoded right 8×8s' top pairs: their slots read
       // as unavailable with zero MV/mvd — the LEFT-half sub-partitions'
-      // C candidates (§6.4.9's "not yet decoded" rule).
+      // C candidates (§6.4.9's "not yet decoded" rule). The MOTION
+      // is NOT zeroed — ffmpeg's mv_cache keeps the previous
+      // macroblock's stale values in the not-yet-decoded slots, and
+      // a later sub-partition's C candidate reads exactly that value.
       for (const n of [4, 5, 12, 13]) {
         const slot = SCAN8[n]!
         cache.ref[0]![slot] = PART_NOT_AVAILABLE
-        cache.mvX[0]![slot] = 0
-        cache.mvY[0]![slot] = 0
         cache.mvdAbsX[0]![slot] = 0
         cache.mvdAbsY[0]![slot] = 0
       }
@@ -1055,6 +1102,9 @@ export function walkCabacMbLayer(
         cacheW: number
         cacheH: number
         predict: (refIdx: number) => AvcMvpDerivation
+        /** A P_8x8's 8×8 sub-mb ref (ffmpeg defers the quadrant's
+         *  corner slot to the sub's mvd turn — see readRef). */
+        sub8x8?: boolean
       }
       /** Read ONE partition's ref_idx (filling its cache slots). */
       const readRef = (spec: PartSpec): number => {
@@ -1062,8 +1112,16 @@ export function walkCabacMbLayer(
         if (numRefs > 1) {
           code(`ref_idx_l0[${spec.block}]`, refIdx, `this partition reads reference picture ${refIdx} of list 0`)
         }
+        // ffmpeg's P_8x8 ref stage writes only the THREE non-corner
+        // slots of each 8×8 (scan8[4i]+1/+8/+9) — the quadrant's
+        // top-left corner keeps its stale value until the sub's own
+        // mvd turn (the corner write rides in the mvd loop). A later
+        // sub-partition's C candidate lands exactly on that corner;
+        // seeing the already-read ref there flipped the match count
+        // and the median rule. The non-sub shapes (16x16/16x8/8x16)
+        // write their whole area immediately, exactly as ffmpeg.
         fillSlots(spec.block, spec.cacheW, spec.cacheH, (slot) => {
-          cache.ref[0]![slot] = refIdx
+          if (!(spec.sub8x8 && slot === SCAN8[spec.block])) cache.ref[0]![slot] = refIdx
         })
         return refIdx
       }
@@ -1148,7 +1206,7 @@ export function walkCabacMbLayer(
         const dummyMvp: AvcMvpDerivation = { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'median', mvpX: 0, mvpY: 0 }
         const subRefs: number[] = []
         for (let i = 0; i < 4; i++) {
-          subRefs.push(readRef({ block: 4 * i, w4: 2, h4: 2, cacheW: 2, cacheH: 2, predict: () => dummyMvp }))
+          subRefs.push(readRef({ block: 4 * i, w4: 2, h4: 2, cacheW: 2, cacheH: 2, predict: () => dummyMvp, sub8x8: true }))
         }
         for (let i = 0; i < 4; i++) {
           const sub = subMbTypes[i]!
@@ -1157,6 +1215,9 @@ export function walkCabacMbLayer(
           // P_L0_8x8 is one partition; 8x4/4x8 are two; P_L0_4x4 is
           // FOUR (the old `sub === 0 ? 1 : 2` under-read 4x4s).
           const subCount = sub === 0 ? 1 : sub === 3 ? 4 : 2
+          // ffmpeg's mvd loop writes the quadrant's corner ref at the
+          // sub's own turn (the ref stage deferred it — see readRef).
+          cache.ref[0]![SCAN8[4 * i]!] = subRefs[i]!
           for (let j = 0; j < subCount; j++) {
             const block = 4 * i + blockWidth * j
             parts.push(readMvdPart({
@@ -1318,7 +1379,10 @@ export function walkCabacMbLayer(
         const d = val & 1 ? (val + 1) >> 1 : -((val + 1) >> 1)
         mb.qpDelta = d
         lastQscaleDiff = d
-        qpY = clip3(0, 51, qpY + d)
+        // The QP accumulation WRAPS MODULO 52 (ffmpeg: qscale > 51 →
+        // −52, < 0 → +52) — NOT a clamp. A +21 delta at QP 50 lands
+        // at 19, not 51.
+        qpY = (((qpY + d) % 52) + 52) % 52
         code('mb_qp_delta', d, `${d >= 0 ? '+' : '−'}${Math.abs(d)} from the running quantizer (now ${qpY})`)
       } else {
         lastQscaleDiff = 0

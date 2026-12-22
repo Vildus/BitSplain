@@ -209,6 +209,54 @@ describe('opening AVC samples (S3, act I)', () => {
     expect(fields.some((f) => f.startsWith('ref_pic_list_reordering_flag_l1='))).toBe(true)
   })
 
+  it('a TEMPORAL-direct B frame decodes byte-exact against the ffmpeg oracle (S2 act IV)', () => {
+    const bytes = readFixture('high-cabac-bt.mp4')
+    const m = decodeMp4(bytes, 'bt.mp4')
+    // The fixture's B samples: sample 2 is TEMPORAL direct
+    // (direct_spatial_mv_pred_flag 0), sample 3 spatial — x264's
+    // direct=temporal still leaves spatial on the odd frame.
+    const fields = headerFields(bytes, 2)
+    const spatial = fields.find((f) => f.startsWith('direct_spatial_mv_pred_flag='))
+    expect(spatial).toBe('direct_spatial_mv_pred_flag=0')
+    // Byte-exact against the display-ordered oracle: the fixture's 4
+    // samples decode as POC 0,2,1,3 — display index = POC (2-bit lsb
+    // wrap; the IDR resets).
+    const oracle = readFileSync(join(dir, 'high-cabac-bt.yuv'))
+    const track = m.videoTrack!
+    const sps = track.avcC!.parsedSps[0]!
+    const w = sps.picWidthInMbs * 16
+    const frameSize = w * (sps.picHeightInMapUnits * 16) * 3 / 2
+    let msb = 0, prevLsb = -1
+    const maxPocLsb = 1 << (sps.log2MaxPicOrderCntLsbMinus4 + 4)
+    const pocs: number[] = []
+    for (let i = 0; i < track.samples.length; i++) {
+      const sample = track.samples[i]!
+      const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, track.avcC!.lengthSizeMinusOne + 1)
+      const gen = parseSlice(bytes, nals.find(n => n.type === 1 || n.type === 5)!, sps, track.avcC!.parsedPps[0]!,
+        { refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits), cache: newMotionCache(), sliceId: 0, stopAfterHeader: true })
+      let r = gen.next()
+      while (!r.done) r = gen.next()
+      const lsb = r.value.picOrderCntLsb
+      if (nals.some(n => n.type === 5)) { msb = 0; prevLsb = -1 }
+      else if (prevLsb >= 0) {
+        if (lsb < prevLsb && prevLsb - lsb >= maxPocLsb / 2) msb += maxPocLsb
+        else if (lsb > prevLsb && prevLsb - lsb < -maxPocLsb / 2) msb -= maxPocLsb
+      }
+      pocs.push(msb + lsb)
+      prevLsb = lsb
+    }
+    const sorted = [...pocs].sort((a, b) => a - b)
+    for (let i = 0; i < track.samples.length; i++) {
+      const f = openAvcSample(m, bytes, i).frame.frameFiltered
+      const base = sorted.indexOf(pocs[i]!) * frameSize
+      let bad = 0
+      for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+        if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+      }
+      expect(bad, `sample ${i} byte-exact vs the ffmpeg oracle`).toBe(0)
+    }
+  })
+
   it('inter samples fail loudly, naming the stage', () => {
     const baseline = readFixture('baseline-cavlc.mp4')
     const m2 = decodeMp4(baseline, 'b.mp4')
