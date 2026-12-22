@@ -41,21 +41,40 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('bitstream-panel')).toContainText('isom')
   })
 
-  test('clicking a P frame of the BASELINE (CAVLC) video fails visibly — the named error', async ({ page }) => {
+  test('clicking a P frame of the BASELINE (CAVLC) video opens its inter decode (S3.5)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-baseline').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
 
-    // The P frames are CAVLC inter — out of scope by name (S1/S2
-    // implemented the CABAC inter walk). The click must FAIL
-    // VISIBLY: the sidebar's rose box names the rejection, never a
-    // silent no-op.
+    // The P frames are CAVLC inter — formerly the named rejection
+    // ("CAVLC P slices are not decoded yet"), now a full inter walk.
     await page.locator('[data-testid="mp4-sample-1"]').click()
-    await expect(page.getByTestId('mp4-open-error')).toBeVisible()
-    await expect(page.getByTestId('mp4-open-error')).toContainText('CAVLC P slices are not decoded yet')
+    // The timeline now walks the P frame's decode (the container
+    // steps are replaced).
+    const steps = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      return {
+        types: [...new Set(timeline.steps.map((s: { type: string }) => s.type))],
+        count: timeline.steps.length,
+      }
+    })
+    expect(steps.count).toBeGreaterThan(400)
+    expect(steps.types).toContain('avc:mb')
+    expect(steps.types).toContain('avc:cavlc') // the residual VLC reads
+    expect(steps.types).not.toContain('mp4:box') // the container is gone
+    // No error state — the rose box is GONE (the rejection's remnant).
+    await expect(page.getByTestId('mp4-open-error')).toHaveCount(0)
+    // The Motion tab carries the P frame's vectors.
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-motion-panel')).toContainText('P-frame motion')
 
-    // A subsequent SUCCESSFUL open clears the error (the box must
-    // not outlive its cause).
+    // A subsequent open of the I frame clears nothing (both stay
+    // working — the shared picture cache).
+    await page.getByTestId('mp4-back-to-container').click()
     await page.locator('[data-testid="mp4-sample-0"]').click()
     await expect(page.getByTestId('mp4-open-error')).toHaveCount(0)
   })

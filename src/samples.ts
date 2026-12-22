@@ -285,8 +285,8 @@ export const SAMPLES: SampleInfo[] = [
     fileName: 'sample-mp4.mp4',
     title: 'MP4: AVC video',
     description:
-      'A four-frame baseline-profile video: the ISO-BMFF box tree walks box by box (moov, the tracks, the sample tables, the avcC record with the SPS and PPS), the sidebar\'s tree mirrors it and jumps anywhere, and the video track\'s samples — extracted byte-exactly, verified against ffmpeg\'s elementary stream — list with their I-frames marked. The AVC decode of the samples arrives in the next stages.',
-    tags: ['mp4', 'avc', 'container'],
+      'A four-frame baseline-profile video: the ISO-BMFF box tree walks box by box (moov, the tracks, the sample tables, the avcC record with the SPS and PPS), the sidebar\'s tree mirrors it and jumps anywhere, and the video track\'s samples — extracted byte-exactly, verified against ffmpeg\'s elementary stream — list with their I-frames marked. Every sample decodes: the I-frame\'s CAVLC intra walk and the P frames\' CAVLC inter walk (mb_skip_run runs, Exp-Golomb mvd reads, the Table 9-4 inter CBP) — byte-exact with ffmpeg\'s decode, and the P frames carry the Motion tab\'s vector map.',
+    tags: ['mp4', 'avc', 'cavlc', 'container'],
   },
   {
     id: 'mp4-cabac',

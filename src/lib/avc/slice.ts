@@ -11,6 +11,7 @@ import type { AvcSps, AvcPps } from './param-sets'
 import { parseMbLayer, INTRA_16x16_MODES, INTRA_CHROMA_MODES, type AvcMb } from './mb-layer'
 import { CavlcReader } from './cavlc'
 import { walkCabacMbLayer } from './cabac-slice'
+import { walkCavlcInterMbLayer } from './cavlc-inter'
 import { MotionField, newMotionCache, type MotionCache } from './motion'
 
 /** One reference-picture-list reordering command (§7.3.3.1.1). */
@@ -485,11 +486,86 @@ export function* parseSlice(
     }
   }
 
-  // ---- CAVLC P slices are not decoded yet: only CABAC inter slices
-  //      have a walk (S1). The rejection is NAMED, per the
-  //      house rule — a silent garbage parse is a lie. ----
+  // ---- CAVLC inter slices (P and B): the inter walk — the mirror
+  //      of the CABAC one, the reads as Exp-Golomb codes. The I
+  //      slice stays on the parseMbLayer loop below. ----
   if (isPSlice || isBSlice) {
-    throw new Error(`CAVLC ${isBSlice ? 'B' : 'P'} slices are not decoded yet — only CABAC inter slices walk (the inter-prediction epic, S1/S2 cover CABAC)`)
+    if (inter?.stopAfterHeader) {
+      // The pre-pass: header only, no macroblock walk (the walk must
+      // not run — the reference-closure simulation reads headers, and
+      // its throwaway motion field would poison nothing but cost a
+      // full walk's time).
+      return {
+        firstMbInSlice: firstMb.value,
+        sliceType: sliceType.value,
+        picParameterSetId: ppsId.value,
+        frameNum: frameNum.value,
+        idrPicId,
+        picOrderCntLsb,
+        qpDelta,
+        deblockDisabled,
+        deblockAlphaOffset,
+        deblockBetaOffset,
+        isIdr,
+        mbCount: 0,
+        sliceDataConsumed: false,
+        mbs: [],
+        deblockIdc,
+        numRefIdxL0,
+        numRefIdxL1,
+        refListReorderingL1,
+        directSpatialMvPred,
+        refListReordering,
+        weightTable,
+        cabacInitIdc,
+        mmcoCommands,
+      }
+    }
+    const walked = walkCavlcInterMbLayer(
+      rbsp, reader.position, firstMb.value, mbW, mbH, pps, sps,
+      Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + qpDelta)),
+      map,
+      {
+        numRefIdxL0, numRefIdxL1,
+        directSpatialMvPred,
+        direct8x8Inference: inter?.direct8x8Inference ?? sps.direct8x8Inference,
+        refField, cache, sliceId,
+        isBSlice,
+        colocatedField: inter?.colocatedField,
+        colocatedPoc: inter?.colocatedPoc,
+        colocatedList0Poc: inter?.colocatedList0Poc,
+        colocatedList1Poc: inter?.colocatedList1Poc,
+        list0Poc: inter?.list0Poc,
+        currentPoc: inter?.currentPoc,
+      },
+    )
+    for (const s of walked.steps) yield s
+    const cavlcEnd = new CavlcReader(rbsp, reader.position)
+    return {
+      firstMbInSlice: firstMb.value,
+      sliceType: sliceType.value,
+      picParameterSetId: ppsId.value,
+      frameNum: frameNum.value,
+      idrPicId,
+      picOrderCntLsb,
+      qpDelta,
+      deblockDisabled,
+      deblockAlphaOffset,
+      deblockBetaOffset,
+      isIdr,
+      mbCount: walked.mbs.length,
+      sliceDataConsumed: !cavlcEnd.moreData(),
+      mbs: walked.mbs,
+      deblockIdc,
+      numRefIdxL0,
+      numRefIdxL1,
+      refListReorderingL1,
+      directSpatialMvPred,
+      refListReordering,
+      weightTable,
+      cabacInitIdc,
+      mmcoCommands,
+    }
   }
 
   const cavlc = new CavlcReader(rbsp, reader.position)

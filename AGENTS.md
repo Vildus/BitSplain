@@ -317,9 +317,13 @@ decision like these is made, append it here AND tell the user (§1.8).
   prose order:** per partition shape, ALL ref_idx reads first, THEN
   the mvd pairs; P_8x8 reads the four sub-mb refs then the
   sub-partition mvds; inter MBs read coded_block_pattern →
-  transform_size_8x8_flag → mb_qp_delta. Inter decode is
-  CABAC-only — CAVLC P slices are rejected by name ("CAVLC P slices
-  are not decoded yet"), never garbage-parsed.
+  transform_size_8x8_flag → mb_qp_delta. Both entropy modes walk
+  inter: CABAC (S1/S2) and CAVLC (S3.5, `cavlc-inter.ts` — the
+  structural mirror of `walkCabacMbLayer` over the SAME motion
+  library; the reads are ue/se/me, the framing is CAVLC's own:
+  `mb_skip_run` RUNS instead of per-MB skip flags, `ref_idx` is
+  te(v) — ONE INVERTED BIT with exactly two references — and
+  P_8x8ref0 reads no refs at all).
 - **AVC ref lists are ffmpeg's insert-by-shift with DUPLICATE slots**
   (the same picture may occupy two list entries — x264's weighted
   duplicate); matching runs on raw frame numbers mod MaxFrameNum;
@@ -455,6 +459,22 @@ decision like these is made, append it here AND tell the user (§1.8).
   user clicked a CAVLC inter frame and saw literally NOTHING happen.
   Errors that can appear after load live in their own store REF
   (`avcOpenError`), never as a late mutation of the model.
+- **An intra macroblock inside an inter slice MUST write its kind
+  into the motion field** (`MB_INTRA4x4/16x16/PCM`) — an unwritten
+  mbType 0 makes later macroblocks' neighbors read as UNAVAILABLE,
+  which fires the MVP's D-slot fallback (PART_NOT_AVAILABLE at the
+  top-right) instead of the correct LIST_NOT_USED (exists, doesn't
+  use the list); the wrong C candidate then poisons every median
+  prediction around it (the CAVLC inter hunt: main-cavlc frame 1's
+  MB 13 predicted (0,20) where the true MVP was (0,0) — its C fell
+  back to the diagonal and read a stale (64,20)).
+- **On real-world streams ffmpeg and JM can genuinely disagree** —
+  the phone video (baseline CAVLC, 725 frames) decodes byte-exact
+  against JM 19 (the reference decoder) from frame 0, while ffmpeg's
+  own decode diverges from JM's from frame 1 on. When the oracles
+  disagree, we match the REFERENCE decoder and say so — the app's
+  claim is "what the standard says", and ffmpeg is the oracle for
+  the corpus fixtures where both agree.
 - **A completed CABAC walk proves nothing by itself** — the walk runs
   inside the slice parse, BEFORE the ref-list build and the
   reconstruction, so a late throw lands after all the MB debug prints

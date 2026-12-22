@@ -74,8 +74,9 @@ import {
 /** The B mb_type table (spec Table 7-11, types 1..21 — 0 is direct,
  *  22 is B_8x8, intra is 23+): per type, the partition shape and
  *  each partition's list usage (bit 1 = list 0, bit 2 = list 1 —
- *  both = bipred). */
-const B_MB_TYPES: { shape: '16x16' | '16x8' | '8x16'; lists: number[] }[] = [
+ *  both = bipred). Shared by the CABAC and CAVLC walks — the mb_type
+ *  NUMBERING is the spec's, entropy-independent. */
+export const B_MB_TYPES: { shape: '16x16' | '16x8' | '8x16'; lists: number[] }[] = [
   { shape: '16x16', lists: [1] },      // 1 B_L0_16x16
   { shape: '16x16', lists: [2] },      // 2 B_L1_16x16
   { shape: '16x16', lists: [3] },      // 3 B_Bi_16x16

@@ -350,8 +350,24 @@ prediction, multi-ref MC, P_8x8 sub-partitions, the sliding
 window), and the committed High-profile I+P fixture
 (`high-cabac-p.mp4` in the mp4 corpus, `-bf 0`) is byte-exact frame
 for frame — it exercises the 8×8-transform inter residual, which the
-Main-profile dev sample never does. CAVLC P slices are rejected
-loudly by name (only CABAC inter walks).
+Main-profile dev sample never does.
+
+**S3.5 (CAVLC inter) landed:** every CAVLC P and B slice now walks
+(`src/lib/avc/cavlc-inter.ts`) — the structural mirror of the CABAC
+walk over the same motion library, with CAVLC's own slice-data
+framing: `mb_skip_run` RUNS instead of per-MB skip flags, `ref_idx`
+as te(v) (one inverted bit with exactly two refs), P_8x8ref0 (no
+ref reads), the Table 9-4 INTER CBP column (generated from the spec
+markdown), and the I-slice body EXTRACTED from parseMbLayer into
+`parseIntraMb`/`readMbResiduals` (shared by the I loop and the intra
+MBs inside P/B slices). Byte-exact against ffmpeg on the corpus
+fixtures (baseline-cavlc P; main-cavlc B spatial; main-cavlc-bt B
+TEMPORAL direct; high-cavlc 8×8 transforms) and against JM 19 on
+the 725-frame phone video — where ffmpeg itself diverges from JM
+(see AGENTS.md's oracle-divergence lesson). The named rejection is
+gone; the lazy reference-closure open, the Motion tab, the codes
+tab and the reconstruction all work on CAVLC inter unchanged (they
+are entropy-blind).
 
 **S2 (B-slices) stage 1 landed:** the B slice header parses
 COMPLETELY and bit-exactly (verified against JM's trace; all 241

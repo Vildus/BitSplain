@@ -111,9 +111,16 @@ describe('opening AVC samples (S3, act I)', () => {
       if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
     }
     expect(bad, 'the standalone IDR is byte-exact').toBe(0)
-    // The P frame BETWEEN the keyframes still fails loudly by name —
-    // its references genuinely cannot decode.
-    expect(() => openAvcSample(m, bytes, 1)).toThrow(/CAVLC P slices are not decoded yet/)
+    // The P frame BETWEEN the keyframes now DECODES (CAVLC inter,
+    // S3.5) — its reference chain (the first IDR) resolves through
+    // the shared picture cache, byte-exact too.
+    const p = openAvcSample(m, bytes, 1).frame.frameFiltered
+    const pbase = 1 * frameSize
+    let pbad = 0
+    for (let y = 0; y < p.mbH * 16; y++) for (let x = 0; x < w; x++) {
+      if (p.y[y * w + x]! !== oracle[pbase + y * w + x]!) pbad++
+    }
+    expect(pbad, 'the in-between CAVLC P frame is byte-exact').toBe(0)
   })
 
   it('a CABAC P sample decodes byte-exact against the ffmpeg oracle (S1)', () => {
@@ -257,10 +264,113 @@ describe('opening AVC samples (S3, act I)', () => {
     }
   })
 
-  it('inter samples fail loudly, naming the stage', () => {
-    const baseline = readFixture('baseline-cavlc.mp4')
-    const m2 = decodeMp4(baseline, 'b.mp4')
-    expect(() => openAvcSample(m2, baseline, 1)).toThrow(/CAVLC P slices are not decoded yet/)
+  it('a CAVLC P sample decodes byte-exact against the ffmpeg oracle (S3.5)', () => {
+    const bytes = readFixture('baseline-cavlc.mp4')
+    const m = decodeMp4(bytes, 'b.mp4')
+    const track = m.videoTrack!
+    const sps = track.avcC!.parsedSps[0]!
+    // Opening the LAST P frame silently decodes the reference chain
+    // first (the IDR — a CAVLC inter closure, the lazy open's path).
+    const opened = openAvcSample(m, bytes, 3)
+    expect(opened.steps.filter((s) => s.type === 'avc:mb').length).toBe(sps.picWidthInMbs * sps.picHeightInMapUnits)
+    expect(opened.steps.at(-1)?.type).toBe('avc:row')
+    // The inter codes are real: the CAVLC slice-data framing
+    // (mb_skip_run) and the mvd reads ride the MB steps.
+    const interFields = opened.steps.flatMap((s) => (s.type === 'avc:mb' ? s.codes : [])).map((c) => c.field)
+    expect(interFields.some((f) => f === 'mb_skip_run')).toBe(true)
+    expect(interFields.some((f) => f.startsWith('mvd_l0['))).toBe(true)
+    // The inter payload rides the MBs (the Motion tab's data).
+    expect(opened.frame.mbs.some((mb) => mb.inter && !mb.inter.skip)).toBe(true)
+    // Byte-exact output: the full-decode ffmpeg oracle.
+    const oracle = readFileSync(join(dir, 'baseline-cavlc.yuv'))
+    const f = opened.frame.frameFiltered
+    const w = f.mbW * 16
+    const frameSize = w * (f.mbH * 16) * 3 / 2
+    const base = 3 * frameSize
+    let bad = 0
+    for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+      if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+    }
+    const cw = w >> 1
+    for (let j = 0; j < (f.mbH * 16 >> 1) * cw; j++) {
+      if (f.cb[j]! !== oracle[base + w * (f.mbH * 16) + j]!) bad++
+      if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
+    }
+    expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
+  })
+
+  it('a CAVLC B sample decodes byte-exact against the ffmpeg oracle (spatial AND temporal direct)', () => {
+    for (const name of ['main-cavlc', 'main-cavlc-bt'] as const) {
+      const bytes = readFixture(`${name}.mp4`)
+      const m = decodeMp4(bytes, `${name}.mp4`)
+      const track = m.videoTrack!
+      const sps = track.avcC!.parsedSps[0]!
+      const oracle = readFileSync(join(dir, `${name}.yuv`))
+      const w = sps.picWidthInMbs * 16
+      const frameSize = w * (sps.picHeightInMapUnits * 16) * 3 / 2
+      // Display-ordered oracle: the POC map via the header pre-pass.
+      let msb = 0, prevLsb = -1
+      const maxPocLsb = 1 << (sps.log2MaxPicOrderCntLsbMinus4 + 4)
+      const pocs: number[] = []
+      for (let i = 0; i < track.samples.length; i++) {
+        const sample = track.samples[i]!
+        const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, track.avcC!.lengthSizeMinusOne + 1)
+        const gen = parseSlice(bytes, nals.find(n => n.type === 1 || n.type === 5)!, sps, track.avcC!.parsedPps[0]!,
+          { refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits), cache: newMotionCache(), sliceId: 0, stopAfterHeader: true })
+        let r = gen.next()
+        while (!r.done) r = gen.next()
+        const lsb = r.value.picOrderCntLsb
+        if (nals.some(n => n.type === 5)) { msb = 0; prevLsb = -1 }
+        else if (prevLsb >= 0) {
+          if (lsb < prevLsb && prevLsb - lsb >= maxPocLsb / 2) msb += maxPocLsb
+          else if (lsb > prevLsb && prevLsb - lsb < -maxPocLsb / 2) msb -= maxPocLsb
+        }
+        pocs.push(msb + lsb)
+        prevLsb = lsb
+      }
+      const sorted = [...pocs].sort((a, b) => a - b)
+      for (let i = 0; i < track.samples.length; i++) {
+        const f = openAvcSample(m, bytes, i).frame.frameFiltered
+        const base = sorted.indexOf(pocs[i]!) * frameSize
+        let bad = 0
+        for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+          if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+        }
+        const cw = w >> 1
+        for (let j = 0; j < (f.mbH * 16 >> 1) * cw; j++) {
+          if (f.cb[j]! !== oracle[base + w * (f.mbH * 16) + j]!) bad++
+          if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
+        }
+        expect(bad, `${name} sample ${i} byte-exact vs the ffmpeg oracle`).toBe(0)
+      }
+    }
+  })
+
+  it('a CAVLC inter sample with 8×8 transforms decodes byte-exact (High profile)', () => {
+    const bytes = readFixture('high-cavlc.mp4')
+    const m = decodeMp4(bytes, 'h.mp4')
+    const opened = openAvcSample(m, bytes, 1)
+    // The 8×8-transform flag read on inter MBs (High profile + CAVLC:
+    // the flag sizes the residual's transform — sample 1 carries the
+    // fixture's transform-8x8 inter MBs).
+    expect(opened.frame.mbs.some((mb) => mb.transform8x8 && mb.inter)).toBe(true)
+    const oracle = readFileSync(join(dir, 'high-cavlc.yuv'))
+    const f = opened.frame.frameFiltered
+    const w = f.mbW * 16
+    const frameSize = w * (f.mbH * 16) * 3 / 2
+    // The fixture decodes as POC 0,6,2,4 — sample 1 (POC 6) is
+    // display frame 3.
+    const base = 3 * frameSize
+    let bad = 0
+    for (let y = 0; y < f.mbH * 16; y++) for (let x = 0; x < w; x++) {
+      if (f.y[y * w + x]! !== oracle[base + y * w + x]!) bad++
+    }
+    const cw = w >> 1
+    for (let j = 0; j < (f.mbH * 16 >> 1) * cw; j++) {
+      if (f.cb[j]! !== oracle[base + w * (f.mbH * 16) + j]!) bad++
+      if (f.cr[j]! !== oracle[base + w * (f.mbH * 16) + cw * (f.mbH * 8) + j]!) bad++
+    }
+    expect(bad, 'byte-exact vs the ffmpeg oracle').toBe(0)
   })
 
   it('the CABAC keyframe opens with the same shape (S5)', () => {

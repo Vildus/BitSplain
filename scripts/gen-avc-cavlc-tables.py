@@ -149,10 +149,11 @@ def main() -> None:
         body = ", ".join(f"[{v}, {l}, {r}]" for v, l, r in entries)
         out.append(f"  [{body}], // zerosLeft {k if k <= 6 else '>6'}")
     out.append("]")
-    # ---- Table 9-4(a): coded_block_pattern — codeNum -> intra CBP
-    # (chromaArrayType 1/2). The CBP packs luma (bits 0-3) + chroma
-    # (bits 4-5).
+    # ---- Table 9-4(a): coded_block_pattern — codeNum -> CBP, the
+    # intra AND inter columns (chromaArrayType 1/2). The CBP packs
+    # luma (bits 0-3) + chroma (bits 4-5).
     cbp: list[tuple[int, int]] = []
+    cbp_inter: list[tuple[int, int]] = []
     eg_text = open(os.path.join(spec_dir, SPEC_EG)).read()
     section = None
     for raw in eg_text.split("\n"):
@@ -166,17 +167,28 @@ def main() -> None:
             cells = [c.strip().replace("**", "") for c in line.strip("|").split("|")]
             if len(cells) == 3 and cells[0].isdigit():
                 cbp.append((int(cells[0]), int(cells[1])))
+                cbp_inter.append((int(cells[0]), int(cells[2])))
     # Dedup in FILE order (Table (a) precedes (b); a sort-then-dedup
     # would let (b)'s smaller values win the duplicate codeNums).
-    deduped: dict[int, int] = {}
-    for code, value in cbp:
-        deduped.setdefault(code, value)
-    cbp = sorted(deduped.items())
+    def dedup(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        d: dict[int, int] = {}
+        for code, value in pairs:
+            d.setdefault(code, value)
+        return sorted(d.items())
+    cbp = dedup(cbp)
+    cbp_inter = dedup(cbp_inter)
     out.append("")
     out.append("/** Table 9-4(a), me(v): codeNum -> CBP for Intra_4x4/8x8.")
     out.append(" *  CBP packs luma (bits 0-3) + chroma (bits 4-5). */")
     out.append("export const CBP_INTRA: readonly number[] = [")
     for code, value in cbp:
+        out.append(f"  {value}, // codeNum {code}")
+    out.append("]")
+    out.append("")
+    out.append("/** Table 9-4(a), me(v): codeNum -> CBP for inter")
+    out.append(" *  macroblocks (the Inter column). */")
+    out.append("export const CBP_INTER: readonly number[] = [")
+    for code, value in cbp_inter:
         out.append(f"  {value}, // codeNum {code}")
     out.append("]")
 

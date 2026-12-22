@@ -48,6 +48,11 @@ def main():
     make("baseline-cavlc", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "20"])
     # Main, CAVLC.
     make("main-cavlc", ["-c:v", "libx264", "-profile:v", "main", "-x264-params", "cabac=0", "-pix_fmt", "yuv420p", "-crf", "22"])
+    # Main, CAVLC, TEMPORAL direct B frames (the direct derivation's
+    # other flavor — the CAVLC inter walk's mirror of high-cabac-bt).
+    make("main-cavlc-bt", ["-c:v", "libx264", "-profile:v", "main",
+                           "-pix_fmt", "yuv420p", "-crf", "22", "-bf", "3",
+                           "-x264-params", "cabac=0:direct=temporal"])
     # High with the 8x8 transform, CAVLC.
     make("high-cavlc", ["-c:v", "libx264", "-profile:v", "high", "-x264-params", "cabac=0", "-pix_fmt", "yuv420p", "-crf", "22"])
     # High with CABAC (the real-world default — the later CABAC stage).

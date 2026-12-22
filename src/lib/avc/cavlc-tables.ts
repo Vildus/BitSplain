@@ -413,3 +413,56 @@ export const CBP_INTRA: readonly number[] = [
   38, // codeNum 46
   41, // codeNum 47
 ]
+
+/** Table 9-4(a), me(v): codeNum -> CBP for inter
+ *  macroblocks (the Inter column). */
+export const CBP_INTER: readonly number[] = [
+  0, // codeNum 0
+  16, // codeNum 1
+  1, // codeNum 2
+  2, // codeNum 3
+  4, // codeNum 4
+  8, // codeNum 5
+  32, // codeNum 6
+  3, // codeNum 7
+  5, // codeNum 8
+  10, // codeNum 9
+  12, // codeNum 10
+  15, // codeNum 11
+  47, // codeNum 12
+  7, // codeNum 13
+  11, // codeNum 14
+  13, // codeNum 15
+  14, // codeNum 16
+  6, // codeNum 17
+  9, // codeNum 18
+  31, // codeNum 19
+  35, // codeNum 20
+  37, // codeNum 21
+  42, // codeNum 22
+  44, // codeNum 23
+  33, // codeNum 24
+  34, // codeNum 25
+  36, // codeNum 26
+  40, // codeNum 27
+  39, // codeNum 28
+  43, // codeNum 29
+  45, // codeNum 30
+  46, // codeNum 31
+  17, // codeNum 32
+  18, // codeNum 33
+  20, // codeNum 34
+  24, // codeNum 35
+  19, // codeNum 36
+  21, // codeNum 37
+  26, // codeNum 38
+  28, // codeNum 39
+  23, // codeNum 40
+  27, // codeNum 41
+  29, // codeNum 42
+  30, // codeNum 43
+  22, // codeNum 44
+  25, // codeNum 45
+  38, // codeNum 46
+  41, // codeNum 47
+]
