@@ -212,6 +212,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       :warning="fileStore.warning"
       @dismiss="fileStore.clearWarning()"
     />
+    <!-- A far click whose reference ancestry is genuinely large: the
+         chunked decode's progress (never a silent freeze). -->
+    <div
+      v-if="fileStore.avcDecodeProgress"
+      data-testid="avc-decode-progress"
+      class="flex items-center gap-3 border-b border-slate-700/60 bg-sky-950/40 px-4 py-2 text-xs text-sky-200"
+    >
+      <span class="inline-block size-3 animate-pulse rounded-full bg-sky-400" />
+      <span>
+        decoding video sample {{ fileStore.avcDecodeProgress.sampleIndex + 1 }}'s reference pictures —
+        {{ fileStore.avcDecodeProgress.done }} of {{ fileStore.avcDecodeProgress.total }}
+        (the frames it was encoded against, which reference further frames in turn — this frame's
+        prediction genuinely depends on all of them)
+      </span>
+    </div>
 
     <!-- Timeline scope (zip: container vs. entry) — shown above the controls. -->
     <ScopeBreadcrumb />

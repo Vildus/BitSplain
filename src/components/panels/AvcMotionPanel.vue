@@ -97,7 +97,88 @@ const hoverPos = ref<{ x: number; y: number } | null>( null)
 /** The CLICKED macroblock (pinned for the anatomy + landing views);
  *  null = follow the timeline's decoding MB. */
 const pinnedMb = ref<number | null>(null)
-watch([() => timeline.current], () => zoomable.value?.repaint())
+
+/** The static vector map — every partition rect and arrow of the
+ *  WHOLE frame, pre-rendered ONCE into an offscreen canvas (the
+ *  §7 rule: the vectors never change per cursor, so per-cursor work
+ *  is a placeholder fill + a row-prefix blit + two outlines — the
+ *  AvcModesPanel mapCanvas pattern; drawing ~2700 partitions and
+ *  ~4000 arrows per cursor move froze the scrub on a 720p video). */
+const mapCanvas = computed<HTMLCanvasElement | null>(() => {
+  const m = model.value
+  if (!m || mapW.value === 0) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = mapW.value
+  canvas.height = mapH.value
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  drawVectors(ctx, { rows: m.frame.mbH, cols: m.frame.mbW })
+  return canvas
+})
+
+/** Draw every inter macroblock's partition rects and motion arrows
+ *  (the shared body of the full map and the cursor-following paint). */
+function drawVectors(ctx: CanvasRenderingContext2D, extent: { rows: number; cols: number }): void {
+  ctx.lineWidth = 0.5
+  for (const { mb } of interMbs.value) {
+    if (mb.mbRow >= extent.rows || (mb.mbRow === extent.rows && mb.mbCol >= extent.cols)) continue
+    const dim = mb.inter?.skip ?? false
+    for (const rect of partitionRects(mb)) {
+      const p = rect.part
+      const l1 = p.l1
+      // L0 amber, L1 sky; bipred partitions draw one rect per list
+      // (offset by a pixel so both stay visible).
+      const fills: { color: string; dx: number }[] = []
+      if (p.list === 0 || l1) fills.push({ color: 'rgba(245, 158, 11, 0.30)', dx: 0 })
+      if (p.list === 1) fills.push({ color: 'rgba(56, 189, 248, 0.30)', dx: l1 ? 1 : 0 })
+      else if (l1) fills.push({ color: 'rgba(56, 189, 248, 0.18)', dx: 1 })
+      for (const f of fills) {
+        ctx.fillStyle = dim ? f.color.replace(/0\.\d+\)/, '0.12)') : f.color
+        ctx.fillRect(rect.x + f.dx, rect.y, rect.w, rect.h)
+      }
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
+      ctx.lineWidth = 0.25
+      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
+    }
+    // The motion arrows: one per (partition, list).
+    for (const rect of partitionRects(mb)) {
+      const p = rect.part
+      const cx = rect.x + rect.w / 2
+      const cy = rect.y + rect.h / 2
+      const arrows: Arrow[] = []
+      if (p.list === 0 || p.l1) arrows.push({ x0: cx, y0: cy, x1: cx + p.mvX / 4, y1: cy + p.mvY / 4, color: '#f59e0b', dim })
+      if (p.list === 1 || p.l1) {
+        const lx = p.list === 1 ? p.mvX : p.l1!.mvX
+        const ly = p.list === 1 ? p.mvY : p.l1!.mvY
+        arrows.push({ x0: cx + 1, y0: cy, x1: cx + 1 + lx / 4, y1: cy + ly / 4, color: '#38bdf8', dim })
+      }
+      for (const a of arrows) {
+        ctx.strokeStyle = a.dim ? 'rgba(100, 116, 139, 0.5)' : a.color
+        ctx.lineWidth = 0.5
+        ctx.beginPath()
+        ctx.moveTo(a.x0, a.y0)
+        ctx.lineTo(a.x1, a.y1)
+        ctx.stroke()
+        // Arrowhead: two short lines back from the tip.
+        const dx = a.x1 - a.x0
+        const dy = a.y1 - a.y0
+        const len = Math.hypot(dx, dy)
+        if (len > 3) {
+          const ux = dx / len
+          const uy = dy / len
+          ctx.beginPath()
+          ctx.moveTo(a.x1, a.y1)
+          ctx.lineTo(a.x1 - ux * 4 + uy * 2, a.y1 - uy * 4 - ux * 2)
+          ctx.moveTo(a.x1, a.y1)
+          ctx.lineTo(a.x1 - ux * 4 - uy * 2, a.y1 - uy * 4 + ux * 2)
+          ctx.stroke()
+        }
+      }
+    }
+  }
+}
+
+watch([() => timeline.current, mapCanvas], () => zoomable.value?.repaint())
 
 /** The MB the anatomy shows: the pinned one, else the cursor's. */
 const anatomyMb = computed<AvcMbModes | null>(() => {
@@ -128,76 +209,19 @@ function partitionRects(mb: AvcMbModes): { x: number; y: number; w: number; h: n
 
 function paintContent(ctx: CanvasRenderingContext2D): void {
   const m = model.value
-  if (!m) return
+  const map = mapCanvas.value
+  if (!m || !map) return
   const w = mapW.value
   const h = mapH.value
+  // Undecoded macroblocks: the dark placeholder.
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, w, h)
+  // The decoded raster prefix: whole rows plus the partial row,
+  // blitted from the pre-rendered vector map (one drawImage per row —
+  // never a re-draw of the vectors).
   const { rows, cols } = decodedExtent()
-  // Draw every inter macroblock within the decoded prefix.
-  for (const { mb } of interMbs.value) {
-    if (mb.mbRow > rows || (mb.mbRow === rows && mb.mbCol >= cols)) continue
-    const dim = mb.inter?.skip ?? false
-    for (const rect of partitionRects(mb)) {
-      const list = rect.part.list
-      const l1 = rect.part.l1
-      // L0 amber, L1 sky; bipred partitions draw one rect per list
-      // (offset by a pixel so both stay visible).
-      const fills: { color: string; dx: number }[] = []
-      if (list === 0 || l1) fills.push({ color: 'rgba(245, 158, 11, 0.30)', dx: 0 })
-      if (list === 1) fills.push({ color: 'rgba(56, 189, 248, 0.30)', dx: l1 ? 1 : 0 })
-      else if (l1) fills.push({ color: 'rgba(56, 189, 248, 0.18)', dx: 1 })
-      for (const f of fills) {
-        ctx.fillStyle = dim ? f.color.replace(/0\.\d+\)/, '0.12)') : f.color
-        ctx.fillRect(rect.x + f.dx, rect.y, rect.w, rect.h)
-      }
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
-      ctx.lineWidth = 0.25
-      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
-    }
-  }
-  // The motion arrows: one per (partition, list).
-  ctx.lineWidth = 0.5
-  for (const { mb } of interMbs.value) {
-    if (mb.mbRow > rows || (mb.mbRow === rows && mb.mbCol >= cols)) continue
-    if (!mb.inter) continue
-    const dim = mb.inter.skip
-    for (const rect of partitionRects(mb)) {
-      const arrows: Arrow[] = []
-      const p = rect.part
-      const cx = rect.x + rect.w / 2
-      const cy = rect.y + rect.h / 2
-      const mx = p.list === 1 && !p.l1 ? p.mvX : p.mvX
-      const my = p.list === 1 && !p.l1 ? p.mvY : p.mvY
-      if (p.list === 0 || p.l1) arrows.push({ x0: cx, y0: cy, x1: cx + mx / 4, y1: cy + my / 4, color: '#f59e0b', dim })
-      if (p.list === 1 || p.l1) {
-        const lx = p.list === 1 ? p.mvX : p.l1!.mvX
-        const ly = p.list === 1 ? p.mvY : p.l1!.mvY
-        arrows.push({ x0: cx + 1, y0: cy, x1: cx + 1 + lx / 4, y1: cy + ly / 4, color: '#38bdf8', dim })
-      }
-      for (const a of arrows) {
-        ctx.strokeStyle = a.dim ? 'rgba(100, 116, 139, 0.5)' : a.color
-        ctx.beginPath()
-        ctx.moveTo(a.x0, a.y0)
-        ctx.lineTo(a.x1, a.y1)
-        ctx.stroke()
-        // Arrowhead: two short lines back from the tip.
-        const dx = a.x1 - a.x0
-        const dy = a.y1 - a.y0
-        const len = Math.hypot(dx, dy)
-        if (len > 3) {
-          const ux = dx / len
-          const uy = dy / len
-          ctx.beginPath()
-          ctx.moveTo(a.x1, a.y1)
-          ctx.lineTo(a.x1 - ux * 4 + uy * 2, a.y1 - uy * 4 - ux * 2)
-          ctx.moveTo(a.x1, a.y1)
-          ctx.lineTo(a.x1 - ux * 4 - uy * 2, a.y1 - uy * 4 + ux * 2)
-          ctx.stroke()
-        }
-      }
-    }
-  }
+  if (rows > 0) ctx.drawImage(map, 0, 0, w, rows * 16, 0, 0, w, rows * 16)
+  if (cols > 0) ctx.drawImage(map, 0, rows * 16, cols * 16, 16, 0, rows * 16, cols * 16, 16)
   // The cursor's macroblock (the white outline).
   const cur = currentMb.value
   if (cur) {
@@ -215,12 +239,9 @@ function paintContent(ctx: CanvasRenderingContext2D): void {
 }
 
 function paintMinimapContent(ctx: CanvasRenderingContext2D): void {
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, mapW.value, mapH.value)
-  for (const { mb } of interMbs.value) {
-    ctx.fillStyle = mb.inter?.skip ? 'rgba(100, 116, 139, 0.5)' : mb.inter!.partitions.some((p) => p.list === 1 || p.l1) ? 'rgba(56, 189, 248, 0.6)' : 'rgba(245, 158, 11, 0.6)'
-    ctx.fillRect(mb.mbCol * 16, mb.mbRow * 16, 16, 16)
-  }
+  const map = mapCanvas.value
+  if (!map) return
+  ctx.drawImage(map, 0, 0)
 }
 
 function onImageClick({ x, y }: { x: number; y: number }): void {
@@ -396,7 +417,7 @@ const canvasView = ref<'vector' | 'landing'>('vector')
     </div>
 
     <ZoomableCanvas
-      v-show="canvasView === 'vector'"
+      v-if="canvasView === 'vector'"
       ref="zoomable"
       :image-width="mapW"
       :image-height="mapH"
@@ -405,8 +426,12 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       @image-click="onImageClick"
       @image-hover="hoverPos = $event"
     />
+    <!-- v-if, NOT v-show: mounting a ZoomableCanvas while display:none
+         measures a zero-size container (the fit lands on a broken
+         viewport; the ResizeObserver repaints but never refits) — the
+         landing canvas must mount at the moment it becomes visible. -->
     <ZoomableCanvas
-      v-show="canvasView === 'landing'"
+      v-if="canvasView === 'landing' && landingW > 0"
       ref="landingZoomable"
       :image-width="landingW"
       :image-height="landingH"

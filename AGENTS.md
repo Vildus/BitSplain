@@ -328,13 +328,21 @@ decision like these is made, append it here AND tell the user (§1.8).
   PICTURE IDENTITY, not ref_idx — a per-slice slot→picture-identity
   map threads into the deblock. Chroma MC reads each partition's OWN
   reference (never partitions[0]'s for the whole MB).
-- **AVC sample opening is random-access at IDRs:** opening an IDR
-  decodes NOTHING before it (a fresh sequence state — it references
-  nothing and nothing before it can be a reference after it). For a
-  non-IDR sample, the state must hold EXACTLY its decode-order
-  predecessors: a click that runs ahead or behind replays the GOP
-  from its sync sample with a fresh state — a stale ahead-buffer
-  would leak newer pictures into the target's reference list.
+- **AVC sample opening is random-access, and LAZY (the reference
+  closure):** the sequence state is simulated HEADER-ONLY from the
+  target's sync sample (0.2 ms a frame — the sim walks first-slice
+  headers, tracking the DPB/POC/PicNum as metadata, cached and
+  extended per segment), and only the pictures the target ACTUALLY
+  references — recursively, exactly the buffer it was encoded
+  against — decode silently (memoized in a capped picture cache; a
+  cache miss just re-decodes). A far click in a real video (whose P
+  frames reference a dozen pictures — the ancestry of a mid-GOP
+  frame can be a hundred pictures) runs CHUNKED with a visible
+  progress state (never a synchronous freeze), and any newer click
+  supersedes an in-flight open. Opening an IDR needs nothing (a
+  clean random-access point). The old design decoded every
+  predecessor forward — 350 ms a frame on 720p, minutes for a far
+  click.
 - **B-slice reconstruction precedents (the dev-sample B hunt):**
   the two-partition B mb_types (4..21) use the DIRECTIONAL MVPs
   exactly like P (16×8: top takes B on a ref match, bottom takes A;
@@ -363,6 +371,11 @@ decision like these is made, append it here AND tell the user (§1.8).
   carries different motion per half), and the per-MB QP
   accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
   never clamp).
+- **Never mount a ZoomableCanvas under `v-show`** — it measures its
+  container at mount (`applyFit`), a `display:none` container
+  measures zero, and the ResizeObserver repaints but never refits:
+  the canvas renders stuck top-left, ignoring zoom/pan. Swap
+  canvases with `v-if` (mount at the moment of visibility).
 
 ---
 

@@ -20,9 +20,10 @@ os.makedirs(OUT, exist_ok=True)
 SRC = "testsrc2=size=96x64:rate=1"
 
 
-def make(name: str, args: list) -> None:
+def make(name: str, args: list, src: str | None = None) -> None:
     path = f"{OUT}/{name}.mp4"
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", SRC, "-t", "4"] + args + [path]
+    src = src or SRC
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", src, "-t", "4"] + args + [path]
     subprocess.run(cmd, check=True)
     # The elementary-stream oracle.
     subprocess.run(
@@ -63,6 +64,11 @@ def main():
     # motion from the colocated picture scaled by the POC distance.
     make("high-cabac-bt", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
                             "-crf", "24", "-bf", "3", "-x264-params", "direct=temporal"])
+    # High, CABAC, MANY frames (a far click mid-video depends on a
+    # real reference ancestry — the chunked lazy-open's fixture).
+    make("high-cabac-long", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                              "-crf", "24"],
+         src="testsrc2=size=96x64:rate=15")
     # Fragmented (moof/trun), classic sample tables absent.
     make("fragmented", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "24",
                         "-movflags", "frag_keyframe+empty_moov+default_base_moof"])

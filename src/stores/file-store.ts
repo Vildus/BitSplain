@@ -18,7 +18,7 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
-import { openAvcSample } from '@/lib/mp4/mp4-model'
+import { avcReferenceClosure, decodeAvcReferenceClosure, openAvcSample } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -77,6 +77,11 @@ export const useFileStore = defineStore('file', () => {
   const error = ref<string | null>(null)
   /** Dismissible "this file is big" warning. */
   const warning = ref<string | null>(null)
+  /** MP4 only: an in-flight chunked reference-closure decode (a far
+   *  click whose ancestry is genuinely large) — the picture count
+   *  progress, shown while the open decodes. `token` identifies the
+   *  owning open (a superseded open clears only its own progress). */
+  const avcDecodeProgress = ref<{ done: number; total: number; sampleIndex: number; token: number } | null>(null)
   /** ZIP only: the entry whose step log the timeline shows (null = container). */
   const activeEntry = ref<number | null>(null)
 
@@ -610,6 +615,8 @@ export const useFileStore = defineStore('file', () => {
    * the container steps; the sidebar's breadcrumb comes here).
    */
   function closeAvcSample(): void {
+    avcDecodeToken++
+    avcDecodeProgress.value = null
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcFrame.value = null
@@ -624,26 +631,89 @@ export const useFileStore = defineStore('file', () => {
   /**
    * MP4 only: decode (open) the given video sample's AVC data and
    * make it the timeline scope (REPLACING the container steps).
+   * A click whose reference closure is small decodes synchronously;
+   * a large closure (a far click in a video whose P frames reference
+   * a dozen pictures — the ancestry is genuinely hundreds of
+   * pictures) decodes in CHUNKS with the progress state, so the UI
+   * stays responsive and says what it is doing.
    */
   function openAvcSampleAt(sampleIndex: number): void {
     const m = model.value
     const raw = bytes.value
     if (m?.kind !== 'mp4' || !raw) return
+    let closureSize = 0
+    try {
+      closureSize = avcReferenceClosure(m, raw, sampleIndex).length
+    } catch {
+      closureSize = 0 // the closure walk itself failed — let the sync open report it
+    }
+    if (closureSize > SYNC_CLOSURE_LIMIT) {
+      void openAvcSampleAtAsync(m, raw, sampleIndex, closureSize)
+      return
+    }
+    // Any new open supersedes an in-flight chunked one (its late
+    // completion is dropped; it clears only its own progress).
+    avcDecodeToken++
+    openAvcSampleAtSync(m, raw, sampleIndex)
+  }
+
+  /** The synchronous open (small closures; the historical behavior). */
+  function openAvcSampleAtSync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number): void {
     try {
       const opened = openAvcSample(m, raw, sampleIndex)
       activeAvcSample.value = opened.steps
       activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      activeAvcSample.value = null
-    activeAvcFrame.value = null
-      activeAvcFrame.value = null
-      activeAvcSampleIndex.value = -1
-      m.error = msg
-      triggerRef(model)
+      reportOpenError(m, error)
     }
   }
+
+  /** The chunked open for large closures: decode the ancestry with
+   *  progress (the UI shows it), then the open itself — everything
+   *  it needs is now cached, so it is fast. A newer click (or
+   *  closing the sample) supersedes an in-flight open — its result
+   *  is dropped. */
+  async function openAvcSampleAtAsync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, closureSize: number): Promise<void> {
+    const token = ++avcDecodeToken
+    avcDecodeProgress.value = { done: 0, total: closureSize, sampleIndex, token }
+    try {
+      await decodeAvcReferenceClosure(m, raw, sampleIndex, (done, total) => {
+        if (token === avcDecodeToken) avcDecodeProgress.value = { done, total, sampleIndex, token }
+      })
+      if (token !== avcDecodeToken) {
+        if (avcDecodeProgress.value?.token === token) avcDecodeProgress.value = null
+        return // superseded
+      }
+      avcDecodeProgress.value = null
+      openAvcSampleAtSync(m, raw, sampleIndex)
+    } catch (error) {
+      if (token !== avcDecodeToken) {
+        if (avcDecodeProgress.value?.token === token) avcDecodeProgress.value = null
+        return
+      }
+      avcDecodeProgress.value = null
+      reportOpenError(m, error)
+    }
+  }
+
+  function reportOpenError(m: Extract<LoadedFileModel, { kind: 'mp4' }>, error: unknown): void {
+    const msg = error instanceof Error ? error.message : String(error)
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    m.error = msg
+    triggerRef(model)
+  }
+
+  /** Above this many reference pictures, the open goes chunked-async
+   *  (each 720p picture decodes in ~300 ms — a click depending on
+   *  more than a handful would freeze the UI for their duration). */
+  const SYNC_CLOSURE_LIMIT = 6
+  /** Monotonic token: a newer open supersedes an in-flight chunked
+   *  one (its late completion is dropped). */
+  let avcDecodeToken = 0
 
   /** MP4 only: did the current sample open decode cleanly? */
   const avcSampleOk = computed(() => activeAvcSampleIndex.value >= 0)
@@ -821,6 +891,7 @@ export const useFileStore = defineStore('file', () => {
     avcSampleOk,
     avcSampleCabac,
     avcSampleInter,
+    avcDecodeProgress,
     openGifFrameAt,
     activeSevenzFolder,
     openSevenzFolderAt,

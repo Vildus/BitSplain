@@ -692,10 +692,29 @@ regenerate as needed; never referenced by committed code)
    picture marked), and the reference-landing view (the pinned MB's
    partitions on the reference picture at their exact sub-pel
    positions, dashed = unselected). The sidebar's inter samples are
-   CLICKABLE now (they were disabled spans). **Remaining S3 depth:**
-   the interpolation view (the six-tap Wiener with real samples at
-   the exact phase), DPB thumbnails (paint the reference pictures,
-   not just the POC chips), and the landing canvas's linked hover.
+   CLICKABLE now (they were disabled spans). **Remaining S3
+   depth:** the interpolation view (the six-tap Wiener with real
+   samples at the exact phase), DPB thumbnails (paint the reference
+   pictures, not just the POC chips), and the landing canvas's
+   linked hover.
+   **The perf pass (a user report on the 720p dev video):** the
+   vector map pre-renders to an offscreen canvas ONCE per frame
+   (the AvcModesPanel mapCanvas pattern) — per-cursor work is a
+   row-prefix blit + two outlines, never a re-draw of ~2700
+   partitions (the per-cursor re-draw through Vue's reactive
+   proxies froze the scrub — the §7 rule, honored the
+   straightforward way). The reference-landing canvas mounts with
+   `v-if`, never `v-show` (a hidden container measures zero; the
+   fit lands on a broken viewport — see AGENTS.md).
+   **The far-click rework (the freeze report):** opens are LAZY —
+   see AGENTS.md's "random-access, and LAZY" decision. The metadata
+   simulation + reference closure replaced the decode-every-
+   predecessor chain (350 ms a frame, minutes for a far click);
+   large closures decode chunked-async with a progress banner (the
+   workbench's `avc-decode-progress`), any newer click supersedes.
+   The picture cache caps at 96 (eviction re-decodes on demand).
+   A new `high-cabac-long` corpus fixture (60 frames) pins the
+   chunked path.
 2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt

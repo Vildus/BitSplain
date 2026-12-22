@@ -198,6 +198,64 @@ interface AvcSequenceState {
 
 const sequences = new WeakMap<Mp4FileModel, AvcSequenceState>()
 
+/** One frame of the metadata simulation (the lazy-open machinery):
+ *  everything needed to DECODE the frame on demand without decoding
+ *  its neighbors first — the sequence-state scalars and the reference
+ *  buffer as they stood in decode order just before this frame, plus
+ *  the frame's own header facts for advancing the simulation. */
+interface AvcSimFrame {
+  sampleIndex: number
+  isIdr: boolean
+  /** The sequence-state scalars BEFORE this frame's header (the
+   *  decode of this frame starts exactly from these). */
+  stateBefore: {
+    frameNumOffset: number
+    prevFrameNum: number
+    prevPocLsb: number
+    pocMsb: number
+    prevPocMsb: number
+  }
+  /** The reference buffer (metadata) before this frame. */
+  dpbBefore: AvcSeqFrame[]
+  /** The frame's own facts (advancing the simulation). */
+  poc: number
+  picNum: number
+  frameNum: number
+  nalRef: number
+  mmco: { mmco: number; value: number }[]
+  /** The frame's ACTIVE reference lists, as sample indices — the
+   *  lazy decode only ever needs these pictures. */
+  l0: number[]
+  l1: number[]
+}
+
+/** The per-file simulation cache: the segment walk from its sync
+ *  sample, extended lazily as opens demand farther frames. */
+interface AvcSim {
+  /** The sync sample the walk started at. */
+  syncStart: number
+  /** Sim records by sample index (syncStart..walkedTo). */
+  frames: Map<number, AvcSimFrame>
+  /** The walk's RUNNING state (scalars + metadata DPB) as it stood
+   *  after the last walked frame — extensions resume from here, so
+   *  a walk is continued, never replayed from a fresh state (a
+   *  fresh state skipping the cached prefix built the lists against
+   *  an EMPTY buffer — a real bug: the temporal fixture's B frames
+   *  died with "the reference list is empty"). */
+  stateAfter: AvcSequenceState
+  /** The last walked sample index. */
+  walkedTo: number
+}
+
+const sims = new WeakMap<Mp4FileModel, AvcSim>()
+
+/** The picture cache cap: decoded reference pictures (luma+chroma+
+ *  the motion field) are the app's biggest per-frame allocation, and
+ *  a long browsing session would otherwise cache every frame it ever
+ *  touched. Eviction is SAFE by construction — a cache miss just
+ *  re-decodes the picture on demand (the closure walks it again). */
+const PICTURE_CACHE_CAP = 96
+
 function newSequenceState(): AvcSequenceState {
   return {
     frames: new Map(),
@@ -398,24 +456,35 @@ export function openAvcSample(
   const idrSample = nals.some((n) => n.type === 5)
   if (idrSample) {
     state = newSequenceState()
-  } else if (state.decodedUpTo < sampleIndex - 1) {
-    // Behind: continue forward — every picture in the buffer
-    // predates the target, so the chain is exactly its
-    // predecessors-in-waiting.
-    for (let i = state.decodedUpTo + 1; i < sampleIndex; i++) {
-      decodeFrameSilently(container, bytes, i, state)
-    }
-  } else if (state.decodedUpTo > sampleIndex - 1) {
-    // Ahead — a backward or repeated click. The buffer holds NEWER
-    // pictures than the target was encoded against, which would
-    // poison its reference list: replay the GOP from its sync
-    // sample with a fresh state, so the decoder sees exactly the
-    // frames the target was encoded against.
-    let start = sampleIndex
-    while (start > 0 && !track.samples[start]!.sync) start--
-    state = newSequenceState()
-    for (let i = start; i < sampleIndex; i++) {
-      decodeFrameSilently(container, bytes, i, state)
+    // Keep the shared PICTURE cache (opening frames before this IDR
+    // cached their pictures; harmless — nothing after an IDR can
+    // reference them, and a cache miss just re-decodes).
+    state.frames = (sequences.get(container) ?? state).frames
+  } else {
+    // The lazy open (the metadata simulation + the reference
+    // closure): the segment's frames are simulated HEADER-ONLY
+    // (0.2 ms a frame — no pictures decoded), and only the pictures
+    // the target actually references — recursively, exactly the
+    // buffer it was encoded against — decode silently. The old
+    // forward decode of every predecessor (350 ms a frame on a
+    // 720p video — minutes for a far click) is gone, and the state
+    // comes from the simulation rather than whatever was decoded
+    // before, so a backward or repeated click can never see a stale
+    // ahead-buffer (the lists are computed, not inherited).
+    const sim = getSim(container, bytes, sampleIndex)
+    const rec = sim.get(sampleIndex)!
+    if (rec.isIdr) {
+      state = newSequenceState()
+      state.frames = (sequences.get(container) ?? state).frames
+    } else {
+      const shared = sequences.get(container)
+      state = newSequenceState()
+      state.frames = shared?.frames ?? state.frames
+      Object.assign(state, rec.stateBefore)
+      // Only the ACTIVE list members decode; the buffer's other
+      // pictures ride along as metadata (see ensureDecoded).
+      const active = new Set([...rec.l0, ...rec.l1])
+      state.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, state.frames) : e))
     }
   }
   sequences.set(container, state)
@@ -558,21 +627,8 @@ export function openAvcSample(
   if (nalRef !== 0) {
     // The adaptive marking runs against the PRE-current buffer
     // (§8.2.5.4), then this picture joins it.
-    applyMmco(state, picNum, firstHeader.mmcoCommands)
     const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: firstHeader.frameNum, picNum, poc, isRef: true, motionField: refField, list0Pocs: refList.map((f) => f.poc), list1Pocs: isBSliceFrame ? refList1.map((f) => f.poc) : [] }
-    if (isIdr) state.shortRef = []
-    state.frames.set(sampleIndex, seqFrame)
-    state.shortRef.push(seqFrame)
-    state.shortRef.sort((a, b) => b.picNum - a.picNum)
-    const maxRefs = sps.maxNumRefFrames
-    while (state.shortRef.length > maxRefs) {
-      // The sliding window: the oldest short-term picture drops out.
-      let oldest = 0
-      for (let i = 1; i < state.shortRef.length; i++) {
-        if (state.shortRef[i]!.picNum < state.shortRef[oldest]!.picNum) oldest = i
-      }
-      state.shortRef.splice(oldest, 1)
-    }
+    advanceSequenceState(state, sps, seqFrame, { isIdr, picNum, mmco: firstHeader.mmcoCommands })
   }
 
   // ---- The intra-mode codes' honest meanings: the derivation (the
@@ -779,18 +835,248 @@ function decodeFrameSilently(
   if (nalRef !== 0) {
     applyMmco(state, picNum, first.mmcoCommands)
     const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField, list0Pocs: refList.map((f) => f.poc), list1Pocs: first.sliceType % 5 === 1 ? refList1.map((f) => f.poc) : [] }
-    if (isIdr) state.shortRef = []
-    state.frames.set(sampleIndex, seqFrame)
-    state.shortRef.push(seqFrame)
-    state.shortRef.sort((a, b) => b.picNum - a.picNum)
-    const maxRefs = sps.maxNumRefFrames
-    while (state.shortRef.length > maxRefs) {
-      let oldest = 0
-      for (let i = 1; i < state.shortRef.length; i++) {
-        if (state.shortRef[i]!.picNum < state.shortRef[oldest]!.picNum) oldest = i
-      }
-      state.shortRef.splice(oldest, 1)
+    advanceSequenceState(state, sps, seqFrame, { isIdr, picNum, mmco: first.mmcoCommands })
+  }
+}
+
+/** Advance the sequence state past one decoded reference picture:
+ *  the adaptive marking, the push into the short-term buffer, the
+ *  picNum sort, and the sliding-window eviction. Shared by the real
+ *  decode and the metadata simulation (which passes a picture-less
+ *  seqFrame). */
+function advanceSequenceState(
+  state: AvcSequenceState,
+  sps: AvcSps,
+  seqFrame: AvcSeqFrame,
+  facts: { isIdr: boolean; picNum: number; mmco: { mmco: number; value: number }[] },
+): void {
+  if (facts.isIdr) state.shortRef = []
+  else applyMmco(state, facts.picNum, facts.mmco)
+  state.frames.set(seqFrame.sampleIndex, seqFrame)
+  state.shortRef.push(seqFrame)
+  state.shortRef.sort((a, b) => b.picNum - a.picNum)
+  const maxRefs = sps.maxNumRefFrames
+  while (state.shortRef.length > maxRefs) {
+    let oldest = 0
+    for (let i = 1; i < state.shortRef.length; i++) {
+      if (state.shortRef[i]!.picNum < state.shortRef[oldest]!.picNum) oldest = i
     }
+    state.shortRef.splice(oldest, 1)
+  }
+}
+
+/** The metadata simulation for the segment containing `target`:
+ *  walks the frames from the segment's sync sample, parsing ONLY the
+ *  first slice header of each (0.2 ms a frame), and records per frame
+ *  the sequence state + reference buffer as they stood before it and
+ *  the frame's active reference lists. The LAZY-OPEN machinery: an
+ *  open decodes only the pictures the target actually references
+ *  (recursively), not the whole segment. */
+function getSim(container: Mp4FileModel, bytes: Uint8Array, target: number): Map<number, AvcSimFrame> {
+  const track = container.videoTrack!
+  const sps = track.avcC!.parsedSps[0]!
+  const pps = track.avcC!.parsedPps[0]!
+  let start = target
+  while (start > 0 && !track.samples[start]!.sync) start--
+  let sim = sims.get(container)
+  if (!sim || sim.syncStart !== start) {
+    sim = { syncStart: start, frames: new Map(), stateAfter: newSequenceState(), walkedTo: start - 1 }
+    sims.set(container, sim)
+  }
+  if (sim.frames.has(target)) return sim.frames
+  const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+  // Resume the walk from where it left off (the persisted running
+  // state carries the scalars + the metadata DPB — never a fresh
+  // state, which would skip the cached prefix and build the lists
+  // against an empty buffer).
+  const state = sim.stateAfter
+  for (let i = sim.walkedTo + 1; i <= target; i++) {
+    const sample = track.samples[i]!
+    const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
+    const nal = nals.find((n) => n.type === 1 || n.type === 5)
+    if (!nal) throw new Error(`sample ${i + 1} contains no slice NAL`)
+    const isIdr = nal.type === 5
+    const scalars = {
+      frameNumOffset: state.frameNumOffset,
+      prevFrameNum: state.prevFrameNum,
+      prevPocLsb: state.prevPocLsb,
+      pocMsb: state.pocMsb,
+      prevPocMsb: state.prevPocMsb,
+    }
+    const dpbBefore = [...state.shortRef]
+    const gen = parseSlice(bytes, nal, sps, pps, {
+      refField: new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits),
+      cache: newMotionCache(),
+      sliceId: 0,
+      stopAfterHeader: true,
+    })
+    let r = gen.next()
+    while (!r.done) r = gen.next()
+    const h = r.value
+    const poc = computePoc(state, sps, h.frameNum, isIdr, nal.refIdc, h.picOrderCntLsb)
+    const picNum = state.frameNumOffset + h.frameNum
+    const isB = h.sliceType % 5 === 1
+    const isP = h.sliceType % 5 === 0
+    const refList = isP || isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL0, h.refListReordering,
+          isB ? pocSorted(state.shortRef, poc, false) : undefined,
+        )
+      : []
+    const refList1 = isB
+      ? buildRefList(
+          state, sps, h.frameNum, h.numRefIdxL1, h.refListReorderingL1,
+          pocSorted(state.shortRef, poc, true),
+        )
+      : []
+    sim.frames.set(i, {
+      sampleIndex: i,
+      isIdr,
+      stateBefore: scalars,
+      dpbBefore,
+      poc,
+      picNum,
+      frameNum: h.frameNum,
+      nalRef: nal.refIdc,
+      mmco: h.mmcoCommands,
+      l0: refList.map((f) => f.sampleIndex),
+      l1: refList1.map((f) => f.sampleIndex),
+    })
+    if (nal.refIdc !== 0) {
+      advanceSequenceState(state, sps, {
+        frame: undefined as unknown as AvcDecodedFrame,
+        sampleIndex: i,
+        frameNum: h.frameNum,
+        picNum,
+        poc,
+        isRef: true,
+        motionField: undefined,
+        list0Pocs: [],
+        list1Pocs: [],
+      }, { isIdr, picNum, mmco: h.mmcoCommands })
+      state.frames.delete(i) // no picture decoded — the sim is metadata only
+    }
+    state.decodedUpTo = i
+    state.prevFrameNum = h.frameNum
+    sim.walkedTo = i
+  }
+  return sim.frames
+}
+
+/** Decode one picture of the reference closure on demand (memoized
+ *  in the shared picture cache). The state for the decode comes from
+ *  the simulation record — never from whatever was decoded before —
+ *  so sparse opens see EXACTLY the reference buffer the frame was
+ *  encoded against (the stale ahead-buffer bug class dies by
+ *  construction). Only the ACTIVE list members decode — the rest of
+ *  the buffer rides along as metadata (the list-building arithmetic
+ *  reads picNum/POC only; pixels are read from active slots, which
+ *  the simulation's list computation guarantees are covered). */
+function ensureDecoded(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+  sim: Map<number, AvcSimFrame>,
+  cache: Map<number, AvcSeqFrame>,
+): AvcSeqFrame {
+  const cached = cache.get(sampleIndex)
+  if (cached) return cached
+  const rec = sim.get(sampleIndex)
+  if (!rec) throw new Error(`sample ${sampleIndex + 1} has no simulation record — open it directly`)
+  if (rec.isIdr) {
+    // A sync sample references nothing.
+    const st = newSequenceState()
+    st.frames = cache
+    decodeFrameSilently(container, bytes, sampleIndex, st)
+  } else {
+    // Materialize the reference buffer: the ACTIVE members decoded,
+    // the rest as the simulation's metadata.
+    const st = newSequenceState()
+    Object.assign(st, rec.stateBefore)
+    st.frames = cache
+    const active = new Set([...rec.l0, ...rec.l1])
+    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache) : e))
+    decodeFrameSilently(container, bytes, sampleIndex, st)
+  }
+  const made = cache.get(sampleIndex)
+  if (!made) throw new Error(`sample ${sampleIndex + 1} produced no reference picture (not a reference frame)`)
+  // The picture cache cap: evict the OLDEST entry (Map order) when
+  // over — safe, a miss re-decodes on demand.
+  if (cache.size > PICTURE_CACHE_CAP) {
+    const oldest = cache.keys().next().value as number
+    cache.delete(oldest)
+  }
+  return made
+}
+
+/** The pictures the target's decode depends on, transitively — the
+ *  reference closure, as sample indices in decode order (metadata
+ *  only: the simulation walk plus cache lookups, no decoding). A
+ *  far click in a video whose P frames carry a dozen references
+ *  genuinely depends on a large ancestry — this makes the dependency
+ *  set VISIBLE instead of freezing the UI over it. */
+export function avcReferenceClosure(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+): number[] {
+  const track = container.videoTrack
+  if (!track?.avcC) return []
+  const targetIsIdr = (() => {
+    const sample = track.samples[sampleIndex]
+    if (!sample) return false
+    const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+    const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
+    return nals.some((n) => n.type === 5)
+  })()
+  if (targetIsIdr) return []
+  const sim = getSim(container, bytes, sampleIndex)
+  const shared = sequences.get(container)
+  const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
+  const needed = new Set<number>()
+  const visit = (idx: number): void => {
+    if (idx < 0 || cache.has(idx) || needed.has(idx)) return
+    const rec = sim.get(idx)
+    if (!rec || rec.isIdr) return
+    needed.add(idx)
+    for (const d of [...rec.l0, ...rec.l1]) visit(d)
+  }
+  visit(sampleIndex)
+  return [...needed].sort((a, b) => a - b)
+}
+
+/** Decode the target's reference closure in CHUNKS, yielding to the
+ *  event loop between frames so the UI stays responsive on the far
+ *  clicks whose ancestry is genuinely large (a 720p video's P frames
+ *  reference a dozen pictures each — the closure of a mid-GOP frame
+ *  can be a hundred pictures; decoding them all in one synchronous
+ *  click handler froze the app for its duration). `onProgress` rides
+ *  each finished frame. */
+export async function decodeAvcReferenceClosure(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+  onProgress?: (done: number, total: number) => void,
+): Promise<void> {
+  const closure = avcReferenceClosure(container, bytes, sampleIndex)
+  if (closure.length === 0) return
+  const track = container.videoTrack
+  if (!track?.avcC) return
+  const sim = getSim(container, bytes, sampleIndex)
+  const shared = sequences.get(container)
+  const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
+  // Ensure the shared state exists so the cache survives the open.
+  if (!shared) sequences.set(container, newSequenceState())
+  const live = sequences.get(container)!
+  if (live.frames !== cache) live.frames = cache
+  let done = 0
+  for (const idx of closure) {
+    if (!cache.has(idx)) ensureDecoded(container, bytes, idx, sim, cache)
+    done++
+    onProgress?.(done, closure.length)
+    // Yield every frame: one 720p decode is ~300 ms — a chunk of
+    // more than one keeps the click handler past a frame's budget.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 }
 
