@@ -335,7 +335,7 @@ decision like these is made, append it here AND tell the user (§1.8).
   predecessors: a click that runs ahead or behind replays the GOP
   from its sync sample with a fresh state — a stale ahead-buffer
   would leak newer pictures into the target's reference list.
-- **B-slice reconstruction precedents (the Depression hunt):**
+- **B-slice reconstruction precedents (the dev-sample B hunt):**
   the two-partition B mb_types (4..21) use the DIRECTIONAL MVPs
   exactly like P (16×8: top takes B on a ref match, bottom takes A;
   8×16: left takes A, right takes the diagonal C) — never a

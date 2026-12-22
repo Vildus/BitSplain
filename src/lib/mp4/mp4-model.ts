@@ -251,7 +251,7 @@ function pocSorted(frames: AvcSeqFrame[], curPoc: number, futuresFirst: boolean)
  *    by shifting the later slots up (the last slot falls off) — it
  *    does NOT take the picture out of a pool. The same picture can
  *    land in TWO slots: x264 exploits this to weight one reference
- *    twice (lmaos frame 2: [f1, f1·weighted, f0]).
+ *    twice (the dev samples' frame 2: [f1, f1·weighted, f0]).
  *  - The arithmetic and matching both run on RAW frame numbers
  *    modulo MaxFrameNum (`pred &= max_pic_num − 1`) — a wrapped
  *    buffer matches by the wrapped value. The buffer lookup scans
@@ -321,10 +321,10 @@ function buildRefList(
 
 /** Apply the adaptive reference marking (§8.2.5.4) — the MMCO
  *  commands run against the sequence state's short-term buffer
- *  BEFORE the current picture is added (a real gap: Depression's
- *  later GOPs mark two pictures unused per frame, and the unapplied
- *  commands left stale pictures in the lists — desyncing every
- *  prediction built on them). Only the commands our files use are
+ *  BEFORE the current picture is added (a real gap: the B test
+ *  video's later GOPs mark two pictures unused per frame, and the
+ *  unapplied commands left stale pictures in the lists — desyncing
+ *  every prediction built on them). Only the commands our files use are
  *  implemented; the rest reject by name. */
 function applyMmco(state: AvcSequenceState, currPicNum: number, commands: { mmco: number; value: number }[]): void {
   for (const c of commands) {

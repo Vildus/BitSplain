@@ -478,7 +478,7 @@ export function deblockIFrame(
   /** Per-ref_idx-slot PICTURE identity: the bS rule (Table 8-15)
    *  compares the reference PICTURES, not the slot indices — a
    *  reordered list can name the same picture twice (x264's
-   *  weighted duplicate: lmaos frame 2 = [f1, f1·weighted, f0]), and
+   *  weighted duplicate: the dev sample's frame 2 = [f1, f1·weighted, f0]), and
    *  ref_idx 0 vs 1 then still reference the SAME picture (JM
    *  compares ref_pic pointers; ffmpeg its ref2frm identities). */
   refIdentity: number[] = [],
@@ -1150,7 +1150,8 @@ export function reconstructIFrame(
         for (const part of inter.partitions) {
           // The chroma prediction is PER PARTITION: each partition
           // reads its OWN reference (a real bug: the whole MB's chroma
-          // came from partitions[0]'s ref — MB 118 of lmaos frame 2
+          // came from partitions[0]'s ref — a dev sample's frame 2
+          // MB 118
           // has a 16×8 with halves on refs 0 and 2, and its bottom
           // chroma half was predicted from the wrong picture). B
           // partitions may read BOTH lists (the bipred combine, with

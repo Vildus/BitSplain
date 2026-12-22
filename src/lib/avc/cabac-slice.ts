@@ -315,8 +315,9 @@ export function walkCabacMbLayer(
         (leftType !== 0 && !isSkip(leftType) ? 1 : 0) + (topType !== 0 && !isSkip(topType) ? 1 : 0)
       const isB = inter.isBSlice
       if (isB && !inter.directSpatialMvPred) {
-        // Temporal direct: a later stage (Depression/krouzek are
-        // spatial — direct_spatial_mv_pred_flag 1).
+        // Temporal direct: a later stage (the B test video is
+        // spatial — direct_spatial_mv_pred_flag 1; the 2060-frame
+        // dev sample is the temporal one).
         throw new Error('B_Skip with TEMPORAL direct prediction (direct_spatial_mv_pred_flag 0) is not decoded yet — only the spatial form')
       }
       // The bin's polarity: 1 = SKIPPED (JM's read_skip_flag:
@@ -877,8 +878,9 @@ export function walkCabacMbLayer(
         // the LEFT takes A and the RIGHT takes the diagonal C) — the
         // plain median is only the fallback when that neighbor does
         // not match. Using the general median for these shapes
-        // mispredicted every differing-halves B MB (Depression frame
-        // 44, MB 122: mvp (0,0) vs the true A match (−3,0)).
+        // mispredicted every differing-halves B MB (the B test
+        // video's frame 44, MB 122: mvp (0,0) vs the true A match
+        // at (−3,0)).
         for (const list of [0, 1] as const) {
           for (let p = 0; p < t.lists.length; p++) {
             if ((t.lists[p]! & (list + 1)) === 0) continue
@@ -1140,7 +1142,8 @@ export function walkCabacMbLayer(
         // each filling its whole 2×2 slot area — THEN the
         // sub-partition mvd pairs, sub-mb by sub-mb. Interleaving
         // ref/mvd per sub-mb desyncs the arithmetic coder (a real
-        // bug: lmaos frame 2 died at MB 251, whose 8×4 sub-mbs read
+        // bug: a dev sample's frame 2 died at MB 251, whose 8×4
+        // sub-mbs read
         // r0 m0 m1 r1 … instead of r0 r1 r2 r3 m0 m1 …).
         const dummyMvp: AvcMvpDerivation = { a: { available: false, ref: 0, mvX: 0, mvY: 0 }, b: { available: false, ref: 0, mvX: 0, mvY: 0 }, c: { available: false, ref: 0, mvX: 0, mvY: 0 }, rule: 'median', mvpX: 0, mvpY: 0 }
         const subRefs: number[] = []

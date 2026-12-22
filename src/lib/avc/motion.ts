@@ -721,7 +721,7 @@ export function applyDirectSub(
     // write the field for their OWN lists only — a phantom write
     // here left a stale derived mv in the unused-list slots, which
     // the next macroblock's neighbor read then used as an MVP
-    // candidate (Depression frame 44, MB 684 read MB 683's
+    // candidate (the B test video's frame 44, MB 684 read MB 683's
     // list-1-off slot as (1,1) instead of (0,0)).
     field.refIdx[0]![rb] = l0RefIdx
     field.refIdx[1]![rb] = l1RefIdx

@@ -65,32 +65,37 @@ map + the borrow/spend ledger) tabs. Deliberate exclusions:
 
 ## WebP: accepted scope limits
 
-**Status:** the lossless VP8L decode is pixel-exact and fully wired —
-RIFF chunk walk, the four transforms (predictor, cross-color,
-subtract-green, color-indexing with bundled indices), the five-code
-prefix groups (simple + normal code-length reading, spatially-variant
-meta-huffman, single-leaf codes that read zero bits), the color cache
-and 2D-plane LZ77 distances — each as scrubbable steps. The Image tab
-paints row by row (all inverse transforms are row-local), toggles to the
-pre-transform residual view, and shows the prediction math on hover.
-Verified against cwebp/PIL (libwebp) over a 22-fixture corpus: every
-transform combination, bundling widths, caches, entropy images and
-effort levels, pixel-exact RGBA. Deliberate exclusions:
+**Status:** all three WebP families decode, pixel-exact and fully
+wired — **lossless VP8L** (RIFF chunk walk, the four transforms
+(predictor, cross-color, subtract-green, color-indexing with bundled
+indices), the five-code prefix groups (simple + normal code-length
+reading, spatially-variant meta-huffman, single-leaf codes that read
+zero bits), the color cache and 2D-plane LZ77 distances, each as
+scrubbable steps), **lossy VP8** (the whole keyframe codec — boolean
+decoder, boolean-parsed frame header, per-MB modes with
+segment/tref filtering, prediction, the DCT token pipeline with the
+spec's per-band probability tables, reconstruction and the in-loop
+deblock), and **animated WebP** (ANMF frames, per-frame lossy or
+lossless, ALPH alpha channels, blend/dispose compositing, the player
+block per the Image-tab precedent). The Image tab paints row by row
+(lossless) or per macroblock row (lossy), toggles to the
+pre-transform/prediction pipeline views, and shows the prediction
+math on hover. Verified against cwebp/PIL (libwebp) + anim_dump over
+the lossless, lossy and animated corpora: every fixture
+pixel-exact RGBA. Deliberate exclusions:
 
-- **Lossy VP8** is rejected with a clear error naming the `VP8 ` chunk —
-  it is a full intra-frame video codec (boolean decoder, prediction
-  modes, loop filter), a project of its own. Same for **animated WebP**
-  (`ANMF` chunks named in the error).
-- **Metadata chunks after the VP8L payload** (EXIF/XMP/ICCP) are not
-  walked — the decode stops at the VP8L chunk, which is all the
-  visualizer needs. VP8X-wrapped lossless files (extended format) decode
+- **Metadata chunks after the image payload** (EXIF/XMP/ICCP) are not
+  walked — the decode stops at the image data, which is all the
+  visualizer needs. VP8X-wrapped files (extended format) decode
   fine; the VP8X canvas fields are shown as a chunk step only.
-- **Near-lossless** (`-near_lossless`) files decode fine (the format is
-  the same VP8L) but are not part of the corpus — the visualizer only
-  promises bit-exact lossless.
+- **Near-lossless** (`-near_lossless`) files decode fine (the format
+  is the same VP8L) but are not part of the corpus — the visualizer
+  only promises bit-exact lossless.
 
-**Where:** `src/lib/webp/`, `scripts/make-webp-corpus.py`
-(cwebp/PIL fixtures).
+**Where:** `src/lib/webp/` (+ `src/lib/webp/vp8/` for lossy),
+`scripts/make-webp-corpus.py` (lossless, cwebp/PIL),
+`make-webp-lossy-corpus.py`, `make-webp-anim-corpus.py`,
+`make-webp-groups-corpus.py`.
 
 ## Opus: staged build-out (CELT)
 
@@ -136,63 +141,41 @@ approximation.
 
 ## AVC (H.264 in MP4): staged build-out
 
-**Status:** S1–S4 are in — the MP4 container (box tree, classic +
-fragmented sample tables, avcC), NAL/Exp-Golomb/SPS/PPS
-(ffprobe-verified), CAVLC I-slice macroblock walks (JM-verified
-bit-exact; one hot `avc:cavlc` step per VLC read + the Blocks & Codes
-view), and reconstruction + deblocking — every fixture's I-frame is
-byte-exact with ffmpeg's FULL decode (pre-filter AND final). The Image
-tab paints per macroblock row; the deblocked (final) picture is the
-default view.
+**Status:** everything through inter-prediction is in — the MP4
+container (box tree, classic + fragmented sample tables, avcC),
+NAL/Exp-Golomb/SPS/PPS (ffprobe-verified), CAVLC I-slice macroblock
+walks (JM-verified bit-exact; one hot `avc:cavlc` step per VLC read +
+the Blocks & Codes view), reconstruction + deblocking (every
+fixture's I-frame byte-exact with ffmpeg's FULL decode, pre-filter
+AND final), **CABAC** (the spec's codIRange/codIOffset engine +
+tables generated from JM/ffmpeg by
+`scripts/gen-avc-cabac-tables.py`, verified bin-for-bin against JM's
+instrumented traces; one hot `avc:cabac` step per residual READ,
+each carrying its bins — ctxIdx, states, range/offset, renorms; the
+codes tab is the CABAC view with the EC indicator INLINE per the
+user's decision, the Contexts tab is the ~460-context drifting grid,
+`buildCabacStates`, self-checked by unit test), and
+**inter-prediction** (the epic below: P slices complete, B slices
+through the spatial direct form, both byte-exact whole-video). The
+Image tab paints per macroblock row; the deblocked (final) picture is
+the default view. The real-world I-frame shakeout (the user's
+bad-examples files used to decode as glitch art) is done — the fixes
+are in the epic's war story below: the AC16 cbf=0 zero recorded at
+the raw block id, the 8×8 residual record at the 8×8 index, the
+8×8 level-scale table regenerated from JM's dequant_coef8 (inner
+entries 43/58, not 42/56), the 8×8 intra prediction's up-right
+sample replication, the filtered diagonal corner, mode 8's
+PredArray[13] boundary, modes 5/6's shifting deep-diagonal triples,
+and the 8×8 intra-mode neighbor indexing (the raster groups
+{0,1,4,5}, {2,3,6,7}, {8,9,12,13}, {10,11,14,15}).
 
 Remaining, in order:
 
-- **S5 CABAC** (promoted ahead of inter-prediction by the user): the
-  arithmetic engine, ~460 contexts as living grids, bins as timeline
-  steps reusing the avc:cavlc codes-tab shape; oracles: the corpus's
-  high-cabac fixture (a real-world High-profile file).
-  **Acts 1–3 done:** the engine (`src/lib/avc/cabac.ts`, the spec's
-  codIRange/codIOffset form) + the generated tables (9-44/9-45a/b, the
-  context-init (m,n) pairs and the residual offset tables from JM +
-  local ffmpeg by `scripts/gen-avc-cabac-tables.py`), verified
-  bin-for-bin against a line-by-line Python mirror of JM's window
-  formulation; the full slice-data walk (`src/lib/avc/cabac-slice.ts`)
-  — every bin of high-cabac's I-slice matches JM's instrumented
-  trace exactly (21,773 bins); the I-frame reconstructs byte-exactly
-  vs ffmpeg (pre-filter AND deblocked) and the sample OPENS in the
-  app (the click test now asserts the walk, not a rejection).
-  **The entropy UI is done (the S5 epilogue):** one hot `avc:cabac`
-  step per residual READ (cbf / significant_coeff_flag /
-  last_significant_coeff_flag / one coefficient's level group — the
-  CAVLC per-read granularity, not per-bin), each carrying its bins
-  (the engine trace: ctxIdx, states, range/offset, renorms); the
-  codes tab is the CABAC view (`AvcCabacDetail.vue`, dispatched by
-  entropy mode) with the EC indicator INLINE (`AvcCabacEc.vue` —
-  the interval bar, the state adaptation, the range strip; the
-  user's decision: it changes per substep, so it sits with the
-  substepper) and the context-init table; the Contexts tab
-  (`AvcContextsPanel.vue`) is the ~460-context drifting grid (the
-  LZMA model panel's replay pattern — `buildCabacStates`, pinned by
-  the self-checking unit test); the DCT tab's fill-in follows the
-  level reads (the cat-5 8×8 reads translated to the split
-  sub-blocks). **Real-world shakeout (after the user's
-  bad-examples files decoded as glitch art): every I-frame of every
-  real file now reconstructs byte-exactly** — the fixes: the AC16
-  cbf=0 path recorded its zero at the raw block id (clobbering the
-  next raster's nnz); the 8×8 residual's built-in record wrote at
-  the 8×8 index as if a raster; the 8×8 level-scale table was
-  mis-transcribed (inner entries 42/56 where JM's normAdjust has
-  43/58 — regenerated from JM's dequant_coef8); the 8×8 intra
-  prediction's up-right samples must REPLICATE the last top sample
-  when unavailable (not 128), the diagonal modes read the FILTERED
-  corner, mode 8's boundary lands at PredArray[13], and modes 5/6's
-  deep-diagonal triples shift with the diagonal (not a fixed-offset
-  read); the intra-mode derivations mis-indexed 8×8 neighbors
-  (raster>>2 is not the quadrant — the groups are {0,1,4,5},
-  {2,3,6,7}, {8,9,12,13}, {10,11,14,15}) and the 8×8 mpm's 4×4
-  neighbors (raster 8·(b8>>1)+3 left, 12+2·(b8&1) top).
-- Then inter-prediction (P-frames, mv prediction, ref lists), then AAC
-  for full MP4 support.
+- **Temporal direct B frames** (direct_spatial_mv_pred_flag 0) —
+  the one B form still rejected by name (see the epic below).
+- The S3–S5 UI stages of the inter epic (Motion tab, vectors
+  overlay, playback) — see the plan below.
+- **AAC audio** for full MP4 support.
 
 **Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
 
@@ -346,53 +329,55 @@ clear error naming the filter ID.
 - **7z decoded-header steps anchor to the pack stream** — fields parsed
   out of the encoded end header have no literal bytes in the file, so
   their bit ranges point at the compressed bytes that produced them.
-- **JPEG is baseline-only** — progressive (SOF2), arithmetic coding,
-  lossless JPEG, 12-bit precision, RGB/YCCK colorspaces and
-  restart-marker desync recovery are rejected or out of scope; the
-  decode is byte-exact with libjpeg-turbo's islow IDCT + fancy
-  upsampling + fixed-point color conversion (verified against PIL on
-  21 fixtures). Truncated files zero-fill (the half-image) — flagged
-  in the UI, not an error.
+- **JPEG's remaining exclusions:** arithmetic coding, lossless JPEG
+  (SOF3), 12-bit precision, RGB/YCCK colorspaces and restart-marker
+  desync recovery are rejected or out of scope (baseline and
+  progressive — see the SOF2 section above — decode byte-exact with
+  libjpeg-turbo's islow IDCT + fancy upsampling + fixed-point color
+  conversion, verified against PIL on 21 fixtures). Truncated files
+  zero-fill (the half-image) — flagged in the UI, not an error.
 - **JPEG channel views show pre-upsampling planes** — the honest
   resolution of each component; the fancy-upsampling smoothing is only
   visible in the RGB view.
 
 ## AVC inter prediction — the full-video epic (IN PROGRESS)
 
-**Status:** S1 (P-slices) DONE and committed — every frame of all 78
-lmaos frames decodes BYTE-EXACT against the ffmpeg oracle (both GOPs,
-the frame_num wraps, ref-list reordering with duplicate slots,
-weighted prediction, multi-ref MC, P_8x8 sub-partitions, the sliding
+**Status:** S1 (P-slices) DONE and committed — every frame of the
+78-frame dev-time P test video (a bad-examples file, Main profile)
+decodes BYTE-EXACT against the ffmpeg oracle (both GOPs, the
+frame_num wraps, ref-list reordering with duplicate slots, weighted
+prediction, multi-ref MC, P_8x8 sub-partitions, the sliding
 window), and the committed High-profile I+P fixture
 (`high-cabac-p.mp4` in the mp4 corpus, `-bf 0`) is byte-exact frame
-for frame — it exercises the 8×8-transform inter residual, which
-lmaos (Main) never does. CAVLC P slices are rejected loudly by name
-(only CABAC inter walks).
+for frame — it exercises the 8×8-transform inter residual, which the
+Main-profile dev sample never does. CAVLC P slices are rejected
+loudly by name (only CABAC inter walks).
 
 **S2 (B-slices) stage 1 landed:** the B slice header parses
-COMPLETELY and bit-exactly (verified against JM's Depression trace;
-all 241 Depression headers parse clean) — direct_spatial_mv_pred_flag,
+COMPLETELY and bit-exactly (verified against JM's trace; all 241
+headers of the B test video parse clean — the 242-frame dev-time
+B-frame sample from bad-examples: a B-pyramid with reference-B
+slices carrying MMCO, implicit weighted bipred, 8×8 transforms) —
+direct_spatial_mv_pred_flag,
 both lists' num_ref_idx + reordering, the B-explicit weight table
-(both lists; Depression is implicit idc 2 so it reads nothing), and
+(both lists; the test video is implicit idc 2 so it reads nothing), and
 cabac_init_idc. The sequence state builds LIST 1 (ffmpeg's
 add_sorted: futures-nearest-first then pasts — a B frame's list-0
 initial order is ALSO POC-sorted, not picNum-desc) with the full
 reordering machinery, AvcRefs carries list1, and every reference
 frame's finished MotionField is cached on the AvcSeqFrame (the
-COLOCATED data the direct modes will read). The B macroblock walk is
-NOT built — B frames reject loudly by name at the walk (the header
-steps render first; pinned by the high-cabac corpus test — its
-samples 2/3 are B frames).
+COLOCATED data the direct modes will read). (At this stage the B
+macroblock walk was still rejected by name; the high-cabac corpus
+test pinned the rejection — its samples 2/3 are B frames.)
 
 **S2 (B-slices) stage 2 landed — the B WALK is BIN-EXACT:** every
-frame of Depression (242: I, P, B with B_Skip/B_Direct, all 22 B
-mb_types, all 13 B sub_mb_types, both lists' ref_idx/mvd, spatial
+frame of the B test video (242: I, P, B with B_Skip/B_Direct, all 22
+B mb_types, all 13 B sub_mb_types, both lists' ref_idx/mvd, spatial
 direct with the colocated field) matches JM's arithmetic decoder
-bin-for-bin — 10,748,334 bins, ZERO divergences (the B-bin dump at
-/tmp/opencode/jm19fresh/bin/depression-bins.txt with DBGMV E-anchors).
-The reconstruction rejects list-1/bipred partitions BY NAME (the
-averaged two-list prediction + implicit weights is the next stage —
-list-0-only B MBs already reconstruct through the P path).
+bin-for-bin — 10,748,334 bins, ZERO divergences (the B-bin dump from
+the instrumented JM with DBGMV E-anchors). (The reconstruction still
+rejected list-1/bipred partitions by name at this stage — that was
+stage 3, below.)
 
 The S2 walk war story (all found by the bin-diff drill):
 1. **The B mb_type table's 14–17 were mis-ordered** (my memory of the
@@ -414,8 +399,8 @@ The S2 walk war story (all found by the bin-diff drill):
    sub is 8×8-shaped — for B that's sub types 0..3 (incl.
    B_Direct_8x8), not just type 0 as in P.
 
-**S2 (B-slices) stage 3 landed — DEPRESSION IS BYTE-EXACT, ALL 242
-FRAMES** (post-deblock, cropped, display-mapped vs the ffmpeg
+**S2 (B-slices) stage 3 landed — THE B TEST VIDEO IS BYTE-EXACT,
+ALL 242 FRAMES** (post-deblock, cropped, display-mapped vs the ffmpeg
 oracle): bipred MC (implicit weights from the POC distances — JM's
 fill_wp_params formula with C truncation semantics; explicit table
 weights; the plain average otherwise), single-list L1 prediction,
@@ -430,9 +415,9 @@ dump, the MVP-input dump):
    directional MVPs** — predictMv16x8/predictMv8x16, exactly like
    the P path (16×8: top takes B on a ref match, bottom takes A;
    8×16: left takes A, right takes the diagonal C). The B path had
-   wired the plain median into every shape (Depression frame 44, MB
-   122: mvp (0,0) where A matched at (−3,0) — every differing-halves
-   B MB was wrong from there on).
+   wired the plain median into every shape (the test video's frame
+   44, MB 122: mvp (0,0) where A matched at (−3,0) — every
+   differing-halves B MB was wrong from there on).
 2. **A B_8x8's direct derivation runs for ALL FOUR quadrants** (the
    cache fills feed the other subs' ref contexts) but only the
    DIRECT quadrants may write the picture field — the non-direct
@@ -447,7 +432,7 @@ dump, the MVP-input dump):
 4. **MMCO (adaptive marking, §8.2.5.4) must be applied to the
    sequence state** — the commands run against the PRE-current
    short-term buffer, the difference subtracted from the CURRENT
-   picture's PicNum. Depression's later GOPs mark two pictures
+   picture's PicNum. The test video's later GOPs mark two pictures
    unused per frame; the unapplied commands left stale pictures in
    every list built after them. MMCO 2/3/5/6 reject by name.
 5. **The deblock's ref identity is ONE id space across BOTH lists**
@@ -463,17 +448,18 @@ dump, the MVP-input dump):
 
 **S2 remaining, in order:**
 1. **Temporal direct (direct_spatial_mv_pred_flag 0)** — a named
-   rejection for now. Depression is spatial; **krouzek turned out to
-   be TEMPORAL** (the earlier note that it was spatial was wrong) —
-   its B frames reject by name, its P/IDR chain verified fine.
+   rejection for now. The 242-frame test video is spatial; the
+   OTHER dev sample (the 2060-frame one) turned out to be TEMPORAL
+   (the earlier note that it was spatial was wrong) — its B frames
+   reject by name, its P/IDR chain verified fine.
 
 ### The plan (user-approved decisions)
 
 1. **Order:** S1 P-slice decode → S2 B-slice decode → S3 Motion tab →
    S4 Image-tab vectors overlay + reference role chips → S5 playback
    (a bonus, manual "decode frames" request, the audio-segment
-   precedent; never eager; capped range + honest note for 2060-frame
-   krouzek).
+   precedent; never eager; capped range + honest note for the
+   2060-frame dev sample).
 2. **The Motion tab** (a NEW dedicated tab, per the user's sketch):
    partition/vector map (ZoomableCanvas, cursor mirrors timeline) →
    per-MB anatomy (partitions, ref idx, MVP median math with the
@@ -514,7 +500,8 @@ dump, the MVP-input dump):
 - `slice.ts`: the P-slice header (num_ref_idx override, ref list
   reordering, pred_weight_table with per-ref luma-then-chroma pairs,
   MMCO, cabac_init_idc) — VERIFIED bit-exact against JM's trace
-  (numRefIdxL0=1, no reorder, no weights for lmaos frame 1).
+  (numRefIdxL0=1, no reorder, no weights for the dev sample's
+  frame 1).
 - `cabac-slice.ts`: the P branch of walkCabacMbLayer (mb_skip_flag,
   P mb_type binarization, intra-in-P at ctx base 17, partitions:
   ref_idx unary at 54+, mvd UEGk at 40/47 with the amvd context,
@@ -537,9 +524,9 @@ dump, the MVP-input dump):
 
 ### The desync war story (bugs found + fixed, in order)
 
-The method: decode lmaos frame 1 (sample 1, P, CABAC, qp 25, 1 ref),
-diff against JM 19's trace (trace_dec.txt) and a B-bin dump
-(instrumented biari_decode_symbol, getenv DBGBINS). All fixed:
+The method: decode the dev sample's frame 1 (sample 1, P, CABAC, qp
+25, 1 ref), diff against JM 19's trace (trace_dec.txt) and a B-bin
+dump (instrumented biari_decode_symbol, getenv DBGBINS). All fixed:
 
 1. **mb_skip_flag polarity:** bin 1 = SKIPPED (JM's value1 = bin≠1
    and value1=0 reads no mb_type; ffmpeg branches !bin → skip). The
@@ -573,7 +560,7 @@ truth-mbs extractions, ffmpeg-source reading):
 11. **P_8x8 reads all four SUB-MB refs first, then the
     sub-partition mvds** (sub-mb by sub-mb, partition by partition),
     and **P_L0_4x4 sub-mbs have FOUR partitions** (`sub === 0 ? 1 :
-    2` under-read them; lmaos frame 2 died at MB 251).
+    2` under-read them; the dev sample's frame 2 died at MB 251).
 12. **The field's per-quadrant refIdx needs a CONTAINMENT test**
     (the partition covering the quadrant's top-left 4×4 — a plain
     corner-equality + parts[0] fallback stored the WRONG
@@ -583,8 +570,8 @@ truth-mbs extractions, ffmpeg-source reading):
 13. **The ref-list reordering is INSERT-BY-SHIFT, not
     splice-and-pool** (ffmpeg: find the named picture's slot at ≥
     the command index, shift up, drop the last; the same picture
-    can occupy TWO slots — x264's weighted-duplicate trick, lmaos
-    frame 2 = [f1, f1·weighted, f0]). The arithmetic runs on RAW
+    can occupy TWO slots — x264's weighted-duplicate trick, the dev
+    sample's frame 2 = [f1, f1·weighted, f0]). The arithmetic runs on RAW
     frame numbers mod MaxFrameNum; empty tail slots pad with the
     NEWEST picture (ffmpeg's default_ref).
 14. **The deblock's "different reference pictures" compares
@@ -600,8 +587,8 @@ truth-mbs extractions, ffmpeg-source reading):
     BEFORE mb_qp_delta** (§7.3.5.3; ours had it before the CBP,
     where its CodedBlockPatternLuma > 0 guard saw a STALE value and
     never read the flag — every High-profile inter MB with luma
-    coefficients desynced instantly. lmaos is Main: no 8×8
-    transforms, the flag never fired).
+    coefficients desynced instantly. The dev sample is Main
+    profile: no 8×8 transforms, the flag never fired).
 17. **The inter 8×8 residual scatters the walk's SPLIT sub-records**
     (each 64-coeff 8×8 block is stored as four interleaved
     16-coeff sub-records keyed by raster — the same shape the intra
@@ -626,16 +613,22 @@ bug that manufactured a whole phantom Cr disaster); and the
 **-skip_loop_filter oracle stays invalid for P frames** (it also
 un-deblocks the references).
 
-With these, MBs 0–9 of frame 1 decode EXACTLY per the JM trace
+With these, MBs 0–9 of frame 1 decoded EXACTLY per the JM trace
 (MB 3 = P_8x8 4 partitions mvd (4,0),(0,0),(0,0),(−1,0) cbp 16
-qp −4; MB 6 = 16x16 mvd 12,0 …). The walk still desyncs later —
-find the first diverging MB by diffing our MB dump against the
-truth-mbs.txt extraction (see tools below).
+qp −4; MB 6 = 16x16 mvd 12,0 …) — the milestone that ended the
+initial desync hunt. (This paragraph and the tools below are
+HISTORY: the walk has long since been whole-video bin-exact and the
+reconstruction byte-exact; they document how the bugs were found.)
 
-### The dev-time tools (all under /tmp/opencode/bad-mp4/)
+### The dev-time tools (all under /tmp/opencode/bad-mp4/; throwaway —
+regenerate as needed; never referenced by committed code)
 
-- `p-decode.mts` — decode frame 1, diff luma+cb vs frame1.yuv
-  (ffmpeg rawvideo dump; frame1-nofilter.yuv = the pre-deblock one).
+- `p-decode.mts` — decode the dev sample's frame 1, diff luma+cb+cr
+  vs the ffmpeg rawvideo dump (the pre-deblock oracle too).
+- `b-verify.mts` — the WHOLE-video byte-exactness check (the B
+  sample, all 242 frames, display-mapped by POC rank); `k-verify.mts`
+  the same for the 2060-frame temporal sample (P/IDR chain only —
+  the B frames reject by name).
 - `p-trace.mts` + `DBGP=1` — per-MB debug prints (type, partitions,
   mvd, cbp) from the walk; `DBGB=1` — per-bin prints (ctxIdx, state,
   bin) from our engine.
@@ -654,10 +647,11 @@ truth-mbs.txt extraction (see tools below).
 
 ### Next steps (in order)
 
-1. **S2 act IV — temporal direct** (krouzek's direct form; the
-   spatial form is done and Depression is 242/242 byte-exact).
+1. **S2 act IV — temporal direct** (the 2060-frame dev sample's
+   direct form; the spatial form is done and the B sample is
+   242/242 byte-exact).
 2. S3 (the Motion tab), S4 (Image-tab vectors overlay + ref role
    chips), S5 (playback).
-3. Along the way: a committed B-frame fixture (extend
-   make-mp4-corpus.py like high-cabac-p) with the .yuv oracle
-   pinned in avc-sample.spec.ts.
+   (The committed B-frame fixture item is DONE — the high-cabac
+   corpus fixture already carries B frames and its test pins one
+   byte-exact against the .yuv oracle.)
