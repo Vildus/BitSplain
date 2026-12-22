@@ -164,6 +164,74 @@ describe('AvcMotionPanel', () => {
     expect(note().text()).not.toContain('dimmed')
   })
 
+  it('the interpolation view derives the selected partition\'s prediction sample', async () => {
+    const timeline = openInter('high-cabac-p', 3)
+    const fileStore = useFileStore()
+    const wrapper = mount(AvcMotionPanel)
+    await nextTick()
+    // Pin an inter MB whose FIRST partition has a FRACTIONAL phase
+    // (the six-tap derivation — a whole-phase MB shows the copy
+    // branch instead).
+    const frame = fileStore.activeAvcFrame!
+    let target = -1
+    for (const mb of frame.modes) {
+      if (mb.inter && mb.inter.partitions[0] && (mb.inter.partitions[0]!.mvX % 4 !== 0 || mb.inter.partitions[0]!.mvY % 4 !== 0)) {
+        target = mb.mbIndex
+        break
+      }
+    }
+    expect(target).toBeGreaterThan(-1)
+    await wrapper.findComponent({ name: 'ZoomableCanvas' }).vm.$emit('imageClick', {
+      x: ((target % frame.frame.mbW) * 16) + 8,
+      y: (Math.floor(target / frame.frame.mbW) * 16) + 8,
+    })
+    await nextTick()
+    const section = wrapper.find('[data-testid="avc-motion-interpolation"]')
+    expect(section.exists()).toBe(true)
+    // The header names the partition and its geometry.
+    expect(section.text()).toContain('interpolation — partition 0 of')
+    // NOT the copy branch — the filter/average derivation with the
+    // 7×7 sample grid: real reference values, one cell per sample,
+    // coordinates in the titles.
+    expect(section.text()).not.toContain('No filter runs')
+    const cells = section.findAll('[data-testid="avc-motion-interp-grid"] > .grid > div')
+    expect(cells.length).toBe(49)
+    expect(cells[0]!.attributes('title')).toMatch(/^reference sample \(-?\d+, -?\d+\) = \d+$/)
+    // The derivation names the phase and the landing (fractional).
+    expect(section.text()).toMatch(/reads the\s+reference at \(-?\d+ \+ \d\/4, -?\d+ \+ \d\/4\) — phase \d\/\d ¼px/)
+    // The math: the six-tap weights are the Wiener's, with the
+    // rounding shown (+16 >> 5, or the diagonal's +512 >> 10), and
+    // the final prediction sample stated.
+    expect(section.text()).toMatch(/prediction =/)
+    // Hovering the anatomy's SECOND partition row re-derives for it
+    // (the linked selection).
+    const rows = wrapper.findAll('[data-testid="avc-motion-anatomy"] tbody tr')
+    if (rows.length > 1) {
+      await rows[1]!.trigger('mouseenter')
+      await nextTick()
+      expect(section.text()).toContain('interpolation — partition 1 of')
+    }
+    // An intra MB deactivates the section (the anatomy block is
+    // inter-only anyway — v-if on anatomyMb.inter).
+    let intraStep = -1
+    const modes = new Map((fileStore.activeAvcFrame?.modes ?? []).map((m) => [m.mbIndex, m]))
+    for (let i = 0; i < timeline.steps.length; i++) {
+      const s = timeline.steps[i]!
+      if (s.type === 'avc:mb' && !modes.get(s.mbIndex)?.inter) { intraStep = i; break }
+    }
+    if (intraStep > 0) {
+      // Unpin first (the pin outlives the cursor move by design).
+      await wrapper.findComponent({ name: 'ZoomableCanvas' }).vm.$emit('imageClick', {
+        x: ((target % frame.frame.mbW) * 16) + 8,
+        y: (Math.floor(target / frame.frame.mbW) * 16) + 8,
+      })
+      await nextTick()
+      timeline.goTo(intraStep)
+      await nextTick()
+      expect(wrapper.find('[data-testid="avc-motion-interpolation"]').exists()).toBe(false)
+    }
+  })
+
   it('shows the intra placeholder for an I frame', async () => {
     const bytes = new Uint8Array(readFileSync(join(dir, 'baseline-cavlc.mp4')))
     const fileStore = useFileStore()

@@ -1044,6 +1044,144 @@ function diagHalf(data: Uint8Array, w: number, h: number, x: number, y: number):
   return clip255((v + 512) >> 10)
 }
 
+/** One tap of the six-tap Wiener: the input sample, its weight,
+ *  the product (the interpolation view's payload). */
+export interface AvcInterpTap {
+  x: number
+  y: number
+  sample: number
+  weight: number
+  product: number
+}
+
+export type AvcInterpTerm =
+  /** A whole-sample copy (no filter). */
+  | { kind: 'sample'; label: string; x: number; y: number; value: number }
+  /** One six-tap pass — the b (horizontal) or h (vertical)
+   *  half-sample. */
+  | { kind: 'sixtap'; label: string; axis: 'horizontal' | 'vertical'; x: number; y: number; taps: AvcInterpTap[]; sum: number; value: number }
+  /** The j diagonal half-sample: six UNCLIPPED vertical column
+   *  sums, then the horizontal six-tap over them (JM's
+   *  get_luma_22). */
+  | { kind: 'diag'; label: string; x: number; y: number; columns: { x: number; taps: AvcInterpTap[]; sum: number }[]; taps: AvcInterpTap[]; sum: number; value: number }
+
+/** The full derivation of ONE luma prediction sample at a given
+ *  quarter-pel phase — the interpolation view's data, mirroring
+ *  mcLumaBlock's dispatch exactly (pinned by a test: the trace's
+ *  result equals the block's output sample). `outX/outY` is the
+ *  sample's position in the CURRENT picture; the derivation reads
+ *  the reference at (outX + mvX/4, outY + mvY/4) — pass the
+ *  partition's top-left and its quarter-pel mv. */
+export function lumaInterpolationTrace(
+  ref: AvcDecodedFrame,
+  outX: number,
+  outY: number,
+  mvx: number,
+  mvy: number,
+): { fx: number; fy: number; refX: number; refY: number; kind: 'copy' | 'filter' | 'average'; terms: AvcInterpTerm[]; result: number } | null {
+  const data = ref.y
+  const w = ref.mbW * 16
+  const h = ref.mbH * 16
+  const xInt = mvx >> 2
+  const yInt = mvy >> 2
+  const fx = mvx - 4 * xInt
+  const fy = mvy - 4 * yInt
+  const x = outX + xInt
+  const y = outY + yInt
+  const W = [1, -5, 20, 20, -5, 1] as const
+  const tapsOf = (axis: 'horizontal' | 'vertical', tx: number, ty: number): AvcInterpTap[] => {
+    const out: AvcInterpTap[] = []
+    for (let i = 0; i < 6; i++) {
+      const sx = axis === 'horizontal' ? tx - 2 + i : tx
+      const sy = axis === 'horizontal' ? ty : ty - 2 + i
+      const s = sampleOf(data, w, h, sx, sy)
+      out.push({ x: sx, y: sy, sample: s, weight: W[i]!, product: W[i]! * s })
+    }
+    return out
+  }
+  const sumOf = (taps: AvcInterpTap[]): number => taps.reduce((a, t) => a + t.product, 0)
+  const sixtapTerm = (axis: 'horizontal' | 'vertical', label: string, tx: number, ty: number): AvcInterpTerm => {
+    const taps = tapsOf(axis, tx, ty)
+    const sum = sumOf(taps)
+    return { kind: 'sixtap', label, axis, x: tx, y: ty, taps, sum, value: clip255((sum + 16) >> 5) }
+  }
+  const sampleTerm = (label: string, sx: number, sy: number): AvcInterpTerm => ({ kind: 'sample', label, x: sx, y: sy, value: sampleOf(data, w, h, sx, sy) })
+  const valueOf = (t: AvcInterpTerm): number =>
+    t.kind === 'sample' ? t.value : t.kind === 'sixtap' ? t.value : t.value
+  const diagTerm = (): AvcInterpTerm => {
+    const columns: { x: number; taps: AvcInterpTap[]; sum: number }[] = []
+    for (let c = 0; c < 6; c++) {
+      const xc = x - 2 + c
+      const taps = tapsOf('vertical', xc, y)
+      columns.push({ x: xc, taps, sum: sumOf(taps) })
+    }
+    const taps: AvcInterpTap[] = columns.map((col, i) => ({ x: col.x, y, sample: col.sum, weight: W[i]!, product: W[i]! * col.sum }))
+    const sum = sumOf(taps)
+    return { kind: 'diag', label: 'j — the diagonal half-sample at (x+½, y+½)', x, y, columns, taps, sum, value: clip255((sum + 512) >> 10) }
+  }
+  const avg = (a: number, b: number): number => (a + b + 1) >> 1
+
+  let kind: 'copy' | 'filter' | 'average' = 'filter'
+  let terms: AvcInterpTerm[]
+  let result: number
+  if (fx === 0 && fy === 0) {
+    kind = 'copy'
+    const s = sampleTerm('the whole sample at the landing position', x, y)
+    terms = [s]
+    result = valueOf(s)
+  } else if (fx === 0 && fy === 2) {
+    const hh = sixtapTerm('vertical', 'h — the vertical half-sample at (x, y+½)', x, y)
+    terms = [hh]
+    result = valueOf(hh)
+  } else if (fx === 2 && fy === 0) {
+    const b = sixtapTerm('horizontal', 'b — the horizontal half-sample at (x+½, y)', x, y)
+    terms = [b]
+    result = valueOf(b)
+  } else if (fy === 0) {
+    kind = 'average'
+    const s = sampleTerm(`the whole sample at (x${fx === 1 ? '' : '+1'}, y)`, x + (fx === 1 ? 0 : 1), y)
+    const b = sixtapTerm('horizontal', 'b — the horizontal half-sample at (x+½, y)', x, y)
+    terms = [s, b]
+    result = avg(valueOf(s), valueOf(b))
+  } else if (fx === 0) {
+    kind = 'average'
+    const s = sampleTerm(`the whole sample at (x, y${fy === 1 ? '' : '+1'})`, x, y + (fy === 1 ? 0 : 1))
+    const hh = sixtapTerm('vertical', 'h — the vertical half-sample at (x, y+½)', x, y)
+    terms = [s, hh]
+    result = avg(valueOf(s), valueOf(hh))
+  } else if (fx === 2 && fy === 2) {
+    const j = diagTerm()
+    terms = [j]
+    result = valueOf(j)
+  } else if (fy === 2) {
+    kind = 'average'
+    const v = sixtapTerm('vertical', 'h — the vertical half-sample at (x+½, y+½)', fx === 1 ? x : x + 1, y)
+    const j = diagTerm()
+    terms = [v, j]
+    result = avg(valueOf(v), valueOf(j))
+  } else if (fx === 2) {
+    kind = 'average'
+    const b = sixtapTerm('horizontal', 'b — the horizontal half-sample at (x+½, y+½)', x, fy === 1 ? y : y + 1)
+    const j = diagTerm()
+    terms = [b, j]
+    result = avg(valueOf(b), valueOf(j))
+  } else {
+    kind = 'average'
+    const b = sixtapTerm('horizontal', 'b — the horizontal half-sample at (x+½, y+½)', x, fy === 1 ? y : y + 1)
+    const v = sixtapTerm('vertical', 'h — the vertical half-sample at (x+½, y+½)', fx === 1 ? x : x + 1, y)
+    terms = [b, v]
+    result = avg(valueOf(b), valueOf(v))
+  }
+  return { fx, fy, refX: x, refY: y, kind, terms, result }
+}
+
+/** Read one reference luma sample with the picture-edge clamp
+ *  (the interpolation grid's cell values — the same read the
+ *  decoder itself does). */
+export function sampleOfRef(ref: AvcDecodedFrame, x: number, y: number): number {
+  return sampleOf(ref.y, ref.mbW * 16, ref.mbH * 16, x, y)
+}
+
 /**
  * One luma prediction block of w×h samples. (mvx, mvy) are the
  * quarter-pel motion; (bx, by) the block's top-left in the current

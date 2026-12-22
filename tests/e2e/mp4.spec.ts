@@ -505,4 +505,99 @@ test.describe('MP4 files', () => {
     await clickAtImage(40, 24)
     await expect(page.getByTestId('avc-motion-anatomy')).not.toContainText('pinned')
   })
+
+  test('the Motion tab\'s DPB thumbnails, interpolation view and linked hover (S3 depth)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await page.locator('[data-testid="mp4-sample-2"]').click()
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+
+    // The DPB strip paints the REAL reference pictures — thumbnails
+    // per slot (both lists for a B frame), the ones this frame's
+    // partitions read carry the ring.
+    const thumbs = page.locator('[data-testid="avc-motion-dpb"] img')
+    await expect(thumbs.first()).toBeVisible()
+    expect(await thumbs.count()).toBeGreaterThanOrEqual(2)
+
+    // The interpolation view: scrub into the walk, pin an inter MB —
+    // the anatomy carries the derivation of the selected partition's
+    // prediction sample.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: { type: string }) => s.type === 'avc:mb'))
+    })
+    const interp = page.getByTestId('avc-motion-interpolation')
+    await expect(interp).toBeVisible()
+    await expect(interp).toContainText('interpolation — partition 0 of')
+    await expect(interp).toContainText('prediction')
+
+    // The LINKED hover: over the reference-landing canvas, the cursor
+    // selects the partition whose landing rect contains it — the
+    // anatomy row, the landing's solid/dashed, and the interpolation
+    // derivation all follow (the same selection the table drives,
+    // both directions).
+    // Pick a multi-partition MB's SECOND partition's landing center
+    // (from the store — deterministic), pin the MB, switch to the
+    // landing view, and hover there.
+    const target = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const file = app.__vue_app__.config.globalProperties.$pinia._s.get('file')
+      const mbs = file.activeAvcFrame.mbs as Array<{
+        mbCol: number; mbRow: number
+        inter: { partitions: Array<{ raster: number; w4: number; h4: number; mvX: number; mvY: number }> } | undefined
+      }>
+      for (const mb of mbs) {
+        if (mb.inter && mb.inter.partitions.length > 1) {
+          const p = mb.inter.partitions[1]!
+          const px = mb.mbCol * 16 + (p.raster % 4) * 4
+          const py = mb.mbRow * 16 + Math.floor(p.raster / 4) * 4
+          return {
+            mb: { col: mb.mbCol, row: mb.mbRow },
+            x: px + p.mvX / 4 + (p.w4 * 4) / 2,
+            y: py + p.mvY / 4 + (p.h4 * 4) / 2,
+          }
+        }
+      }
+      return null
+    })
+    expect(target).not.toBeNull()
+    // Pin the MB (a click on the vector map at its center).
+    const vector = page.getByTestId('avc-motion-view-vector')
+    await vector.click()
+    const canvas = page.getByTestId('avc-motion-panel').locator('canvas').first()
+    let b = await canvas.boundingBox()
+    expect(b).not.toBeNull()
+    const zoom = Math.min(b!.width / 96, b!.height / 64)
+    const ox = (b!.width - 96 * zoom) / 2
+    const oy = (b!.height - 64 * zoom) / 2
+    const mbX = target!.mb.col * 16 + 8
+    const mbY = target!.mb.row * 16 + 8
+    await page.mouse.click(b!.x + ox + mbX * zoom, b!.y + oy + mbY * zoom)
+    await expect(page.getByTestId('avc-motion-anatomy')).toContainText('pinned')
+    // Switch to the landing view and hover the SECOND partition's
+    // landing center. (The canvas REMOUNTS on the view switch —
+    // recapture its box; the landing view also adds the note line,
+    // so the geometry differs from the vector view's.)
+    await page.getByTestId('avc-motion-view-landing').click()
+    await expect(page.getByTestId('avc-motion-panel')).toContainText('reference landing')
+    // The landing canvas is SHORTER (the note line) — recompute the
+    // fit for its own box.
+    b = await canvas.boundingBox()
+    expect(b).not.toBeNull()
+    const zoomL = Math.min(b!.width / 96, b!.height / 64)
+    const oxL = (b!.width - 96 * zoomL) / 2
+    const oyL = (b!.height - 64 * zoomL) / 2
+    await page.mouse.move(b!.x + oxL + target!.x * zoomL, b!.y + oyL + target!.y * zoomL)
+    await expect(interp).toContainText('interpolation — partition 1 of')
+    // Moving OFF every landing rect clears the selection (back to
+    // partition 0).
+    await page.mouse.move(b!.x + oxL + 95.5 * zoomL, b!.y + oyL + 0.5 * zoomL)
+    await expect(interp).toContainText('interpolation — partition 0 of')
+  })
 })

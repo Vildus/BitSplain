@@ -380,6 +380,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   measures zero, and the fit lands on a broken viewport: the canvas
   renders stuck top-left, ignoring zoom/pan. Swap canvases with
   `v-if` (mount at the moment of visibility).
+- **A tab whose content outgrows its column SCROLLS (fixed-height
+  canvas), never squeezes the flex-1 canvas away.** The Motion tab's
+  canvas collapsed to ~1px tall the moment the anatomy grew a
+  partition table + the interpolation view: `flex-1` with `min-h-0`
+  lets flex take EVERYTHING from the canvas when the fixed-height
+  siblings exceed the panel. The pattern: the panel root becomes
+  `overflow-y-auto`, the canvas sits in a `flex h-[45vh] min-h-[240px]`
+  wrapper, everything below scrolls. (Capping the tall section with
+  its own internal scroll instead starves the canvas on small
+  viewports — measure, don't guess.)
 - **ZoomableCanvas re-fits on GEOMETRY changes** (the PixelCanvas
   rule): its ResizeObserver refits when the container size changes
   and only repaints otherwise. The old repaint-only behavior kept

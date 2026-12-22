@@ -709,10 +709,10 @@ regenerate as needed; never referenced by committed code)
    partitions on the reference picture at their exact sub-pel
    positions, dashed = unselected). The sidebar's inter samples are
    CLICKABLE now (they were disabled spans). **Remaining S3
-   depth:** the interpolation view (the six-tap Wiener with real
-   samples at the exact phase), DPB thumbnails (paint the reference
-   pictures, not just the POC chips), and the landing canvas's
-   linked hover.
+   depth:** ~~the interpolation view~~, ~~DPB thumbnails~~, and ~~the
+   landing canvas's linked hover~~ — all three landed (below);
+   what remains is the CHROMA interpolation (the eighth-pel 2×2
+   bilinear — the interpolation view names the scope honestly).
    **The perf pass (a user report on the 720p dev video):** the
    vector map pre-renders to an offscreen canvas ONCE per frame
    (the AvcModesPanel mapCanvas pattern) — per-cursor work is a
@@ -764,6 +764,27 @@ regenerate as needed; never referenced by committed code)
    The picture cache caps at 96 (eviction re-decodes on demand).
    A new `high-cabac-long` corpus fixture (60 frames) pins the
    chunked path.
+   **The S3 depth pass (the interpolation view, the DPB
+   thumbnails, the linked hover):** the interpolation view derives
+   the SELECTED partition's top-left prediction sample — the
+   six-tap Wiener with the real reference samples at the exact
+   quarter-pel phase: a 7×7 sample grid (amber = the taps the
+   filter reads, the dot = the fractional landing between cells)
+   and the worked arithmetic (the taps' weights · samples =
+   products, the sums, the +16 >> 5 / +512 >> 10 rounding, the
+   quarter-pel lerp's (a + b + 1) >> 1). The trace comes from
+   `lumaInterpolationTrace` in the motion library — it mirrors
+   `mcLumaBlock`'s dispatch and is pinned against it by a unit
+   test over all 16 phases, so the view cannot lie about the
+   decode's math. The DPB strip paints the real reference pictures
+   (luma thumbnails, the refs this frame's partitions read ringed
+   amber/sky). The landing canvas's hover is LINKED: the cursor
+   over a landing rect selects that partition — the same selection
+   the anatomy table's hover drives, both directions. The whole
+   panel now SCROLLS with a fixed-height canvas (the tab's content
+   outgrew the column and squeezed the flex-1 canvas to zero — see
+   AGENTS.md's layout lesson). Remaining: the chroma interpolation
+   (eighth-pel 2×2 bilinear — the view names the scope honestly).
 2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt

@@ -24,6 +24,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
+import { lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
 import type { AvcMbPartition } from '@/lib/avc/motion'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -355,6 +356,157 @@ function refPoc(list: 0 | 1, refIdx: number): number | null {
 const hoveredPartition = ref<number | null>(null)
 const selectedPartitionIndex = computed(() => hoveredPartition.value ?? 0)
 
+/** The anatomy MB's selected partition's rect (the geometry the
+ *  landing and interpolation views share). */
+const selectedRect = computed(() => {
+  const mb = anatomyMb.value
+  if (!mb?.inter) return null
+  const rects = partitionRects(mb)
+  const i = Math.min(selectedPartitionIndex.value, rects.length - 1)
+  return rects[i] ?? null
+})
+
+/** The interpolation view: the derivation of the selected
+ *  partition's TOP-LEFT prediction sample — the six-tap Wiener at
+ *  the exact quarter-pel phase, from the partition's own reference
+ *  picture. The trace is computed by the decoder's motion library
+ *  (lumaInterpolationTrace mirrors mcLumaBlock; pinned by a test),
+ *  so the view cannot lie about the arithmetic. */
+const interpTrace = computed(() => {
+  const mb = anatomyMb.value
+  const rect = selectedRect.value
+  if (!mb?.inter || !rect) return null
+  const r = refs.value
+  if (!r) return null
+  const p = rect.part
+  const arr = p.list === 1 ? r.list1 : r.list0
+  const frame = arr[p.refIdx]?.frame
+  if (!frame) return null
+  const trace = lumaInterpolationTrace(frame, rect.x, rect.y, p.mvX, p.mvY)
+  if (!trace) return null
+  return { trace, pic: frame, part: p, rect, list: p.list as 0 | 1, poc: arr[p.refIdx]?.poc ?? null }
+})
+
+/** The interpolation grid: the reference samples around the
+ *  landing (7×7 — the six-tap reads 2 samples on each side of the
+ *  phase, the quarter-pel lerp partner one further). The cells the
+ *  trace's taps actually read are highlighted. */
+const GRID_EXTENT = 7 // x−2 .. x+4 (same in y)
+const interpGrid = computed(() => {
+  const t = interpTrace.value
+  if (!t) return null
+  const { trace, pic } = t
+  const hot = new Set<string>()
+  const collect = (taps: { x: number; y: number }[]): void => {
+    for (const tap of taps) hot.add(`${tap.x},${tap.y}`)
+  }
+  for (const term of trace.terms) {
+    if (term.kind === 'sample') hot.add(`${term.x},${term.y}`)
+    else if (term.kind === 'sixtap') collect(term.taps)
+    else {
+      for (const col of term.columns) collect(col.taps)
+    }
+  }
+  const cells: { x: number; y: number; value: number; hot: boolean; floor: boolean }[][] = []
+  for (let dy = -2; dy <= 4; dy++) {
+    const row: { x: number; y: number; value: number; hot: boolean; floor: boolean }[] = []
+    for (let dx = -2; dx <= 4; dx++) {
+      const x = trace.refX + dx
+      const y = trace.refY + dy
+      row.push({ x, y, value: sampleOfRef(pic, x, y), hot: hot.has(`${x},${y}`), floor: x === trace.refX && y === trace.refY })
+    }
+    cells.push(row)
+  }
+  return cells
+})
+
+/** The DPB thumbnails: each reference picture painted (luma,
+ *  grayscale) — the strip shows the real pictures, not just POC
+ *  chips. The refs THIS frame's partitions actually read carry the
+ *  ring. */
+const dpbThumbs = computed(() => {
+  const r = refs.value
+  const m = model.value
+  if (!r || !m) return null
+  const usedL0 = new Set<number>()
+  const usedL1 = new Set<number>()
+  for (const mb of m.mbs) {
+    if (!mb.inter) continue
+    for (const p of mb.inter.partitions) {
+      if (p.list === 0) usedL0.add(p.refIdx)
+      else usedL1.add(p.refIdx)
+      if (p.l1) usedL1.add(p.l1.refIdx)
+    }
+  }
+  const paint = (entry: (typeof r.list0)[number]): { url: string; poc: number; used: boolean } | null => {
+    const pic = entry?.frame
+    if (!pic) return null
+    const w = pic.mbW * 16
+    const h = pic.mbH * 16
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const img = ctx.createImageData(w, h)
+    for (let i = 0; i < w * h; i++) {
+      const v = pic.y[i]!
+      const o = i * 4
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = v
+      img.data[o + 3] = 255
+    }
+    ctx.putImageData(img, 0, 0)
+    // Downscale into the thumbnail (smoothing — the thumb is a
+    // miniature, not a sample inspection).
+    const tw = 96
+    const th = Math.max(24, Math.round((tw * h) / w))
+    const small = document.createElement('canvas')
+    small.width = tw
+    small.height = th
+    const sctx = small.getContext('2d')
+    if (!sctx) return null
+    sctx.imageSmoothingEnabled = true
+    sctx.drawImage(canvas, 0, 0, tw, th)
+    return { url: small.toDataURL(), poc: entry.poc, used: true }
+  }
+  const list0 = r.list0.map(paint)
+  const list1 = (r.list1 ?? []).map(paint)
+  const markUsed = (arr: ({ url: string; poc: number; used: boolean } | null)[], set: Set<number>): void => {
+    arr.forEach((e, i) => {
+      if (e) e.used = set.has(i)
+    })
+  }
+  markUsed(list0, usedL0)
+  markUsed(list1, usedL1)
+  return { list0, list1 }
+})
+
+/** The landing canvas's LINKED hover: the cursor over a landing
+ *  rect selects that partition (the anatomy row, the landing's
+ *  solid/dashed, and the interpolation view follow — the same
+ *  selection the table's hover drives, both directions). */
+function onLandingHover(pos: { x: number; y: number } | null): void {
+  const mb = anatomyMb.value
+  if (!mb?.inter || !pos) {
+    hoveredPartition.value = null
+    return
+  }
+  const hit = partitionRects(mb).findIndex((rect) => {
+    const part = rect.part
+    // A bipred partition lands TWICE (its list-0 and list-1
+    // positions) — either counts.
+    const mvs: [number, number][] = [[part.mvX, part.mvY]]
+    if (part.l1) mvs.push([part.l1.mvX, part.l1.mvY])
+    return mvs.some(([mvX, mvY]) => {
+      const x = rect.x + mvX / 4
+      const y = rect.y + mvY / 4
+      return pos.x >= x && pos.x < x + rect.w && pos.y >= y && pos.y < y + rect.h
+    })
+  })
+  hoveredPartition.value = hit >= 0 ? hit : null
+}
+
+
 /** A macroblock's selected partition's landing: the reference-list
  *  entry it reads (null for intra MBs — they reference nothing). */
 type AvcLanding = { list: 0 | 1; frame: typeof model.value extends never ? never : NonNullable<typeof refs.value>['list0'][number] }
@@ -543,7 +695,15 @@ const canvasView = ref<'vector' | 'landing'>('vector')
 </script>
 
 <template>
-  <div v-if="model && model.refs" data-testid="avc-motion-panel" class="flex h-full flex-col gap-3 p-4">
+  <!-- The panel SCROLLS: the tab's content (the map, the DPB strip
+       with thumbnails, the anatomy with the interpolation view)
+       outgrows any fixed column, and a flex-1 canvas in that column
+       squeezed to ZERO height (min-h-0 lets flex take it all — a
+       real bug: the map became 1px tall the moment the anatomy
+       carried a partition table). The canvas gets a FIXED height;
+       everything below scrolls. -->
+  <div v-if="model && model.refs" data-testid="avc-motion-panel" class="h-full overflow-y-auto p-4">
+    <div class="flex min-h-full flex-col gap-3">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h3 class="text-sm font-bold text-slate-200">
         {{ model.refs.isBSlice ? 'B-frame motion' : 'P-frame motion' }}
@@ -566,27 +726,32 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       </div>
     </div>
 
-    <ZoomableCanvas
-      v-if="canvasView === 'vector'"
-      ref="zoomable"
-      :image-width="mapW"
-      :image-height="mapH"
-      :paint="paintContent"
-      :paint-minimap="paintMinimapContent"
-      @image-click="onImageClick"
-      @image-hover="hoverPos = $event"
-    />
-    <!-- v-if, NOT v-show: mounting a ZoomableCanvas while display:none
-         measures a zero-size container (the fit lands on a broken
-         viewport; the ResizeObserver repaints but never refits) — the
-         landing canvas must mount at the moment it becomes visible. -->
-    <ZoomableCanvas
-      v-if="canvasView === 'landing' && landingW > 0"
-      ref="landingZoomable"
-      :image-width="landingW"
-      :image-height="landingH"
-      :paint="paintLanding"
-    />
+    <!-- The canvas: a FIXED height (the scroll root can't feed a
+         flex-1 child — it would collapse). -->
+    <div class="flex h-[45vh] min-h-[240px]">
+      <ZoomableCanvas
+        v-if="canvasView === 'vector'"
+        ref="zoomable"
+        :image-width="mapW"
+        :image-height="mapH"
+        :paint="paintContent"
+        :paint-minimap="paintMinimapContent"
+        @image-click="onImageClick"
+        @image-hover="hoverPos = $event"
+      />
+      <!-- v-if, NOT v-show: mounting a ZoomableCanvas while display:none
+           measures a zero-size container (the fit lands on a broken
+           viewport; the ResizeObserver repaints but never refits) — the
+           landing canvas must mount at the moment it becomes visible. -->
+      <ZoomableCanvas
+        v-if="canvasView === 'landing' && landingW > 0"
+        ref="landingZoomable"
+        :image-width="landingW"
+        :image-height="landingH"
+        :paint="paintLanding"
+        @image-hover="onLandingHover"
+      />
+    </div>
     <!-- The landing caption — rendered for the WHOLE landing view
          (never conditionally per step: text appearing must not push
          the canvas — §4.2), naming what is shown or why it is
@@ -625,22 +790,32 @@ const canvasView = ref<'vector' | 'landing'>('vector')
     </div>
 
     <!-- The DPB strip: this frame's reference pictures. -->
-    <div class="flex flex-wrap items-center gap-2" data-testid="avc-motion-dpb">
-      <span class="text-[10px] uppercase tracking-wider text-slate-600">list 0</span>
-      <span
-        v-for="(r, i) of model.refs.list0"
-        :key="`l0-${i}`"
-        class="flex items-center gap-1 rounded border border-slate-700 bg-slate-800/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
-      >ref {{ i }} · POC {{ r.poc }}</span>
-      <template v-if="model.refs.isBSlice">
-        <span class="ml-2 text-[10px] uppercase tracking-wider text-slate-600">list 1</span>
-        <span
-          v-for="(r, i) of model.refs.list1"
-          :key="`l1-${i}`"
-          class="flex items-center gap-1 rounded border border-slate-700 bg-slate-800/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
-        >ref {{ i }} · POC {{ r.poc }}</span>
+    <div class="flex flex-wrap items-start gap-2" data-testid="avc-motion-dpb">
+      <span class="mt-6 text-[10px] uppercase tracking-wider text-slate-600">list 0</span>
+      <template v-for="(r, i) of model.refs.list0" :key="`l0-${i}`">
+        <div
+          class="flex flex-col items-center rounded border px-1 pb-1 pt-0.5"
+          :class="dpbThumbs?.list0[i]?.used ? 'border-amber-700 bg-amber-950/20' : 'border-slate-700 bg-slate-800/40'"
+          :title="`list-0 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list0[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'}`"
+        >
+          <img v-if="dpbThumbs?.list0[i]?.url" :src="dpbThumbs!.list0[i]!.url" alt="" class="h-auto w-24 rounded-sm" >
+          <span class="font-mono text-[10px]" :class="dpbThumbs?.list0[i]?.used ? 'text-amber-300' : 'text-slate-500'">ref {{ i }} · POC {{ r.poc }}</span>
+        </div>
       </template>
-      <span class="ml-auto font-mono text-[10px] text-slate-500">this picture: POC {{ model.refs.currentPoc }}</span>
+      <template v-if="model.refs.isBSlice">
+        <span class="ml-2 mt-6 text-[10px] uppercase tracking-wider text-slate-600">list 1</span>
+        <template v-for="(r, i) of model.refs.list1" :key="`l1-${i}`">
+          <div
+            class="flex flex-col items-center rounded border px-1 pb-1 pt-0.5"
+            :class="dpbThumbs?.list1[i]?.used ? 'border-sky-700 bg-sky-950/20' : 'border-slate-700 bg-slate-800/40'"
+            :title="`list-1 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list1[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'}`"
+          >
+            <img v-if="dpbThumbs?.list1[i]?.url" :src="dpbThumbs!.list1[i]!.url" alt="" class="h-auto w-24 rounded-sm" >
+            <span class="font-mono text-[10px]" :class="dpbThumbs?.list1[i]?.used ? 'text-sky-300' : 'text-slate-500'">ref {{ i }} · POC {{ r.poc }}</span>
+          </div>
+        </template>
+      </template>
+      <span class="ml-auto mt-6 font-mono text-[10px] text-slate-500">this picture: POC {{ model.refs.currentPoc }}</span>
     </div>
 
     <!-- The anatomy: the pinned (or decoding) macroblock. -->
@@ -698,9 +873,108 @@ const canvasView = ref<'vector' | 'landing'>('vector')
         The phase column is the sub-pel position between reference samples: 0/0 copies whole samples,
         2/2 needs the six-tap half-pel filter, odd phases average the two nearest half-pel positions.
       </p>
+
+      <!-- The interpolation view: the derivation of the SELECTED
+           partition's top-left prediction sample — the six-tap
+           Wiener with the real reference samples at the exact
+           quarter-pel phase (computed by the decoder's own motion
+           library, pinned against mcLumaBlock by a test). Follows
+           the anatomy's partition selection (hover a row). -->
+      <div
+        v-if="interpTrace && interpGrid"
+        class="mt-3 rounded-lg border border-slate-700/70 bg-slate-950/40 p-3"
+        data-testid="avc-motion-interpolation"
+      >
+        <h4 class="mb-2 text-xs font-bold text-slate-300">
+          interpolation — partition {{ selectedPartitionIndex }} of {{ anatomyMb!.inter!.partitions.length }}
+          <span class="font-normal text-slate-500">
+            ({{ interpTrace.part.w4 * 4 }}×{{ interpTrace.part.h4 * 4 }} at ({{ interpTrace.rect.x }},{{ interpTrace.rect.y }}),
+            list {{ interpTrace.list }} ref {{ interpTrace.part.refIdx }}, POC {{ interpTrace.poc }})
+          </span>
+        </h4>
+        <p v-if="interpTrace.trace.kind === 'copy'" class="text-[11px] text-slate-400">
+          phase 0/0 — whole-sample motion in both axes: the prediction sample IS the reference sample
+          at ({{ interpTrace.trace.refX }}, {{ interpTrace.trace.refY }}) = {{ interpTrace.trace.result }}.
+          No filter runs.
+        </p>
+        <div v-else class="flex flex-wrap items-start gap-4">
+          <!-- The reference samples around the landing: 7×7 cells
+               (the six-tap reads two samples each side of the phase;
+               the quarter-pel lerp partner one further). The amber
+               cells feed the filter(s); the dot marks the fractional
+               landing position. -->
+          <div class="relative" data-testid="avc-motion-interp-grid">
+            <div class="grid" :style="{ gridTemplateColumns: `repeat(${GRID_EXTENT}, 2.1rem)` }">
+              <div
+                v-for="cell of interpGrid.flat()"
+                :key="`${cell.x},${cell.y}`"
+                class="flex h-[2.1rem] w-[2.1rem] items-center justify-center border font-mono text-[10px]"
+                :class="cell.hot
+                  ? (cell.floor ? 'border-amber-500 bg-amber-950/60 text-amber-200' : 'border-amber-800 bg-amber-950/30 text-amber-300')
+                  : 'border-slate-800 bg-slate-900/40 text-slate-600'"
+                :title="`reference sample (${cell.x}, ${cell.y}) = ${cell.value}`"
+              >{{ cell.value }}</div>
+            </div>
+            <!-- The fractional landing: (refX + fx/4, refY + fy/4),
+                 marked at the exact position BETWEEN the cells. -->
+            <span
+              class="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-400 ring-1 ring-sky-200"
+              :style="{
+                left: `${(2 + interpTrace.trace.fx / 4) * 2.1}rem`,
+                top: `${(2 + interpTrace.trace.fy / 4) * 2.1}rem`,
+              }"
+            />
+          </div>
+          <!-- The derivation: each term's taps (weight · sample =
+               product), the sums, the rounding. -->
+          <div class="min-w-[20rem] flex-1 space-y-2 font-mono text-[10px] leading-relaxed">
+            <p class="text-slate-400">
+              the prediction sample at ({{ interpTrace.rect.x }}, {{ interpTrace.rect.y }}) reads the
+              reference at ({{ interpTrace.trace.refX }} + {{ interpTrace.trace.fx }}/4,
+              {{ interpTrace.trace.refY }} + {{ interpTrace.trace.fy }}/4) — phase
+              {{ interpTrace.trace.fx }}/{{ interpTrace.trace.fy }} ¼px
+            </p>
+            <div v-for="(term, ti) of interpTrace.trace.terms" :key="ti">
+              <p class="text-slate-300">{{ term.label }}</p>
+              <template v-if="term.kind === 'sample'">
+                <p class="pl-3 text-slate-500">= {{ term.value }} (the whole sample at the cell)</p>
+              </template>
+              <template v-else-if="term.kind === 'sixtap'">
+                <p class="pl-3 text-slate-500">
+                  = (<template v-for="(t, i) of term.taps" :key="i"><span :class="i ? '' : ''">{{ i ? ' ' + (t.weight > 0 ? '+ ' : '− ') : '' }}{{ Math.abs(t.weight) }}·{{ t.sample }}</span></template>
+                  + 16) &gt;&gt; 5 = ({{ term.sum }} + 16) &gt;&gt; 5 = <span class="text-amber-300">{{ term.value }}</span>
+                </p>
+              </template>
+              <template v-else>
+                <p class="pl-3 text-slate-500">each column filters vertically (unclipped):</p>
+                <p v-for="col of term.columns" :key="col.x" class="pl-6 text-slate-500">
+                  x={{ col.x }}: (Σ products) = {{ col.sum }}
+                </p>
+                <p class="pl-3 text-slate-500">
+                  then the horizontal six-tap over the column sums, (+512) &gt;&gt; 10
+                  = ({{ term.sum }} + 512) &gt;&gt; 10 = <span class="text-amber-300">{{ term.value }}</span>
+                </p>
+              </template>
+            </div>
+            <p v-if="interpTrace.trace.kind === 'average'" class="text-slate-300">
+              prediction = (a + b + 1) &gt;&gt; 1 = ({{ interpTrace.trace.terms.map((t) => (t.kind === 'sample' || t.kind === 'sixtap' ? t.value : t.value)).join(' + ') }} + 1) &gt;&gt; 1
+              = <span class="text-sky-300">{{ interpTrace.trace.result }}</span>
+            </p>
+            <p v-else class="text-slate-300">
+              prediction = <span class="text-sky-300">{{ interpTrace.trace.result }}</span>
+            </p>
+            <p class="text-slate-600">
+              chroma interpolates at eighth-pel (a 2×2 bilinear) — not unfolded here yet.
+              <template v-if="interpTrace.part.l1"> bipred: the list-1 twin's prediction is averaged on top.</template>
+              The residual (the DCT tab) adds to this prediction block.
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
     <div v-else-if="anatomyMb" class="rounded-xl border border-slate-700/70 bg-slate-900/50 p-3 text-[11px] text-slate-500" data-testid="avc-motion-anatomy-intra">
       MB ({{ anatomyMb.mbRow }},{{ anatomyMb.mbCol }}) is intra-coded — it predicts from its own frame's neighbors, no motion.
+    </div>
     </div>
   </div>
   <div v-else class="flex h-full items-center justify-center text-sm text-slate-500">
