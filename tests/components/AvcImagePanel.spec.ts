@@ -263,4 +263,89 @@ describe('AvcImagePanel', () => {
     // container steps — the strip opens like the sidebar does).
     expect(useTimelineStore().current).toBe(0)
   })
+
+  it('the reference-role chips pin a reference picture as the view', async () => {
+    // A B frame: both lists' references appear as chips (the Motion
+    // tab's list colors), and the picture they show is the DEBLOCKED
+    // final motion compensation reads.
+    const bytes = new Uint8Array(readFileSync(join(dir, 'high-cabac-bt.mp4')))
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'bt.mp4')
+    fileStore.openAvcSampleAt(2) // the first B frame
+    const wrapper = mount(AvcImagePanel)
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-ref-chips"]').exists()).toBe(true)
+    // The frame chip is the active one by default (the open frame's
+    // own picture — the full sky fill).
+    expect(wrapper.find('[data-testid="avc-ref-chip-frame"]').classes().join(' ')).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="avc-ref-chip-l0-0"]').exists()).toBe(true)
+    const l1 = wrapper.find('[data-testid="avc-ref-chip-l1-0"]')
+    expect(l1.exists()).toBe(true)
+
+    // Clicking the L1 chip pins that reference: the caption names
+    // the picture (list, slot, POC, sample), the view switcher
+    // DEACTIVATES (a silently-decoded reference has no pipeline
+    // stages — §4.2 dim, never disappear), and the frame chip goes
+    // idle.
+    await l1.trigger('click')
+    await nextTick()
+    expect(fileStore.avcRefView).toEqual({ list: 1, refIdx: 0 })
+    const caption = wrapper.find('[data-testid="avc-view-caption"]').text()
+    expect(caption).toContain('the reference picture — list 1 slot 0')
+    expect(caption).toMatch(/POC -?\d+, video sample \d+/)
+    expect(wrapper.find('[data-testid="avc-view-chips"]').classes().join(' ')).toContain('pointer-events-none')
+    expect(wrapper.find('[data-testid="avc-ref-chip-frame"]').classes().join(' ')).not.toContain('bg-sky-600')
+    // A pinned reference is a FINISHED picture (decoded silently
+    // before this frame opened) — every row present from step 0; the
+    // row-reveal walk belongs to the open frame's own decode.
+    expect(completedOf(wrapper)).toBe(fileStore.activeAvcFrame!.height)
+
+    // The frame chip comes back (explicit selection only).
+    await wrapper.find('[data-testid="avc-ref-chip-frame"]').trigger('click')
+    await nextTick()
+    expect(fileStore.avcRefView).toBeNull()
+    expect(wrapper.find('[data-testid="avc-view-caption"]').text()).toContain('final picture')
+
+    // The ▸ segment opens the reference SAMPLE's own decode instead
+    // (the frame strip's behavior — the new frame's references are
+    // its own, so the pin clears with the open).
+    const l0 = wrapper.find('[data-testid="avc-ref-chip-l0-0"]')
+    const refSample = fileStore.activeAvcFrame!.refs!.list0[0]!.sampleIndex
+    await l0.find('span').trigger('click')
+    expect(fileStore.activeAvcSampleIndex).toBe(refSample)
+    expect(fileStore.avcRefView).toBeNull()
+  })
+
+  it('the vectors overlay draws the motion over the picture; an I frame deactivates it', async () => {
+    const bytes = new Uint8Array(readFileSync(join(dir, 'high-cabac-bt.mp4')))
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'bt.mp4')
+    // The P frame carries inter macroblocks with real vectors.
+    fileStore.openAvcSampleAt(1)
+    const wrapper = mount(AvcImagePanel)
+    await nextTick()
+    const pixelsOf = (w: ReturnType<typeof mount>): Uint8Array => w.getComponent(PixelCanvas).props('pixels') as Uint8Array
+    const before = pixelsOf(wrapper)
+    await wrapper.find('[data-testid="avc-overlay-vectors"]').trigger('click')
+    await nextTick()
+    // The legend names the lists (the Motion tab's colors).
+    const legend = wrapper.find('[data-testid="avc-overlay-legend"]')
+    expect(legend.text()).toContain('list 0 — copied from the past')
+    expect(legend.text()).toContain('list 1 — copied from the future')
+    expect(legend.text()).toContain('intra — predicts from its own frame')
+    // The buffer actually changed (the partition tints + the arrows).
+    const after = pixelsOf(wrapper)
+    expect(after.length).toBe(before.length)
+    expect([...after]).not.toEqual([...before])
+    // An I frame has no motion to draw — the option deactivates
+    // (never disappears). The ref-chip ROW stays (its gate is the
+    // TRACK, not the open frame — nothing below may move, §4.2);
+    // it shows the honest "references nothing" note.
+    fileStore.openAvcSampleAt(0)
+    const wrapperI = mount(AvcImagePanel)
+    await nextTick()
+    expect(wrapperI.find('[data-testid="avc-overlay-vectors"]').classes().join(' ')).toContain('pointer-events-none')
+    expect(wrapperI.find('[data-testid="avc-ref-chips"]').exists()).toBe(true)
+    expect(wrapperI.find('[data-testid="avc-ref-chips"]').text()).toContain('intra-coded — it references nothing')
+  })
 })

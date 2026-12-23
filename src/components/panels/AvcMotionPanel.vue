@@ -30,9 +30,11 @@ import type { AvcMbModes } from '@/lib/avc/reconstruct'
 import { lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
 import type { AvcMbPartition } from '@/lib/avc/motion'
 import { useFileStore } from '@/stores/file-store'
+import { useViewStore } from '@/stores/view-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
 const fileStore = useFileStore()
+const viewStore = useViewStore()
 const timeline = useTimelineStore()
 
 const model = computed(() => fileStore.activeAvcFrame)
@@ -352,6 +354,15 @@ function refPoc(list: 0 | 1, refIdx: number): number | null {
   if (!r) return null
   const arr = list === 0 ? r.list0 : r.list1
   return arr[refIdx]?.poc ?? null
+}
+
+/** Clicking a DPB thumbnail pins that reference as the Image tab's
+ *  view and switches there (the plan's "clicking pins the ref in the
+ *  Image tab"): the Image tab's ref-role chips show the same pin —
+ *  the frame chip there comes back. */
+function pinRefInImageTab(list: 0 | 1, refIdx: number): void {
+  fileStore.pinAvcRef(list, refIdx)
+  viewStore.setTab('image')
 }
 
 /** A partition's reference-list entry — the picture its prediction
@@ -866,14 +877,20 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       </span>
     </div>
 
-    <!-- The DPB strip: this frame's reference pictures. -->
+    <!-- The DPB strip: this frame's reference pictures. Clicking a
+         thumbnail PINS that reference as the Image tab's view and
+         switches there (the plan's "clicking pins the ref in the
+         Image tab") — the ref-role chips in the Image tab are the
+         same pin. -->
     <div class="flex flex-wrap items-start gap-2" data-testid="avc-motion-dpb">
       <span class="mt-6 text-[10px] uppercase tracking-wider text-slate-600">list 0</span>
       <template v-for="(r, i) of model.refs.list0" :key="`l0-${i}`">
         <div
-          class="flex flex-col items-center rounded border px-1 pb-1 pt-0.5"
+          class="flex cursor-pointer flex-col items-center rounded border px-1 pb-1 pt-0.5 transition-colors hover:border-amber-500"
           :class="dpbThumbs?.list0[i]?.used ? 'border-amber-700 bg-amber-950/20' : 'border-slate-700 bg-slate-800/40'"
-          :title="`list-0 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list0[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'}`"
+          :data-testid="`avc-motion-dpb-l0-${i}`"
+          :title="`list-0 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list0[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'} · video sample ${r.sampleIndex + 1}; click to show it in the Image tab`"
+          @click="pinRefInImageTab(0, i)"
         >
           <img v-if="dpbThumbs?.list0[i]?.url" :src="dpbThumbs!.list0[i]!.url" alt="" class="h-auto w-24 rounded-sm" >
           <span class="font-mono text-[10px]" :class="dpbThumbs?.list0[i]?.used ? 'text-amber-300' : 'text-slate-500'">ref {{ i }} · POC {{ r.poc }}</span>
@@ -883,9 +900,11 @@ const canvasView = ref<'vector' | 'landing'>('vector')
         <span class="ml-2 mt-6 text-[10px] uppercase tracking-wider text-slate-600">list 1</span>
         <template v-for="(r, i) of model.refs.list1" :key="`l1-${i}`">
           <div
-            class="flex flex-col items-center rounded border px-1 pb-1 pt-0.5"
+            class="flex cursor-pointer flex-col items-center rounded border px-1 pb-1 pt-0.5 transition-colors hover:border-sky-500"
             :class="dpbThumbs?.list1[i]?.used ? 'border-sky-700 bg-sky-950/20' : 'border-slate-700 bg-slate-800/40'"
-            :title="`list-1 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list1[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'}`"
+            :data-testid="`avc-motion-dpb-l1-${i}`"
+            :title="`list-1 reference picture ${i} (POC ${r.poc})${dpbThumbs?.list1[i]?.used ? ' — read by this frame\'s partitions (the ring)' : ' — in the buffer, not referenced by any partition'} · video sample ${r.sampleIndex + 1}; click to show it in the Image tab`"
+            @click="pinRefInImageTab(1, i)"
           >
             <img v-if="dpbThumbs?.list1[i]?.url" :src="dpbThumbs!.list1[i]!.url" alt="" class="h-auto w-24 rounded-sm" >
             <span class="font-mono text-[10px]" :class="dpbThumbs?.list1[i]?.used ? 'text-sky-300' : 'text-slate-500'">ref {{ i }} · POC {{ r.poc }}</span>

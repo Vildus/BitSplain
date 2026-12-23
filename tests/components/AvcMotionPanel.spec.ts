@@ -16,6 +16,7 @@ import { createPinia, setActivePinia } from 'pinia'
 
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
 import { ensureCorpus, runScript } from '../helpers/corpus'
+import { useViewStore } from '@/stores/view-store'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -390,5 +391,22 @@ describe('AvcMotionPanel', () => {
     // No refs: the empty state names why (I frame — nothing to see).
     expect(wrapper.find('[data-testid="avc-motion-panel"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('intra-coded')
+  })
+
+  it('clicking a DPB thumbnail pins the reference in the Image tab', async () => {
+    openInter('high-cabac', 2)
+    const fileStore = useFileStore()
+    const viewStore = useViewStore()
+    const wrapper = mount(AvcMotionPanel)
+    await nextTick()
+    // The B frame's list 1: click its first thumbnail — the reference
+    // becomes the Image tab's view (the ref-role chips show the same
+    // pin) and the tab switches there (the plan's "clicking pins the
+    // ref in the Image tab").
+    const thumb = wrapper.find('[data-testid="avc-motion-dpb-l1-0"]')
+    expect(thumb.exists()).toBe(true)
+    await thumb.trigger('click')
+    expect(fileStore.avcRefView).toEqual({ list: 1, refIdx: 0 })
+    expect(viewStore.activeTab).toBe('image')
   })
 })

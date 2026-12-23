@@ -35,6 +35,70 @@ const timeline = useTimelineStore()
 
 const model = computed(() => fileStore.activeAvcFrame)
 
+// ---- The reference-picture views (the ref-role chips) ----
+
+/** The track carries inter samples — the ref-chip row's gate. A
+ *  FILE-level gate, never per sample: the row must not appear and
+ *  disappear as the frame strip opens an I vs a P/B sample (§4.2 —
+ *  the info line and the canvas below it must not move); an open I
+ *  frame shows the "references nothing" note instead. */
+const trackHasInter = computed(() =>
+  (mp4.value?.videoTrack?.samples ?? []).some((s) => s.sliceKind === 'P' || s.sliceKind === 'B'),
+)
+
+/** The pinned reference (the chips here and the Motion tab's DPB
+ *  strip set it via the store; null = the open frame's own picture —
+ *  the default). Explicit selection only, no auto chip: nothing but
+ *  a click moves it (the frame-strip rule). */
+const pinnedRefEntry = computed(() => {
+  const pin = fileStore.avcRefView
+  const refs = model.value?.refs
+  if (!pin || !refs) return null
+  const arr = pin.list === 0 ? refs.list0 : refs.list1
+  return arr[pin.refIdx] ?? null
+})
+
+/** Whether the Image tab shows a REFERENCE picture instead of the
+ *  open frame (the view switcher, the residual controls and the
+ *  macroblock-map overlay column deactivate — §4.2 — a silently
+ *  decoded reference has no pipeline stages and none of THIS frame's
+ *  modes; its deblocked final is the whole picture). */
+const refViewActive = computed(() => pinnedRefEntry.value !== null)
+
+/** The pinned reference's RGBA — the DEBLOCKED final this frame's
+ *  motion compensation reads, composed once per reference picture
+ *  (the WeakMap is keyed on the picture object, so re-pinning the
+ *  same reference never re-composes). */
+const refImageCache = new WeakMap<object, Uint8Array>()
+const pinnedRefImage = computed(() => {
+  const m = model.value
+  const e = pinnedRefEntry.value
+  if (!m || !e) return null
+  const cached = refImageCache.get(e.frame)
+  if (cached) return cached
+  const w = m.width
+  const h = m.height
+  const stride = m.frame.mbW * 16
+  const cw = m.frame.mbW * 8
+  const out = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const [r, g, b] = ycbcrToRgb(
+        e.frame.y[y * stride + x]!,
+        e.frame.cb[(y >> 1) * cw + (x >> 1)]!,
+        e.frame.cr[(y >> 1) * cw + (x >> 1)]!,
+      )
+      out[i] = r
+      out[i + 1] = g
+      out[i + 2] = b
+      out[i + 3] = 255
+    }
+  }
+  refImageCache.set(e.frame, out)
+  return out
+})
+
 // ---- the frame strip (every sample, the sample table's order) ----
 
 /** The container model — the strip lists the video track's samples,
@@ -239,6 +303,9 @@ const residualPixels = computed(() => {
 })
 
 const pixels = computed(() => {
+  // A pinned reference picture is shown AS IS — no view switcher, no
+  // mode overlays (those belong to the open frame's own picture).
+  if (pinnedRefImage.value) return pinnedRefImage.value
   const p = planes.value
   if (!p) return new Uint8Array(0)
   let base: Uint8Array
@@ -255,22 +322,75 @@ const pixels = computed(() => {
 
 // ---- The macroblock map overlay (the WebP lossy treatment) ----
 
-type Overlay = 'off' | 'luma' | 'chroma' | 'qp'
+type Overlay = 'off' | 'luma' | 'chroma' | 'qp' | 'vectors'
 const overlay = ref<Overlay>('off')
 /** The overlay blend strength (quantized to 5% steps, like WebP's). */
 const overlayOpacityPct = ref(50)
 const overlayOpacity = computed(() => (Math.round(overlayOpacityPct.value / 5) * 5) / 100)
 
 /** The overlay column deactivates (never disappears — no layout
- *  shift) in the residual view: the amber/sky tint is its own
- *  message. */
-const overlayInactive = computed(() => viewMode.value === 'residual')
+ *  shift) in the residual view (the amber/sky tint is its own
+ *  message) and in a reference view (the modes belong to the open
+ *  frame, not to the picture shown). */
+const overlayInactive = computed(() => viewMode.value === 'residual' || refViewActive.value)
 
 const OVERLAY_LABELS: Record<Overlay, string> = {
   off: 'off',
   luma: 'luma modes',
   chroma: 'chroma modes',
   qp: 'quantizer',
+  vectors: 'vectors',
+}
+
+/** The vector overlay's colors — the Motion tab's map: list 0 amber
+ *  (copied from the past), list 1 sky, skip dimmed, intra a faint
+ *  slate (predicts from its own frame — copied from nowhere). */
+const VEC_L0: readonly [number, number, number] = [245, 158, 11]
+const VEC_L1: readonly [number, number, number] = [56, 189, 248]
+const VEC_DIM: readonly [number, number, number] = [100, 116, 139]
+const VEC_INTRA: readonly [number, number, number] = [71, 85, 105]
+
+/** One motion arrow, BAKED at image resolution (the mode-overlay
+ *  treatment — PixelCanvas blits nearest-neighbour, so the arrow
+ *  scales with the picture's own pixels; the Motion tab's map is
+ *  where the sub-pel precision lives). A 1-pixel line plus an
+ *  arrowhead once the arrow is long enough (in image pixels) to
+ *  carry one. */
+function drawArrow(
+  buf: Uint8Array,
+  w: number,
+  h: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: readonly [number, number, number],
+  alpha: number,
+): void {
+  const put = (x: number, y: number): void => {
+    const ix = Math.round(x)
+    const iy = Math.round(y)
+    if (ix < 0 || iy < 0 || ix >= w || iy >= h) return
+    const o = (iy * w + ix) * 4
+    buf[o] = buf[o]! * (1 - alpha) + color[0] * alpha
+    buf[o + 1] = buf[o + 1]! * (1 - alpha) + color[1] * alpha
+    buf[o + 2] = buf[o + 2]! * (1 - alpha) + color[2] * alpha
+  }
+  const dx = x1 - x0
+  const dy = y1 - y0
+  const n = Math.max(Math.abs(dx), Math.abs(dy), 1)
+  for (let i = 0; i <= n; i++) put(x0 + (dx * i) / n, y0 + (dy * i) / n)
+  const len = Math.hypot(dx, dy)
+  if (len < 4) return
+  const ux = dx / len
+  const uy = dy / len
+  const head = Math.min(3, len * 0.4)
+  for (const side of [-1, 1]) {
+    const bx = x1 - ux * head - uy * head * 0.6 * side
+    const by = y1 - uy * head + ux * head * 0.6 * side
+    const bn = Math.max(1, Math.round(head))
+    for (let i = 0; i <= bn; i++) put(x1 + (bx - x1) * (i / bn), y1 + (by - y1) * (i / bn))
+  }
 }
 
 /** Blend the macroblock map over a base image — at the same
@@ -283,19 +403,61 @@ function blendOverlay(base: Uint8Array): Uint8Array {
   const t = overlayOpacity.value
   const out = new Uint8Array(base.length)
   out.set(base)
-  const blend = (color: readonly [number, number, number], x0: number, y0: number, w: number, h: number): void => {
+  const blend = (
+    color: readonly [number, number, number],
+    x0: number,
+    y0: number,
+    w: number,
+    h: number,
+    a = t,
+  ): void => {
     for (let y = y0; y < Math.min(y0 + h, m.height); y++) {
       for (let x = x0; x < Math.min(x0 + w, m.width); x++) {
         const o = (y * m.width + x) * 4
-        out[o] = base[o]! * (1 - t) + color[0] * t
-        out[o + 1] = base[o + 1]! * (1 - t) + color[1] * t
-        out[o + 2] = base[o + 2]! * (1 - t) + color[2] * t
+        out[o] = base[o]! * (1 - a) + color[0] * a
+        out[o + 1] = base[o + 1]! * (1 - a) + color[1] * a
+        out[o + 2] = base[o + 2]! * (1 - a) + color[2] * a
       }
     }
   }
   for (const mb of m.modes) {
     const x0 = mb.mbCol * 16
     const y0 = mb.mbRow * 16
+    if (overlay.value === 'vectors') {
+      const inter = mb.inter
+      if (!inter) {
+        // Intra macroblocks predict from their own frame — a faint
+        // slate tint says "copied from nowhere" (the arrow colors
+        // belong to the lists).
+        blend(VEC_INTRA, x0, y0, 16, 16, t * 0.5)
+        continue
+      }
+      for (const p of inter.partitions) {
+        const px = x0 + (p.raster % 4) * 4
+        const py = y0 + Math.floor(p.raster / 4) * 4
+        const pw = p.w4 * 4
+        const ph = p.h4 * 4
+        // The partition's list tint — a third of the overlay
+        // strength (the picture must stay readable under it), split
+        // left/right for bipred like the Motion tab's fills.
+        if (p.list === 0 || p.l1) blend(VEC_L0, px, py, pw, ph, t * 0.35)
+        if (p.list === 1 || p.l1) blend(VEC_L1, px, py, pw, ph, t * 0.35)
+        // The arrows from the partition's centre, pixel-true (mv/4)
+        // — bipred draws both, skip dims.
+        const dim = inter.skip
+        const cx = px + pw / 2
+        const cy = py + ph / 2
+        if (p.list === 0 || p.l1) {
+          drawArrow(out, m.width, m.height, cx, cy, cx + p.mvX / 4, cy + p.mvY / 4, dim ? VEC_DIM : VEC_L0, t)
+        }
+        if (p.list === 1 || p.l1) {
+          const lx = p.list === 1 ? p.mvX : p.l1!.mvX
+          const ly = p.list === 1 ? p.mvY : p.l1!.mvY
+          drawArrow(out, m.width, m.height, cx, cy, cx + lx / 4, cy + ly / 4, dim ? VEC_DIM : VEC_L1, t)
+        }
+      }
+      continue
+    }
     if (overlay.value === 'qp') {
       blend(qpColor(mb.qpY), x0, y0, 16, 16)
       continue
@@ -345,7 +507,17 @@ const OVERLAY_LEGENDS: Record<Exclude<Overlay, 'off'>, { color: readonly [number
   ],
   chroma: INTRA_CHROMA_MODES.map((name, i) => ({ color: INTRA_CHROMA_COLORS[i]!, label: `chroma ${name}` })),
   qp: [],
+  vectors: [
+    { color: VEC_L0, label: 'list 0 — copied from the past' },
+    { color: VEC_L1, label: 'list 1 — copied from the future (B)' },
+    { color: VEC_DIM, label: 'skip — no residual, dimmed' },
+    { color: VEC_INTRA, label: 'intra — predicts from its own frame' },
+  ],
 }
+
+/** The frame carries inter macroblocks — the vectors overlay's gate
+ *  (an I frame has no motion to draw; its option deactivates). */
+const hasInter = computed(() => model.value?.modes.some((mb) => mb.inter) ?? false)
 
 /** The frame's qp range (the qp overlay's legend). */
 const qpRange = computed(() => {
@@ -369,10 +541,23 @@ const info = computed(() => ({
 }))
 
 /** Scanline-likes for PixelCanvas: one per pixel row, gated by its
- *  MACROBLOCK row's completion step (16 pixel rows reveal together). */
+ *  MACROBLOCK row's completion step (16 pixel rows reveal together).
+ *  A pinned REFERENCE picture is a finished picture — it decoded
+ *  silently before this frame opened — so every row is present from
+ *  step 0; the row-reveal walk belongs to the open frame's decode. */
 const scanlines = computed(() => {
   const m = model.value
   if (!m) return []
+  if (refViewActive.value) {
+    return Array.from({ length: m.height }, (_, rowIndex) => ({
+      pass: 0,
+      rowIndex,
+      filteredStart: rowIndex * m.width * 4 - 1,
+      filteredEnd: (rowIndex + 1) * m.width * 4,
+      stepIndex: 0,
+      filterType: 0,
+    }))
+  }
   const rowStep = new Map<number, number>()
   for (const r of m.rows) rowStep.set(r.mbRow, r.stepIndex)
   return Array.from({ length: m.height }, (_, rowIndex) => {
@@ -439,6 +624,31 @@ const hoverInfo = computed(() => {
   const h = hover.value
   if (!m || !h) return null
   if (h.x < 0 || h.y < 0 || h.x >= m.width || h.y >= m.height) return null
+  // A pinned reference picture: report its own raw samples (the
+  // samples motion compensation copied from). No prediction math —
+  // this frame's modes do not describe that picture, and its own
+  // decode walk is the ▸ on its chip.
+  if (refViewActive.value) {
+    const e = pinnedRefEntry.value!
+    const pin = fileStore.avcRefView!
+    const stride = m.frame.mbW * 16
+    const cw = m.frame.mbW * 8
+    const idx = h.y * stride + h.x
+    const cIdx = (h.y >> 1) * cw + (h.x >> 1)
+    return {
+      kind: 'ref' as const,
+      px: h.x,
+      py: h.y,
+      list: pin.list,
+      refIdx: pin.refIdx,
+      poc: e.poc,
+      sampleIndex: e.sampleIndex,
+      y: e.frame.y[idx]!,
+      cb: e.frame.cb[cIdx]!,
+      cr: e.frame.cr[cIdx]!,
+      rgb: ycbcrToRgb(e.frame.y[idx]!, e.frame.cb[cIdx]!, e.frame.cr[cIdx]!),
+    }
+  }
   // Not yet revealed at the cursor: nothing to explain yet.
   const row = m.rows[Math.floor(h.y / 16)]
   if (!row || row.stepIndex > timeline.current) return null
@@ -527,10 +737,12 @@ const hoverInfo = computed(() => {
 })
 
 /** Clicking a pixel jumps to its macroblock row's completion — the
- *  row the pixel belongs to (the pixel's own decode, WebP's rule). */
+ *  row the pixel belongs to (the pixel's own decode, WebP's rule).
+ *  A pinned REFERENCE picture has no steps in this scope (it decoded
+ *  silently) — the click does nothing there. */
 function onPixelClick(pixel: { x: number; y: number }): void {
   const m = model.value
-  if (!m) return
+  if (!m || refViewActive.value) return
   const row = m.rows[Math.floor(pixel.y / 16)]
   if (row) {
     timeline.pause()
@@ -566,6 +778,17 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
   cb: 'the Cb plane (grayscale, the real half-resolution samples)',
   cr: 'the Cr plane (grayscale, the real half-resolution samples)',
 }
+/** The caption line under the canvas: what the current view shows.
+ *  A pinned reference names ITS picture — it is not one of the open
+ *  frame's pipeline stages. */
+const caption = computed(() => {
+  const e = pinnedRefEntry.value
+  const pin = fileStore.avcRefView
+  if (e && pin) {
+    return `the reference picture — list ${pin.list} slot ${pin.refIdx} (POC ${e.poc}, video sample ${e.sampleIndex + 1}), the deblocked final this frame's motion compensation reads`
+  }
+  return VIEW_CAPTIONS[viewMode.value]
+})
 </script>
 
 <template>
@@ -611,12 +834,89 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
             >{{ s.index + 1 }}<span v-if="s.sliceKind" class="ml-1" :class="stripLetterClass(s)">{{ s.sliceKind }}</span></button>
           </div>
         </div>
+        <!-- The reference-role chips (a P or B frame): the open
+             frame's own picture plus one chip per reference-list
+             slot, in the Motion tab's list colors (L0 amber, L1
+             sky). Clicking a chip PINS that reference as the view —
+             explicit selection only, no auto chip (the frame-strip
+             rule: nothing but a click moves it); the ▸ segment opens
+             the reference SAMPLE's own decode instead (replacing the
+             timeline scope). The row's gate is the TRACK (any inter
+             sample), never the open frame: an I frame shows the
+             note instead, and nothing below moves (§4.2). -->
+        <div v-if="trackHasInter" class="flex flex-wrap items-center gap-1" data-testid="avc-ref-chips">
+          <span class="shrink-0 text-[10px] uppercase tracking-wider text-slate-600">predicted from</span>
+          <span
+            v-if="!model.refs"
+            class="py-0.5 text-[10px] text-slate-600"
+            title="An I frame references nothing — it is its own random-access anchor"
+          >this frame is intra-coded — it references nothing (its own decode is the anchor)</span>
+          <button
+            type="button"
+            class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+            :class="
+              !refViewActive
+                ? 'border-sky-400 bg-sky-600 text-white'
+                : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800'
+            "
+            data-testid="avc-ref-chip-frame"
+            title="The open frame's own picture — the one this sample's decode is building row by row"
+            @click="fileStore.clearAvcRefView()"
+          >frame</button>
+          <template v-if="model.refs">
+          <button
+            v-for="(r, i) of model.refs.list0"
+            :key="`l0-${i}`"
+            type="button"
+            class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+            :class="
+              fileStore.avcRefView?.list === 0 && fileStore.avcRefView.refIdx === i
+                ? 'border-amber-500 bg-amber-600 text-white'
+                : 'border-amber-800 text-amber-300 hover:border-amber-600 hover:bg-amber-950/40'
+            "
+            :data-testid="`avc-ref-chip-l0-${i}`"
+            :title="`Show the list-0 reference picture ${i} (POC ${r.poc}, video sample ${r.sampleIndex + 1}) — the deblocked final this frame's motion compensation copies from. The ▸ opens that sample's own decode.`"
+            @click="fileStore.pinAvcRef(0, i)"
+          >L0 {{ i }} · POC {{ r.poc }}<span
+              class="ml-1.5 cursor-pointer text-slate-300 hover:text-white"
+              title="open this reference sample's own decode (replaces the timeline scope — the frame strip's behavior)"
+              @click.stop="openFromStrip(r.sampleIndex)"
+            >▸</span></button>
+          <button
+            v-for="(r, i) of model.refs.list1"
+            :key="`l1-${i}`"
+            type="button"
+            class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+            :class="
+              fileStore.avcRefView?.list === 1 && fileStore.avcRefView.refIdx === i
+                ? 'border-sky-500 bg-sky-600 text-white'
+                : 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+            "
+            :data-testid="`avc-ref-chip-l1-${i}`"
+            :title="`Show the list-1 reference picture ${i} (POC ${r.poc}, video sample ${r.sampleIndex + 1}) — the deblocked final this frame's motion compensation copies from. The ▸ opens that sample's own decode.`"
+            @click="fileStore.pinAvcRef(1, i)"
+          >L1 {{ i }} · POC {{ r.poc }}<span
+              class="ml-1.5 cursor-pointer text-slate-300 hover:text-white"
+              title="open this reference sample's own decode (replaces the timeline scope — the frame strip's behavior)"
+              @click.stop="openFromStrip(r.sampleIndex)"
+            >▸</span></button>
+          </template>
+        </div>
         <div class="flex items-center gap-2 text-[11px] text-slate-500">
           <span>
             {{ model.width }}×{{ model.height }},
             {{ model.frame.mbW }}×{{ model.frame.mbH }} macroblocks — video sample {{ model.sampleIndex + 1 }}
           </span>
-          <div class="ml-auto flex items-center gap-2" data-testid="avc-view-chips">
+          <!-- The view switcher deactivates (never disappears — §4.2)
+               in a reference view: a silently decoded reference has
+               no pipeline stages, its deblocked final is the whole
+               picture. -->
+          <div
+            class="ml-auto flex items-center gap-2 transition-opacity"
+            :class="refViewActive ? 'pointer-events-none opacity-30' : ''"
+            :title="refViewActive ? 'a reference picture is shown — it decoded silently (as a dependency), so it has no pipeline stages here; its deblocked final is the whole picture' : undefined"
+            data-testid="avc-view-chips"
+          >
             <template v-if="viewMode === 'residual' && residualMode === 'error'">
               <input
                 v-model.number="gainSlider"
@@ -695,20 +995,24 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
         <!-- The caption line: what the current view shows (always
              rendered — an appearing caption must not push anything). -->
         <p class="text-[11px] text-slate-500" data-testid="avc-view-caption">
-          {{ VIEW_CAPTIONS[viewMode] }}
+          {{ caption }}
         </p>
       </div>
 
       <!-- The macroblock map overlay column (the WebP lossy
-           treatment): the mode/qp map over the image at an opacity.
-           Always rendered; deactivated (dimmed) in the residual view
-           — the amber/sky tint is its own message. -->
+           treatment): the mode/qp/vector map over the image at an
+           opacity. Always rendered; deactivated (dimmed) in the
+           residual view (the amber/sky tint is its own message) and
+           in a reference view (the modes belong to the open frame,
+           not to the picture shown). -->
       <div
         class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
         :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
         :title="
           overlayInactive
-            ? 'the residual view\'s amber/sky tint is its own message — no macroblock map over it'
+            ? refViewActive
+              ? 'a reference picture is shown — the macroblock map belongs to the open frame, not to the picture shown'
+              : 'the residual view\'s amber/sky tint is its own message — no macroblock map over it'
             : undefined
         "
         data-testid="avc-overlay-panel"
@@ -720,13 +1024,22 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
             :key="role"
             type="button"
             class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
-            :class="
+            :class="[
               overlay === role
                 ? 'border-sky-500 bg-sky-950/40 text-sky-200'
-                : 'border-slate-800 text-slate-400 hover:bg-slate-800'
-            "
+                : 'border-slate-800 text-slate-400 hover:bg-slate-800',
+              role === 'vectors' && !hasInter ? 'pointer-events-none opacity-30' : '',
+            ]"
             :data-testid="`avc-overlay-${role}`"
-            :title="role === 'off' ? 'No overlay' : `Superimpose the macroblocks' ${label} onto the image (the Macroblocks tab's map)`"
+            :title="
+              role === 'vectors' && !hasInter
+                ? 'this frame is intra-coded — no motion vectors to draw'
+                : role === 'vectors'
+                  ? 'Superimpose the motion vectors onto the image — where each block copied from (L0 amber, L1 sky, at pixel-true length; the Motion tab has the sub-pel detail)'
+                  : role === 'off'
+                    ? 'No overlay'
+                    : `Superimpose the macroblocks' ${label} onto the image (the Macroblocks tab's map)`
+            "
             @click="overlay = role"
           >
             {{ label }}
@@ -784,7 +1097,28 @@ const VIEW_CAPTIONS: Record<ViewMode, string> = {
       class="shrink-0 rounded-xl border border-slate-800 bg-slate-900/60 p-3 font-mono text-xs"
       data-testid="avc-hover-toolbox"
     >
-      <template v-if="hoverInfo.kind === 'delta'">
+      <template v-if="hoverInfo.kind === 'ref'">
+        <p class="mb-1 text-slate-300">
+          pixel ({{ hoverInfo.px }}, {{ hoverInfo.py }}) — reference picture, list {{ hoverInfo.list }} slot
+          {{ hoverInfo.refIdx }} (POC {{ hoverInfo.poc }}, video sample {{ hoverInfo.sampleIndex + 1 }})
+        </p>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-1">
+          <span class="flex items-center gap-1 text-slate-400">
+            <span
+              class="inline-block size-3 rounded-sm border border-black/30"
+              :style="{ backgroundColor: `rgb(${hoverInfo.rgb.join(',')})` }"
+            />
+            Y={{ hoverInfo.y }} Cb={{ hoverInfo.cb }} Cr={{ hoverInfo.cr }} (a BT.601 conversion of
+            the samples, not the data itself)
+          </span>
+        </div>
+        <p class="mt-1 text-[11px] text-slate-400">
+          the samples this frame's motion compensation copies from — the deblocked final of a
+          silently decoded reference (it has no steps in this scope; its own decode walk is the ▸
+          on its chip)
+        </p>
+      </template>
+      <template v-else-if="hoverInfo.kind === 'delta'">
         <p class="mb-1 text-slate-300">
           pixel ({{ hoverInfo.px }}, {{ hoverInfo.py }}) — macroblock
           ({{ hoverInfo.mbRow }},{{ hoverInfo.mbCol }}) — the residual the transform coding carried

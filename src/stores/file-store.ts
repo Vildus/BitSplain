@@ -119,6 +119,13 @@ export const useFileStore = defineStore('file', () => {
   const activeAvcSample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
   const activeAvcFrame = ref<import('@/lib/mp4/mp4-model').AvcFrameModel | null>(null)
   const activeAvcSampleIndex = ref(-1)
+  /** MP4 only: the Image tab's pinned REFERENCE view — which of the
+   *  open frame's reference pictures the Image tab shows instead of
+   *  the frame itself (the ref-role chips and the Motion tab's DPB
+   *  strip pin it). Null = the open frame's own picture. Cleared by
+   *  every open/close/load — a ref pin on a frame it doesn't belong
+   *  to would be a lie. */
+  const avcRefView = ref<{ list: 0 | 1; refIdx: number } | null>(null)
   /** Animated WebP only: the open frame's index. */
   const activeWebpFrameIndex = ref(0)
 
@@ -353,6 +360,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
+    avcRefView.value = null
     activeEntry.value = null
     fileName.value = name
 
@@ -620,6 +628,20 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /**
+   * MP4 only: pin one of the open frame's reference pictures as the
+   * Image tab's view (the ref-role chips and the Motion tab's DPB
+   * strip call this). Pinning the frame itself clears it.
+   */
+  function pinAvcRef(list: 0 | 1, refIdx: number): void {
+    avcRefView.value = { list, refIdx }
+  }
+
+  /** MP4 only: back to the open frame's own picture. */
+  function clearAvcRefView(): void {
+    avcRefView.value = null
+  }
+
+  /**
    * MP4 only: return to the container scope (an open sample REPLACES
    * the container steps; the sidebar's breadcrumb comes here).
    */
@@ -631,6 +653,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvcFrame.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
+    avcRefView.value = null
     const m = model.value
     if (m?.kind === 'mp4' && m.error) {
       m.error = undefined
@@ -674,6 +697,9 @@ export const useFileStore = defineStore('file', () => {
       activeAvcSample.value = opened.steps
       activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
+      // The new frame's references are its own — a ref pin from the
+      // previous open never survives the switch.
+      avcRefView.value = null
       // A successful open clears a previous open's named error (the
       // rose box must not outlive its cause — a later click on a
       // CAVLC inter frame leaves the error, and a subsequent good
@@ -721,6 +747,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
+    avcRefView.value = null
     avcOpenError.value = msg
     m.error = msg
     triggerRef(model)
@@ -907,6 +934,9 @@ export const useFileStore = defineStore('file', () => {
     closeAvcSample,
     activeAvcFrame,
     activeAvcSampleIndex,
+    avcRefView,
+    pinAvcRef,
+    clearAvcRefView,
     avcSampleOk,
     avcSampleCabac,
     avcSampleInter,

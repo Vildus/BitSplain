@@ -136,8 +136,8 @@ export interface AvcFrameModel {
    *  pictures with their POCs, in list order. Undefined for
    *  I-slices (nothing was predicted). */
   refs?: {
-    list0: { frame: AvcDecodedFrame; poc: number }[]
-    list1: { frame: AvcDecodedFrame; poc: number }[]
+    list0: { frame: AvcDecodedFrame; poc: number; sampleIndex: number }[]
+    list1: { frame: AvcDecodedFrame; poc: number; sampleIndex: number }[]
     currentPoc: number
     isBSlice: boolean
   }
@@ -710,8 +710,8 @@ export function openAvcSample(
       rows,
       refs: refs
         ? {
-            list0: refList.map((f, i) => ({ frame: refs.list0[i]!, poc: f.poc })),
-            list1: isBSliceFrame ? refList1.map((f, i) => ({ frame: refs.list1![i]!, poc: f.poc })) : [],
+            list0: refList.map((f, i) => ({ frame: refs.list0[i]!, poc: f.poc, sampleIndex: f.sampleIndex })),
+            list1: isBSliceFrame ? refList1.map((f, i) => ({ frame: refs.list1![i]!, poc: f.poc, sampleIndex: f.sampleIndex })) : [],
             currentPoc: poc,
             isBSlice: isBSliceFrame,
           }

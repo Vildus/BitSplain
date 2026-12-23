@@ -204,6 +204,13 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   the user explicitly walked to. Tune the min-heights against a real
   render and PIN the result with an e2e that measures the section
   (jsdom cannot measure layout).
+- **A REGION's deactivation set must be COMPLETE:** when a view
+  shows something the panel's other controls don't apply to, EVERY
+  such control deactivates (dimmed, a note naming why) — the AVC
+  Image tab's reference-picture views dim the view switcher AND the
+  macroblock-map overlay column (a silently decoded reference has
+  no pipeline stages and none of the open frame's modes), not just
+  one of them.
 - Caption lines that can be empty are always rendered (an empty span) so
   appearing captions don't push the canvas down.
 - Variable-height content (e.g. "what it means") goes at the BOTTOM of a
@@ -234,7 +241,11 @@ The rules that were violated and must not be again:
   the LEFT only when the file has multiple images/roles (the image-selector
   chip row: auto-follow + canvas/main/alpha selector — WebP's
   `webp-view-chips`, GIF's frame selector). A single-image panel has no
-  left chip row at all.
+  left chip row at all. Role chips that OPEN rather than SELECT carry NO
+  auto chip — nothing but an explicit click moves the selection (the AVC
+  frame strip and its reference-role chips: `frame · L0 0 · POC 0 · ▸`,
+  where the frame chip is the default and the ▸ segment opens the
+  reference sample's own decode).
 - **The FINAL image is the default view** — the post-loop-filter picture,
   what a decoder actually outputs (WebP lossy's `final`, AVC's `deblocked`).
   Intermediate stages (pre-filter reconstruction, prediction, residual) are
@@ -442,6 +453,31 @@ decision like these is made, append it here AND tell the user (§1.8).
   partitions, every reference slot resolves — the reported collapse
   was purely the phase-0 copy form (three lines) losing the height of
   the tall 7×7-grid form the moment the hover left the row.
+- **Reference pictures are Image-tab VIEWS, not sample opens (S4):**
+  the ref-role chip row (`frame · L0 0 · POC 0 · L1 0 · POC 6 …`, the
+  Motion tab's list colors, no auto chip) pins a reference picture as
+  the Image tab's canvas WITHOUT leaving the step scope — the pin
+  lives in the file store (`avcRefView`, cleared by every
+  open/close/load) so the Motion tab's DPB thumbnails can set it and
+  switch tabs (the plan's "clicking pins the ref in the Image tab").
+  The row's gate is the TRACK (any inter sample), never the open
+  frame: an I frame shows the "references nothing" note instead, so
+  nothing below the row moves as the frame strip opens I vs P/B
+  samples (§4.2).
+  The shown picture is the DEBLOCKED final motion compensation reads,
+  composed once per reference (WeakMap on the picture object). The
+  view switcher AND the macroblock-map overlay column deactivate in a
+  ref view (§4.2: a silently decoded reference has no pipeline stages
+  and none of the open frame's modes); every row is present from step
+  0 (the reveal walk belongs to the open frame); the hover readout
+  gives the raw samples with an honest "no prediction math here". The
+  ▸ segment on each chip opens the reference SAMPLE's own decode
+  instead (the frame strip's behavior — replaces the timeline scope).
+  The VECTORS overlay is baked at image resolution like the mode
+  overlays (PixelCanvas blits nearest-neighbour, so arrows scale with
+  the picture's own pixels; the sub-pel precision stays in the Motion
+  tab), in the Motion tab's colors: L0 amber, L1 sky, skip dimmed,
+  intra a faint slate — an I frame's option deactivates.
 - **A ZoomableCanvas must FIT at a real size — but `v-show` is safe once
   fitted.** Mounting under `display:none` measures a zero-size container
   (`applyFit`), the fit lands on a broken viewport (stuck top-left,

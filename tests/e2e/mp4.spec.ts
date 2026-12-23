@@ -777,4 +777,52 @@ test.describe('MP4 files', () => {
     // The sidebar's active marker followed (both selectors agree).
     await expect(page.locator('[data-testid="mp4-sample-1"]')).toHaveClass(/border-amber-600/)
   })
+
+  test('the Image tab\'s ref-role chips and the vectors overlay (S4)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await page.locator('[data-testid="mp4-sample-2"]').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+
+    // The reference-role chips: the frame's own picture plus one
+    // chip per reference-list slot (the Motion tab's list colors —
+    // L0 amber, L1 sky).
+    const chips = page.getByTestId('avc-ref-chips')
+    await expect(chips).toBeVisible()
+    await expect(page.getByTestId('avc-ref-chip-frame')).toBeVisible()
+    await expect(page.getByTestId('avc-ref-chip-l0-0')).toBeVisible()
+    await expect(page.getByTestId('avc-ref-chip-l1-0')).toBeVisible()
+
+    // Pinning an L1 reference: the canvas shows THAT picture — the
+    // caption names it (list, slot, POC, sample) and the view
+    // switcher deactivates (a silently decoded reference has no
+    // pipeline stages).
+    await page.getByTestId('avc-ref-chip-l1-0').click()
+    await expect(page.getByTestId('avc-ref-chip-l1-0')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('avc-view-caption')).toContainText('the reference picture — list 1 slot 0')
+    await expect(page.getByTestId('avc-view-caption')).toContainText('POC')
+    await expect(page.getByTestId('avc-view-chips')).toHaveClass(/pointer-events-none/)
+    // The frame chip comes back (explicit selection only — no auto
+    // chip, the frame-strip rule).
+    await page.getByTestId('avc-ref-chip-frame').click()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('the final picture')
+
+    // The vectors overlay on the P frame: the motion arrows over the
+    // decoded picture, with the legend naming the lists.
+    await page.getByTestId('avc-image-frame-chip-1').click()
+    await page.getByTestId('avc-overlay-vectors').click()
+    await expect(page.getByTestId('avc-overlay-legend')).toContainText('list 0 — copied from the past')
+    await expect(page.getByTestId('avc-overlay-legend')).toContainText('intra — predicts from its own frame')
+
+    // The DPB strip pins from the Motion tab: clicking a list-0
+    // thumbnail shows that reference in the Image tab (the tab
+    // switches — the plan's "clicking pins the ref in the Image
+    // tab").
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+    await page.getByTestId('avc-motion-dpb-l0-0').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('the reference picture — list 0 slot 0')
+  })
 })

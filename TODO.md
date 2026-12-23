@@ -173,8 +173,8 @@ Remaining, in order:
 
 - **Temporal direct B frames** (direct_spatial_mv_pred_flag 0) —
   the one B form still rejected by name (see the epic below).
-- The S3–S5 UI stages of the inter epic (Motion tab, vectors
-  overlay, playback) — see the plan below.
+- The S3–S5 UI stages of the inter epic (Motion tab ✓, vectors
+  overlay ✓, playback — the one left) — see the plan below.
 - **AAC audio** for full MP4 support.
 
 **Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
@@ -818,7 +818,26 @@ regenerate as needed; never referenced by committed code)
     four-row table minimum and the intra branch's matching
     min-height keep the card's height constant (an e2e measures
     the real render — jsdom can't).
-2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
+    **S4 (landed): the Image tab shows where the picture came
+    from.** The ref-role chips: `frame` (the open picture) plus one
+    chip per reference-list slot (L0 amber, L1 sky — the Motion
+    tab's colors), no auto chip (explicit selection only). Clicking
+    pins that reference as the Image tab's view WITHOUT leaving the
+    step scope — the deblocked final motion compensation reads,
+    every row present from step 0; the view switcher and the
+    macroblock-map column deactivate in a ref view (a silently
+    decoded reference has no pipeline stages and none of this
+    frame's modes), and the hover readout gives its raw samples.
+    The ▸ segment on a chip opens the reference SAMPLE's own
+    decode instead. The Motion tab's DPB thumbnails got the same
+    pin (click → the Image tab with that reference). The vectors
+    overlay: the motion arrows over the decoded picture — list
+    tints at a third strength, pixel-true arrows (mv/4) baked at
+    image resolution like the mode overlays, skip dimmed, intra a
+    faint slate; an I frame's option deactivates. The refs model
+    entries carry their sampleIndex now (threaded from the
+    sequence state).
+2. S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
    (libx264 direct=temporal) pins the temporal form.)
