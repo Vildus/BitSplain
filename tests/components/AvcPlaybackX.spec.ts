@@ -85,10 +85,18 @@ describe('AvcPlaybackPanel — the Playback tab', () => {
     expect(fileStore.avcPlayFrame).toBe(0)
     expect((wrapper.find('[data-testid="avc-play-frame-0"]').element as HTMLElement).className).toContain('bg-sky-950/60')
     // The big canvas shows the picture (not the empty note) and the
-    // caption names the display frame.
-    expect(wrapper.find('[data-testid="avc-playback-canvas"]').exists()).toBe(true)
+    // caption names the display frame. The canvas wrapper is a FLEX
+    // COLUMN (a real regression: a plain block let PixelCanvas's
+    // flex-1 root collapse and the canvas rendered 1px tall —
+    // "always empty").
+    const canvasWrapper = wrapper.find('[data-testid="avc-playback-canvas"]')
+    expect(canvasWrapper.exists()).toBe(true)
+    expect(canvasWrapper.classes()).toContain('flex-col')
     expect(wrapper.find('[data-testid="avc-playback-empty"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="avc-playback-caption"]').text()).toContain('display frame 1 of 4')
+    // The toolbar's hint is overridden honestly — no pixel-click
+    // jump promise on a picture that has nothing to jump to.
+    expect(canvasWrapper.find('[data-testid="canvas-toolbar"]').text()).not.toContain('click a pixel to jump')
 
     // The thumbnails: one per decoded display frame (4), in display
     // order — thumb 1 is display frame 2 = VIDEO SAMPLE 3 (a B).

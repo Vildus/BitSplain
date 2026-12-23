@@ -18,6 +18,12 @@ import {
 
 const props = defineProps<{
   pixels: Uint8Array
+  /** The toolbar's interaction hint, overriding the default (the
+   *  default mentions the pixel click-to-jump — true only when the
+   *  parent listens to `pixel-click` and jumps the timeline; a panel
+   *  that doesn't — the AVC Playback tab shows finished pictures,
+   *  nothing to jump to — passes its own honest text). */
+  hint?: string
   info: PngImageInfo
   scanlines: (ScanlineLike & { filterType: number })[]
   /** Number of scanlines decoded at the current timeline position. */
@@ -571,7 +577,7 @@ onBeforeUnmount(() => {
       >
         1:1
       </button>
-      <span class="ml-2 text-slate-600">scroll = zoom · drag = pan · click a pixel to jump</span>
+      <span class="ml-2 text-slate-600">{{ hint ?? 'scroll = zoom · drag = pan · click a pixel to jump' }}</span>
     </div>
 
     <!-- Canvas viewport -->

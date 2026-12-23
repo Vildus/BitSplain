@@ -875,6 +875,42 @@ test.describe('MP4 files', () => {
     await expect(thumbs.nth(1)).toHaveAttribute('title', /video sample 3/)
     await expect(thumbs.nth(1)).toHaveAttribute('title', /a B frame/)
 
+    // The big canvas REALLY paints (a real regression: the wrapper
+    // was a plain block, so PixelCanvas's flex-1 root collapsed and
+    // the canvas rendered 628×1 — "always empty"). The data URL holds
+    // actual picture content, not just the checkerboard/blank.
+    const playCanvas = page.locator('[data-testid="avc-playback-canvas"] [data-testid="image-canvas"]')
+    await expect
+      .poll(
+        async () => {
+          const nonBlank = await playCanvas.evaluate((el) => {
+            const canvas = el as HTMLCanvasElement
+            const ctx = canvas.getContext('2d')!
+            const w = Math.min(canvas.width, 300)
+            const h = Math.min(canvas.height, 300)
+            const data = ctx.getImageData(0, 0, w, h).data
+            let n = 0
+            for (let i = 0; i < data.length; i += 4) {
+              // Not the dark slate background and not the undecoded
+              // checkerboard's A/B pair (both dominated by 8/16-ish
+              // grays): real picture samples.
+              if (data[i]! > 32 || data[i + 1]! > 32 || data[i + 2]! > 32) n++
+            }
+            return n
+          })
+          return nonBlank > 100
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true)
+    // The toolbar's hint is HONEST here: the playback canvas has no
+    // pixel-click jump (nothing to jump to — finished pictures), so
+    // it must not promise one.
+    await expect(page.getByTestId('avc-playback-canvas').locator('[data-testid="canvas-toolbar"]'))
+      .toContainText('scroll = zoom · drag = pan')
+    await expect(page.getByTestId('avc-playback-canvas').locator('[data-testid="canvas-toolbar"]'))
+      .not.toContainText('click a pixel to jump')
+
     // Scrub to display frame 2 (the scrubber) — the canvas shows it,
     // the thumbnail ring follows.
     await page.getByTestId('avc-play-frame-1').click()

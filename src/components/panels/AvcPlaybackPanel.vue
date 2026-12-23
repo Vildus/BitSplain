@@ -456,13 +456,14 @@ const caption = computed(() => {
          scrolls below it (the Motion tab rule: a tall section below
          must never squeeze the flex-1 canvas away). -->
     <div class="flex h-[45vh] min-h-[240px] shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/40 p-1">
-      <div v-if="currentPicture" class="h-full w-full" data-testid="avc-playback-canvas">
+      <div v-if="currentPicture" class="flex h-full w-full flex-col" data-testid="avc-playback-canvas">
         <PixelCanvas
           :pixels="playbackPixels"
           :info="canvasInfo"
           :scanlines="canvasScanlines"
           :completed-count="canvasScanlines.length"
           :byte-range="null"
+          hint="scroll = zoom · drag = pan"
         />
       </div>
       <p v-else class="text-[11px] text-slate-600" data-testid="avc-playback-empty">
