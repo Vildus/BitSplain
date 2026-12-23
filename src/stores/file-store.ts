@@ -18,7 +18,8 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
-import { avcReferenceClosure, decodeAvcReferenceClosure, openAvcSample } from '@/lib/mp4/mp4-model'
+import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
+import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -91,6 +92,34 @@ export const useFileStore = defineStore('file', () => {
    *  progress, shown while the open decodes. `token` identifies the
    *  owning open (a superseded open clears only its own progress). */
   const avcDecodeProgress = ref<{ done: number; total: number; sampleIndex: number; token: number } | null>(null)
+  /** MP4/AVC only: the PLAYBACK state (the S5 player). The decoded
+   *  window is a display-frame range [start, start+length) over the
+   *  track's presentationOrder; the pictures are keyed by SAMPLE
+   *  index (they outlive opens — they are the file's pictures, not a
+   *  scope's). `avcPlayFrame` is the display index currently shown on
+   *  the Image tab's canvas (−1 = the open frame's own decode is
+   *  shown); any successful open or close resets it, and a FAILED
+   *  open never touches it (nothing may visibly change on a failure).
+   *  A SHALLOW ref for the picture map: the compose's hot loops must
+   *  not read the planes through Vue's reactive proxies (§7) —
+   *  triggerRef bumps after each decoded picture. */
+  const avcPlayRange = ref<{ start: number; length: number } | null>(null)
+  const avcPlayPictures = shallowRef(new Map<number, AvcDecodedFrame>())
+  const avcPlayFrame = ref(-1)
+  const avcPlayPlaying = ref(false)
+  const avcPlayProgress = ref<{ done: number; total: number; token: number } | null>(null)
+  /** MP4/AVC only: a playback decode failure (named, like opens). */
+  const avcPlayError = ref<string | null>(null)
+  /** Monotonic token: a newer playback request supersedes an in-flight
+   *  one (its late pictures land only in the map, its progress is
+   *  dropped). */
+  let avcPlayToken = 0
+  /** The picture-memory budget for the default decode window: the
+   *  player holds whole planes, so the default length fits ~160 MiB
+   *  (a 720p frame is ~0.6 MiB → ~250 frames; 4K caps at ~50). The
+   *  range selector lets the user pick more — their call, honestly
+   *  noted. */
+  const PLAYBACK_PICTURE_BUDGET = 160_000_000
   /** ZIP only: the entry whose step log the timeline shows (null = container). */
   const activeEntry = ref<number | null>(null)
 
@@ -361,6 +390,13 @@ export const useFileStore = defineStore('file', () => {
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
     avcRefView.value = null
+    avcPlayToken++
+    avcPlayRange.value = null
+    avcPlayPictures.value = new Map()
+    avcPlayFrame.value = -1
+    avcPlayPlaying.value = false
+    avcPlayProgress.value = null
+    avcPlayError.value = null
     activeEntry.value = null
     fileName.value = name
 
@@ -633,6 +669,11 @@ export const useFileStore = defineStore('file', () => {
    * strip call this). Pinning the frame itself clears it.
    */
   function pinAvcRef(list: 0 | 1, refIdx: number): void {
+    // One canvas, one source: pinning a reference takes the canvas
+    // from the playback picture (playing stops; the decoded window
+    // stays).
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
     avcRefView.value = { list, refIdx }
   }
 
@@ -649,6 +690,8 @@ export const useFileStore = defineStore('file', () => {
     avcDecodeToken++
     avcDecodeProgress.value = null
     avcOpenError.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcFrame.value = null
@@ -697,6 +740,10 @@ export const useFileStore = defineStore('file', () => {
       activeAvcSample.value = opened.steps
       activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
+      // The open's decode becomes the canvas — playback stops (its
+      // decoded window stays for the next play).
+      avcPlayPlaying.value = false
+      avcPlayFrame.value = -1
       // The new frame's references are its own — a ref pin from the
       // previous open never survives the switch.
       avcRefView.value = null
@@ -752,6 +799,101 @@ export const useFileStore = defineStore('file', () => {
     m.error = msg
     triggerRef(model)
   }
+
+  // ---- The playback API (the S5 player) ----
+
+  /** The default decode-window length for the loaded file: as many
+   *  display frames as fit the picture budget (and never more than
+   *  300) — the range selector offers more. 0 when there is no AVC
+   *  track. */
+  const avcDefaultPlayLength = computed(() => {
+    const m = model.value
+    if (m?.kind !== 'mp4') return 0
+    const track = m.videoTrack
+    const sps = track?.avcC?.parsedSps[0]
+    if (!track || !sps) return 0
+    const bytesPerFrame = sps.picWidthInMbs * 16 * sps.picHeightInMapUnits * 16 * 1.5
+    return Math.max(1, Math.min(track.presentationOrder.length, 300, Math.floor(PLAYBACK_PICTURE_BUDGET / bytesPerFrame)))
+  })
+
+  /** Decode a window of display frames, SILENTLY (no steps, no scope
+   *  change — only pictures cached, keyed by sample index). Manual by
+   *  design: nothing decodes until the player asks. Chunked with a
+   *  visible progress state; a newer request (or a load) supersedes
+   *  an in-flight one. Already-decoded samples are skipped (cache
+   *  hits), so extending a window only decodes what is new. */
+  async function decodeAvcPlayRange(start: number, length: number): Promise<void> {
+    const m = model.value
+    const raw = bytes.value
+    if (m?.kind !== 'mp4' || !raw) return
+    const track = m.videoTrack
+    if (!track?.avcC) return
+    const total = track.presentationOrder.length
+    if (total === 0) return
+    const s = Math.max(0, Math.min(start, total - 1))
+    const len = Math.max(1, Math.min(length, total - s))
+    const token = ++avcPlayToken
+    avcPlayRange.value = { start: s, length: len }
+    avcPlayProgress.value = { done: 0, total: len, token }
+    avcPlayError.value = null
+    try {
+      for (let d = s; d < s + len; d++) {
+        if (token !== avcPlayToken) return // superseded
+        const sampleIndex = track.presentationOrder[d]!
+        if (!avcPlayPictures.value.has(sampleIndex)) {
+          avcPlayPictures.value.set(sampleIndex, ensureAvcPicture(m, raw, sampleIndex))
+          triggerRef(avcPlayPictures)
+        }
+        avcPlayProgress.value = { done: d - s + 1, total: len, token }
+        // Yield after every picture: one 720p decode is ~300 ms — a
+        // chunk of more than one keeps the UI frozen for their
+        // duration.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
+      // Land on the window's first frame when nothing is shown yet
+      // (or the shown frame fell outside the new window).
+      const shown = avcPlayFrame.value
+      if (shown < s || shown >= s + len) avcPlayFrame.value = s
+    } catch (error) {
+      if (token !== avcPlayToken) return
+      avcPlayError.value = error instanceof Error ? error.message : String(error)
+    } finally {
+      if (token === avcPlayToken && avcPlayProgress.value?.token === token) avcPlayProgress.value = null
+    }
+  }
+
+  /** Show display frame `index` on the canvas (the scrubber's — and
+   *  the play timer's — selection; it does not pause by itself: the
+   *  scrubber pauses first, the timer keeps playing). Releases any
+   *  pinned reference view (one canvas, one source — the pin and the
+   *  playback picture are both "not the open frame"). */
+  function avcPlayGo(index: number): void {
+    const m = model.value
+    if (m?.kind !== 'mp4') return
+    const track = m.videoTrack
+    if (!track) return
+    avcRefView.value = null
+    const range = avcPlayRange.value
+    if (!range) return
+    avcPlayFrame.value = Math.max(range.start, Math.min(index, range.start + range.length - 1))
+  }
+
+  /** Play/pause (the timer itself lives in the panel — the WebP/GIF
+   *  precedent — so unmounting the tab stops it). */
+  function avcPlaySetPlaying(on: boolean): void {
+    avcPlayPlaying.value = on
+    if (on) avcRefView.value = null
+  }
+
+  /** The sample index of the display frame currently shown (the
+   *  frame strip's tint), −1 when playback shows nothing. */
+  const avcPlaySampleIndex = computed(() => {
+    const m = model.value
+    if (m?.kind !== 'mp4' || !m.videoTrack) return -1
+    const d = avcPlayFrame.value
+    if (d < 0) return -1
+    return m.videoTrack.presentationOrder[d] ?? -1
+  })
 
   /** Above this many reference pictures, the open goes chunked-async
    *  (each 720p picture decodes in ~300 ms — a click depending on
@@ -931,6 +1073,17 @@ export const useFileStore = defineStore('file', () => {
     openWebpFrameAt,
     activeWebpFrameIndex,
     openAvcSampleAt,
+    avcDefaultPlayLength,
+    avcPlayRange,
+    avcPlayPictures,
+    avcPlayFrame,
+    avcPlayPlaying,
+    avcPlayProgress,
+    avcPlayError,
+    avcPlaySampleIndex,
+    decodeAvcPlayRange,
+    avcPlayGo,
+    avcPlaySetPlaying,
     closeAvcSample,
     activeAvcFrame,
     activeAvcSampleIndex,

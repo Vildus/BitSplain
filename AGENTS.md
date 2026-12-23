@@ -345,19 +345,62 @@ decision like these is made, append it here AND tell the user (§1.8).
   microseconds per sample; `Mp4Sample.sliceKind` labels the whole track at
   container decode. The oracle is ffprobe's per-frame `pict_type` joined
   through the decode-order packet list — the sample table is DECODE order
-  (stts; no ctts is parsed), so a PRESENTATION-order strip needs
-  composition offsets and belongs to the S5 player. The Image tab's frame
-  strip is therefore the sample-table order, a plain selector with NO auto
-  chip (nothing but an explicit open moves the selection — a follow chip
-  would be a lie until the S5 player exists); the MP4 sidebar shares the
-  letters and marks the open row AMBER (never keyframe blue — the old
-  sky-on-sky made the open row and every I row indistinguishable).
+  (stts), and the player's display order is the ctts composition order
+  (see the S5 player decision below). The Image tab's frame strip is
+  therefore the sample-table order, a plain selector with NO auto chip
+  (nothing but an explicit open moves the selection — the user's S5
+  decision: the playing sample carries a tint, not a follow chip); the
+  MP4 sidebar shares the letters and marks the open row AMBER (never
+  keyframe blue — the old sky-on-sky made the open row and every I row
+  indistinguishable).
   The KEYFRAME highlight keys on the bitstream IDR (`peekIsIdr`, the first
   VCL NAL's type), NEVER on the container's stss: the sync table is a
   muxer's hint that can legitimately list a subset of the IDRs (a real
   file shipped every other IDR in stss and half its I rows lost the
   highlight); the tooltip names the disagreement ("an IDR the sync table
   does not list") instead of hiding it.
+
+- **The S5 player is PICTURE-LEVEL and manual (the user's decisions):**
+  the playback player lives at the top of the AVC Image tab (the
+  WebP/GIF player-block precedent, §4.3) and NEVER splices the timeline
+  scope — a decode request warms a picture cache keyed by sample index
+  (`ensureAvcPicture`, the lazy-closure machinery minus the step
+  records), and playing shows those pictures on the canvas. One canvas,
+  one source: the open frame's decode (default), a pinned reference
+  (the ref chips), or the playback picture (the scrubber) — any action
+  on another source clears the others, and a FAILED open never touches
+  the playback display (nothing may visibly change on a failure).
+  - The DISPLAY order is the container's ctts composition order
+    (`presentationOrder` on the track model). Read ctts offsets SIGNED
+    regardless of the box version: v1 says signed in the spec, but v0
+    boxes carrying negative bit patterns are all over the wild, and
+    ffmpeg's demuxer sign-extends unconditionally — we match what
+    players show (a real file's −1001 read unsigned shuffled the whole
+    display order).
+  - The decode window is a RANGE the user picks (start + length,
+    display-frame numbering); the DEFAULT length fits a ~160 MiB
+    picture budget (the player holds whole planes — a 720p frame is
+    ~0.6 MiB). Decoding is chunked with a visible progress state, and a
+    newer request supersedes an in-flight one; pictures survive opens
+    and the shared cache's eviction cap (the player holds them by
+    reference).
+  - Playing shows each frame for its REAL duration (the composition-
+    timestamp gap to the next display frame — variable frame rates play
+    honestly), loops within the window, and the timer lives in the
+    PANEL (unmounting the tab stops it). The frame on the canvas shows
+    for its own duration first — playing never jumps.
+  - The decode-order strip stays a PLAIN SELECTOR (the user's decision:
+    tint only, no follow chip): the sample the player is showing
+    carries an OUTLINE tint (border + text, no fill — distinguishable
+    from the open chip's full sky, the pending chip's faint fill, and
+    the IDR border), and clicking it opens that sample's decode and
+    stops playback. Both orders stay readable side by side — the
+    pedagogical point of the app.
+  - The §4.2 deactivation set over a playback picture is the ref-view
+    set COMPLETE: the view switcher AND the macroblock-map column
+    deactivate (a silently decoded picture has no pipeline stages and
+    none of the open frame's modes); the caption names the display
+    frame and its sample.
 
 - **Multi-slice pictures are the ER hunt's lesson set (slices are
   SELF-CONTAINED):** a picture made of several slice NALs (x264's

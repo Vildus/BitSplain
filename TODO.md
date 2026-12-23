@@ -173,9 +173,10 @@ Remaining, in order:
 
 - **Temporal direct B frames** (direct_spatial_mv_pred_flag 0) —
   the one B form still rejected by name (see the epic below).
-- The S3–S5 UI stages of the inter epic (Motion tab ✓, vectors
-  overlay ✓, playback — the one left) — see the plan below.
-- **AAC audio** for full MP4 support.
+- ~~The S3–S5 UI stages of the inter epic~~ (Motion tab ✓, vectors
+  overlay ✓, **S5 playback ✓** — landed, see the epic's tail).
+- **AAC audio** for full MP4 support (the player is video-only and
+  says so honestly).
 
 **Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
 
@@ -512,7 +513,7 @@ computation):
    S4 Image-tab vectors overlay + reference role chips → S5 playback
    (a bonus, manual "decode frames" request, the audio-segment
    precedent; never eager; capped range + honest note for the
-   2060-frame dev sample).
+   2060-frame dev sample). — ALL LANDED.
 2. **The Motion tab** (a NEW dedicated tab, per the user's sketch):
    partition/vector map (ZoomableCanvas, cursor mirrors timeline) →
    per-MB anatomy (partitions, ref idx, MVP median math with the
@@ -840,7 +841,32 @@ regenerate as needed; never referenced by committed code)
     skip dimmed, intra a faint slate; an I frame's option
     deactivates. The refs model entries carry their sampleIndex
     now (threaded from the sequence state).
-2. S5 (playback).
+2. **S5 (playback) — LANDED:** the player block at the top of the
+   AVC Image tab (the WebP/GIF precedent). The container now parses
+   ctts (composition offsets — read SIGNED regardless of the box
+   version: v0 boxes with negative bit patterns are in the wild and
+   ffmpeg's demuxer sign-extends unconditionally; a real file's
+   −1001 read unsigned shuffled the whole display order — the
+   `ctts-negative` corpus fixture pins it), and the track model
+   carries `presentationOrder` (verified sample-for-sample against
+   ffprobe's pts join on every B-frame fixture). The decode is
+   MANUAL and SILENT: a range selector (start + length, the default
+   fits a ~160 MiB picture budget) and a decode button; the request
+   decodes display frames through `ensureAvcPicture` (the lazy-closure
+   machinery minus the step records — non-reference B pictures
+   included, which never enter the reference cache), chunked with a
+   progress state, newer requests superseding, pictures surviving
+   opens and the cache's eviction cap. Playing walks the display
+   order at each frame's REAL duration (the ctts gap to the next
+   frame), loops within the window, and the timer lives in the panel.
+   One canvas, one source: the open frame, a pinned reference, or the
+   playback picture — the ref-view §4.2 deactivation set applies to
+   playback pictures too, the caption names the display frame and
+   its sample, and the decode-order strip's chip for the shown
+   sample carries an outline tint (plain selector stays — the user's
+   decision: no follow chip). Clicking that chip opens the sample's
+   decode and stops playback; a FAILED open never touches the
+   playback display. Video-only, honestly captioned.
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
    (libx264 direct=temporal) pins the temporal form.)

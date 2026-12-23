@@ -14,7 +14,7 @@
  * pixel — the raw samples of the shown stage, or the signed residual
  * delta.
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { useFileStore } from '@/stores/file-store'
@@ -98,6 +98,154 @@ const pinnedRefImage = computed(() => {
   refImageCache.set(e.frame, out)
   return out
 })
+
+// ---- The playback player (S5) ----
+
+/** The track's presentation order — display frames, the ctts truth.
+ *  The player's domain; everything else (the strip, the sidebar) is
+ *  decode order. */
+const presentationOrder = computed(() => mp4.value?.videoTrack?.presentationOrder ?? [])
+
+/** The playback picture's RGBA — composed once per PICTURE (the
+ *  WeakMap is keyed on the raw frame object, so re-showing a frame
+ *  never re-composes; the planes are read raw, never through Vue's
+ *  reactive proxies — §7). Null when playback shows nothing (the
+ *  open frame's own decode is on the canvas). */
+const playImageCache = new WeakMap<object, Uint8Array>()
+const playbackImage = computed(() => {
+  const d = fileStore.avcPlayFrame
+  if (d < 0) return null
+  const m = model.value
+  if (!m) return null
+  const sampleIndex = presentationOrder.value[d]
+  if (sampleIndex === undefined) return null
+  const frame = fileStore.avcPlayPictures.get(sampleIndex)
+  if (!frame) return null
+  const cached = playImageCache.get(frame)
+  if (cached) return cached
+  const w = m.width
+  const h = m.height
+  const stride = frame.mbW * 16
+  const cw = frame.mbW * 8
+  const out = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const [r, g, b] = ycbcrToRgb(
+        frame.y[y * stride + x]!,
+        frame.cb[(y >> 1) * cw + (x >> 1)]!,
+        frame.cr[(y >> 1) * cw + (x >> 1)]!,
+      )
+      out[i] = r
+      out[i + 1] = g
+      out[i + 2] = b
+      out[i + 3] = 255
+    }
+  }
+  playImageCache.set(frame, out)
+  return out
+})
+
+/** Whether the canvas shows a picture that is NOT the open frame's
+ *  own decode — a pinned reference or a playback frame. The view
+ *  switcher, the residual controls and the macroblock-map column
+ *  deactivate for BOTH (§4.2 — the deactivation set must be
+ *  complete): a silently decoded picture has no pipeline stages and
+ *  none of the open frame's modes. */
+const foreignViewActive = computed(() => refViewActive.value || playbackImage.value !== null)
+
+/** The selected decode window's length (the range selector's input,
+ *  1-based start). Initialized to the memory-budgeted default; the
+ *  inputs let the user pick more (their call). */
+const rangeStartInput = ref(1)
+const rangeLengthInput = ref(1)
+watch(
+  () => fileStore.avcDefaultPlayLength,
+  (len) => {
+    rangeLengthInput.value = Math.max(1, len)
+    rangeStartInput.value = 1
+  },
+  { immediate: true },
+)
+
+/** Decode the selected window (manual — never eager). */
+function decodePlayRange(): void {
+  const total = presentationOrder.value.length
+  if (total === 0) return
+  const start = Math.max(1, Math.min(rangeStartInput.value || 1, total)) - 1
+  const length = Math.max(1, Math.min(rangeLengthInput.value || 1, total - start))
+  rangeStartInput.value = start + 1
+  rangeLengthInput.value = length
+  void fileStore.decodeAvcPlayRange(start, length)
+}
+
+/** One display frame's duration in ms — the REAL gap to the next
+ *  display frame's composition timestamp (variable frame rates play
+ *  honestly); the sample's own duration stands in for the last. */
+function displayDurationMs(d: number): number {
+  const track = mp4.value?.videoTrack
+  if (!track) return 40
+  const cur = track.samples[track.presentationOrder[d]!]
+  if (!cur) return 40
+  const nextIdx = track.presentationOrder[d + 1]
+  const nxt = nextIdx !== undefined ? track.samples[nextIdx] : undefined
+  const ticks = nxt
+    ? (nxt.timeStart + nxt.compositionOffset) - (cur.timeStart + cur.compositionOffset)
+    : cur.duration
+  const ts = track.timescale || 1
+  return Math.max(20, Math.round((ticks / ts) * 1000))
+}
+
+/** The play timer (the WebP/GIF precedent — the component owns it,
+ *  so unmounting the tab stops playback). Loops within the decoded
+ *  window; a gap (an undecoded frame) stops it honestly. */
+let playTimer: ReturnType<typeof setTimeout> | null = null
+function stopPlayback(): void {
+  if (playTimer !== null) clearTimeout(playTimer)
+  playTimer = null
+  fileStore.avcPlaySetPlaying(false)
+}
+function togglePlayback(): void {
+  if (fileStore.avcPlayPlaying) {
+    stopPlayback()
+    return
+  }
+  const range = fileStore.avcPlayRange
+  if (!range) return
+  fileStore.avcPlaySetPlaying(true)
+  const step = (): void => {
+    if (!fileStore.avcPlayPlaying) return
+    const r = fileStore.avcPlayRange
+    if (!r) return
+    const current = fileStore.avcPlayFrame < r.start ? r.start : fileStore.avcPlayFrame
+    const next = current + 1 >= r.start + r.length ? r.start : current + 1
+    const sampleIndex = presentationOrder.value[next]
+    if (sampleIndex === undefined || !fileStore.avcPlayPictures.has(sampleIndex)) {
+      stopPlayback()
+      return
+    }
+    fileStore.avcPlayGo(next)
+    playTimer = setTimeout(step, displayDurationMs(next))
+  }
+  // The frame on the canvas shows for ITS OWN duration first —
+  // playing never jumps (the scrubbed frame is what you see).
+  const first = fileStore.avcPlayFrame < range.start ? range.start : fileStore.avcPlayFrame
+  const firstSample = presentationOrder.value[first]
+  if (firstSample === undefined || !fileStore.avcPlayPictures.has(firstSample)) {
+    stopPlayback()
+    return
+  }
+  playTimer = setTimeout(step, displayDurationMs(first))
+}
+onUnmounted(stopPlayback)
+
+/** The scrubber's click: pause + show that frame (opening a frame's
+ *  decode is the frame STRIP's job — the chip of the sample being
+ *  shown carries the playing tint). */
+function scrubTo(d: number): void {
+  stopPlayback()
+  fileStore.avcPlayGo(d)
+}
 
 // ---- the frame strip (every sample, the sample table's order) ----
 
@@ -303,8 +451,10 @@ const residualPixels = computed(() => {
 })
 
 const pixels = computed(() => {
-  // A pinned reference picture is shown AS IS — no view switcher, no
-  // mode overlays (those belong to the open frame's own picture).
+  // A playback picture (or a pinned reference) is shown AS IS — no
+  // view switcher, no mode overlays (those belong to the open
+  // frame's own picture).
+  if (playbackImage.value) return playbackImage.value
   if (pinnedRefImage.value) return pinnedRefImage.value
   const p = planes.value
   if (!p) return new Uint8Array(0)
@@ -332,7 +482,7 @@ const overlayOpacity = computed(() => (Math.round(overlayOpacityPct.value / 5) *
  *  shift) in the residual view (the amber/sky tint is its own
  *  message) and in a reference view (the modes belong to the open
  *  frame, not to the picture shown). */
-const overlayInactive = computed(() => viewMode.value === 'residual' || refViewActive.value)
+const overlayInactive = computed(() => viewMode.value === 'residual' || foreignViewActive.value)
 
 const OVERLAY_LABELS: Record<Overlay, string> = {
   off: 'off',
@@ -609,7 +759,7 @@ const info = computed(() => ({
 const scanlines = computed(() => {
   const m = model.value
   if (!m) return []
-  if (refViewActive.value) {
+  if (foreignViewActive.value) {
     return Array.from({ length: m.height }, (_, rowIndex) => ({
       pass: 0,
       rowIndex,
@@ -848,6 +998,12 @@ const caption = computed(() => {
   if (e && pin) {
     return `the reference picture — list ${pin.list} slot ${pin.refIdx} (POC ${e.poc}, video sample ${e.sampleIndex + 1}), the deblocked final this frame's motion compensation reads`
   }
+  if (playbackImage.value) {
+    const d = fileStore.avcPlayFrame
+    const sampleIndex = presentationOrder.value[d]
+    const sample = sampleIndex !== undefined ? mp4.value?.videoTrack?.samples[sampleIndex] : undefined
+    return `the playback picture — display frame ${d + 1} of ${presentationOrder.value.length} (video sample ${(sampleIndex ?? 0) + 1}${sample?.sliceKind ? `, a ${sample.sliceKind} frame` : ''}), the deblocked final; the timeline still shows the open sample's decode, and the strip chip of this frame opens its own steps`
+  }
   return VIEW_CAPTIONS[viewMode.value]
 })
 </script>
@@ -861,6 +1017,139 @@ const caption = computed(() => {
          appearing controls grow left, the chips never move. -->
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">
+        <!-- The playback player (the S5 player block, above everything —
+             the WebP/GIF precedent): the video plays over this canvas in
+             DISPLAY order (the ctts composition offsets), from pictures
+             decoded SILENTLY on request — never eagerly. The decode
+             window is a RANGE the user picks (the default fits a
+             picture-memory budget; a longer window is their call, noted
+             honestly); the scrubber covers the window's display frames
+             and shows each frame for its REAL duration; clicking a
+             strip chip (the sample being shown carries the outline
+             tint) opens that frame's own decode and stops playback.
+             Always rendered for an AVC track — its inner rows never
+             appear/disappear (§4.2), only their content changes. -->
+        <div
+          v-if="mp4?.videoTrack?.avcC"
+          class="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900/40 p-2"
+          data-testid="avc-player"
+        >
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+            <span class="font-bold text-slate-200">Playback</span>
+            <span class="text-slate-500">
+              {{ presentationOrder.length.toLocaleString() }} display frames (ctts order) · video only — audio is not decoded
+            </span>
+            <!-- The range selector + the manual decode button: appearing
+                 controls grow LEFT of the stable text (ml-auto). -->
+            <span class="ml-auto flex flex-wrap items-center gap-1">
+              <label class="flex items-center gap-1 text-slate-500" title="The first display frame to decode (1-based, display order)">
+                start
+                <input
+                  v-model.number="rangeStartInput"
+                  type="number"
+                  min="1"
+                  :max="presentationOrder.length"
+                  class="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono text-slate-300"
+                  data-testid="avc-play-range-start"
+                />
+              </label>
+              <label class="flex items-center gap-1 text-slate-500" title="How many display frames to decode — the default fits a ~160 MiB picture budget; more is your call (the planes are held in memory)">
+                frames
+                <input
+                  v-model.number="rangeLengthInput"
+                  type="number"
+                  min="1"
+                  :max="presentationOrder.length"
+                  class="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono text-slate-300"
+                  data-testid="avc-play-range-length"
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="avc-play-decode"
+                class="rounded border border-slate-700 px-2 py-0.5 text-slate-300 transition-colors hover:bg-slate-800"
+                title="Decode the selected display-frame range SILENTLY (no steps, no scope change — only cached pictures). Never automatic: nothing decodes until you ask."
+                @click="decodePlayRange"
+              >decode {{ rangeLengthInput.toLocaleString() }} frames</button>
+            </span>
+          </div>
+          <!-- The progress / status line: always rendered (an empty
+               span keeps the layout stable, §4.2). -->
+          <p class="min-h-[16px] text-[11px]" data-testid="avc-play-status">
+            <span v-if="fileStore.avcPlayProgress" class="text-sky-300">
+              decoding {{ fileStore.avcPlayProgress.done }} of {{ fileStore.avcPlayProgress.total }} display frames…
+            </span>
+            <span v-else-if="fileStore.avcPlayError" class="text-rose-400">
+              {{ fileStore.avcPlayError }}
+            </span>
+            <span v-else-if="fileStore.avcPlayRange" class="text-slate-500">
+              {{ fileStore.avcPlayPictures.size }} picture{{ fileStore.avcPlayPictures.size === 1 ? '' : 's' }} decoded
+            </span>
+            <span v-else class="text-slate-600">
+              no frames decoded yet — pick a range and decode to play (decoding is silent and manual)
+            </span>
+          </p>
+          <!-- The controls + scrubber: always rendered, dimmed with a
+               note until a window exists (never disappears — §4.2). -->
+          <div
+            class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] transition-opacity"
+            :class="fileStore.avcPlayRange ? '' : 'pointer-events-none opacity-30'"
+            :title="fileStore.avcPlayRange ? undefined : 'no decode window yet — decode a range first'"
+          >
+            <span class="font-mono text-slate-400" data-testid="avc-play-position">
+              <template v-if="fileStore.avcPlayFrame >= 0">display frame {{ fileStore.avcPlayFrame + 1 }}</template>
+              <template v-else>—</template>
+            </span>
+            <span class="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded border border-slate-700 px-2 py-0.5 text-slate-400 transition-colors hover:bg-slate-800"
+                title="Previous display frame"
+                @click="scrubTo(Math.max((fileStore.avcPlayFrame < 0 ? fileStore.avcPlayRange!.start : fileStore.avcPlayFrame) - 1, fileStore.avcPlayRange!.start))"
+              >◀</button>
+              <button
+                type="button"
+                data-testid="avc-play-toggle"
+                class="rounded border border-slate-700 px-3 py-0.5 transition-colors"
+                :class="fileStore.avcPlayPlaying ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
+                :title="fileStore.avcPlayPlaying ? 'Pause' : 'Play the window in display order, each frame for its real duration'"
+                @click="togglePlayback"
+              >{{ fileStore.avcPlayPlaying ? '❚❚' : '▶' }}</button>
+              <button
+                type="button"
+                class="rounded border border-slate-700 px-2 py-0.5 text-slate-400 transition-colors hover:bg-slate-800"
+                title="Next display frame"
+                @click="scrubTo(Math.min((fileStore.avcPlayFrame < 0 ? fileStore.avcPlayRange!.start : fileStore.avcPlayFrame) + 1, fileStore.avcPlayRange!.start + fileStore.avcPlayRange!.length - 1))"
+              >▶|</button>
+            </span>
+            <!-- The scrubber: one cell per display frame of the decoded
+                 window — decoded frames filled, undecoded (a gap from a
+                 partial decode) hollow, the shown frame ringed. -->
+            <div class="flex w-full flex-wrap gap-[2px]" data-testid="avc-play-scrubber">
+              <button
+                v-for="d in fileStore.avcPlayRange ? fileStore.avcPlayRange.length : 0"
+                :key="fileStore.avcPlayRange ? fileStore.avcPlayRange.start + (d - 1) : d"
+                type="button"
+                class="relative h-5 min-w-[14px] flex-1 rounded-[3px] border transition-colors"
+                :class="
+                  fileStore.avcPlayFrame === (fileStore.avcPlayRange!.start + d - 1)
+                    ? 'border-sky-400 bg-sky-950/60'
+                    : fileStore.avcPlayPictures.has(presentationOrder[fileStore.avcPlayRange!.start + d - 1] ?? -1)
+                      ? 'border-slate-700 bg-slate-800 hover:bg-slate-700'
+                      : 'border-slate-800 bg-slate-900'
+                "
+                :data-testid="`avc-play-frame-${(fileStore.avcPlayRange?.start ?? 0) + d - 1}`"
+                :title="`display frame ${(fileStore.avcPlayRange?.start ?? 0) + d}: video sample ${(presentationOrder[(fileStore.avcPlayRange?.start ?? 0) + d - 1] ?? 0) + 1}, shows for ${displayDurationMs((fileStore.avcPlayRange?.start ?? 0) + d - 1)} ms; click to show it (the sample's strip chip opens its decode)`"
+                @click="scrubTo((fileStore.avcPlayRange?.start ?? 0) + d - 1)"
+              >
+                <span
+                  class="absolute inset-x-0 bottom-0 rounded-b-[2px] bg-sky-700/70"
+                  :style="{ height: `${Math.min(100, (displayDurationMs((fileStore.avcPlayRange?.start ?? 0) + d - 1) / 500) * 100)}%` }"
+                />
+              </button>
+            </div>
+          </div>
+        </div>
         <!-- The frame strip: every sample in the SAMPLE TABLE's order
              (the stts decode order — B videos DISPLAY in a different
              order, via ctts composition offsets; a presentation-order
@@ -886,11 +1175,13 @@ const caption = computed(() => {
                   ? 'border-sky-400 bg-sky-600 text-white'
                   : s.index === pendingSampleIndex
                     ? 'border-sky-400 bg-sky-950/40 text-sky-300'
-                    : s.idr
-                      ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
-                      : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
+                    : s.index === fileStore.avcPlaySampleIndex
+                      ? 'border-sky-400 text-sky-200 hover:border-sky-500'
+                      : s.idr
+                        ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+                        : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
               ]"
-              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.idr ? (s.sync ? ' · a sync sample — an IDR, a clean random-access point' : ' · an IDR — a random-access point the container\'s sync table does not list') : ''}; click to open its decode`"
+              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.idr ? (s.sync ? ' · a sync sample — an IDR, a clean random-access point' : ' · an IDR — a random-access point the container\'s sync table does not list') : ''}${s.index === fileStore.avcPlaySampleIndex ? ' · the frame the player is showing' : ''}; click to open its decode`"
               @click="openFromStrip(s.index)"
             >{{ s.index + 1 }}<span v-if="s.sliceKind" class="ml-1" :class="stripLetterClass(s)">{{ s.sliceKind }}</span></button>
           </div>
@@ -974,8 +1265,8 @@ const caption = computed(() => {
                picture. -->
           <div
             class="ml-auto flex items-center gap-2 transition-opacity"
-            :class="refViewActive ? 'pointer-events-none opacity-30' : ''"
-            :title="refViewActive ? 'a reference picture is shown — it decoded silently (as a dependency), so it has no pipeline stages here; its deblocked final is the whole picture' : undefined"
+            :class="foreignViewActive ? 'pointer-events-none opacity-30' : ''"
+            :title="foreignViewActive ? (refViewActive ? 'a reference picture is shown — it decoded silently (as a dependency), so it has no pipeline stages here; its deblocked final is the whole picture' : 'a playback picture is shown — it decoded silently for the player, so it has no pipeline stages here; its deblocked final is the whole picture') : undefined"
             data-testid="avc-view-chips"
           >
             <template v-if="viewMode === 'residual' && residualMode === 'error'">
@@ -1074,7 +1365,9 @@ const caption = computed(() => {
           overlayInactive
             ? refViewActive
               ? 'a reference picture is shown — the macroblock map belongs to the open frame, not to the picture shown'
-              : 'the residual view\'s amber/sky tint is its own message — no macroblock map over it'
+              : playbackImage
+                ? 'a playback picture is shown — the macroblock map belongs to the open frame, not to the picture shown'
+                : 'the residual view\'s amber/sky tint is its own message — no macroblock map over it'
             : undefined
         "
         data-testid="avc-overlay-panel"

@@ -840,4 +840,57 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
     await expect(page.getByTestId('avc-view-caption')).toContainText('the reference picture — list 0 slot 0')
   })
+
+  test('the playback player: manual silent decode, display-order scrubbing, the open taking the canvas back (S5)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    // Open the I frame — the player lives in the Image tab.
+    await page.locator('[data-testid="mp4-sample-0"]').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+
+    // The player block with the honest pre-decode state: nothing
+    // decodes until asked, and the file is video-only.
+    await expect(page.getByTestId('avc-player')).toContainText('Playback')
+    await expect(page.getByTestId('avc-player')).toContainText('4 display frames (ctts order)')
+    await expect(page.getByTestId('avc-player')).toContainText('video only — audio is not decoded')
+    await expect(page.getByTestId('avc-play-status')).toContainText('no frames decoded yet')
+
+    // The manual decode: click, and the SILENT window lands (no
+    // scope change — the timeline still walks the open sample).
+    await page.getByTestId('avc-play-decode').click()
+    await expect(page.getByTestId('avc-play-status')).toContainText('4 pictures decoded', { timeout: 10_000 })
+
+    // The scrubber: one cell per display frame; scrubbing to display
+    // frame 2 shows VIDEO SAMPLE 3 (a B — the ctts order differs
+    // from the sample table's), and the canvas changes picture.
+    const canvas = page.getByTestId('image-canvas').first()
+    const openData = await canvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL())
+    await page.getByTestId('avc-play-frame-1').click()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('display frame 2 of 4')
+    await expect(page.getByTestId('avc-view-caption')).toContainText('video sample 3')
+    await expect
+      .poll(async () => canvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL()), { timeout: 5000 })
+      .not.toBe(openData)
+
+    // The decode-order strip chip of the shown sample carries the
+    // outline tint (no fill — the open chip's full sky and the
+    // keyframe border stay distinguishable).
+    await expect(page.getByTestId('avc-image-frame-chip-2')).toHaveClass(/border-sky-400/)
+    await expect(page.getByTestId('avc-image-frame-chip-2')).not.toHaveClass(/bg-sky-600/)
+
+    // The view switcher deactivates over a playback picture (a
+    // silently decoded picture has no pipeline stages — §4.2's
+    // complete deactivation set).
+    await expect(page.getByTestId('avc-view-chips')).toHaveClass(/opacity-30/)
+
+    // Opening a frame from the strip takes the canvas back: playback
+    // stops, the caption returns to the open frame's own view, and
+    // the decoded window survives (the file's pictures, not a
+    // scope's).
+    await page.getByTestId('avc-image-frame-chip-1').click()
+    await expect(page.getByTestId('avc-view-caption')).toContainText('final picture')
+    await expect(page.getByTestId('avc-play-status')).toContainText('4 pictures decoded')
+  })
 })

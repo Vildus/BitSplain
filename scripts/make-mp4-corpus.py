@@ -121,6 +121,15 @@ def main():
     make("multi-slice-cavlc", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
                                "-crf", "22", "-bf", "3", "-x264-params", "cabac=0:slices=4"],
          src="testsrc2=size=96x64:rate=15")
+    # A B-frame file whose ctts is PATCHED into the broken-muxer
+    # form: version 0 carrying NEGATIVE offsets (subtract the first
+    # entry's offset from every entry — a constant shift that
+    # preserves the display order, but only a parser that
+    # sign-extends gets that order right; unsigned reading shuffles
+    # it). Real files ship exactly this (ffmpeg's demuxer
+    # sign-extends unconditionally), so we must too.
+    make("ctts-negative", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "22"])
+    shift_ctts_negative(os.path.join(OUT, "ctts-negative.mp4"))
     # An audio track alongside (parsed, listed, not decoded). The
     # explicit -t matters: this fixture has a SECOND input, which
     # makes the shared -t 4 (placed before it) bind to the audio
@@ -138,6 +147,48 @@ def main():
          src="testsrc2=size=96x64:rate=15")
     drop_every_other_stss_entry(os.path.join(OUT, "stss-subset.mp4"))
     print("mp4 corpus done")
+
+
+def shift_ctts_negative(path: str) -> None:
+    """Rewrite the file's ctts so every offset is shifted by the
+    first entry's value — the later entries go NEGATIVE while the box
+    stays version 0 (the broken-muxer form; the display order is
+    unchanged by a constant shift, but reading the entries unsigned
+    scrambles it)."""
+    with open(path, "rb+") as f:
+        data = f.read()
+
+        def find_box(buf: bytes, start: int, end: int, path: list) -> int | None:
+            i = start
+            while i + 8 <= end:
+                size = int.from_bytes(buf[i:i + 4], "big")
+                typ = buf[i + 4:i + 8].decode("latin1")
+                hdr = 8
+                if size == 1:
+                    size = int.from_bytes(buf[i + 8:i + 16], "big")
+                    hdr = 16
+                elif size == 0:
+                    size = end - i
+                if typ == path[0]:
+                    if len(path) == 1:
+                        return i
+                    found = find_box(buf, i + hdr, i + size, path[1:])
+                    if found is not None:
+                        return found
+                i += size
+            return None
+
+        ctts = find_box(data, 0, len(data), ["moov", "trak", "mdia", "minf", "stbl", "ctts"])
+        assert ctts is not None, "ctts-negative: the fixture has no ctts box (no B frames?)"
+        count = int.from_bytes(data[ctts + 12:ctts + 16], "big")
+        first = int.from_bytes(data[ctts + 20:ctts + 24], "big")
+        assert first > 0, "ctts-negative: the first offset is not positive to shift by"
+        for i in range(count):
+            at = ctts + 16 + 8 * i + 4
+            off = int.from_bytes(data[at:at + 4], "big")
+            shifted = (off - first) & 0xFFFFFFFF
+            f.seek(at)
+            f.write(shifted.to_bytes(4, "big"))
 
 
 def drop_every_other_stss_entry(path: str) -> None:

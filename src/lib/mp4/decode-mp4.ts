@@ -26,6 +26,12 @@ export interface Mp4Sample {
   duration: number
   /** Presentation time (in the track's timescale). */
   timeStart: number
+  /** The ctts composition offset (in the track's timescale): the
+   *  sample's display time is timeStart + compositionOffset. B-frame
+   *  streams decode in a different order than they display — this is
+   *  what puts them back. Zero when the file carries no ctts (no
+   *  B frames, or a fragmented stream). */
+  compositionOffset: number
   /** A sync sample (an I-frame, for video tracks). The CONTAINER's
    *  hint — it can legitimately list only a subset of the IDRs, so
    *  the keyframe highlight keys on the bitstream's `idr` instead. */
@@ -73,6 +79,12 @@ export interface Mp4Track {
   /** The video track's decoder config, when the track is AVC. */
   avcC?: Mp4AvcC
   samples: Mp4Sample[]
+  /** The PRESENTATION order: sample indices sorted by their
+   *  composition timestamp (decode time + the ctts composition
+   *  offset). B-frame streams decode in a different order than they
+   *  display; the player walks THIS order (the sample table's own
+   *  order stays the decode order everywhere else). */
+  presentationOrder: number[]
 }
 
 export interface Mp4BoxNode {
@@ -168,8 +180,11 @@ interface TrackBuilder {
   stsc: { firstChunk: number; samplesPerChunk: number }[]
   stsz: number[] // per-sample sizes (0 = uniform via sampleSize)
   stszUniform: number
+  /** ctts composition offsets, run-length compressed over samples. */
+  ctts: { count: number; offset: number }[]
   chunkOffsets: number[]
   samples: Mp4Sample[]
+  presentationOrder: number[]
 }
 
 const newTrack = (id: number): TrackBuilder => ({
@@ -184,8 +199,10 @@ const newTrack = (id: number): TrackBuilder => ({
   stsc: [],
   stsz: [],
   stszUniform: 0,
+  ctts: [],
   chunkOffsets: [],
   samples: [],
+  presentationOrder: [],
 })
 
 /** Resolve the classic sample table (stsc + stco + stsz + stts + stss). */
@@ -215,6 +232,22 @@ function resolveClassicSamples(t: TrackBuilder): void {
     return t.stts.length > 0 ? t.stts.at(-1)!.delta : 0
   }
   const syncSet = new Set(t.stss)
+  // The ctts composition offset per sample — a second run-length walk
+  // beside durationOf (offsetOf is not called after the samples are
+  // built, so the state machines stay in lockstep).
+  let cttsEntry = 0
+  let cttsLeft = t.ctts.length > 0 ? t.ctts[0]!.count : 0
+  const offsetOf = (): number => {
+    while (cttsLeft === 0 && cttsEntry + 1 < t.ctts.length) {
+      cttsEntry++
+      cttsLeft = t.ctts[cttsEntry]!.count
+    }
+    if (cttsLeft > 0) {
+      cttsLeft--
+      return t.ctts[cttsEntry]!.offset
+    }
+    return 0
+  }
   for (let chunk = 0; chunk < t.chunkOffsets.length; chunk++) {
     // The stsc entry in effect for this chunk.
     let perChunk = 0
@@ -229,12 +262,14 @@ function resolveClassicSamples(t: TrackBuilder): void {
     for (let i = 0; i < perChunk && sample < sizes.length; i++) {
       const size = sizes[sample]!
       const duration = durationOf()
+      const compositionOffset = offsetOf()
       t.samples.push({
         index: sample,
         byteStart: offset,
         size,
         duration,
         timeStart: time,
+        compositionOffset,
         sync: syncSet.has(sample + 1),
         idr: false,
         fragmented: false,
@@ -463,6 +498,36 @@ export function* decodeMp4Steps(
         if (currentTrack) currentTrack.stts.push({ count: cnt, delta })
         cursor += 8
       }
+    } else if (type === 'ctts') {
+      // Composition offsets (ISO 14496-12): each sample's presentation
+      // timestamp is its DECODE time plus this offset — B-frame
+      // streams decode in a different order than they display, and
+      // this table is what puts them back. Read SIGNED regardless of
+      // the box version: version 1 says signed in the spec, but
+      // version-0 boxes carrying negative bit patterns are all over
+      // the wild (a real file's B frames shipped −1001 in a v0 box),
+      // and ffmpeg's demuxer sign-extends unconditionally
+      // (`int duration = avio_rb32`) — we match what players show.
+      cursor += 4
+      const count = be32(bytes, cursor)
+      yield field(bytes, type, cursor, 4, 'entry_count', count, `the samples' composition offsets, run-length compressed: ${count} entries of the form "N samples display offset by D ticks"`)
+      cursor += 4
+      let sampleBase = 0
+      for (let i = 0; i < count && cursor + 8 <= payloadEnd; i++) {
+        const cnt = be32(bytes, cursor)
+        const offset = be32(bytes, cursor + 4) | 0
+        const ts = currentTrack?.timescale ?? 0
+        const secs = ts > 0 ? ` (${(offset / ts).toFixed(3)} s)` : ''
+        if (i < 8 || i === count - 1) {
+          yield field(
+            bytes, type, cursor, 8, `entry_${i}`, cnt,
+            `samples ${sampleBase.toLocaleString()}–${(sampleBase + cnt - 1).toLocaleString()} display ${offset >= 0 ? '+' : '−'}${Math.abs(offset).toLocaleString()} ticks from their decode time${secs}`,
+          )
+        }
+        sampleBase += cnt
+        if (currentTrack) currentTrack.ctts.push({ count: cnt, offset })
+        cursor += 8
+      }
     } else if (type === 'stss') {
       cursor += 4
       const count = be32(bytes, cursor)
@@ -631,6 +696,7 @@ export function* decodeMp4Steps(
           size,
           duration: dur,
           timeStart: time,
+          compositionOffset: 0,
           sync,
           idr: false,
           fragmented: true,
@@ -695,6 +761,18 @@ export function* decodeMp4Steps(
   for (const t of trackList) {
     t.samples.sort((a, b) => a.timeStart - b.timeStart)
     t.samples.forEach((s, i) => (s.index = i))
+    // The PRESENTATION order (the player's domain): sort the (now
+    // final) indices by composition timestamp. A stable sort keeps
+    // same-timestamp samples in decode order; a track without ctts
+    // (no B frames) yields the identity — decode order IS display
+    // order.
+    t.presentationOrder = t.samples
+      .map((_, i) => i)
+      .sort((a, b) => {
+        const pa = t.samples[a]!.timeStart + t.samples[a]!.compositionOffset
+        const pb = t.samples[b]!.timeStart + t.samples[b]!.compositionOffset
+        return pa !== pb ? pa - pb : a - b
+      })
   }
 
   // Label every AVC sample's picture kind (I/P/B) — the sidebar shows
@@ -727,6 +805,7 @@ export function* decodeMp4Steps(
         sampleType: t.sampleType,
         avcC: t.avcC,
         samples: t.samples,
+        presentationOrder: t.presentationOrder,
       })),
   }
 }

@@ -736,7 +736,7 @@ function decodeFrameSilently(
   bytes: Uint8Array,
   sampleIndex: number,
   state: AvcSequenceState,
-): void {
+): AvcDecodedFrame {
   const track = container.videoTrack!
   const sample = track.samples[sampleIndex]!
   const lengthSize = track.avcC!.lengthSizeMinusOne + 1
@@ -837,6 +837,7 @@ function decodeFrameSilently(
     const seqFrame: AvcSeqFrame = { frame: frameFiltered, sampleIndex, frameNum: first.frameNum, picNum, poc, isRef: true, motionField: refField, list0Pocs: refList.map((f) => f.poc), list1Pocs: first.sliceType % 5 === 1 ? refList1.map((f) => f.poc) : [] }
     advanceSequenceState(state, sps, seqFrame, { isIdr, picNum, mmco: first.mmcoCommands })
   }
+  return frameFiltered
 }
 
 /** Advance the sequence state past one decoded reference picture:
@@ -1007,6 +1008,44 @@ function ensureDecoded(
     cache.delete(oldest)
   }
   return made
+}
+
+/** One display picture, decoded SILENTLY (no steps, no scope change)
+ * — the playback API. Unlike ensureDecoded, the target may be a
+ * NON-REFERENCE B frame (it never enters the picture cache; its
+ * picture is returned directly). The state comes from the same
+ * metadata simulation an open uses, so a picture decodes against
+ * exactly the buffer it was encoded against, wherever it sits in
+ * the file. Reference pictures land in the shared cache (a later
+ * open or re-decode hits it); the CALLER keeps the returned picture
+ * alive by reference. */
+export function ensureAvcPicture(
+  container: Mp4FileModel,
+  bytes: Uint8Array,
+  sampleIndex: number,
+): AvcDecodedFrame {
+  const track = container.videoTrack
+  if (!track?.avcC) throw new Error('no AVC video track to decode pictures of')
+  const sample = track.samples[sampleIndex]
+  if (!sample) throw new Error(`sample ${sampleIndex + 1} does not exist (${track.samples.length} samples)`)
+  const sim = getSim(container, bytes, sampleIndex)
+  const rec = sim.get(sampleIndex)!
+  const shared = sequences.get(container)
+  const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
+  if (!shared) sequences.set(container, newSequenceState())
+  const live = sequences.get(container)!
+  if (live.frames !== cache) live.frames = cache
+  const st = newSequenceState()
+  st.frames = cache
+  if (rec.isIdr) {
+    // An IDR needs nothing before it (a clean random-access point —
+    // exactly the open path's reset).
+  } else {
+    Object.assign(st, rec.stateBefore)
+    const active = new Set([...rec.l0, ...rec.l1])
+    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache) : e))
+  }
+  return decodeFrameSilently(container, bytes, sampleIndex, st)
 }
 
 /** The pictures the target's decode depends on, transitively — the
