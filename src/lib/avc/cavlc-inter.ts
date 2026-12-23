@@ -908,7 +908,7 @@ export function walkCavlcInterMbLayer(
         pushCode('mb_qp_delta', qpRead, qpRead.value, 'se',
           `${qpRead.value >= 0 ? '+' : '−'}${Math.abs(qpRead.value)} from the running quantizer (now ${qpY})`)
       }
-      readMbResiduals(reader, mb, decoded, mbW)
+      readMbResiduals(reader, mb, decoded, mbW, firstMb)
     } else {
       // ---- An intra macroblock inside a P/B slice: the I-slice
       //      body with mb_type normalized (P: v − 5, B: v − 23). ----
@@ -919,7 +919,7 @@ export function walkCavlcInterMbLayer(
         iType === 25 ? 'I_PCM — the samples follow raw'
           : iType === 0 ? 'I_NxN — 4×4 (or 8×8) intra prediction'
             : `I_16x16 — ${INTRA_16x16_MODES[(iType - 1) % 4]} prediction (Table 7-11 entry ${iType})`)
-      parseIntraMb(reader, mb, iType, decoded, mbW, pps.transform8x8Mode)
+      parseIntraMb(reader, mb, iType, decoded, mbW, pps.transform8x8Mode, firstMb)
       // The qp wrap for the intra records' descriptions: recompute
       // from the parsed delta.
       if (mb.qpDelta !== 0) qpY = (((qpY + mb.qpDelta) % 52) + 52) % 52

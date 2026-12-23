@@ -886,11 +886,11 @@ const caption = computed(() => {
                   ? 'border-sky-400 bg-sky-600 text-white'
                   : s.index === pendingSampleIndex
                     ? 'border-sky-400 bg-sky-950/40 text-sky-300'
-                    : s.sliceKind === 'I'
+                    : s.idr
                       ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
                       : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
               ]"
-              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.sync ? ' · a sync sample — a random-access point' : ''}; click to open its decode`"
+              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.idr ? (s.sync ? ' · a sync sample — an IDR, a clean random-access point' : ' · an IDR — a random-access point the container\'s sync table does not list') : ''}; click to open its decode`"
               @click="openFromStrip(s.index)"
             >{{ s.index + 1 }}<span v-if="s.sliceKind" class="ml-1" :class="stripLetterClass(s)">{{ s.sliceKind }}</span></button>
           </div>

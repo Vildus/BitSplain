@@ -844,3 +844,51 @@ regenerate as needed; never referenced by committed code)
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
    (libx264 direct=temporal) pins the temporal form.)
+
+### Multi-slice pictures — the ER hunt (DONE, committed)
+
+**The report:** a dev file (a 4-slice-per-picture broadcast stream)
+decoded as "the first frame loads only to about a quarter, looping,
+cropped from the top", and clicking frame 6 threw "FLAC bitstream
+read past the end of its data" (the shared MSB reader's copy-pasted
+FLAC message — now format-labeled at every construction site). A
+second file showed I frames missing the blue keyframe highlight on
+exactly every other IDR — its stss lists only half the IDRs, and
+the sidebar's highlight keyed on the container hint instead of the
+bitstream.
+
+**The fixes (each verified byte-exact against BOTH ffmpeg and JM —
+the two oracles agree on this file):**
+1. The CABAC walk now receives `firstMb` (every slice decoded from
+   MB 0, stacking four slices onto rows 0–7 — the "quarter").
+2. Cross-slice neighbours are unavailable in the CABAC nnz/cbf
+   contexts — read as the intra edge default (coded), never as
+   "zero coefficients".
+3. CAVLC's nC excludes them from the average (the 64-sentinel
+   rule; `readMbResiduals` takes `firstMb` — same-slice skips are
+   available-with-zero but absent from the slice-local map).
+4. Intra prediction and the intra4x4 MPM treat them as picture
+   edges (`Construction.sliceOf`, `derive4x4Mode`/`derive8x8Mode`
+   slice-gated) — the I_16x16 "128 − 127 = 1" DC trick.
+5. `predictMvSkip`'s zero-motion rule: an unavailable (picture edge
+   OR cross-slice) left/top forces the skip MV to (0,0) — the last
+   ±0.1% drift, found by instrumenting JM (a `skip_macroblock`
+   print of every partition's pred/mvd/mv).
+6. `parseSlice` honors `stopAfterHeader` on the CAVLC I path (the
+   header simulation used to walk whole keyframes).
+7. The keyframe highlight keys on `peekIsIdr` (the bitstream), with
+   the stss disagreement named in the tooltip; the Image tab's strip
+   tint follows.
+
+**Corpus:** `multi-slice-cabac`/`-cavlc` (x264 `slices=4`, B frames)
+pin the decode byte-exact; `stss-subset` (a generated keyframe file
+whose stss is thinned to every other IDR by box surgery — the box
+size kept, so no offsets move) pins the IDR-vs-sync labeling.
+
+**Oracle note:** Magik_trik and krouzek diverge from ffmpeg but are
+byte-exact against JM (the reference decoder) — both are
+ffmpeg-vs-JM splits like the phone video; a three-way (us, ffmpeg,
+JM) is now the first move when a real file "diverges". JM 19 builds
+from the Fraunhofer GitLab mirror with `-fcommon` and TRACE=1
+(`ldecod/trace_dec.txt`; headers print one picture early — see
+AGENTS.md §8).

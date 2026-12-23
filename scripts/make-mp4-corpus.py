@@ -107,6 +107,20 @@ def main():
     # Two sync samples (more I-frames to open).
     make("multi-keyframe", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "26",
                             "-g", "2", "-keyint_min", "2"])
+    # MULTI-SLICE pictures, CABAC (x264's slices=4: every picture is
+    # 4 slice NALs at MB-row boundaries — first_mb_in_slice 0/N/2N/3N).
+    # The multi-slice epic's fixture: slices are SELF-CONTAINED — the
+    # CABAC walk starts at first_mb_in_slice, cross-slice neighbors
+    # are unavailable for the contexts and the intra prediction, and
+    # the P_Skip zero-motion rule fires at every slice's first row.
+    make("multi-slice-cabac", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                               "-crf", "22", "-bf", "3", "-x264-params", "slices=4"],
+         src="testsrc2=size=96x64:rate=15")
+    # MULTI-SLICE, CAVLC — the same shape through the CAVLC inter
+    # walk (its firstMb handling and the shared reconstruction).
+    make("multi-slice-cavlc", ["-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+                               "-crf", "22", "-bf", "3", "-x264-params", "cabac=0:slices=4"],
+         src="testsrc2=size=96x64:rate=15")
     # An audio track alongside (parsed, listed, not decoded). The
     # explicit -t matters: this fixture has a SECOND input, which
     # makes the shared -t 4 (placed before it) bind to the audio
@@ -115,7 +129,58 @@ def main():
     make("with-audio", ["-f", "lavfi", "-i", "sine=frequency=440:duration=4",
                         "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "20",
                         "-c:a", "aac", "-shortest", "-t", "4"])
+    # A keyframe file whose stss is PATCHED to list only every OTHER
+    # IDR — the container's sync table is a muxer's hint that can
+    # legitimately omit IDRs (a real file shipped this), so the UI's
+    # keyframe highlight must key on the bitstream IDR, not stss.
+    make("stss-subset", ["-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-qp", "26",
+                         "-g", "2", "-keyint_min", "2"],
+         src="testsrc2=size=96x64:rate=15")
+    drop_every_other_stss_entry(os.path.join(OUT, "stss-subset.mp4"))
     print("mp4 corpus done")
+
+
+def drop_every_other_stss_entry(path: str) -> None:
+    """Rewrite the file's stss so only every OTHER sync entry remains.
+
+    The box SIZE is kept (the dropped entries' bytes stay as an unused
+    tail inside the box — legal, parsers read entry_count entries
+    only), so no parent sizes or chunk offsets move. The bitstream
+    IDRs stay untouched: the picture-kind and yuv oracles remain
+    valid, only the container's sync hint thins out.
+    """
+    with open(path, "rb+") as f:
+        data = f.read()
+
+        def find_box(buf: bytes, start: int, end: int, path: list) -> int | None:
+            i = start
+            while i + 8 <= end:
+                size = int.from_bytes(buf[i:i + 4], "big")
+                typ = buf[i + 4:i + 8].decode("latin1")
+                hdr = 8
+                if size == 1:
+                    size = int.from_bytes(buf[i + 8:i + 16], "big")
+                    hdr = 16
+                elif size == 0:
+                    size = end - i
+                if typ == path[0]:
+                    if len(path) == 1:
+                        return i
+                    found = find_box(buf, i + hdr, i + size, path[1:])
+                    if found is not None:
+                        return found
+                i += size
+            return None
+
+        stss = find_box(data, 0, len(data), ["moov", "trak", "mdia", "minf", "stbl", "stss"])
+        assert stss is not None, "stss-subset: the fixture has no stss box (every sample sync?)"
+        count = int.from_bytes(data[stss + 12:stss + 16], "big")
+        assert count >= 4, f"stss-subset: too few sync samples ({count}) to thin"
+        kept = [data[stss + 16 + 4 * i:stss + 20 + 4 * i] for i in range(count) if i % 2 == 0]
+        f.seek(stss + 12)
+        f.write(len(kept).to_bytes(4, "big"))
+        for entry in kept:
+            f.write(entry)
 
 
 if __name__ == "__main__":

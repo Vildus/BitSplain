@@ -23,7 +23,7 @@ export class ExpGolombReader {
     startByte: number,
     endByte: number,
   ) {
-    this.r = new MsbBitReader(bytes, startByte, endByte)
+    this.r = new MsbBitReader(bytes, startByte, endByte, 'AVC')
   }
 
   get position(): number {

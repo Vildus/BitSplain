@@ -234,7 +234,7 @@ export class CavlcReader {
   private readonly stopBit: number
 
   constructor(private readonly rbsp: Uint8Array, startBit: number) {
-    this.r = new MsbBitReader(rbsp, 0, rbsp.length)
+    this.r = new MsbBitReader(rbsp, 0, rbsp.length, 'AVC')
     this.r.pos = startBit
     // §7.3.2: the RBSP ends with a stop bit (a 1) + zeros; find it.
     let last = rbsp.length * 8 - 1

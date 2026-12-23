@@ -10,7 +10,7 @@
  * pattern: one step per box + one step per meaningful field.
  */
 import type { DecodeStep, StepBitField } from '../steps'
-import { splitNals, nalStep, peekSliceType, sliceKindOf, type AvcSliceKind } from '../avc/nal'
+import { splitNals, nalStep, peekSliceType, peekIsIdr, sliceKindOf, type AvcSliceKind } from '../avc/nal'
 import { parseSps, parsePps, type AvcSps, type AvcPps } from '../avc/param-sets'
 
 // ---------------------------------------------------------------------------
@@ -26,8 +26,13 @@ export interface Mp4Sample {
   duration: number
   /** Presentation time (in the track's timescale). */
   timeStart: number
-  /** A sync sample (an I-frame, for video tracks). */
+  /** A sync sample (an I-frame, for video tracks). The CONTAINER's
+   *  hint — it can legitimately list only a subset of the IDRs, so
+   *  the keyframe highlight keys on the bitstream's `idr` instead. */
   sync: boolean
+  /** The bitstream's random-access truth: the first VCL NAL is an
+   *  IDR (type 5). What the keyframe highlight keys on. */
+  idr: boolean
   /** The picture's slice kind (I/P/B — the sidebar's label), from the
    *  slice header's slice_type; undefined when the peek failed on a
    *  non-sync sample. Filled in after the avcC is known. */
@@ -231,6 +236,7 @@ function resolveClassicSamples(t: TrackBuilder): void {
         duration,
         timeStart: time,
         sync: syncSet.has(sample + 1),
+        idr: false,
         fragmented: false,
       })
       offset += size
@@ -626,6 +632,7 @@ export function* decodeMp4Steps(
           duration: dur,
           timeStart: time,
           sync,
+          idr: false,
           fragmented: true,
         })
         offset += size
@@ -700,6 +707,7 @@ export function* decodeMp4Steps(
     const lengthSize = t.avcC.lengthSizeMinusOne + 1
     for (const s of t.samples) {
       s.sliceKind = sliceKindOf(peekSliceType(bytes, s.byteStart, s.byteStart + s.size, lengthSize), s.sync)
+      s.idr = peekIsIdr(bytes, s.byteStart, s.byteStart + s.size, lengthSize)
     }
   }
 

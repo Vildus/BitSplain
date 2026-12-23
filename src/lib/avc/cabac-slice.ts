@@ -149,6 +149,7 @@ const ABS_BASE: readonly number[] = [0, 1, 2, 3, 4, 5].map((c) => ABS_LEVEL_OFFS
 export function walkCabacMbLayer(
   rbsp: Uint8Array,
   startBit: number,
+  firstMb: number,
   mbW: number,
   mbH: number,
   pps: AvcPps,
@@ -156,7 +157,7 @@ export function walkCabacMbLayer(
   map: (copyBit: number) => number,
   inter?: CabacInterContext,
 ): { mbs: AvcMb[]; steps: DecodeStep[] } {
-  const reader = new MsbBitReader(rbsp, 0, rbsp.length)
+  const reader = new MsbBitReader(rbsp, 0, rbsp.length, 'AVC')
   reader.pos = startBit
   // §7.3.4: slice_data's CABAC form byte-aligns first (the
   // cabac_alignment_one_bit padding) — the engine's 9-bit init reads
@@ -319,7 +320,7 @@ export function walkCabacMbLayer(
     }
   }
 
-  for (let mbIndex = 0; mbIndex < mbW * mbH; mbIndex++) {
+  for (let mbIndex = firstMb; mbIndex < mbW * mbH; mbIndex++) {
     const mbRow = Math.floor(mbIndex / mbW)
     const mbCol = mbIndex % mbW
     const left = mbCol > 0 ? neighborOf.get(mbIndex - 1) : undefined
@@ -1423,15 +1424,18 @@ export function walkCabacMbLayer(
      *  empty (the inter fill's 0x00F/nnz-0). */
     const edgeCoded = !mb.inter
     /** The left/top neighbor blocks' coded state for a luma block at
-     *  raster `r` (nnz > 0), the picture-wide lookups. */
+     *  raster `r` (nnz > 0), the slice-local lookups. A neighbor from a
+     *  PREVIOUS slice is unavailable (ffmpeg's slice_table zeroing) —
+     *  raster slices are contiguous, so `mbIndex − 1 >= firstMb` is the
+     *  membership test. */
     const lumaNeighborCoded = (side: 'left' | 'top', r: number): boolean => {
       if (side === 'left') {
         if (r % 4 > 0) return (lumaNnz.get(mbIndex)?.[r - 1] ?? 0) > 0
-        if (mbCol > 0) return (lumaNnz.get(mbIndex - 1)?.[r + 3] ?? 0) > 0
+        if (mbCol > 0 && mbIndex - 1 >= firstMb) return (lumaNnz.get(mbIndex - 1)?.[r + 3] ?? 0) > 0
         return edgeCoded
       }
       if (r >= 4) return (lumaNnz.get(mbIndex)?.[r - 4] ?? 0) > 0
-      if (mbRow > 0) return (lumaNnz.get(mbIndex - mbW)?.[r + 12] ?? 0) > 0
+      if (mbRow > 0 && mbIndex - mbW >= firstMb) return (lumaNnz.get(mbIndex - mbW)?.[r + 12] ?? 0) > 0
       return edgeCoded
     }
     /** The chroma AC neighbor lookups (per plane, the 2x2 grid). */
@@ -1439,11 +1443,11 @@ export function walkCabacMbLayer(
       const own = chromaNnz.get(mbIndex)?.[plane]
       if (side === 'left') {
         if (b % 2 === 1) return (own?.[b - 1] ?? 0) > 0
-        if (mbCol > 0) return (chromaNnz.get(mbIndex - 1)?.[plane][b + 1] ?? 0) > 0
+        if (mbCol > 0 && mbIndex - 1 >= firstMb) return (chromaNnz.get(mbIndex - 1)?.[plane][b + 1] ?? 0) > 0
         return edgeCoded
       }
       if (b >= 2) return (own?.[b - 2] ?? 0) > 0
-      if (mbRow > 0) return (chromaNnz.get(mbIndex - mbW)?.[plane][b + 2] ?? 0) > 0
+      if (mbRow > 0 && mbIndex - mbW >= firstMb) return (chromaNnz.get(mbIndex - mbW)?.[plane][b + 2] ?? 0) > 0
       return edgeCoded
     }
 
@@ -1466,12 +1470,12 @@ export function walkCabacMbLayer(
         // block (cbp 0 / I_NxN for the luma DC16) is NOT coded — only
         // the picture-edge default reads as coded (ffmpeg's 0x7CF).
         if (cat === 0) {
-          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.luma ?? false) : edgeCoded
-          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.luma ?? false) : edgeCoded
+          leftCoded = mbCol > 0 && mbIndex - 1 >= firstMb ? (dcCoded.get(mbIndex - 1)?.luma ?? false) : edgeCoded
+          topCoded = mbRow > 0 && mbIndex - mbW >= firstMb ? (dcCoded.get(mbIndex - mbW)?.luma ?? false) : edgeCoded
         } else if (cat === 3) {
           const p = plane - 1
-          leftCoded = mbCol > 0 ? (dcCoded.get(mbIndex - 1)?.chroma[p] ?? false) : edgeCoded
-          topCoded = mbRow > 0 ? (dcCoded.get(mbIndex - mbW)?.chroma[p] ?? false) : edgeCoded
+          leftCoded = mbCol > 0 && mbIndex - 1 >= firstMb ? (dcCoded.get(mbIndex - 1)?.chroma[p] ?? false) : edgeCoded
+          topCoded = mbRow > 0 && mbIndex - mbW >= firstMb ? (dcCoded.get(mbIndex - mbW)?.chroma[p] ?? false) : edgeCoded
         } else if (cat === 4) {
           leftCoded = chromaNeighborCoded(plane - 1, block - 1, 'left')
           topCoded = chromaNeighborCoded(plane - 1, block - 1, 'top')

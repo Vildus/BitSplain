@@ -438,7 +438,7 @@ export function* parseSlice(
       }
     }
     const walked = walkCabacMbLayer(
-      rbsp, reader.position, mbW, mbH, pps,
+      rbsp, reader.position, firstMb.value, mbW, mbH, pps,
       Math.min(51, Math.max(0, pps.picInitQpMinus26 + 26 + qpDelta)),
       map,
       isPSlice || isBSlice
@@ -575,6 +575,39 @@ export function* parseSlice(
     let s = ''
     for (let b = from; b < to; b++) s += String((rbsp[b >> 3]! >>> (7 - (b & 7))) & 1)
     return s
+  }
+
+  // The pre-pass (the B reference-closure simulation and tests): the
+  // header only, no macroblock walk — the CAVLC I path honors
+  // stopAfterHeader exactly like the inter one (the simulation walks
+  // every sample's header; walking a CAVLC keyframe's full MB layer
+  // per sim start was pure waste).
+  if (inter?.stopAfterHeader) {
+    return {
+      firstMbInSlice: firstMb.value,
+      sliceType: sliceType.value,
+      picParameterSetId: ppsId.value,
+      frameNum: frameNum.value,
+      idrPicId,
+      picOrderCntLsb,
+      qpDelta,
+      deblockDisabled,
+      deblockAlphaOffset,
+      deblockBetaOffset,
+      isIdr,
+      mbCount: 0,
+      sliceDataConsumed: false,
+      mbs: [],
+      deblockIdc,
+      numRefIdxL0,
+      numRefIdxL1,
+      refListReorderingL1,
+      directSpatialMvPred,
+      refListReordering,
+      weightTable,
+      cabacInitIdc,
+      mmcoCommands,
+    }
   }
 
   const mbSteps: DecodeStep[] = []

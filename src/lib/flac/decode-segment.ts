@@ -133,7 +133,7 @@ export function* decodeFlacSegment(
       maxBlockSize: container.streamInfo.maxBlockSize,
     })
     // Subframes start after the frame header's CRC-8 byte.
-    const reader = new MsbBitReader(bytes, header.headerEnd + 1, bytes.length)
+    const reader = new MsbBitReader(bytes, header.headerEnd + 1, bytes.length, 'FLAC')
     const frameSteps: DecodeStep[] = []
     const frameBlockSize = header.blockSize
     const channelMode = header.channelAssignment
@@ -141,7 +141,7 @@ export function* decodeFlacSegment(
 
     // ---- frame header steps (a fresh reader walks them field by field) ----
     {
-      const r = new MsbBitReader(bytes, frameStart, bytes.length)
+      const r = new MsbBitReader(bytes, frameStart, bytes.length, 'FLAC')
       const field = (name: string, read: () => void, value: number | string, meaning: string) => {
         const from = r.position
         read()

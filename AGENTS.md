@@ -352,6 +352,52 @@ decision like these is made, append it here AND tell the user (§1.8).
   would be a lie until the S5 player exists); the MP4 sidebar shares the
   letters and marks the open row AMBER (never keyframe blue — the old
   sky-on-sky made the open row and every I row indistinguishable).
+  The KEYFRAME highlight keys on the bitstream IDR (`peekIsIdr`, the first
+  VCL NAL's type), NEVER on the container's stss: the sync table is a
+  muxer's hint that can legitimately list a subset of the IDRs (a real
+  file shipped every other IDR in stss and half its I rows lost the
+  highlight); the tooltip names the disagreement ("an IDR the sync table
+  does not list") instead of hiding it.
+
+- **Multi-slice pictures are the ER hunt's lesson set (slices are
+  SELF-CONTAINED):** a picture made of several slice NALs (x264's
+  `slices=4`) is the fixture class `multi-slice-cabac`/`-cavlc`, and
+  every neighbor consumer has its own cross-slice rule — get one wrong
+  and the desync shows as "the frame loads only to about a quarter" or
+  a ±1 drift:
+  - The CABAC walk starts at `first_mb_in_slice` (`walkCabacMbLayer`
+    receives it; every slice used to decode from MB 0, stacking all
+    slices onto the top rows).
+  - CABAC contexts treat a cross-slice neighbour as UNAVAILABLE, and
+    "unavailable" means the INTRA EDGE DEFAULT for the nnz/coded_block_flag
+    lookups (coded for an intra current MB, empty for inter — ffmpeg's
+    0x7CF top_cbp fill), never "present with zero coefficients".
+  - CAVLC's nC derivation EXCLUDES a cross-slice neighbour from the
+    average (§9.2.1.1 — one side alone stands; ffmpeg encodes this as the
+    nnz-cache 64 sentinel: left+top ≥ 64 → no averaging). `readMbResiduals`
+    takes `firstMb` for the membership test because a same-slice SKIP MB
+    can be absent from the slice-local map while still being available
+    with zero coefficients.
+  - Intra prediction borrows NO samples across slices: a cross-slice
+    neighbour is a picture EDGE (`Construction.sliceOf`), so an I_16x16 DC
+    at a slice's first row predicts 128 — encoders really do use the
+    "128 − 127 = 1" DC trick against exactly that.
+  - The intra4x4/8x8 most-probable-mode derivation reads a cross-slice
+    top as unavailable → MPM = DC (§8.3.1.1's both-contributions rule).
+  - The P_Skip motion inference (§8.4.1.3.1): an UNAVAILABLE left or top
+    — picture edge OR cross-slice — forces the skip MV to (0,0)
+    (`predictMvSkip`'s zero-motion rule), NOT the median over the
+    matching left; a real file's slice-boundary skips mispredicted every
+    subsequent partition by 2 px through this.
+  - The explicit-mvd MVP and the mvd magnitude contexts keep the
+    cross-slice neighbours UNAVAILABLE (`fillMotionCaches`' sliceId
+    check) — JM and ffmpeg agree on this; only the skip's zero-motion
+    rule reads the unavailability as zero.
+  The oracle note: the ER dev file is a multi-slice stream where ffmpeg
+  and JM agree (both were compared); Magik_trik and krouzek are
+  ffmpeg-vs-JM oracle splits (we match JM — byte-exact, pinned against
+  JM's own decode), extending the phone-video lesson: ALWAYS run the
+  three-way when a real file "diverges".
 
 - **AVC timeline shape:** one hot `avc:cavlc` step per VLC read; the MB's
   own codes (mb_type, mode signals, CBP, qp) ride the `avc:mb` step as

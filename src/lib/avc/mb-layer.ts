@@ -157,14 +157,25 @@ export function readMbResiduals(
   mb: AvcMb,
   decoded: Map<number, MbResiduals>,
   mbW: number,
+  firstMb: number,
 ): void {
   const mbIndex = mb.mbIndex
   const mbRow = mb.mbRow
   const mbCol = mb.mbCol
   const hasLeft = mbCol > 0
   const hasTop = mbRow > 0
-  const leftRes = hasLeft ? decoded.get(mbIndex - 1) : undefined
-  const topRes = hasTop ? decoded.get(mbIndex - mbW) : undefined
+  // Same-slice membership (raster slices are contiguous, so
+  // `mbIndex − 1 >= firstMb` is the test): a CROSS-SLICE neighbour
+  // is unavailable for the nC derivation (§9.2.1.1) — excluded from
+  // the average, not read as zero coefficients (ffmpeg's nnz-cache
+  // 64 sentinel encodes exactly this: one side alone stands, none
+  // → 0). The map itself is slice-local, but a same-slice skip
+  // macroblock can be missing from it while still being AVAILABLE
+  // with zero coefficients — hence the explicit membership test.
+  const leftSame = hasLeft && mbIndex - 1 >= firstMb
+  const topSame = hasTop && mbIndex - mbW >= firstMb
+  const leftRes = leftSame ? decoded.get(mbIndex - 1) : undefined
+  const topRes = topSame ? decoded.get(mbIndex - mbW) : undefined
   const res: MbResiduals = { luma4: new Array(16).fill(0), chromaAc: [[0, 0, 0, 0], [0, 0, 0, 0]] }
 
   /** nC from the left/top values (§9.2.1.1): available neighbors
@@ -178,14 +189,14 @@ export function readMbResiduals(
     // same neighbors as block 0 — NOT the neighbors' DC totals (the
     // DC's own count never feeds neighbor nC: it is overwritten by
     // AC block 0, or zeroed when no AC is coded).
-    const dcLeft = hasLeft ? leftRes?.luma4[3]! ?? 0 : null
-    const dcTop = hasTop ? topRes?.luma4[12]! ?? 0 : null
+    const dcLeft = leftSame ? leftRes?.luma4[3]! ?? 0 : null
+    const dcTop = topSame ? topRes?.luma4[12]! ?? 0 : null
     const dc = reader.residualBlock(nC(dcLeft, dcTop), 'lumaDc16', dcLeft, dcTop)
     mb.blocks.push({ plane: 0, block: 0, isDc: true, result: dc })
     if (mb.cbpLuma > 0) {
       for (const raster of LUMA_BLOCK_ORDER) {
-        const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : hasLeft ? leftRes?.luma4[raster + 3]! ?? 0 : null
-        const topVal = raster >= 4 ? res.luma4[raster - 4]! : hasTop ? topRes?.luma4[raster + 12]! ?? 0 : null
+        const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : leftSame ? leftRes?.luma4[raster + 3]! ?? 0 : null
+        const topVal = raster >= 4 ? res.luma4[raster - 4]! : topSame ? topRes?.luma4[raster + 12]! ?? 0 : null
         const r = reader.residualBlock(nC(leftVal, topVal), 'lumaAc16', leftVal, topVal)
         res.luma4[raster] = r.totalCoeff
         mb.blocks.push({ plane: 0, block: raster + 1, result: r })
@@ -202,8 +213,8 @@ export function readMbResiduals(
       if ((mb.cbpLuma & (1 << i8)) === 0) continue
       for (let sub = 0; sub < 4; sub++) {
         const raster = LUMA_BLOCK_ORDER[i8 * 4 + sub]!
-        const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : hasLeft ? leftRes?.luma4[raster + 3]! ?? 0 : null
-        const topVal = raster >= 4 ? res.luma4[raster - 4]! : hasTop ? topRes?.luma4[raster + 12]! ?? 0 : null
+        const leftVal = raster % 4 > 0 ? res.luma4[raster - 1]! : leftSame ? leftRes?.luma4[raster + 3]! ?? 0 : null
+        const topVal = raster >= 4 ? res.luma4[raster - 4]! : topSame ? topRes?.luma4[raster + 12]! ?? 0 : null
         const r = reader.residualBlock(nC(leftVal, topVal), 'luma4', leftVal, topVal)
         res.luma4[raster] = r.totalCoeff
         mb.blocks.push({ plane: 0, block: raster, result: r })
@@ -222,8 +233,8 @@ export function readMbResiduals(
     for (const plane of [1, 2] as const) {
       for (let b = 0; b < 4; b++) {
         // The chroma AC blocks form a 2x2 grid.
-        const leftVal = b % 2 === 1 ? res.chromaAc[plane - 1]![b - 1]! : hasLeft ? leftRes?.chromaAc[plane - 1]![b + 1]! ?? 0 : null
-        const topVal = b >= 2 ? res.chromaAc[plane - 1]![b - 2]! : hasTop ? topRes?.chromaAc[plane - 1]![b + 2]! ?? 0 : null
+        const leftVal = b % 2 === 1 ? res.chromaAc[plane - 1]![b - 1]! : leftSame ? leftRes?.chromaAc[plane - 1]![b + 1]! ?? 0 : null
+        const topVal = b >= 2 ? res.chromaAc[plane - 1]![b - 2]! : topSame ? topRes?.chromaAc[plane - 1]![b + 2]! ?? 0 : null
         const r = reader.residualBlock(nC(leftVal, topVal), 'chromaAc', leftVal, topVal)
         res.chromaAc[plane - 1]![b] = r.totalCoeff
         mb.blocks.push({ plane, block: b + 1, result: r })
@@ -246,6 +257,7 @@ export function parseIntraMb(
   decoded: Map<number, MbResiduals>,
   mbW: number,
   transform8x8Allowed: boolean,
+  firstMb: number,
 ): void {
   const res: MbResiduals = { luma4: new Array(16).fill(0), chromaAc: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   if (mbType === 25) {
@@ -333,7 +345,7 @@ export function parseIntraMb(
     mb.qpDelta = qpRead.value
     mb.codes.push({ field: 'mb_qp_delta', bitStart: qpRead.bitStart, bitEnd: qpRead.bitEnd, value: qpRead.value, kind: 'se', codeNum: qpRead.value > 0 ? 2 * qpRead.value - 1 : -2 * qpRead.value, meaning: `${qpRead.value >= 0 ? '+' : '−'}${Math.abs(qpRead.value)} from the slice's quantizer` })
   }
-  readMbResiduals(reader, mb, decoded, mbW)
+  readMbResiduals(reader, mb, decoded, mbW, firstMb)
 }
 
 /** Parse the slice data's macroblocks (§7.3.4, I-slices). */
@@ -377,7 +389,7 @@ export function parseMbLayer(
       ],
     }
 
-    parseIntraMb(reader, mb, mbType, decoded, mbW, pps.transform8x8Mode)
+    parseIntraMb(reader, mb, mbType, decoded, mbW, pps.transform8x8Mode, firstMb)
     onMb(mb, mbTypeRead, reader.position)
   }
 }

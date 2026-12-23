@@ -114,7 +114,7 @@ export function parseFrameHeader(
   endByte: number,
   streamInfo: { sampleRate: number; bitDepth: number; channels: number; maxBlockSize: number },
 ): ParsedFrameHeader {
-  const reader = new MsbBitReader(bytes, startByte, endByte)
+  const reader = new MsbBitReader(bytes, startByte, endByte, 'FLAC')
 
   const sync = reader.readBits(14)
   if (sync !== 0b11111111111110) throw new FrameHeaderError('sync code mismatch')

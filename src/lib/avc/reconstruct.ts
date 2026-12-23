@@ -826,6 +826,14 @@ class Construction {
   /** The current MB's finished raster blocks. */
   private currentMb = -1
   private currentBlocks = new Set<number>()
+  /** Slice id per macroblock (set by reconstructIFrame) — H.264 slices
+   *  are SELF-CONTAINED for intra prediction: a neighbouring sample
+   *  whose owner macroblock belongs to a different slice is
+   *  UNAVAILABLE, exactly like a picture edge (ffmpeg zeroes the
+   *  cross-slice neighbour types via its slice_table, making the
+   *  samples unavailable — the encoder wrote e.g. a 128-prediction +
+   *  DC −127 trick against exactly that). */
+  sliceOf: Int32Array | null = null
 
   startMb(mbIndex: number): void {
     this.currentMb = mbIndex
@@ -859,6 +867,9 @@ class Construction {
       const raster = isChroma ? by * blocks + bx : by * 4 + bx
       return this.currentBlocks.has(raster)
     }
+    // A different slice's macroblock never lends samples for intra
+    // prediction (see the sliceOf comment).
+    if (this.sliceOf && this.sliceOf[owner] !== this.sliceOf[this.currentMb]) return false
     return this.decoded.has(owner)
   }
 }
@@ -926,6 +937,17 @@ export function reconstructIFrame(
 
   const mbState = new Map<number, MbState>()
   const built = new Construction()
+  // The per-MB slice ids: the intra-prediction availability
+  // (Construction.sliceOf) and the mode-derivation availability
+  // (derive4x4Mode/derive8x8Mode) both read them — a cross-slice
+  // neighbour is unavailable for prediction, exactly like a picture
+  // edge (slices are self-contained).
+  let sliceSeq = 0
+  const sliceIndex = new Map<AvcSliceMbs, number>()
+  for (const s of slices) sliceIndex.set(s, sliceSeq++)
+  const sliceOf = new Int32Array(mbW * mbH).fill(-1)
+  for (const { mb } of merged) sliceOf[mb.mbIndex] = sliceIndex.get(owningSlice.get(mb.mbIndex)!)!
+  built.sliceOf = sliceOf
   const derivations = new Map<string, AvcModeDerivationCapture>()
 
   for (const { mb, qpY, qpC } of merged) {
@@ -1299,7 +1321,7 @@ export function reconstructIFrame(
           }
         }
         const rem = mb.subModes![b8]!
-        const derived = derive8x8Mode(rem, b8, mb.mbIndex, mbW, mbState)
+        const derived = derive8x8Mode(rem, b8, mb.mbIndex, mbW, mbState, sliceOf)
         derivations.set(`${mb.mbIndex}:8:${b8}`, derived)
         const mode = derived.mode
         state.modes8![b8] = mode
@@ -1321,7 +1343,7 @@ export function reconstructIFrame(
         const by = Math.floor(raster / 4)
         // subModes is indexed by the spec's luma4x4BlkIdx — the
         // GROUPED order (the read order), not raster.
-        const derived = derive4x4Mode(mb.subModes![bi]!, raster, mb.mbIndex, mbW, mbState)
+        const derived = derive4x4Mode(mb.subModes![bi]!, raster, mb.mbIndex, mbW, mbState, sliceOf)
         derivations.set(`${mb.mbIndex}:4:${bi}`, derived)
         const mode = derived.mode
         state.modes4![raster] = mode
@@ -1520,17 +1542,22 @@ function derive4x4Mode(
   mbIndex: number,
   mbW: number,
   mbState: Map<number, MbState>,
+  sliceOf: Int32Array,
 ): AvcModeDerivationCapture {
   // §8.3.1.1: when EITHER neighbor's macroblock is unavailable,
   // dcPredModePredictedFlag forces BOTH contributions to 2 (DC) —
-  // there is no "one side stands" shortcut at the MB level.
+  // there is no "one side stands" shortcut at the MB level. A
+  // neighbour of a DIFFERENT slice is unavailable here exactly like a
+  // picture edge (slices are self-contained; ffmpeg's
+  // intra4x4_pred_mode_cache fills the unavailable marker for
+  // cross-slice neighbours, and pred_intra_mode's min<0 → DC).
   const col = raster % 4
   const row = Math.floor(raster / 4)
   // The left MB exists only when the MB is not in column 0 (the
   // index mbIndex-1 would otherwise be the row above's right edge).
   const mbCol = mbIndex % mbW
-  const aMbAvail = col > 0 || (mbCol > 0 && mbState.has(mbIndex - 1))
-  const bMbAvail = row > 0 || (mbIndex >= mbW && mbState.has(mbIndex - mbW))
+  const aMbAvail = col > 0 || (mbCol > 0 && mbState.has(mbIndex - 1) && sliceOf[mbIndex - 1] === sliceOf[mbIndex])
+  const bMbAvail = row > 0 || (mbIndex >= mbW && mbState.has(mbIndex - mbW) && sliceOf[mbIndex - mbW] === sliceOf[mbIndex])
   const a = aMbAvail && bMbAvail ? modeContributionA(raster, mbIndex, mbW, mbState) : null
   const b = aMbAvail && bMbAvail ? modeContributionB(raster, mbIndex, mbW, mbState) : null
   const pred = a !== null && b !== null ? Math.min(a, b) : 2
@@ -1544,6 +1571,7 @@ function derive8x8Mode(
   mbIndex: number,
   mbW: number,
   mbState: Map<number, MbState>,
+  sliceOf: Int32Array,
 ): AvcModeDerivationCapture {
   // A: the 8x8 to the left (crossing the MB border for column 0).
   const col = b8 % 2
@@ -1553,8 +1581,9 @@ function derive8x8Mode(
   const row = Math.floor(b8 / 2)
   const topB8 = row > 0 ? b8 - 2 : b8 + 2
   const topMb = row > 0 ? mbIndex : mbIndex - mbW
-  const aAvail = col > 0 || (mbIndex % mbW > 0 && mbState.has(leftMb))
-  const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb))
+  // Cross-slice neighbours are unavailable (see derive4x4Mode).
+  const aAvail = col > 0 || (mbIndex % mbW > 0 && mbState.has(leftMb) && sliceOf[leftMb] === sliceOf[mbIndex])
+  const bAvail = row > 0 || (mbIndex >= mbW && mbState.has(topMb) && sliceOf[topMb] === sliceOf[mbIndex])
   // The neighbor's block mode regardless of its transform size: an
   //  8×8 neighbor contributes its quadrant mode; a 4×4 neighbor the
   //  4×4 block's own mode — the block ADJACENT to this quadrant's

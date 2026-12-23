@@ -108,6 +108,32 @@ export function sliceKindOf(sliceType: number | undefined, sync: boolean): AvcSl
   return SLICE_KINDS[sliceType % 5]!
 }
 
+/** Whether a length-prefixed sample's pictures are IDR — the first
+ *  VCL NAL is type 5. The BITSTREAM's random-access truth: the
+ *  container's sync-sample table (stss) is only a muxer's hint and can
+ *  legitimately list a subset of the IDRs, so the UI's keyframe
+ *  highlight keys on THIS, with the sync flag as commentary (a real
+ *  file ships every-other-IDR in stss and half its I rows lost their
+ *  highlight). */
+export function peekIsIdr(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  lengthSize: number,
+): boolean {
+  let at = start
+  while (at + lengthSize <= end) {
+    let len = 0
+    for (let i = 0; i < lengthSize; i++) len = len * 256 + bytes[at + i]!
+    const header = at + lengthSize
+    if (len === 0 || header + len > end) break
+    const h = bytes[header]!
+    if ((h & 0x1f) === 1 || (h & 0x1f) === 5) return (h & 0x1f) === 5
+    at = header + len
+  }
+  return false
+}
+
 /** The first VCL NAL's slice_type for one length-prefixed sample —
  *  the SECOND field of the slice header (after first_mb_in_slice),
  *  readable without any parameter sets. Walks the length prefixes to

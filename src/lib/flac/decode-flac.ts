@@ -145,7 +145,7 @@ export function* parseFlacContainer(
     metadataBlocks.push({ type: blockType, name, byteStart: cursor, byteEnd: dataEnd, isLast })
 
     if (blockType === 0 && length >= 34) {
-      const reader = new MsbBitReader(bytes, dataStart, dataEnd)
+      const reader = new MsbBitReader(bytes, dataStart, dataEnd, 'FLAC')
       const field = function* (name: string, bits: number, meaning: (v: number) => string) {
         const from = reader.position
         const value = readBE(reader, bits)

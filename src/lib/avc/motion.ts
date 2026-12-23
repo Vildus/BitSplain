@@ -937,10 +937,16 @@ export function predictMvSkip(field: MotionField, mbIndex: number): AvcMvpDeriva
     topRef = LIST_NOT_USED
     B = { available: true, ref: topRef, mvX: 0, mvY: 0 }
   }
-  // The zero-motion shortcuts: an unavailable neighbor, or a ref-0
-  // zero-motion one, forces the prediction to (0,0).
-  const zeroLeft = left < 0 || (leftRef === 0 && A.mvX === 0 && A.mvY === 0)
-  const zeroTop = top < 0 || (topRef === 0 && B.mvX === 0 && B.mvY === 0)
+  // The zero-motion shortcuts (§8.4.1.3.1's P_Skip inference): an
+  // UNAVAILABLE neighbor — the picture edge OR another slice (JM's
+  // mb_is_available checks the slice number; ffmpeg's left_type==0
+  // goto zeromv) — or a ref-0 zero-motion one, forces the prediction
+  // to (0,0). The LEFT is cross-slice only for a slice's first MB;
+  // the TOP for the whole first row of every slice.
+  const leftSameSlice = left >= 0 && field.sliceId[left] === slice
+  const topSameSlice = top >= 0 && field.sliceId[top] === slice
+  const zeroLeft = !leftSameSlice || (leftRef === 0 && A.mvX === 0 && A.mvY === 0)
+  const zeroTop = !topSameSlice || (topRef === 0 && B.mvX === 0 && B.mvY === 0)
   if (zeroLeft || zeroTop) {
     return { a: A, b: B, c: zero, rule: 'zero', mvpX: 0, mvpY: 0 }
   }

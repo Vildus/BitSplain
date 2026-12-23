@@ -14,10 +14,15 @@ export class MsbBitReader {
   /** Next bit position to read (mirrored/MSB numbering). */
   pos: number
 
+  /** The format name for overrun errors — the reader is shared by
+   *  FLAC, AVC and bzip2, and a decode that runs past its data must
+   *  name WHOSE bitstream it was (a copy-pasted "FLAC" message once
+   *  confused an AVC failure report). */
   constructor(
     private readonly bytes: Uint8Array,
     startByte: number,
     private readonly endByte: number,
+    private readonly format = 'the',
   ) {
     this.pos = startByte * 8
   }
@@ -32,7 +37,7 @@ export class MsbBitReader {
 
   readBit(): number {
     const byte = this.pos >> 3
-    if (byte >= this.endByte) throw new Error('FLAC bitstream read past the end of its data')
+    if (byte >= this.endByte) throw new Error(`${this.format} bitstream read past the end of its data`)
     const bit = (this.bytes[byte]! >>> (7 - (this.pos & 7))) & 1
     this.pos++
     return bit

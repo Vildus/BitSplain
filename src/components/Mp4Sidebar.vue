@@ -62,6 +62,18 @@ function backToContainer(): void {
 const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 
+/** The keyframe commentary for a sample row's tooltip — the
+ *  BITSTREAM's IDR is the truth the highlight keys on (the row's sky
+ *  tint); the container's sync table is a muxer's hint that can
+ *  legitimately list only a subset of the IDRs, and the disagreement
+ *  is named honestly rather than hidden. */
+function keyframeNote(s: { idr: boolean; sync: boolean }): string {
+  if (s.idr && s.sync) return ' · a sync sample — an IDR, a clean random-access point'
+  if (s.idr) return ' · an IDR — a random-access point the container\'s sync table does not list'
+  if (s.sync) return ' · a sync sample that is not an IDR (the container marks it; the bitstream is not a clean random-access point)'
+  return ''
+}
+
 /** The picture kinds (I/P/B — the sidebar's letters). */
 const KIND_COLORS: Record<AvcSliceKind, string> = {
   I: 'text-sky-400',
@@ -171,12 +183,12 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
               :class="[
                 s.index === fileStore.activeAvcSampleIndex
                   ? 'border-amber-600 bg-amber-950/40 text-amber-200'
-                  : s.sync
+                  : s.idr
                     ? 'border-sky-800 bg-sky-950/30 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
                     : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
               ]"
               :data-testid="`mp4-sample-${s.index}`"
-              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${s.sync ? ' · a sync sample — a random-access point' : ''}; click to open its AVC decode`"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
               @click="openSample(s.index)"
             >
               <!-- A PERMANENT marker slot (never appears/disappears —

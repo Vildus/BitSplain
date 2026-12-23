@@ -106,3 +106,50 @@ describe('Mp4Sidebar', () => {
     expect((timeline.currentStep as { boxType: string }).boxType).toBe('stsd')
   })
 })
+
+describe('Mp4Sidebar — the IDR truth vs the container\'s sync table', () => {
+  it('an IDR the sync table does not list still carries the keyframe highlight, with the disagreement named', async () => {
+    // The stss-subset corpus fixture: the bitstream's IDRs are all
+    // there, but the stss box lists only every other one — a real
+    // file shipped this and half its I rows lost the blue highlight
+    // (the row keyed on the container hint, not the bitstream).
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { ensureCorpus, runScript } = await import('../helpers/corpus')
+    const dir = ensureCorpus('mp4-corpus', () => {
+      runScript('make-mp4-corpus.py')
+    })
+    const bytes = new Uint8Array(readFileSync(join(dir, 'stss-subset.mp4')))
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'stss-subset.mp4')
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = useFileStore().model
+    if (m?.kind !== 'mp4') throw new Error('expected mp4 model')
+    const track = m.videoTrack!
+
+    const unlisted = track.samples.filter((s) => s.idr && !s.sync)
+    expect(unlisted.length, 'the fixture really has unlisted IDRs').toBeGreaterThan(4)
+    // Every unlisted IDR row keeps the keyframe (sky) tint — the
+    // bitstream is the truth the highlight keys on.
+    for (const s of unlisted.slice(0, 5)) {
+      const row = wrapper.find(`[data-testid="mp4-sample-${s.index}"]`)
+      expect(row.exists(), `row ${s.index}`).toBe(true)
+      expect(row.classes().join(' '), `row ${s.index} keeps the keyframe tint`).toContain('border-sky-800')
+      // The tooltip names the disagreement honestly.
+      expect(row.attributes('title'), `row ${s.index} tooltip`).toContain(
+        "an IDR — a random-access point the container's sync table does not list",
+      )
+    }
+    // A LISTED IDR row says so, and a non-IDR row never gets the tint.
+    const listed = track.samples.find((s) => s.idr && s.sync)!
+    const listedRow = wrapper.find(`[data-testid="mp4-sample-${listed.index}"]`)
+    expect(listedRow.attributes('title')).toContain('a sync sample — an IDR, a clean random-access point')
+    const inter = track.samples.find((s) => !s.idr)!
+    const interRow = wrapper.find(`[data-testid="mp4-sample-${inter.index}"]`)
+    expect(interRow.classes().join(' ')).not.toContain('border-sky-800')
+  })
+})

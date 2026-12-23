@@ -95,7 +95,7 @@ export function* decodeBzip2Steps(bytes: Uint8Array): Generator<DecodeStep, BzDe
       level,
       description: `Stream ${streamIndex}: "BZh${level}" — blocks hold up to ${(level * 100).toLocaleString()} KB`,
     }
-    const reader = new MsbBitReader(bytes, cursor + 4, bytes.length)
+    const reader = new MsbBitReader(bytes, cursor + 4, bytes.length, 'bzip2')
 
     let streamBlockCount = 0
     let streamOutputStart = outputLen
