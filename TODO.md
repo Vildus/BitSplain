@@ -804,6 +804,20 @@ regenerate as needed; never referenced by committed code)
     open (see AGENTS.md's recorded decision for why there is no
     auto chip and why the order is the sample table's, not
     presentation order).
+    **The sub-block pin (the mid-read collapse):** the Motion tab's
+    partition selection was hover-only with index 0 as the fallback —
+    scrolling moved the mouse off the row, the selection snapped to
+    sub-block 0, and when 0 was a phase-0 copy the tall 7×7-grid
+    form collapsed to three lines and threw the reader back up.
+    Now rows and chips PIN (§4.1: auto previews the hover and
+    defaults to the first sub-block with a prediction; the pin is
+    tied to its macroblock and releases when the anatomy moves),
+    the interpolation slot never unmounts on an inter macroblock
+    (a sub-block without a derivation deactivates it with the
+    §8.4.11.2 LIST_NOT_USED → 128 note), and the slot body, the
+    four-row table minimum and the intra branch's matching
+    min-height keep the card's height constant (an e2e measures
+    the real render — jsdom can't).
 2. S4 (Image-tab vectors overlay + ref role chips), S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt

@@ -157,7 +157,17 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   the standard active fill (`bg-sky-600 text-white`) while following.
   Concrete chips always pin (never toggle-unpin) — clicking auto is the
   only way back. Chips carry a permanent transparent border so the
-  outline state never changes their size.
+  outline state never changes their size. The same pattern applies to
+  TABLE ROWS as chips (the Motion tab's sub-block selector: pinned row
+  = full fill, auto-followed = inset ring) — hover is only ever a
+  PREVIEW that applies while auto follows. **Auto's default picks the
+  first option that actually has content, never index 0 for its own
+  sake** — a default that lands on the empty option makes the very
+  first click a confusing one. A pin is tied to the identity of the
+  thing it was pinned on (the Motion tab's partition pin carries the
+  macroblock index): when the subject moves elsewhere the pin
+  releases, and a new scope (sample, file) clears it outright — a pin
+  on an object it no longer belongs to would be a lie.
 - **Colors:** active toggle = `bg-sky-600 text-white`; pipeline-view chips =
   `border-sky-500 bg-sky-950/40 text-sky-200` on
   `rounded border px-2 py-0.5 text-[11px]`; idle =
@@ -179,7 +189,21 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   (commit 04e5bfd is the canonical reference).
 - **Blocks deactivate — they never disappear.** When a step has no meaning
   for a block, dim it and show a placeholder naming why ("raw bits have no
-  interval/probability"), like the Opus EC tab (8814be5).
+  interval/probability"), like the Opus EC tab (8814be5). The same holds
+  one level up: a CARD whose subject can go inert (the Motion tab's
+  anatomy on an intra macroblock) keeps ONE frame with the deactivated
+  body inside it — swapping in a separate shorter box collapses the
+  scroll root mid-read and throws the reader back up.
+- **A region whose content swings between a three-line form and a tall
+  one carries the TALL form's min-height** (the Motion tab's
+  interpolation slot: a phase-0 copy is three lines, a 2D six-tap the
+  full 7×7 grid — the slot body is `min-h`-ed to the grid form so
+  switching sub-blocks never moves what sits below). Related: a table
+  whose row count varies with the selection (1–4 partitions) gets a
+  four-row minimum; the rare 16-row shape grows past it — honest data
+  the user explicitly walked to. Tune the min-heights against a real
+  render and PIN the result with an e2e that measures the section
+  (jsdom cannot measure layout).
 - Caption lines that can be empty are always rendered (an empty span) so
   appearing captions don't push the canvas down.
 - Variable-height content (e.g. "what it means") goes at the BOTTOM of a
@@ -267,7 +291,7 @@ The rules that were violated and must not be again:
 | Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
 | Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
 | A substep scrubber (a panel-local cursor's slider) | `SubstepScrubber.vue` | the main-timeline-style range slider + counter, right of the prev/next buttons; stateless — the parent owns the cursor; every substep walk (EC bits, MB codes, future CABAC bins) uses it |
-| A follow/pin selector (tables, images, views) | `AutoFollowChip.vue` + `DctPanel.vue` / `AvcCavlcDetail.vue` / `WebpImagePanel.vue` | the §4.1 auto-chip rule: sibling-styled "auto" leftmost and selected by default; auto-following = outline on the followed chip, manual = full fill; pins never toggle-unpin — auto is the only way back |
+| A follow/pin selector (tables, images, views) | `AutoFollowChip.vue` + `DctPanel.vue` / `AvcCavlcDetail.vue` / `WebpImagePanel.vue` / `AvcMotionPanel.vue` (rows as chips) | the §4.1 auto-chip rule: sibling-styled "auto" leftmost and selected by default; auto-following = outline on the followed chip, manual = full fill; pins never toggle-unpin — auto is the only way back; auto's default is the first option with content; a pin releases when its subject moves |
 | Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
 | A big per-step state view over a huge step log | `src/lib/avc/cabac-views.ts` (`cabacTimeline`) | the §7 deep-proxy-tax rule: `toRaw(steps)`, one-time typed-array flatten, WeakMap-cached on the raw array; per-move work = a tight loop |
 
@@ -402,6 +426,22 @@ decision like these is made, append it here AND tell the user (§1.8).
   carries different motion per half), and the per-MB QP
   accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
   never clamp).
+- **The Motion tab's sub-block selection is a PIN, never a hover
+  memory (the mid-read collapse):** the interpolation derivation
+  follows the pinned sub-block (rows and chips pin, §4.1; auto
+  previews the hover and defaults to the first sub-block with a
+  prediction), the interpolation slot NEVER unmounts on an inter
+  macroblock (a sub-block without a derivation — a DIRECT sub with
+  LIST_NOT_USED, refIdx −1 — deactivates the slot with the §8.4.11.2
+  note: the prediction is inferred as 128; the decoder's derivations
+  currently never produce one, so the branch is pinned by a test that
+  synthesizes the state), and the slot's body plus the four-row table
+  minimum plus the intra branch's matching min-height keep the card's
+  height constant across sub-block switches and inter↔intra scrubs.
+  A probe walked every corpus frame plus the dev B clips: 714k
+  partitions, every reference slot resolves — the reported collapse
+  was purely the phase-0 copy form (three lines) losing the height of
+  the tall 7×7-grid form the moment the hover left the row.
 - **A ZoomableCanvas must FIT at a real size — but `v-show` is safe once
   fitted.** Mounting under `display:none` measures a zero-size container
   (`applyFit`), the fit lands on a broken viewport (stuck top-left,

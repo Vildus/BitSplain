@@ -230,15 +230,23 @@ describe('AvcMotionPanel', () => {
     // the final prediction sample stated.
     expect(section.text()).toMatch(/prediction =/)
     // Hovering the anatomy's SECOND partition row re-derives for it
-    // (the linked selection).
+    // (the linked selection — a PREVIEW that applies while auto
+    // follows).
     const rows = wrapper.findAll('[data-testid="avc-motion-anatomy"] tbody tr')
     if (rows.length > 1) {
       await rows[1]!.trigger('mouseenter')
       await nextTick()
       expect(section.text()).toContain('interpolation — partition 1 of')
+      // The mouse leaving returns to the AUTO default (the first
+      // sub-block with a prediction) — the pin, not the hover, is
+      // what makes the selection sticky.
+      await rows[1]!.trigger('mouseleave')
+      await nextTick()
+      expect(section.text()).toContain('interpolation — partition 0 of')
     }
-    // An intra MB deactivates the section (the anatomy block is
-    // inter-only anyway — v-if on anatomyMb.inter).
+    // An intra MB deactivates the card's body — the CARD frame stays
+    // (one frame, the intra note inside it; the old separate one-line
+    // box collapsed the scroll root mid-read).
     let intraStep = -1
     const modes = new Map((fileStore.activeAvcFrame?.modes ?? []).map((m) => [m.mbIndex, m]))
     for (let i = 0; i < timeline.steps.length; i++) {
@@ -254,8 +262,122 @@ describe('AvcMotionPanel', () => {
       await nextTick()
       timeline.goTo(intraStep)
       await nextTick()
+      const anatomy = wrapper.find('[data-testid="avc-motion-anatomy"]')
+      expect(anatomy.exists()).toBe(true)
+      expect(anatomy.text()).toContain('intra-coded')
+      expect(wrapper.find('[data-testid="avc-motion-anatomy-intra"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="avc-motion-interpolation"]').exists()).toBe(false)
     }
+  })
+
+  it('the sub-block selection PINS — the derivation survives the mouse leaving the row', async () => {
+    openInter('high-cabac', 2)
+    const fileStore = useFileStore()
+    const wrapper = mount(AvcMotionPanel)
+    await nextTick()
+    // Pin a multi-partition inter MB on the map.
+    const frame = fileStore.activeAvcFrame!
+    const target = frame.modes.find((mb) => mb.inter && mb.inter.partitions.length > 1)
+    expect(target, 'a multi-partition MB in this frame').toBeDefined()
+    await wrapper.findComponent({ name: 'ZoomableCanvas' }).vm.$emit('imageClick', {
+      x: ((target!.mbIndex % frame.frame.mbW) * 16) + 8,
+      y: (Math.floor(target!.mbIndex / frame.frame.mbW) * 16) + 8,
+    })
+    await nextTick()
+    const section = () => wrapper.find('[data-testid="avc-motion-interpolation"]')
+    const rows = () => wrapper.findAll('[data-testid="avc-motion-anatomy"] tbody tr')
+    expect(rows().length).toBeGreaterThan(1)
+    expect(section().text()).toContain('interpolation — partition 0 of')
+
+    // Clicking a row PINS it: the mouse leaving the row must NOT
+    // change the derivation (the reported bug: the tall form
+    // collapsed back to sub-block 0 the moment scrolling moved the
+    // cursor off the row).
+    await rows()[1]!.trigger('click')
+    await nextTick()
+    expect(section().text()).toContain('interpolation — partition 1 of')
+    await rows()[1]!.trigger('mouseleave')
+    await nextTick()
+    expect(section().text()).toContain('interpolation — partition 1 of')
+    // The pinned row is the full fill (§4.1: a manual selection is
+    // the full fill, the auto-followed one the outline).
+    expect(rows()[1]!.classes()).toContain('bg-sky-600')
+    // Hovering ANOTHER row while pinned only previews — it must not
+    // steal the selection.
+    await rows()[0]!.trigger('mouseenter')
+    await nextTick()
+    expect(section().text()).toContain('interpolation — partition 1 of')
+
+    // The chip pins too, and the AUTO chip is the only way back.
+    await wrapper.find('[data-testid="avc-motion-partition-chip-0"]').trigger('click')
+    await nextTick()
+    expect(section().text()).toContain('interpolation — partition 0 of')
+    await wrapper.find('[data-testid="auto-follow-chip"]').trigger('click')
+    await nextTick()
+    expect(section().text()).toContain('interpolation — partition 0 of')
+    expect(rows()[1]!.classes()).not.toContain('bg-sky-600')
+
+    // The pin is tied to its macroblock: the anatomy moving to
+    // another MB releases it (back to auto — the first sub-block
+    // with a prediction).
+    await rows()[1]!.trigger('click')
+    await nextTick()
+    const timeline = useTimelineStore()
+    const other = frame.modes.find((mb) => mb.inter && mb.mbIndex !== target!.mbIndex)
+    expect(other).toBeDefined()
+    const step = frame.mbSteps.find((s) => s.mbIndex === other!.mbIndex)
+    expect(step).toBeDefined()
+    // Unpin the MAP pin first (the map pin outlives the cursor move).
+    await wrapper.findComponent({ name: 'ZoomableCanvas' }).vm.$emit('imageClick', {
+      x: ((target!.mbIndex % frame.frame.mbW) * 16) + 8,
+      y: (Math.floor(target!.mbIndex / frame.frame.mbW) * 16) + 8,
+    })
+    await nextTick()
+    timeline.goTo(step!.stepIndex)
+    await nextTick()
+    expect(section().text()).toContain(`interpolation — partition 0 of`)
+  })
+
+  it('auto skips a sub-block with no prediction; the slot deactivates with the reason, never unmounts', async () => {
+    openInter('high-cabac', 2)
+    const fileStore = useFileStore()
+    // Synthesize the no-prediction sub-block (a DIRECT sub whose
+    // list is not used, refIdx −1 — LIST_NOT_USED): a probe walked
+    // every corpus frame and every real partition resolves, so the
+    // defensive branch needs the state handed to it directly. The
+    // view must stay honest about it — auto SKIPS the empty
+    // sub-block, and selecting it DEACTIVATES the slot with the
+    // §8.4.11.2 reason (the prediction is inferred as 128) instead
+    // of unmounting.
+    const frame = fileStore.activeAvcFrame!
+    const target = frame.modes.find((mb) => mb.inter && mb.inter.partitions.length > 1)
+    expect(target, 'a multi-partition MB in this frame').toBeDefined()
+    target!.inter!.partitions[0]!.refIdx = -1
+    const wrapper = mount(AvcMotionPanel)
+    await nextTick()
+    await wrapper.findComponent({ name: 'ZoomableCanvas' }).vm.$emit('imageClick', {
+      x: ((target!.mbIndex % frame.frame.mbW) * 16) + 8,
+      y: (Math.floor(target!.mbIndex / frame.frame.mbW) * 16) + 8,
+    })
+    await nextTick()
+    // AUTO picks the first sub-block WITH a prediction — never the
+    // empty one.
+    const section = wrapper.find('[data-testid="avc-motion-interpolation"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('interpolation — partition 1 of')
+    // The table says LIST_NOT_USED (with the inferred 128) instead
+    // of a fake-looking "POC null".
+    expect(wrapper.find('[data-testid="avc-motion-anatomy"]').text()).toContain('LIST_NOT_USED')
+    expect(wrapper.find('[data-testid="avc-motion-anatomy"]').text()).not.toContain('POC null')
+    // Pin the empty sub-block: the slot NEVER unmounts — it
+    // deactivates, naming why.
+    await wrapper.find('[data-testid="avc-motion-partition-chip-0"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="avc-motion-interpolation"]').exists()).toBe(true)
+    const empty = wrapper.find('[data-testid="avc-motion-interpolation-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('LIST_NOT_USED')
+    expect(empty.text()).toContain('128')
   })
 
   it('shows the intra placeholder for an I frame', async () => {

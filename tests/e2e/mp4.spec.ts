@@ -603,6 +603,123 @@ test.describe('MP4 files', () => {
     await expect(interp).toContainText('interpolation — partition 0 of')
   })
 
+  test('the Motion tab pins a sub-block — the interpolation slot never collapses mid-read', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-cabac').click()
+    // Sample 1 (the P frame) carries the reported case: an MB whose
+    // FIRST sub-block is a phase-0 copy (a three-line derivation) and
+    // whose SECOND has a fractional phase (the tall 7×7 grid).
+    await page.locator('[data-testid="mp4-sample-1"]').click()
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+
+    // Find that MB (from the store — deterministic) and pin it.
+    const target = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const file = app.__vue_app__.config.globalProperties.$pinia._s.get('file')
+      const mbs = file.activeAvcFrame.mbs as Array<{
+        mbCol: number; mbRow: number
+        inter: { partitions: Array<{ mvX: number; mvY: number }> } | undefined
+      }>
+      const frac = (p: { mvX: number; mvY: number }): boolean => p.mvX % 4 !== 0 || p.mvY % 4 !== 0
+      for (const mb of mbs) {
+        if (mb.inter && mb.inter.partitions.length > 1 && !frac(mb.inter.partitions[0]!) && frac(mb.inter.partitions[1]!)) {
+          return { col: mb.mbCol, row: mb.mbRow }
+        }
+      }
+      return null
+    })
+    expect(target).not.toBeNull()
+    // Pin it (a click on the vector map at its centre — the same fit
+    // math the neighbouring tests use for this 96×64 frame).
+    const canvas = page.getByTestId('avc-motion-panel').locator('canvas').first()
+    const b = await canvas.boundingBox()
+    expect(b).not.toBeNull()
+    const zoom = Math.min(b!.width / 96, b!.height / 64)
+    const ox = (b!.width - 96 * zoom) / 2
+    const oy = (b!.height - 64 * zoom) / 2
+    await page.mouse.click(b!.x + ox + (target!.col * 16 + 8) * zoom, b!.y + oy + (target!.row * 16 + 8) * zoom)
+    await expect(page.getByTestId('avc-motion-anatomy')).toContainText('pinned')
+
+    const interp = page.getByTestId('avc-motion-interpolation')
+    await expect(interp).toBeVisible()
+    // AUTO: the first sub-block — the SHORT copy form.
+    await expect(interp).toContainText('interpolation — partition 0 of')
+    await expect(interp).toContainText('No filter runs')
+    const shortHeight = (await interp.boundingBox())!.height
+
+    // Pin the SECOND sub-block (the tall form) with its chip.
+    await page.getByTestId('avc-motion-partition-chip-1').click()
+    await expect(interp).toContainText('interpolation — partition 1 of')
+    await expect(interp).toContainText('the ringed cell is the integer landing sample')
+    const tallHeight = (await interp.boundingBox())!.height
+
+    // The slot's body carries the TALL form's min-height: switching
+    // sub-blocks must not change the section's height (the reported
+    // bug: hovering the second sub-block, scrolling moved the mouse
+    // off the row, the selection snapped back to sub-block 0's
+    // three-line copy form, the scroll root lost its height and
+    // threw the reader back up — unable to read the 7×7 grid).
+    expect(Math.abs(tallHeight - shortHeight)).toBeLessThanOrEqual(1)
+
+    // The PIN survives the mouse leaving: scroll to the bottom of
+    // the panel, move the mouse off every row — the derivation must
+    // NOT change and nothing may shift under the reader.
+    const panel = page.getByTestId('avc-motion-panel')
+    await panel.evaluate((el) => (el as HTMLElement).scrollTo(0, el.scrollHeight))
+    const scrollTop = await panel.evaluate((el) => (el as HTMLElement).scrollTop)
+    expect(scrollTop).toBeGreaterThan(0)
+    await page.mouse.move(10, 10)
+    await expect(interp).toContainText('interpolation — partition 1 of')
+    expect(await panel.evaluate((el) => (el as HTMLElement).scrollTop)).toBe(scrollTop)
+    // And the section kept its height.
+    expect(Math.abs((await interp.boundingBox())!.height - tallHeight)).toBeLessThanOrEqual(1)
+
+    // Scrubbing across an INTRA macroblock keeps the card's height:
+    // the anatomy card deactivates (one frame, the intra note inside
+    // it, a matching min-height) instead of collapsing to a one-line
+    // box — the old behaviour threw the reader back up mid-scroll.
+    const intraStep = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const stores = app.__vue_app__.config.globalProperties.$pinia._s
+      const file = stores.get('file')
+      const timeline = stores.get('timeline')
+      const modes = new Map((file.activeAvcFrame.modes as Array<{ mbIndex: number; inter: unknown }>).map((m) => [m.mbIndex, m]))
+      return timeline.steps.findIndex((s: { type: string; mbIndex?: number }) => s.type === 'avc:mb' && !modes.get(s.mbIndex!)?.inter)
+    })
+    expect(intraStep).toBeGreaterThan(-1)
+    // Unpin the map pin first (the pin outlives the cursor move) —
+    // scroll back so the map canvas is under the click again.
+    await panel.evaluate((el) => (el as HTMLElement).scrollTo(0, 0))
+    await page.mouse.click(b!.x + ox + (target!.col * 16 + 8) * zoom, b!.y + oy + (target!.row * 16 + 8) * zoom)
+    await expect(page.getByTestId('avc-motion-anatomy')).not.toContainText('pinned')
+    const card = page.getByTestId('avc-motion-anatomy')
+    const cardHeight = (await card.boundingBox())!.height
+    // The reader is back at the bottom of the panel…
+    await panel.evaluate((el) => (el as HTMLElement).scrollTo(0, el.scrollHeight))
+    const scrollTopIntra = await panel.evaluate((el) => (el as HTMLElement).scrollTop)
+    expect(scrollTopIntra).toBeGreaterThan(0)
+    // …and scrubbing onto an INTRA macroblock must not throw them
+    // back up: the card keeps its height (the intra note replaces
+    // the body inside the SAME frame).
+    await page.evaluate((idx: number) => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      app.__vue_app__.config.globalProperties.$pinia._s.get('timeline').goTo(idx)
+    }, intraStep)
+    await expect(page.getByTestId('avc-motion-anatomy-intra')).toBeVisible()
+    await expect(card).toContainText('intra-coded')
+    // The card's height moved by at most a hair — and the scroll
+    // position the reader was at survived the scrub.
+    expect(Math.abs((await card.boundingBox())!.height - cardHeight)).toBeLessThanOrEqual(2)
+    expect(await panel.evaluate((el) => (el as HTMLElement).scrollTop)).toBe(scrollTopIntra)
+  })
+
   test('the vector map keeps its zoom across view switches (§4.3)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-cabac').click()

@@ -13,16 +13,19 @@
  * Below the map: the selected macroblock's anatomy — each partition's
  * reference (index and POC), mv in ¼px and px, mvd, and the MVP
  * derivation's A/B/C candidates with the rule that produced the
- * prediction (median / first match / direct). The DPB strip lists
- * the reference pictures this frame predicts from (thumbnails in
- * list order, POC labels, the current picture marked); clicking a
- * partition pins its reference on the landing canvas — the selected
- * MB's partitions overlaid on the reference picture at their exact
- * sub-pel landing positions.
+ * prediction (median / first match / direct). Clicking a partition
+ * (row or chip) PINS it — the interpolation view and the landing
+ * canvas follow the pin, so scrolling the mouse off the row never
+ * changes the derivation mid-read (auto, the default, previews the
+ * hover). The DPB strip lists the reference pictures this frame
+ * predicts from (thumbnails in list order, POC labels, the current
+ * picture marked); the pinned MB's partitions overlay the reference
+ * picture at their exact sub-pel landing positions.
  */
 import { computed, ref, shallowRef, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
+import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
 import { lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
 import type { AvcMbPartition } from '@/lib/avc/motion'
@@ -351,10 +354,73 @@ function refPoc(list: 0 | 1, refIdx: number): number | null {
   return arr[refIdx]?.poc ?? null
 }
 
-/** The pinned partition (the landing canvas follows the hover over
- *  the anatomy's partition rows, else the first). */
+/** A partition's reference-list entry — the picture its prediction
+ *  reads. null when NO prediction is derived from a reference: a
+ *  DIRECT sub whose list is not used (refIdx −1 — LIST_NOT_USED;
+ *  §8.4.11.2 infers the prediction sample as 128), or a list slot
+ *  the buffer has no picture for. */
+function refEntryOf(p: AvcMbPartition): AvcLanding | null {
+  const r = refs.value
+  if (!r || p.refIdx < 0) return null
+  const entry = (p.list === 1 ? r.list1 : r.list0)[p.refIdx]
+  if (!entry?.frame) return null
+  return { list: p.list === 1 ? 1 : 0, frame: entry }
+}
+
+/** The sub-block selection: what the interpolation view (and the
+ *  landing canvas's solid rect) derive for. A click PINS a
+ *  sub-block — the pin survives the mouse leaving the row, the
+ *  landing canvas, and the timeline moving (the reported bug:
+ *  reading the second sub-block's tall interpolation form while
+ *  hovering its row, scrolling moved the cursor off the row, the
+ *  selection snapped back to sub-block 0's short form, the scroll
+ *  root lost its height and threw the reader back up — unable to
+ *  read the very content they scrolled to). Hover only PREVIEWS
+ *  while auto follows (§4.1: clicking a concrete row or chip pins;
+ *  clicking auto is the only way back). */
 const hoveredPartition = ref<number | null>(null)
-const selectedPartitionIndex = computed(() => hoveredPartition.value ?? 0)
+const pinnedPartition = ref<{ mbIndex: number; i: number } | null>(null)
+// A new sample's partitions are its own — the pin never leaks
+// across samples (the mbIndex would name a different macroblock).
+watch(model, () => {
+  pinnedPartition.value = null
+})
+
+/** The pin, validated against the current anatomy (null = auto:
+ * nothing pinned). Tied to the macroblock it was pinned on — the
+ * anatomy moving elsewhere releases it (a partition index on a
+ * macroblock it doesn't belong to would be a lie). */
+const pinnedPartitionIndex = computed<number | null>(() => {
+  const pin = pinnedPartition.value
+  if (pin === null) return null
+  const mb = anatomyMb.value
+  if (!mb?.inter || mb.mbIndex !== pin.mbIndex || pin.i >= mb.inter.partitions.length) return null
+  return pin.i
+})
+
+function pinPartition(i: number): void {
+  const mb = anatomyMb.value
+  if (!mb?.inter) return
+  pinnedPartition.value = { mbIndex: mb.mbIndex, i }
+}
+
+/** The auto default: the FIRST sub-block with an actual prediction
+ *  to show, never index 0 for its own sake — a sub-block whose
+ *  slot resolves to nothing (a DIRECT sub with an unused list)
+ *  must not make the default view the empty one. */
+const autoPartitionIndex = computed(() => {
+  const mb = anatomyMb.value
+  if (!mb?.inter) return 0
+  const parts = mb.inter.partitions
+  for (let i = 0; i < parts.length; i++) {
+    if (refEntryOf(parts[i]!)) return i
+  }
+  return 0
+})
+
+const selectedPartitionIndex = computed(
+  () => pinnedPartitionIndex.value ?? hoveredPartition.value ?? autoPartitionIndex.value,
+)
 
 /** The anatomy MB's selected partition's rect (the geometry the
  *  landing and interpolation views share). */
@@ -376,15 +442,26 @@ const interpTrace = computed(() => {
   const mb = anatomyMb.value
   const rect = selectedRect.value
   if (!mb?.inter || !rect) return null
-  const r = refs.value
-  if (!r) return null
-  const p = rect.part
-  const arr = p.list === 1 ? r.list1 : r.list0
-  const frame = arr[p.refIdx]?.frame
-  if (!frame) return null
-  const trace = lumaInterpolationTrace(frame, rect.x, rect.y, p.mvX, p.mvY)
+  const entry = refEntryOf(rect.part)
+  if (!entry) return null
+  const pic = entry.frame.frame
+  const trace = lumaInterpolationTrace(pic, rect.x, rect.y, rect.part.mvX, rect.part.mvY)
   if (!trace) return null
-  return { trace, pic: frame, part: p, rect, list: p.list as 0 | 1, poc: arr[p.refIdx]?.poc ?? null }
+  return { trace, pic, part: rect.part, rect, list: entry.list, poc: entry.frame.poc ?? null }
+})
+
+/** Why the interpolation slot shows its deactivated placeholder —
+ *  the honest reason, from the record (the slot NEVER unmounts on
+ *  an inter macroblock: it deactivates and names why — §4.2). */
+const interpNoTraceReason = computed<string | null>(() => {
+  const mb = anatomyMb.value
+  const rect = selectedRect.value
+  if (!mb?.inter || !rect) return null
+  const p = rect.part
+  if (p.refIdx < 0) {
+    return 'this sub-block is DIRECT-derived and uses neither list — the derived reference index is LIST_NOT_USED (−1); §8.4.11.2 infers every prediction sample as 128, no filter runs'
+  }
+  return `list ${p.list === 1 ? 1 : 0}'s slot ${p.refIdx} has no picture in the buffer — no samples to read`
 })
 
 /** The interpolation grid: the reference samples around the
@@ -512,18 +589,10 @@ function onLandingHover(pos: { x: number; y: number } | null): void {
 type AvcLanding = { list: 0 | 1; frame: typeof model.value extends never ? never : NonNullable<typeof refs.value>['list0'][number] }
 
 function landingOf(mb: AvcMbModes): AvcLanding | null {
-  const r = refs.value
-  if (!r || !mb.inter) return null
+  if (!mb.inter) return null
   const parts = mb.inter.partitions
-  const i = Math.min(selectedPartitionIndex.value, parts.length - 1)
-  const p = parts[i]
-  if (!p) return null
-  const list: 0 | 1 = p.list === 0 ? 0 : 1
-  const arr = list === 0 ? r.list0 : r.list1
-  const refIdx = p.list === 1 ? p.refIdx : list === 0 ? p.refIdx : p.l1?.refIdx ?? 0
-  const entry = arr[refIdx]
-  if (!entry?.frame) return null
-  return { list, frame: entry }
+  const p = parts[Math.min(selectedPartitionIndex.value, parts.length - 1)]
+  return p ? refEntryOf(p) : null
 }
 
 /** The landing the cursor implies: the anatomy MB's selected
@@ -576,6 +645,9 @@ const landingNote = computed(() => {
   }
   if (anatomyMb.value && !anatomyMb.value.inter) {
     return 'this macroblock is intra-coded — it references nothing; the last landing stays, dimmed'
+  }
+  if (anatomyMb.value?.inter && landingRef.value === null) {
+    return 'the selected sub-block uses no reference (LIST_NOT_USED — its prediction is inferred as 128); the last landing stays, dimmed'
   }
   return 'the cursor is between macroblocks (a row or header step) — the last landing stays, dimmed'
 })
@@ -823,17 +895,26 @@ const canvasView = ref<'vector' | 'landing'>('vector')
       <span class="ml-auto mt-6 font-mono text-[10px] text-slate-500">this picture: POC {{ model.refs.currentPoc }}</span>
     </div>
 
-    <!-- The anatomy: the pinned (or decoding) macroblock. -->
-    <div v-if="anatomyMb?.inter" class="rounded-xl border border-slate-700/70 bg-slate-900/50 p-3" data-testid="avc-motion-anatomy">
+    <!-- The anatomy: the pinned (or decoding) macroblock. ONE card —
+         an intra macroblock DEACTIVATES the body (the same frame, a
+         note naming why, a stable min-height), it never collapses
+         the card away (a one-line intra box here once shrank the
+         scroll root mid-read and threw the reader back up). -->
+    <div v-if="anatomyMb" class="rounded-xl border border-slate-700/70 bg-slate-900/50 p-3" data-testid="avc-motion-anatomy">
       <div class="mb-2 flex items-baseline justify-between">
         <h4 class="text-[12px] font-semibold text-slate-300">
           MB ({{ anatomyMb.mbRow }},{{ anatomyMb.mbCol }})
-          — {{ anatomyMb.inter.skip ? 'P_Skip' : anatomyMb.inter.partition }}
+          — <template v-if="anatomyMb.inter">{{ anatomyMb.inter.skip ? 'P_Skip' : anatomyMb.inter.partition }}</template><template v-else>intra-coded</template>
           <span v-if="pinnedMb !== null" class="ml-1 text-[10px] font-normal text-amber-500">(pinned — click the map again to unpin)</span>
         </h4>
         <span class="font-mono text-[10px] text-slate-500">qp {{ anatomyMb.qpY }}</span>
       </div>
-      <div class="overflow-x-auto">
+      <template v-if="anatomyMb.inter">
+      <!-- The table keeps a four-row minimum (the common partition
+           counts 1–4): a 16×16 MB's single row must not shrink the
+           card under an 8×8 MB's four (rare 4×4 sub-splits grow past
+           it — honest data, explicitly walked to). -->
+      <div class="min-h-[9rem] overflow-x-auto">
         <table class="w-full border-collapse font-mono text-[10px]">
           <thead>
             <tr class="text-left text-slate-500">
@@ -854,13 +935,24 @@ const canvasView = ref<'vector' | 'landing'>('vector')
               v-for="(p, i) of anatomyMb.inter.partitions"
               :key="i"
               class="cursor-pointer"
-              :class="selectedPartitionIndex === i ? 'text-slate-200 bg-slate-800/60' : 'text-slate-400 hover:bg-slate-800/40'"
+              :class="
+                pinnedPartitionIndex === i
+                  ? 'bg-sky-600 text-white'
+                  : selectedPartitionIndex === i
+                    ? 'bg-sky-950/40 text-sky-100 ring-1 ring-inset ring-sky-500'
+                    : 'text-slate-400 hover:bg-slate-800/40'
+              "
+              :title="pinnedPartitionIndex === i ? 'pinned — click auto to follow the hover again' : 'click to pin this sub-block — the interpolation view follows the pin, so scrolling never changes it'"
+              @click="pinPartition(i)"
               @mouseenter="hoveredPartition = i"
               @mouseleave="hoveredPartition = null"
             >
               <td class="px-2 py-1" :class="p.list === 0 || p.l1 ? 'text-amber-400' : 'text-sky-400'">{{ p.w4 * 4 }}×{{ p.h4 * 4 }}@{{ p.raster }}</td>
               <td class="px-2 py-1">{{ p.list === 0 && p.l1 ? '0+1 (bipred)' : p.list === 1 ? '1' : '0' }}</td>
-              <td class="px-2 py-1">{{ p.list === 1 ? p.refIdx : p.refIdx }}<span v-if="p.l1"> + {{ p.l1.refIdx }}@L1</span><span class="text-slate-600"> (POC {{ refPoc(p.list === 1 ? 1 : 0, p.refIdx) }})</span></td>
+              <td class="px-2 py-1">
+                <template v-if="p.refIdx < 0"><span class="text-slate-500">LIST_NOT_USED (prediction = 128)</span></template>
+                <template v-else>{{ p.refIdx }}<span v-if="p.l1"> + {{ p.l1.refIdx }}@L1</span><span class="text-slate-600"> (POC {{ refPoc(p.list === 1 ? 1 : 0, p.refIdx) }})</span></template>
+              </td>
               <td class="px-2 py-1">{{ p.mvX }},{{ p.mvY }}<span v-if="p.l1" class="text-sky-500"> / {{ p.l1.mvX }},{{ p.l1.mvY }}</span></td>
               <td class="px-2 py-1">{{ p.direct ? '—' : `${p.mvdX},${p.mvdY}` }}<span v-if="p.l1" class="text-sky-500"> / {{ p.l1.mvdX }},{{ p.l1.mvdY }}</span></td>
               <td class="px-2 py-1" :title="RULE_NAMES[p.mvp.rule] ?? p.mvp.rule">{{ p.mvp.rule }}</td>
@@ -872,11 +964,46 @@ const canvasView = ref<'vector' | 'landing'>('vector')
           </tbody>
         </table>
       </div>
+      <!-- The sub-block selector (the §4.1 follow/pin pattern):
+           concrete chips always pin, the auto chip is the only way
+           back, and while auto follows the followed chip carries the
+           outline (border + text, no fill) — a manual pin is the
+           full fill. Left-aligned, auto leftmost: the count changes
+           with the macroblock, so growth must stay leftward (§4.2). -->
+      <div class="mt-2 flex flex-wrap items-center gap-1" data-testid="avc-motion-partition-chips">
+        <AutoFollowChip
+          :active="pinnedPartitionIndex === null"
+          active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+          idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
+          title="Follow the hovered sub-block, else the first one with a prediction"
+          @select="pinnedPartition = null"
+        />
+        <button
+          v-for="(p, i) of anatomyMb.inter.partitions"
+          :key="i"
+          type="button"
+          class="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+          :class="
+            pinnedPartitionIndex === i
+              ? 'border-sky-500 bg-sky-600 text-white'
+              : selectedPartitionIndex === i
+                ? 'border-sky-500 bg-transparent text-sky-300'
+                : 'border-transparent bg-slate-800 text-slate-400 hover:bg-slate-700'
+          "
+          :data-testid="`avc-motion-partition-chip-${i}`"
+          :title="pinnedPartitionIndex === i ? 'pinned — click auto to follow the hover again' : 'pin this sub-block (the interpolation view follows it while you scroll)'"
+          @click="pinPartition(i)"
+        >
+          {{ p.w4 * 4 }}×{{ p.h4 * 4 }}@{{ p.raster }}
+        </button>
+      </div>
       <p class="mt-2 text-[10px] leading-relaxed text-slate-500">
         mv = mvp + mvd (both in quarter-pels): the prediction comes from the neighbors —
         <span class="text-slate-400">{{ RULE_NAMES[anatomyMb.inter.partitions[0]?.mvp.rule ?? ''] ?? '' }}</span>.
         The phase column is the sub-pel position between reference samples: 0/0 copies whole samples,
         2/2 needs the six-tap half-pel filter, odd phases average the two nearest half-pel positions.
+        Click a row (or a chip) to PIN a sub-block — the interpolation view follows the pin,
+        not the hover, so scrolling the mouse off the row never changes it mid-read.
       </p>
 
       <!-- The interpolation view: the derivation of the SELECTED
@@ -884,19 +1011,28 @@ const canvasView = ref<'vector' | 'landing'>('vector')
            Wiener with the real reference samples at the exact
            quarter-pel phase (computed by the decoder's own motion
            library, pinned against mcLumaBlock by a test). Follows
-           the anatomy's partition selection (hover a row). -->
-      <div
-        v-if="interpTrace && interpGrid"
-        class="mt-3 rounded-lg border border-slate-700/70 bg-slate-950/40 p-3"
-        data-testid="avc-motion-interpolation"
-      >
+           the sub-block selection (the pin, else the hover, else
+           the first sub-block with a prediction). The slot NEVER
+           unmounts on an inter macroblock — a selected sub-block
+           without a derivation DEACTIVATES with a note naming why
+           (§4.2), and the body's min-height is the TALL form's, so
+           switching sub-blocks (a phase-0 copy is three lines; a 2D
+           six-tap the full 7×7 grid and its derivation) never moves
+           what sits below it (the reported bug: the tall form
+           collapsed back to sub-block 0's short copy form the
+           moment scrolling moved the mouse off the row, and the
+           scroll root threw the reader back up). -->
+      <div class="mt-3 rounded-lg border border-slate-700/70 bg-slate-950/40 p-3" data-testid="avc-motion-interpolation">
         <h4 class="mb-2 text-xs font-bold text-slate-300">
           interpolation — partition {{ selectedPartitionIndex }} of {{ anatomyMb!.inter!.partitions.length }}
-          <span class="font-normal text-slate-500">
+          <span v-if="interpTrace" class="font-normal text-slate-500">
             ({{ interpTrace.part.w4 * 4 }}×{{ interpTrace.part.h4 * 4 }} at ({{ interpTrace.rect.x }},{{ interpTrace.rect.y }}),
             list {{ interpTrace.list }} ref {{ interpTrace.part.refIdx }}, POC {{ interpTrace.poc }})
           </span>
+          <span v-else class="font-normal text-slate-600">— no derivation for this sub-block</span>
         </h4>
+        <div class="min-h-[27rem]">
+        <template v-if="interpTrace && interpGrid">
         <p v-if="interpTrace.trace.kind === 'copy'" class="text-[11px] text-slate-400">
           phase 0/0 — whole-sample motion in both axes: the prediction sample IS the reference sample
           at ({{ interpTrace.trace.refX }}, {{ interpTrace.trace.refY }}) = {{ interpTrace.trace.result }}.
@@ -988,10 +1124,37 @@ const canvasView = ref<'vector' | 'landing'>('vector')
             </p>
           </div>
         </div>
+        </template>
+        <!-- The deactivated branch: the slot NEVER unmounts (the
+             body keeps its min-height), the note names why from
+             the record. -->
+        <div
+          v-else
+          class="flex h-full items-center justify-center rounded-lg border border-slate-800 bg-slate-900/30 p-3 text-center"
+          data-testid="avc-motion-interpolation-empty"
+        >
+          <p class="max-w-[36rem] text-[11px] leading-relaxed text-slate-500">{{ interpNoTraceReason }}</p>
+        </div>
+        </div>
       </div>
-    </div>
-    <div v-else-if="anatomyMb" class="rounded-xl border border-slate-700/70 bg-slate-900/50 p-3 text-[11px] text-slate-500" data-testid="avc-motion-anatomy-intra">
-      MB ({{ anatomyMb.mbRow }},{{ anatomyMb.mbCol }}) is intra-coded — it predicts from its own frame's neighbors, no motion.
+      </template>
+      <!-- The intra branch: the SAME card frame, the body deactivated
+           (dimmed, a stable min-height so the card never collapses
+           mid-scroll — the one-line box this replaces once shrank
+           the scroll root and threw the reader up). The min-height
+           matches the inter body's stable size (the four-row table
+           minimum + the interpolation slot's tall-form minimum). -->
+      <div
+        v-else
+        class="flex min-h-[47.25rem] items-center justify-center rounded-lg border border-slate-800 bg-slate-900/30 p-3 text-center"
+        data-testid="avc-motion-anatomy-intra"
+      >
+        <p class="max-w-[36rem] text-[11px] leading-relaxed text-slate-500">
+          MB ({{ anatomyMb.mbRow }},{{ anatomyMb.mbCol }}) is intra-coded — it predicts from its own
+          frame's neighbors, no motion. The motion anatomy stays here, deactivated, while the cursor
+          is on this macroblock.
+        </p>
+      </div>
     </div>
     </div>
   </div>
