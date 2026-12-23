@@ -43,7 +43,7 @@ const model = computed(() => fileStore.activeAvcFrame)
  *  the info line and the canvas below it must not move); an open I
  *  frame shows the "references nothing" note instead. */
 const trackHasInter = computed(() =>
-  (mp4.value?.videoTrack?.samples ?? []).some((s) => s.sliceKind === 'P' || s.sliceKind === 'B'),
+  (fileStore.activeAvcVideoTrack?.track.samples ?? []).some((s) => s.sliceKind === 'P' || s.sliceKind === 'B'),
 )
 
 /** The pinned reference (the chips here and the Motion tab's DPB
@@ -103,11 +103,7 @@ const pinnedRefImage = computed(() => {
 
 /** The container model — the strip lists the video track's samples,
  *  not just the open one. */
-const mp4 = computed(() => {
-  const m = fileStore.model
-  return m?.kind === 'mp4' ? m : null
-})
-const frameStripSamples = computed(() => mp4.value?.videoTrack?.samples ?? [])
+const frameStripSamples = computed(() => fileStore.activeAvcVideoTrack?.track.samples ?? [])
 /** A chunked-async open in flight (far frames): its chip shows the
  *  outline state until the decode completes and the fill moves. */
 const pendingSampleIndex = computed(() => fileStore.avcDecodeProgress?.sampleIndex ?? -1)

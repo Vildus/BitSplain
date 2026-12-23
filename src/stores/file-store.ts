@@ -20,6 +20,7 @@ import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
 import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
+import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -148,6 +149,11 @@ export const useFileStore = defineStore('file', () => {
   const activeAvcSample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
   const activeAvcFrame = ref<import('@/lib/mp4/mp4-model').AvcFrameModel | null>(null)
   const activeAvcSampleIndex = ref(-1)
+  /** MP4/AVC only: WHICH video track the AVC decode serves (the
+   *  sidebar's track selection, the player's and the AVC tabs'). The
+   *  single-video-track files pin it to 0 at load; a multi-track file
+   *  follows the sidebar's track clicks. */
+  const activeAvcTrackIndex = ref(0)
   /** MP4 only: the Image tab's pinned REFERENCE view — which of the
    *  open frame's reference pictures the Image tab shows instead of
    *  the frame itself (the ref-role chips and the Motion tab's DPB
@@ -395,6 +401,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
+    activeAvcTrackIndex.value = 0
     avcRefView.value = null
     avcPlayToken++
     avcPlayRange.value = null
@@ -719,30 +726,40 @@ export const useFileStore = defineStore('file', () => {
    * pictures) decodes in CHUNKS with the progress state, so the UI
    * stays responsive and says what it is doing.
    */
-  function openAvcSampleAt(sampleIndex: number): void {
+  function openAvcSampleAt(sampleIndex: number, trackIndex = activeAvcTrackIndex.value): void {
     const m = model.value
     const raw = bytes.value
     if (m?.kind !== 'mp4' || !raw) return
+    // The sample list is the ACTIVE track's: a track switch that
+    // arrives with a pending open drops the old scope first.
+    if (trackIndex !== activeAvcTrackIndex.value) {
+      activeAvcSample.value = null
+      activeAvcFrame.value = null
+      activeAvcSampleIndex.value = -1
+      avcRefView.value = null
+      activeAvcTrackIndex.value = trackIndex
+    }
+    const track = avcVideoTracks.value[trackIndex]?.track
     let closureSize = 0
     try {
-      closureSize = avcReferenceClosure(m, raw, sampleIndex).length
+      closureSize = avcReferenceClosure(m, raw, sampleIndex, track).length
     } catch {
       closureSize = 0 // the closure walk itself failed — let the sync open report it
     }
     if (closureSize > SYNC_CLOSURE_LIMIT) {
-      void openAvcSampleAtAsync(m, raw, sampleIndex, closureSize)
+      void openAvcSampleAtAsync(m, raw, sampleIndex, closureSize, track)
       return
     }
     // Any new open supersedes an in-flight chunked one (its late
     // completion is dropped; it clears only its own progress).
     avcDecodeToken++
-    openAvcSampleAtSync(m, raw, sampleIndex)
+    openAvcSampleAtSync(m, raw, sampleIndex, track)
   }
 
   /** The synchronous open (small closures; the historical behavior). */
-  function openAvcSampleAtSync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number): void {
+  function openAvcSampleAtSync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, track?: import('@/lib/mp4/decode-mp4').Mp4Track): void {
     try {
-      const opened = openAvcSample(m, raw, sampleIndex)
+      const opened = openAvcSample(m, raw, sampleIndex, track)
       activeAvcSample.value = opened.steps
       activeAvcFrame.value = opened.frame
       activeAvcSampleIndex.value = sampleIndex
@@ -772,19 +789,19 @@ export const useFileStore = defineStore('file', () => {
    *  it needs is now cached, so it is fast. A newer click (or
    *  closing the sample) supersedes an in-flight open — its result
    *  is dropped. */
-  async function openAvcSampleAtAsync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, closureSize: number): Promise<void> {
+  async function openAvcSampleAtAsync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, closureSize: number, track?: import('@/lib/mp4/decode-mp4').Mp4Track): Promise<void> {
     const token = ++avcDecodeToken
     avcDecodeProgress.value = { done: 0, total: closureSize, sampleIndex, token }
     try {
       await decodeAvcReferenceClosure(m, raw, sampleIndex, (done, total) => {
         if (token === avcDecodeToken) avcDecodeProgress.value = { done, total, sampleIndex, token }
-      })
+      }, track)
       if (token !== avcDecodeToken) {
         if (avcDecodeProgress.value?.token === token) avcDecodeProgress.value = null
         return // superseded
       }
       avcDecodeProgress.value = null
-      openAvcSampleAtSync(m, raw, sampleIndex)
+      openAvcSampleAtSync(m, raw, sampleIndex, track)
     } catch (error) {
       if (token !== avcDecodeToken) {
         if (avcDecodeProgress.value?.token === token) avcDecodeProgress.value = null
@@ -847,7 +864,7 @@ export const useFileStore = defineStore('file', () => {
         if (token !== avcPlayToken) return // superseded
         const sampleIndex = track.presentationOrder[d]!
         if (!avcPlayPictures.value.has(sampleIndex)) {
-          avcPlayPictures.value.set(sampleIndex, ensureAvcPicture(m, raw, sampleIndex))
+          avcPlayPictures.value.set(sampleIndex, ensureAvcPicture(m, raw, sampleIndex, track))
           triggerRef(avcPlayPictures)
         }
         avcPlayProgress.value = { done: d - s + 1, total: len, token }
@@ -911,6 +928,64 @@ export const useFileStore = defineStore('file', () => {
 
   /** MP4 only: did the current sample open decode cleanly? */
   const avcSampleOk = computed(() => activeAvcSampleIndex.value >= 0)
+  /** MP4/AVC only: select a video track (the sidebar's track row
+   *  click). Clears any open sample scope — the samples belong to
+   *  the track. */
+  function selectAvcTrack(trackIndex: number): void {
+    if (trackIndex === activeAvcTrackIndex.value) return
+    avcDecodeToken++
+    avcDecodeProgress.value = null
+    avcOpenError.value = null
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+    activeAvcTrackIndex.value = trackIndex
+  }
+
+  /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
+   *  the current scope path, most general first. The LAST crumb is
+   *  where you are; clicking an earlier one pops the scope. */
+  const scopeTrail = computed(() => {
+    const m = model.value
+    if (!m) return []
+    const crumbs: { label: string; level: 'file' | 'container' | 'track' | 'sample'; sampleIndex: number }[] = [
+      { label: m.fileName, level: 'file', sampleIndex: -1 },
+    ]
+    if (m.kind === 'mp4') {
+      const track = activeAvcVideoTrack.value?.track
+      if (track) {
+        const codec = mp4SampleEntryCodec(track.sampleType)
+        crumbs.push({
+          label: `${track.handler === 'vide' ? 'Video' : 'Audio'} track #${track.id} (${codec.label})`,
+          level: 'track',
+          sampleIndex: -1,
+        })
+        if (activeAvcSampleIndex.value >= 0) {
+          crumbs.push({ label: `sample ${activeAvcSampleIndex.value + 1}`, level: 'sample', sampleIndex: activeAvcSampleIndex.value })
+        }
+      }
+    }
+    return crumbs
+  })
+
+  const avcVideoTracks = computed(() => {
+    const m = model.value
+    if (m?.kind !== 'mp4') return []
+    return m.tracks
+      .map((t, i) => ({ track: t, index: i }))
+      .filter(({ track }) => track.handler === 'vide' && !!track.avcC)
+  })
+  /** MP4/AVC only: the ACTIVE video track (the sidebar's selection;
+   *  defaults to the first). Clamped at read time so a file change
+   *  can never point past its tracks. */
+  const activeAvcVideoTrack = computed(() => {
+    const tracks = avcVideoTracks.value
+    if (tracks.length === 0) return null
+    return tracks[Math.min(activeAvcTrackIndex.value, tracks.length - 1)]!
+  })
 
   /** MP4 only: is the open sample's slice CABAC-coded? (The codes tab
    *  dispatches on this — the arithmetic view vs the VLC view.) */
@@ -1091,9 +1166,14 @@ export const useFileStore = defineStore('file', () => {
     decodeAvcPlayRange,
     avcPlayGo,
     avcPlaySetPlaying,
+    avcVideoTracks,
+    activeAvcVideoTrack,
+    selectAvcTrack,
+    scopeTrail,
     closeAvcSample,
     activeAvcFrame,
     activeAvcSampleIndex,
+    activeAvcTrackIndex,
     avcRefView,
     pinAvcRef,
     clearAvcRefView,

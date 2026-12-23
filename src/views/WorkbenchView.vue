@@ -46,6 +46,7 @@ import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
 import AvcPlaybackPanel from '@/components/panels/AvcPlaybackPanel.vue'
+import ScopeTrail from '@/components/ScopeTrail.vue'
 import AvcContextsPanel from '@/components/panels/AvcContextsPanel.vue'
 import AvcDctPanel from '@/components/panels/AvcDctPanel.vue'
 import BrotliPanel from '@/components/panels/BrotliPanel.vue'
@@ -268,6 +269,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </aside>
 
       <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <!-- The global breadcrumb bar (the container revolution's
+             navigation): file › container › track › sample, one trail
+             for every format, fixed height (§4.2). -->
+        <ScopeTrail />
         <nav
           class="flex shrink-0 gap-1 border-b border-slate-800 bg-slate-950/90 px-4 py-2 backdrop-blur"
           data-testid="tab-bar"

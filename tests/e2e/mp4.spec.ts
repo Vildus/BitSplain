@@ -74,7 +74,7 @@ test.describe('MP4 files', () => {
 
     // A subsequent open of the I frame clears nothing (both stay
     // working — the shared picture cache).
-    await page.getByTestId('mp4-back-to-container').click()
+    await page.locator('[data-testid^="scope-trail-"]').first().click()
     await page.locator('[data-testid="mp4-sample-0"]').click()
     await expect(page.getByTestId('mp4-open-error')).toHaveCount(0)
   })
@@ -104,8 +104,8 @@ test.describe('MP4 files', () => {
     expect(steps.types).toContain('avc:cavlc') // one hot step per VLC read
     expect(steps.types).not.toContain('mp4:box') // the container is gone
     // The breadcrumb returns to the container scope.
-    await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
-    await page.getByTestId('mp4-back-to-container').click()
+    await expect(page.getByTestId('scope-trail')).toBeVisible()
+    await page.locator('[data-testid^="scope-trail-"]').first().click()
     const containerTypes = await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }
@@ -347,7 +347,7 @@ test.describe('MP4 files', () => {
     expect(steps.types).toContain('avc:row') // the reconstruction rows
     expect(steps.types).not.toContain('avc:cavlc') // CABAC, not VLC
     expect(steps.types).not.toContain('mp4:box') // the container is gone
-    await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
+    await expect(page.getByTestId('scope-trail')).toBeVisible()
 
     // The Image tab paints the reconstructed frame row by row —
     // scrub to the LAST row step: all rows composed.
@@ -841,6 +841,34 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-view-caption')).toContainText('the reference picture — list 0 slot 0')
   })
 
+  test('the container revolution: tracks with codec chips, selection, and the global trail', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-baseline').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The tracks section: the video track's codec chip names the
+    // codec and says it is decodable.
+    await expect(page.getByTestId('mp4-track-0')).toContainText('video')
+    await expect(page.getByTestId('mp4-track-0')).toContainText('H.264 / AVC')
+    await expect(page.getByTestId('mp4-track-0')).toContainText('decodable')
+
+    // The global trail: file › track with NO sample open, and the
+    // sample level lands when a sample opens.
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('scope-trail')).toContainText('Video track #1 (H.264 / AVC)')
+    await expect(page.getByTestId('scope-trail')).not.toContainText('sample 1')
+    await page.getByTestId('avc-play-decode').click()
+    await expect(page.getByTestId('avc-play-status')).toContainText('pictures decoded', { timeout: 10_000 })
+    await page.getByTestId('avc-thumb-0').click()
+    await expect(page.getByTestId('tab-image')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('scope-trail')).toContainText('sample 1')
+
+    // Clicking the file crumb pops back to the container scope.
+    await page.locator('[data-testid="scope-trail-file-0"]').click()
+    await expect(page.getByTestId('tab-bar')).toBeVisible()
+    await expect(page.getByTestId('overview-panel')).toBeVisible()
+  })
+
   test('the Playback tab: exists right after load, silent decode, thumbnails, the jump (S5)', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-cabac').click()
@@ -923,7 +951,7 @@ test.describe('MP4 files', () => {
     await page.getByTestId('avc-thumb-1').click()
     await expect(page.getByTestId('tab-image')).toHaveClass(/bg-sky-600/)
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
-    await expect(page.getByTestId('mp4-back-to-container')).toBeVisible()
+    await expect(page.getByTestId('scope-trail')).toBeVisible()
     await expect(page.getByTestId('avc-view-caption')).toContainText('final picture')
     // The timeline walks the opened sample's own steps (video sample
     // 3, a B frame).

@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 
 import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
+import ScopeTrail from '@/components/ScopeTrail.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -154,5 +155,45 @@ describe('Mp4Sidebar — the IDR truth vs the container\'s sync table', () => {
     const inter = track.samples.find((s) => !s.idr)!
     const interRow = wrapper.find(`[data-testid="mp4-sample-${inter.index}"]`)
     expect(interRow.classes().join(' ')).not.toContain('border-sky-800')
+  })
+})
+
+describe('Mp4Sidebar — the tracks section (the container revolution)', () => {
+  it('lists tracks with codec chips, and selecting the video track scopes the samples', async () => {
+    const { pinia } = setup()
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The track rows: one per track, the codec chip labeled with the
+    // registry's name, the supported one carrying the decodable note.
+    const track0 = wrapper.find('[data-testid="mp4-track-0"]')
+    expect(track0.exists()).toBe(true)
+    expect(track0.text()).toContain('video')
+    expect(track0.text()).toContain('H.264 / AVC')
+    expect(track0.text()).toContain('decodable')
+    expect(track0.text()).toContain('samples')
+    // Clicking it selects the track: the sample list below is the
+    // selected track's (the store's active track).
+    await track0.trigger('click')
+    const fileStore = useFileStore()
+    expect(fileStore.activeAvcTrackIndex).toBe(0)
+    expect(fileStore.activeAvcVideoTrack).not.toBeNull()
+    // The samples still list (the selected track's).
+    expect(wrapper.find('[data-testid="mp4-sample-0"]').exists()).toBe(true)
+  })
+
+  it('the global breadcrumb trail gains the sample level on open', async () => {
+    const { fileStore } = setup()
+    fileStore.openAvcSampleAt(1)
+    const wrapper = mount(ScopeTrail)
+    await nextTick()
+    const crumbs = wrapper.findAll('[data-testid^="scope-trail-"]')
+    expect(crumbs.length).toBe(3)
+    expect(crumbs[0]!.text()).toContain('.mp4')
+    expect(crumbs[1]!.text()).toContain('Video track')
+    expect(crumbs[2]!.text()).toContain('sample 2')
+    // Clicking the file crumb closes the sample scope (back to the
+    // container).
+    await crumbs[0]!.trigger('click')
+    expect(fileStore.activeAvcSampleIndex).toBe(-1)
   })
 })

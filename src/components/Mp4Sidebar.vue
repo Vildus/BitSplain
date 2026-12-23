@@ -10,6 +10,7 @@ import { computed, ref } from 'vue'
 import Mp4BoxRow from '@/components/Mp4BoxRow.vue'
 import type { Mp4BoxNode } from '@/lib/mp4/decode-mp4'
 import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
+import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -44,6 +45,53 @@ function fmtTime(ticks: number, timescale: number): string {
 }
 
 /** Open a sync sample's AVC decode (the scope becomes its steps). */
+/** The codec capability of a track (the registry's view). */
+function trackCodec(t: { sampleType: string }) {
+  return mp4SampleEntryCodec(t.sampleType)
+}
+function codecLabel(t: { sampleType: string }): string {
+  return trackCodec(t).label
+}
+function codecChipClass(t: { sampleType: string }): string {
+  const codec = trackCodec(t)
+  return codec.supported
+    ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
+    : 'border-slate-700 bg-slate-900 text-slate-400'
+}
+function trackClickable(t: { handler: string; sampleType: string }): boolean {
+  const codec = trackCodec(t)
+  return codec.supported && (t.handler === 'vide' || t.handler === 'soun')
+}
+function trackRowClass(t: { handler: string; sampleType: string }, i: number): string {
+  const active = i === fileStore.activeAvcTrackIndex
+  if (trackClickable(t)) {
+    return active
+      ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+      : 'border-slate-700 text-slate-300 hover:border-sky-600 hover:bg-slate-800/40'
+  }
+  return 'border-slate-800 text-slate-500'
+}
+function trackTooltip(t: { handler: string; sampleType: string; id: number; samples: unknown[] }): string {
+  const codec = trackCodec(t)
+  if (codec.supported) {
+    return `track #${t.id} — ${codec.label}, decodable: click to select it (its samples open below, the player plays it)`
+  }
+  return `track #${t.id} — ${codec.label}: ${codec.note ?? 'not decodable'}`
+}
+function trackDurationSec(t: { samples: { timeStart: number; duration: number }[]; timescale: number }): number {
+  if (t.samples.length === 0 || t.timescale <= 0) return 0
+  const last = t.samples[t.samples.length - 1]!
+  return (last.timeStart + last.duration) / t.timescale
+}
+/** Select a track (the sidebar's row click): the sample list below
+ *  and the player follow. Unsupported tracks don't get here (the
+ *  button is disabled). */
+function selectTrack(i: number): void {
+  timeline.pause()
+  fileStore.selectAvcTrack(i)
+  timeline.goTo(0)
+}
+
 function openSample(index: number): void {
   timeline.pause()
   fileStore.openAvcSampleAt(index)
@@ -53,13 +101,8 @@ function openSample(index: number): void {
   if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
 }
 
-/** Return to the container scope. */
-function backToContainer(): void {
-  fileStore.closeAvcSample()
-  timeline.goTo(0)
-}
-
-const videoSamples = computed(() => model.value?.videoTrack?.samples ?? [])
+const videoSamples = computed(() => fileStore.activeAvcVideoTrack?.track.samples ?? [])
+const activeTimescale = computed(() => fileStore.activeAvcVideoTrack?.track.timescale ?? 0)
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 
 /** The keyframe commentary for a sample row's tooltip — the
@@ -109,19 +152,6 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
 <template>
   <nav data-testid="mp4-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
     <template v-if="model">
-      <!-- The breadcrumb back to the container scope (an open sample
-           REPLACES the container steps). -->
-      <section v-if="fileStore.activeAvcSampleIndex >= 0">
-        <button
-          type="button"
-          class="w-full rounded border border-sky-800 bg-sky-950/30 px-2 py-1 text-left text-[11px] text-sky-300 transition-colors hover:border-sky-600"
-          data-testid="mp4-back-to-container"
-          title="The sample's steps replaced the container's in the timeline — return to the box walk"
-          @click="backToContainer"
-        >
-          ← back to the container (sample {{ fileStore.activeAvcSampleIndex + 1 }} is open)
-        </button>
-      </section>
       <section v-if="openError">
         <p class="rounded border border-rose-900 bg-rose-950/30 p-2 text-[11px] leading-relaxed text-rose-300" data-testid="mp4-open-error">
           {{ openError }}
@@ -153,14 +183,34 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
         </ul>
       </section>
 
+      <!-- The TRACKS section (the container revolution): one row per
+           track — codec chip with the supported/unsupported badge,
+           duration, sample count. Clicking a SUPPORTED video track
+           selects it (the sample list below and the player follow);
+           an unsupported one is a badge with an honest note, never a
+           silent skip. -->
       <section v-if="model.tracks.length">
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">tracks</h3>
-        <ul class="space-y-0.5">
-          <li v-for="t in model.tracks" :key="t.id" class="font-mono text-[11px] text-slate-400">
-            {{ t.handler }} ({{ t.sampleType || '?' }}) · {{ t.samples.length }} samples ·
-            {{ t.timescale }} ticks/s
-            <span v-if="t.width"> · {{ t.width }}×{{ t.height }}</span>
-            <span v-if="t.avcC"> · avcC ({{ t.avcC.sps.length }} SPS, {{ t.avcC.pps.length }} PPS)</span>
+        <ul class="space-y-1">
+          <li v-for="(t, i) in model.tracks" :key="t.id">
+            <button
+              type="button"
+              class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors"
+              :class="trackRowClass(t, i)"
+              :data-testid="`mp4-track-${i}`"
+              :title="trackTooltip(t)"
+              :disabled="!trackClickable(t)"
+              @click="selectTrack(i)"
+            >
+              <span class="text-slate-300">#{{ t.id }} · {{ t.handler === 'vide' ? 'video' : t.handler === 'soun' ? 'audio' : t.handler }}</span>
+              <span
+                class="ml-1.5 rounded px-1 py-0.5 text-[10px]"
+                :class="codecChipClass(t)"
+              >{{ codecLabel(t) }}</span>
+              <span v-if="trackClickable(t)" class="text-slate-500"> · decodable</span>
+              <span class="text-slate-500"> · {{ trackDurationSec(t).toFixed(2) }} s · {{ t.samples.length.toLocaleString() }} sample{{ t.samples.length === 1 ? '' : 's' }}</span>
+              <span v-if="t.width"> · {{ t.width }}×{{ t.height }}</span>
+            </button>
           </li>
         </ul>
       </section>
@@ -188,7 +238,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
                     : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
               ]"
               :data-testid="`mp4-sample-${s.index}`"
-              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, model.videoTrack!.timescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, activeTimescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
               @click="openSample(s.index)"
             >
               <!-- A PERMANENT marker slot (never appears/disappears —
@@ -199,8 +249,8 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
               >▸</span>{{ s.index + 1 }}
               <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
               <span v-else-if="s.sync" class="text-sky-400">· I</span>
-              <span v-else-if="model.videoTrack?.avcC" class="text-slate-500">· inter</span>
-              · {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s ·
+              <span v-else-if="activeTimescale > 0" class="text-slate-500">· inter</span>
+              · {{ fmtTime(s.timeStart, activeTimescale) }}s ·
               {{ s.size.toLocaleString() }} B
               <span v-if="s.fragmented" class="text-slate-600">· frag</span>
             </button>

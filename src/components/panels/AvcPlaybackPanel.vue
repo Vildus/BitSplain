@@ -23,11 +23,7 @@ const timeline = useTimelineStore()
 const viewStore = useViewStore()
 
 /** The container model — the tab needs no open sample. */
-const mp4 = computed(() => {
-  const m = fileStore.model
-  return m?.kind === 'mp4' ? m : null
-})
-const track = computed(() => mp4.value?.videoTrack ?? null)
+const track = computed(() => fileStore.activeAvcVideoTrack?.track ?? null)
 
 /** The SPS's display dimensions (the conformance-cropped size — what
  * a decoder outputs; the planes are the coded size, the compose below

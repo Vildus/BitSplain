@@ -924,3 +924,95 @@ JM) is now the first move when a real file "diverges". JM 19 builds
 from the Fraunhofer GitLab mirror with `-fcommon` and TRACE=1
 (`ldecod/trace_dec.txt`; headers print one picture early — see
 AGENTS.md §8).
+
+## The container revolution — tracks, codecs, breadcrumbs (PLANNED)
+
+**The vision (user-approved decisions):** decoding a container shows
+ALL its tracks — video and audio — each labeled with its codec and
+whether WE decode it. A supported track is clickable and decodes into
+its own scope; an unsupported one carries an honest badge and becomes
+clickable the moment its decoder lands. Containers and formats are
+separate things, navigated via a GLOBAL breadcrumb bar
+(`file › container › track › sample`). MKV/WebM is the next container:
+a WebM with AV1 video (unsupported chip) and Opus audio (supported —
+clickable into the existing Opus decoder) is the headline demo.
+
+The decisions behind it: WebM demo first (Matroska container + Opus
+decodable; H.264-in-MKV and FLAC-in-MKV wire as v2 steps); a global
+breadcrumb bar above the tab area replacing the per-sidebar back
+buttons; a track-first sidebar (tracks section, then the selected
+track's samples); a track-aware Playback tab (playing the selected
+video track).
+
+### Stage 1 — the capability core (MP4) — LANDED
+
+- **The codec registry** (`src/formats/media-codecs.ts`, NEW):
+  `MediaCodecFamily` ('avc' | 'hevc' | 'av1' | 'vp9' | 'aac' | 'opus'
+  | 'flac' | 'mp3' | 'vorbis' …) and `CODEC_INFO` — label, media
+  kind, `supported`, an honest note for the unsupported ones
+  ("not decoded yet" for planned codecs, "rejected" for out-of-scope).
+  Per-container mappers: MP4 sample-entry fourcc → family (avc1/avc3
+  → avc, av01 → av1, hvc1/hev1 → hevc, mp4a → aac, fLaC → flac,
+  'Opus ' → opus, '.mp3' → mp3); MKV CodecID → family (stage 2, the
+  same module). Every container maps onto the same `MediaTrackView`
+  (kind, codec capability, dimensions/sampleRate, sample count,
+  duration) — MP4 and MKV render identically, and supporting a codec
+  later is a one-line flip that makes every container's chip
+  clickable.
+- **Track-first sidebar** (Mp4Sidebar): a TRACKS section on top — one
+  row per track: `#1 · video · [H.264 — decodable] · 12.3s · 566
+  samples`; unsupported tracks carry a `[AV1 — not decoded yet]`
+  badge and an honest note. Clicking a supported track SELECTS it
+  (a new `activeAvcTrackIndex` in the store); the sample list below
+  is the selected track's.
+- **Global breadcrumb bar** (`ScopeTrail.vue`, above the tab area):
+  `‹file› › MP4 › Video track #1 (H.264) › sample 5`. Built from
+  store scope state; clicking a crumb pops scopes (sample → track →
+  container). Replaces Mp4Sidebar's "back to container" button;
+  other formats' back buttons migrate onto it incrementally. The
+  bar must not shift layout per scope (§4.2 — fixed height, crumbs
+  change content only).
+- **Track-aware player**: `openAvcSampleAt` /
+  `decodeAvcPlayRange` / the Playback tab operate on the SELECTED
+  video track (single-track files behave exactly as today). —
+  LANDED. The AVC model functions take an optional track (defaulting
+  to the first AVC video track — the historical single-track
+  behavior), and the sequence/sim caches key on the TRACK object
+  (two AVC tracks of one file must never share sequence state). The
+  trail carries the codec's registry label
+  (`Video track #1 (H.264 / AVC)`).
+
+### Stage 2 — MKV/WebM
+
+- **EBML/Matroska parser** (`src/lib/mkv/`, NEW): the box-walk step
+  style (`mkv:element`) — EBML header (the `0x1A45DFA3` magic;
+  DocType webm/matroska), Segment → Info (TimestampScale, Duration),
+  Tracks (TrackEntry: number, type, CodecID, CodecPrivate, name/
+  language), Cluster → Timecode + SimpleBlock/BlockGroup with xiph/
+  fixed lacing expanded, Cues/SeekHead skimmed. Exotics rejected by
+  name (attachments, chapters, tags, encrypted, multi-segment).
+  Sample tables built from clusters (the fragmented-mp4 precedent):
+  byte ranges + timestamps + keyframe flags per track.
+- **CodecPrivate gold**: Matroska's AVC CodecPrivate IS an avcC
+  record (splitNals + the whole AVC walk work unchanged); Opus
+  CodecPrivate IS OpusHead. A supported track's decode produces a
+  real format model stored as an active-track scope (the zip
+  `inner` pattern) — the tabs (Audio for Opus, Image/Motion for
+  AVC) dispatch on it, the trail gains the track level, and
+  `file › WebM › Audio track (Opus)` navigates back.
+- **The headline demo**: a WebM with AV1 video (unsupported chip)
+  and Opus audio (clickable → the existing Opus decoder runs on the
+  MKV track's packets — `openOpusPacket` unchanged: packets are byte
+  ranges in the file, the head comes from CodecPrivate).
+- **Corpus + fixture**: ffmpeg-generated webm fixtures (VP9 or AV1
+  + Opus), the ffprobe oracle; a small frozen webm for e2e.
+
+### Stage 3 — the remaining wiring (each verified independently)
+
+- H.264-in-MKV (the avcC reuse — possibly within stage 2 if it
+  stays small, else its own commit).
+- FLAC-in-MKV (`'fLaC' + CodecPrivate + frames` reconstructs a
+  native FLAC stream for the existing decoder) and FLAC-in-MP4
+  (the `fLaC` sample entry).
+- AAC becomes clickable the moment the AAC epic lands — the
+  registry flip.

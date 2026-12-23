@@ -196,7 +196,7 @@ interface AvcSequenceState {
   longTerm: Map<number, AvcSeqFrame>
 }
 
-const sequences = new WeakMap<Mp4FileModel, AvcSequenceState>()
+const sequences = new WeakMap<Mp4Track, AvcSequenceState>()
 
 /** One frame of the metadata simulation (the lazy-open machinery):
  *  everything needed to DECODE the frame on demand without decoding
@@ -247,7 +247,7 @@ interface AvcSim {
   walkedTo: number
 }
 
-const sims = new WeakMap<Mp4FileModel, AvcSim>()
+const sims = new WeakMap<Mp4Track, AvcSim>()
 
 /** The picture cache cap: decoded reference pictures (luma+chroma+
  *  the motion field) are the app's biggest per-frame allocation, and
@@ -428,18 +428,19 @@ export function openAvcSample(
   container: Mp4FileModel,
   bytes: Uint8Array,
   sampleIndex: number,
+  track?: Mp4Track,
 ): { steps: DecodeStep[]; frame: AvcFrameModel } {
-  const track = container.videoTrack
-  if (!track?.avcC) throw new Error('no AVC video track to open samples of')
-  const sample = track.samples[sampleIndex]
-  if (!sample) throw new Error(`sample ${sampleIndex} does not exist (${track.samples.length} samples)`)
+  const t = avcTrackOf(container, track)
+  if (!t.avcC) throw new Error('no AVC video track to open samples of')
+  const sample = t.samples[sampleIndex]
+  if (!sample) throw new Error(`sample ${sampleIndex} does not exist (${t.samples.length} samples)`)
   const steps: DecodeStep[] = []
-  const lengthSize = track.avcC.lengthSizeMinusOne + 1
+  const lengthSize = t.avcC.lengthSizeMinusOne + 1
   const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
   if (nals.length === 0) throw new Error(`sample ${sampleIndex + 1} contains no NAL units`)
-  const sps = track.avcC.parsedSps[0]!
-  const pps = track.avcC.parsedPps[0]!
-  let state = sequences.get(container) ?? newSequenceState()
+  const sps = t.avcC.parsedSps[0]!
+  const pps = t.avcC.parsedPps[0]!
+  let state = sequences.get(t) ?? newSequenceState()
 
   // ---- The reference chain: frames this sample depends on decode
   //      SILENTLY (their pictures cached; their own steps open when
@@ -459,7 +460,7 @@ export function openAvcSample(
     // Keep the shared PICTURE cache (opening frames before this IDR
     // cached their pictures; harmless — nothing after an IDR can
     // reference them, and a cache miss just re-decodes).
-    state.frames = (sequences.get(container) ?? state).frames
+    state.frames = (sequences.get(t) ?? state).frames
   } else {
     // The lazy open (the metadata simulation + the reference
     // closure): the segment's frames are simulated HEADER-ONLY
@@ -471,13 +472,13 @@ export function openAvcSample(
     // comes from the simulation rather than whatever was decoded
     // before, so a backward or repeated click can never see a stale
     // ahead-buffer (the lists are computed, not inherited).
-    const sim = getSim(container, bytes, sampleIndex)
+    const sim = getSim(container, bytes, sampleIndex, t)
     const rec = sim.get(sampleIndex)!
     if (rec.isIdr) {
       state = newSequenceState()
-      state.frames = (sequences.get(container) ?? state).frames
+      state.frames = (sequences.get(t) ?? state).frames
     } else {
-      const shared = sequences.get(container)
+      const shared = sequences.get(t)
       state = newSequenceState()
       state.frames = shared?.frames ?? state.frames
       Object.assign(state, rec.stateBefore)
@@ -487,7 +488,7 @@ export function openAvcSample(
       state.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, state.frames) : e))
     }
   }
-  sequences.set(container, state)
+  sequences.set(t, state)
 
   const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
   const cache = newMotionCache()
@@ -542,7 +543,7 @@ export function openAvcSample(
     steps.push(
       nalStep(
         nal,
-        `video sample ${sampleIndex + 1} of ${track.samples.length} — ${nal.type === 5 ? 'the keyframe (IDR)' : 'a slice'}`,
+        `video sample ${sampleIndex + 1} of ${t.samples.length} — ${nal.type === 5 ? 'the keyframe (IDR)' : 'a slice'}`,
         lengthSize,
       ),
     )
@@ -736,13 +737,14 @@ function decodeFrameSilently(
   bytes: Uint8Array,
   sampleIndex: number,
   state: AvcSequenceState,
+  track?: Mp4Track,
 ): AvcDecodedFrame {
-  const track = container.videoTrack!
-  const sample = track.samples[sampleIndex]!
-  const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+  const t = avcTrackOf(container, track)
+  const sample = t.samples[sampleIndex]!
+  const lengthSize = t.avcC!.lengthSizeMinusOne + 1
   const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
-  const sps = track.avcC!.parsedSps[0]!
-  const pps = track.avcC!.parsedPps[0]!
+  const sps = t.avcC!.parsedSps[0]!
+  const pps = t.avcC!.parsedPps[0]!
   const refField = new MotionField(sps.picWidthInMbs, sps.picHeightInMapUnits)
   const cache = newMotionCache()
 
@@ -873,26 +875,36 @@ function advanceSequenceState(
  *  the frame's active reference lists. The LAZY-OPEN machinery: an
  *  open decodes only the pictures the target actually references
  *  (recursively), not the whole segment. */
-function getSim(container: Mp4FileModel, bytes: Uint8Array, target: number): Map<number, AvcSimFrame> {
-  const track = container.videoTrack!
-  const sps = track.avcC!.parsedSps[0]!
-  const pps = track.avcC!.parsedPps[0]!
+/** The AVC track a decode serves: an explicit track (the sidebar's
+ *  track selection) or the container's first AVC video track — the
+ *  historical single-track behavior. */
+function avcTrackOf(container: Mp4FileModel, track?: Mp4Track): Mp4Track {
+  if (track) return track
+  const found = container.videoTrack
+  if (!found) throw new Error('no AVC video track to decode samples of')
+  return found
+}
+
+function getSim(container: Mp4FileModel, bytes: Uint8Array, target: number, track?: Mp4Track): Map<number, AvcSimFrame> {
+  const t = avcTrackOf(container, track)
+  const sps = t.avcC!.parsedSps[0]!
+  const pps = t.avcC!.parsedPps[0]!
   let start = target
-  while (start > 0 && !track.samples[start]!.sync) start--
-  let sim = sims.get(container)
+  while (start > 0 && !t.samples[start]!.sync) start--
+  let sim = sims.get(t)
   if (!sim || sim.syncStart !== start) {
     sim = { syncStart: start, frames: new Map(), stateAfter: newSequenceState(), walkedTo: start - 1 }
-    sims.set(container, sim)
+    sims.set(t, sim)
   }
   if (sim.frames.has(target)) return sim.frames
-  const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+  const lengthSize = t.avcC!.lengthSizeMinusOne + 1
   // Resume the walk from where it left off (the persisted running
   // state carries the scalars + the metadata DPB — never a fresh
   // state, which would skip the cached prefix and build the lists
   // against an empty buffer).
   const state = sim.stateAfter
   for (let i = sim.walkedTo + 1; i <= target; i++) {
-    const sample = track.samples[i]!
+    const sample = t.samples[i]!
     const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
     const nal = nals.find((n) => n.type === 1 || n.type === 5)
     if (!nal) throw new Error(`sample ${i + 1} contains no slice NAL`)
@@ -1023,17 +1035,17 @@ export function ensureAvcPicture(
   container: Mp4FileModel,
   bytes: Uint8Array,
   sampleIndex: number,
+  track?: Mp4Track,
 ): AvcDecodedFrame {
-  const track = container.videoTrack
-  if (!track?.avcC) throw new Error('no AVC video track to decode pictures of')
-  const sample = track.samples[sampleIndex]
-  if (!sample) throw new Error(`sample ${sampleIndex + 1} does not exist (${track.samples.length} samples)`)
-  const sim = getSim(container, bytes, sampleIndex)
+  const t = avcTrackOf(container, track)
+  const sample = t.samples[sampleIndex]
+  if (!sample) throw new Error(`sample ${sampleIndex + 1} does not exist (${t.samples.length} samples)`)
+  const sim = getSim(container, bytes, sampleIndex, t)
   const rec = sim.get(sampleIndex)!
-  const shared = sequences.get(container)
+  const shared = sequences.get(t)
   const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
-  if (!shared) sequences.set(container, newSequenceState())
-  const live = sequences.get(container)!
+  if (!shared) sequences.set(t, newSequenceState())
+  const live = sequences.get(t)!
   if (live.frames !== cache) live.frames = cache
   const st = newSequenceState()
   st.frames = cache
@@ -1058,19 +1070,20 @@ export function avcReferenceClosure(
   container: Mp4FileModel,
   bytes: Uint8Array,
   sampleIndex: number,
+  track?: Mp4Track,
 ): number[] {
-  const track = container.videoTrack
-  if (!track?.avcC) return []
+  const t = avcTrackOf(container, track)
+  if (!t.avcC) return []
   const targetIsIdr = (() => {
-    const sample = track.samples[sampleIndex]
+    const sample = t.samples[sampleIndex]
     if (!sample) return false
-    const lengthSize = track.avcC!.lengthSizeMinusOne + 1
+    const lengthSize = t.avcC!.lengthSizeMinusOne + 1
     const nals = splitNals(bytes, sample.byteStart, sample.byteStart + sample.size, lengthSize)
     return nals.some((n) => n.type === 5)
   })()
   if (targetIsIdr) return []
-  const sim = getSim(container, bytes, sampleIndex)
-  const shared = sequences.get(container)
+  const sim = getSim(container, bytes, sampleIndex, t)
+  const shared = sequences.get(t)
   const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
   const needed = new Set<number>()
   const visit = (idx: number): void => {
@@ -1106,17 +1119,18 @@ export async function decodeAvcReferenceClosure(
   bytes: Uint8Array,
   sampleIndex: number,
   onProgress?: (done: number, total: number) => void,
+  track?: Mp4Track,
 ): Promise<void> {
-  const closure = avcReferenceClosure(container, bytes, sampleIndex)
+  const t = avcTrackOf(container, track)
+  if (!t.avcC) return
+  const closure = avcReferenceClosure(container, bytes, sampleIndex, t)
   if (closure.length === 0) return
-  const track = container.videoTrack
-  if (!track?.avcC) return
-  const sim = getSim(container, bytes, sampleIndex)
-  const shared = sequences.get(container)
+  const sim = getSim(container, bytes, sampleIndex, t)
+  const shared = sequences.get(t)
   const cache = shared?.frames ?? new Map<number, AvcSeqFrame>()
   // Ensure the shared state exists so the cache survives the open.
-  if (!shared) sequences.set(container, newSequenceState())
-  const live = sequences.get(container)!
+  if (!shared) sequences.set(t, newSequenceState())
+  const live = sequences.get(t)!
   if (live.frames !== cache) live.frames = cache
   let done = 0
   for (const idx of closure) {
