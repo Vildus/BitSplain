@@ -809,11 +809,26 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-view-caption')).toContainText('the final picture')
 
     // The vectors overlay on the P frame: the motion arrows over the
-    // decoded picture, with the legend naming the lists.
+    // decoded picture, with the legend naming the lists. Scrub to the
+    // END of the walk first (the vectors appear with their macroblock
+    // rows — the reveal gate); the strokes are REAL canvas vectors (a
+    // data-URL diff proves the picture changed without re-decoding).
     await page.getByTestId('avc-image-frame-chip-1').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    const imageCanvas = page.getByTestId('image-canvas').first()
+    const before = await imageCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL())
     await page.getByTestId('avc-overlay-vectors').click()
     await expect(page.getByTestId('avc-overlay-legend')).toContainText('list 0 — copied from the past')
     await expect(page.getByTestId('avc-overlay-legend')).toContainText('intra — predicts from its own frame')
+    await expect
+      .poll(async () => imageCanvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL()), { timeout: 3000 })
+      .not.toBe(before)
 
     // The DPB strip pins from the Motion tab: clicking a list-0
     // thumbnail shows that reference in the Image tab (the tab

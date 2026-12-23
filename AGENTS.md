@@ -473,11 +473,18 @@ decision like these is made, append it here AND tell the user (§1.8).
   gives the raw samples with an honest "no prediction math here". The
   ▸ segment on each chip opens the reference SAMPLE's own decode
   instead (the frame strip's behavior — replaces the timeline scope).
-  The VECTORS overlay is baked at image resolution like the mode
-  overlays (PixelCanvas blits nearest-neighbour, so arrows scale with
-  the picture's own pixels; the sub-pel precision stays in the Motion
-  tab), in the Motion tab's colors: L0 amber, L1 sky, skip dimmed,
-  intra a faint slate — an I frame's option deactivates.
+  The VECTORS overlay is a VECTOR paint on PixelCanvas (the new
+  `overlayPaint` hook: the ctx arrives translated/scaled into image
+  units, constant-SCREEN strokes are lineWidth = w / zoom), drawn
+  exactly like the Motion tab's map — batched paths per color,
+  screen-sized arrowheads, the vectors flattened once per frame into
+  typed arrays (§7), the tints one batched fill per kind at a third
+  strength, bipred split left/right, skip dimmed, intra faint slate,
+  an I frame's option deactivating. The first version BAKED the
+  arrows into the pixel buffer like the mode overlays and the user
+  rejected it ("it looks like shit") — the §6 hairline rule applies
+  to PixelCanvas too, not just ZoomableCanvas: arrows and borders are
+  canvas strokes, area fills are the only thing that may bake.
 - **A ZoomableCanvas must FIT at a real size — but `v-show` is safe once
   fitted.** Mounting under `display:none` measures a zero-size container
   (`applyFit`), the fit lands on a broken viewport (stuck top-left,
@@ -516,7 +523,13 @@ decision like these is made, append it here AND tell the user (§1.8).
   (image units / zoom), never baked into the bitmap — a baked
   hairline antialiases into a dark seam the moment the map
   rescales; batch them into one path per color (the pixel-grid
-  precedent — the canvas tessellates a batched path in C).
+  precedent — the canvas tessellates a batched path in C). This
+  binds PixelCanvas too, not just ZoomableCanvas: its optional
+  `overlayPaint` prop (ctx translated/scaled into image units)
+  exists so a panel can stroke over the picture per frame — the
+  AVC vectors overlay first shipped baked and the user rejected it
+  outright. AREA fills may bake (the mode overlays do); strokes
+  may not.
 
 ---
 

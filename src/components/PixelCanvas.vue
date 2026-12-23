@@ -27,6 +27,19 @@ const props = defineProps<{
    * null — the live highlight covers the pixels these bytes become.
    */
   byteRange: readonly [number, number] | null
+  /**
+   * An optional VECTOR overlay, painted over the image on every frame
+   * (pan/zoom/hover/reveal): the ctx arrives translated and scaled into
+   * IMAGE units, so constant-SCREEN strokes are lineWidth = w / vp.zoom
+   * (the ZoomableCanvas convention). Never bake hairlines into the pixel
+   * buffer instead — a baked hairline antialiases into dark seams the
+   * moment the zoom changes (§6); the AVC panel's motion-vector overlay
+   * is the user of this hook. The parent passes a fresh closure (a
+   * computed) whenever the overlay's data or state changes; reading
+   * timeline state inside the closure is fine — it evaluates at paint
+   * time, and the revealed-row repaints ride the completedCount watch.
+   */
+  overlayPaint?: ((ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void) | null
 }>()
 
 const emit = defineEmits<{
@@ -378,6 +391,17 @@ function paint(): void {
     lines(Math.ceil(y0 / 8) * 8, y1, 8, false)
   }
 
+  // The optional VECTOR overlay, painted per frame in image units —
+  // ABOVE the pixel grid, UNDER the timeline affordances (the scanline
+  // glow, the live-decode highlight, the hover outline).
+  if (props.overlayPaint) {
+    ctx.save()
+    ctx.translate(offsetX, offsetY)
+    ctx.scale(px, px)
+    props.overlayPaint(ctx, { zoom: px })
+    ctx.restore()
+  }
+
   // Current scanline highlight: the most recently completed one glows amber.
   if (props.completedCount > 0) {
     const s = props.scanlines[props.completedCount - 1]!
@@ -467,6 +491,7 @@ function requestPaint(): void {
 watch(viewport, requestPaint)
 watch(() => props.completedCount, requestPaint)
 watch(() => props.byteRange, requestPaint)
+watch(() => props.overlayPaint, requestPaint)
 watch(hoveredPixel, requestPaint)
 // A new image (pixels or dimensions) invalidates the compose cache.
 // Only a GEOMETRY change re-fits: a new pixel buffer (a view switch,

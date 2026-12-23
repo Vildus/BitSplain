@@ -316,7 +316,7 @@ describe('AvcImagePanel', () => {
     expect(fileStore.avcRefView).toBeNull()
   })
 
-  it('the vectors overlay draws the motion over the picture; an I frame deactivates it', async () => {
+  it('the vectors overlay draws the motion as VECTOR strokes; an I frame deactivates it', async () => {
     const bytes = new Uint8Array(readFileSync(join(dir, 'high-cabac-bt.mp4')))
     const fileStore = useFileStore()
     fileStore.loadBytes(bytes, 'bt.mp4')
@@ -325,6 +325,9 @@ describe('AvcImagePanel', () => {
     const wrapper = mount(AvcImagePanel)
     await nextTick()
     const pixelsOf = (w: ReturnType<typeof mount>): Uint8Array => w.getComponent(PixelCanvas).props('pixels') as Uint8Array
+    const paintOf = (w: ReturnType<typeof mount>): unknown => w.getComponent(PixelCanvas).props('overlayPaint')
+    // No overlay: no paint hook.
+    expect(paintOf(wrapper)).toBeNull()
     const before = pixelsOf(wrapper)
     await wrapper.find('[data-testid="avc-overlay-vectors"]').trigger('click')
     await nextTick()
@@ -333,10 +336,15 @@ describe('AvcImagePanel', () => {
     expect(legend.text()).toContain('list 0 — copied from the past')
     expect(legend.text()).toContain('list 1 — copied from the future')
     expect(legend.text()).toContain('intra — predicts from its own frame')
-    // The buffer actually changed (the partition tints + the arrows).
-    const after = pixelsOf(wrapper)
-    expect(after.length).toBe(before.length)
-    expect([...after]).not.toEqual([...before])
+    // The overlay is a VECTOR paint on the canvas — the pixel buffer
+    // is NOT touched (a baked hairline antialiases into seams at
+    // other zooms, §6; the first version shipped exactly that).
+    expect(paintOf(wrapper)).toBeTypeOf('function')
+    expect([...pixelsOf(wrapper)]).toEqual([...before])
+    // Switching it off removes the hook again.
+    await wrapper.find('[data-testid="avc-overlay-off"]').trigger('click')
+    await nextTick()
+    expect(paintOf(wrapper)).toBeNull()
     // An I frame has no motion to draw — the option deactivates
     // (never disappears). The ref-chip ROW stays (its gate is the
     // TRACK, not the open frame — nothing below may move, §4.2);

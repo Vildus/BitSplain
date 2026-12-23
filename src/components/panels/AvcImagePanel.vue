@@ -316,7 +316,7 @@ const pixels = computed(() => {
   else if (viewMode.value === 'cb') base = p.cb
   else if (viewMode.value === 'cr') base = p.cr
   else base = p.image
-  if (overlay.value === 'off') return base
+  if (overlay.value === 'off' || overlay.value === 'vectors') return base
   return blendOverlay(base)
 })
 
@@ -344,120 +344,40 @@ const OVERLAY_LABELS: Record<Overlay, string> = {
 
 /** The vector overlay's colors — the Motion tab's map: list 0 amber
  *  (copied from the past), list 1 sky, skip dimmed, intra a faint
- *  slate (predicts from its own frame — copied from nowhere). */
+ *  slate (predicts from its own frame — copied from nowhere). The
+ *  legend swatches; the paint uses the same values as rgb() strings. */
 const VEC_L0: readonly [number, number, number] = [245, 158, 11]
 const VEC_L1: readonly [number, number, number] = [56, 189, 248]
 const VEC_DIM: readonly [number, number, number] = [100, 116, 139]
 const VEC_INTRA: readonly [number, number, number] = [71, 85, 105]
 
-/** One motion arrow, BAKED at image resolution (the mode-overlay
- *  treatment — PixelCanvas blits nearest-neighbour, so the arrow
- *  scales with the picture's own pixels; the Motion tab's map is
- *  where the sub-pel precision lives). A 1-pixel line plus an
- *  arrowhead once the arrow is long enough (in image pixels) to
- *  carry one. */
-function drawArrow(
-  buf: Uint8Array,
-  w: number,
-  h: number,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  color: readonly [number, number, number],
-  alpha: number,
-): void {
-  const put = (x: number, y: number): void => {
-    const ix = Math.round(x)
-    const iy = Math.round(y)
-    if (ix < 0 || iy < 0 || ix >= w || iy >= h) return
-    const o = (iy * w + ix) * 4
-    buf[o] = buf[o]! * (1 - alpha) + color[0] * alpha
-    buf[o + 1] = buf[o + 1]! * (1 - alpha) + color[1] * alpha
-    buf[o + 2] = buf[o + 2]! * (1 - alpha) + color[2] * alpha
-  }
-  const dx = x1 - x0
-  const dy = y1 - y0
-  const n = Math.max(Math.abs(dx), Math.abs(dy), 1)
-  for (let i = 0; i <= n; i++) put(x0 + (dx * i) / n, y0 + (dy * i) / n)
-  const len = Math.hypot(dx, dy)
-  if (len < 4) return
-  const ux = dx / len
-  const uy = dy / len
-  const head = Math.min(3, len * 0.4)
-  for (const side of [-1, 1]) {
-    const bx = x1 - ux * head - uy * head * 0.6 * side
-    const by = y1 - uy * head + ux * head * 0.6 * side
-    const bn = Math.max(1, Math.round(head))
-    for (let i = 0; i <= bn; i++) put(x1 + (bx - x1) * (i / bn), y1 + (by - y1) * (i / bn))
-  }
-}
-
 /** Blend the macroblock map over a base image — at the same
  *  resolution the Macroblocks tab shows: I_4x4 macroblocks color
  *  each 4×4 sub-block by its own mode, I_8x8 each quadrant, the rest
- *  per macroblock. */
+ *  per macroblock. The VECTORS overlay is NOT here: it is a canvas
+ *  overlay (`vectorsOverlayPaint`) — hairlines must never bake into
+ *  the pixel buffer (§6: they antialias into dark seams at other
+ *  zooms — the first version of this overlay shipped exactly that
+ *  and looked wrong at every zoom but 1:1). */
 function blendOverlay(base: Uint8Array): Uint8Array {
   const m = model.value
   if (!m) return base
   const t = overlayOpacity.value
   const out = new Uint8Array(base.length)
   out.set(base)
-  const blend = (
-    color: readonly [number, number, number],
-    x0: number,
-    y0: number,
-    w: number,
-    h: number,
-    a = t,
-  ): void => {
+  const blend = (color: readonly [number, number, number], x0: number, y0: number, w: number, h: number): void => {
     for (let y = y0; y < Math.min(y0 + h, m.height); y++) {
       for (let x = x0; x < Math.min(x0 + w, m.width); x++) {
         const o = (y * m.width + x) * 4
-        out[o] = base[o]! * (1 - a) + color[0] * a
-        out[o + 1] = base[o + 1]! * (1 - a) + color[1] * a
-        out[o + 2] = base[o + 2]! * (1 - a) + color[2] * a
+        out[o] = base[o]! * (1 - t) + color[0] * t
+        out[o + 1] = base[o + 1]! * (1 - t) + color[1] * t
+        out[o + 2] = base[o + 2]! * (1 - t) + color[2] * t
       }
     }
   }
   for (const mb of m.modes) {
     const x0 = mb.mbCol * 16
     const y0 = mb.mbRow * 16
-    if (overlay.value === 'vectors') {
-      const inter = mb.inter
-      if (!inter) {
-        // Intra macroblocks predict from their own frame — a faint
-        // slate tint says "copied from nowhere" (the arrow colors
-        // belong to the lists).
-        blend(VEC_INTRA, x0, y0, 16, 16, t * 0.5)
-        continue
-      }
-      for (const p of inter.partitions) {
-        const px = x0 + (p.raster % 4) * 4
-        const py = y0 + Math.floor(p.raster / 4) * 4
-        const pw = p.w4 * 4
-        const ph = p.h4 * 4
-        // The partition's list tint — a third of the overlay
-        // strength (the picture must stay readable under it), split
-        // left/right for bipred like the Motion tab's fills.
-        if (p.list === 0 || p.l1) blend(VEC_L0, px, py, pw, ph, t * 0.35)
-        if (p.list === 1 || p.l1) blend(VEC_L1, px, py, pw, ph, t * 0.35)
-        // The arrows from the partition's centre, pixel-true (mv/4)
-        // — bipred draws both, skip dims.
-        const dim = inter.skip
-        const cx = px + pw / 2
-        const cy = py + ph / 2
-        if (p.list === 0 || p.l1) {
-          drawArrow(out, m.width, m.height, cx, cy, cx + p.mvX / 4, cy + p.mvY / 4, dim ? VEC_DIM : VEC_L0, t)
-        }
-        if (p.list === 1 || p.l1) {
-          const lx = p.list === 1 ? p.mvX : p.l1!.mvX
-          const ly = p.list === 1 ? p.mvY : p.l1!.mvY
-          drawArrow(out, m.width, m.height, cx, cy, cx + lx / 4, cy + ly / 4, dim ? VEC_DIM : VEC_L1, t)
-        }
-      }
-      continue
-    }
     if (overlay.value === 'qp') {
       blend(qpColor(mb.qpY), x0, y0, 16, 16)
       continue
@@ -496,6 +416,147 @@ function blendOverlay(base: Uint8Array): Uint8Array {
   }
   return out
 }
+
+// ---- The vectors overlay's paint (a PixelCanvas vector overlay) ----
+
+/** The overlay's data, flattened ONCE per frame model into typed
+ *  arrays (the §7 rule — the per-frame paint loop never walks the
+ *  reactive model). `arrows` stride 7: x0, y0, x1, y1, mbRow, list
+ *  (0 = L0 amber, 1 = L1 sky), dim (skip). `rects` stride 6: x, y,
+ *  w, h, kind (0 = L0, 1 = L1, 2 = intra), dim. `rowSteps` gates the
+ *  reveal (the vectors appear with their macroblock rows). */
+const vectorsFlat = computed(() => {
+  const m = model.value
+  if (!m) return null
+  const a: number[] = []
+  const b: number[] = []
+  for (const mb of m.modes) {
+    const x0 = mb.mbCol * 16
+    const y0 = mb.mbRow * 16
+    const inter = mb.inter
+    if (!inter) {
+      b.push(x0, y0, 16, 16, 2, 0)
+      continue
+    }
+    for (const p of inter.partitions) {
+      const px = x0 + (p.raster % 4) * 4
+      const py = y0 + Math.floor(p.raster / 4) * 4
+      const pw = p.w4 * 4
+      const ph = p.h4 * 4
+      const dim = inter.skip ? 1 : 0
+      // The list tint — bipred splits left/right like the Motion
+      // tab's fills.
+      if (p.l1 && p.list === 0) {
+        const half = Math.ceil(pw / 2)
+        b.push(px, py, half, ph, 0, dim)
+        b.push(px + half, py, pw - half, ph, 1, dim)
+      } else if (p.list === 0) {
+        b.push(px, py, pw, ph, 0, dim)
+      } else {
+        b.push(px, py, pw, ph, 1, dim)
+      }
+      // The arrow from the partition's centre, pixel-true (mv/4).
+      const cx = px + pw / 2
+      const cy = py + ph / 2
+      if (p.list === 0 || p.l1) a.push(cx, cy, cx + p.mvX / 4, cy + p.mvY / 4, mb.mbRow, 0, dim)
+      if (p.list === 1 || p.l1) {
+        const lx = p.list === 1 ? p.mvX : p.l1!.mvX
+        const ly = p.list === 1 ? p.mvY : p.l1!.mvY
+        a.push(cx, cy, cx + lx / 4, cy + ly / 4, mb.mbRow, 1, dim)
+      }
+    }
+  }
+  return { arrows: new Float32Array(a), rects: new Float32Array(b), rowSteps: m.rows.map((r) => r.stepIndex) }
+})
+
+/** The vectors overlay's paint — a VECTOR overlay on PixelCanvas,
+ *  never baked into the pixel buffer (§6: a baked hairline
+ *  antialiases into seams the moment the zoom changes; the first
+ *  version of this overlay shipped baked and looked wrong at every
+ *  zoom but 1:1). The tints batch into one fill per kind; the arrows
+ *  into ONE path per color with CONSTANT SCREEN width and
+ *  screen-sized arrowheads — the Motion tab's exact treatment. */
+const vectorsOverlayPaint = computed<((ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void) | null>(() => {
+  if (overlay.value !== 'vectors' || refViewActive.value) return null
+  const flat = vectorsFlat.value
+  if (!flat) return null
+  const t = overlayOpacity.value
+  return (ctx, vp) => {
+    const zoom = vp.zoom || 1
+    // The revealed row prefix — the vectors appear with their rows
+    // (the same gate the scanline reveal uses).
+    let decodedRows = 0
+    for (const s of flat.rowSteps) {
+      if (s <= timeline.current) decodedRows++
+      else break
+    }
+    // The partition tints: one batched fill per kind, at a fraction
+    // of the overlay strength (the picture must stay readable).
+    const r = flat.rects
+    const KIND_COLORS = ['rgb(245, 158, 11)', 'rgb(56, 189, 248)', 'rgb(71, 85, 105)'] as const
+    for (let kind = 0; kind < 3; kind++) {
+      ctx.fillStyle = KIND_COLORS[kind]
+      ctx.globalAlpha = t * (kind === 2 ? 0.5 : 0.35)
+      ctx.beginPath()
+      let any = false
+      for (let i = 0; i < r.length; i += 6) {
+        if (r[i + 4] !== kind) continue
+        if (Math.floor(r[i + 1]! / 16) >= decodedRows) continue
+        ctx.rect(r[i]!, r[i + 1]!, r[i + 2]!, r[i + 3]!)
+        any = true
+      }
+      if (any) ctx.fill()
+    }
+    // The arrows: one batched path per color, constant SCREEN width,
+    // screen-sized arrowheads (the pixel-grid precedent — the canvas
+    // tessellates a batched path in C).
+    const a = flat.arrows
+    const lw = 1.5 / zoom
+    const head = 5 / zoom
+    const drawBatch = (list: number, bright: string, dimColor: string): void => {
+      for (const [color, wantDim] of [
+        [bright, 0],
+        [dimColor, 1],
+      ] as const) {
+        ctx.strokeStyle = color
+        ctx.globalAlpha = t
+        ctx.lineWidth = lw
+        ctx.beginPath()
+        let any = false
+        for (let i = 0; i < a.length; i += 7) {
+          if (a[i + 5] !== list || a[i + 6] !== wantDim) continue
+          if (a[i + 4]! >= decodedRows) continue
+          const x0 = a[i]!
+          const y0 = a[i + 1]!
+          const x1 = a[i + 2]!
+          const y1 = a[i + 3]!
+          ctx.moveTo(x0, y0)
+          ctx.lineTo(x1, y1)
+          // Arrowhead: two short lines back from the tip, skipped
+          // when the arrow is too short on SCREEN to carry one.
+          const dx = x1 - x0
+          const dy = y1 - y0
+          const len = Math.hypot(dx, dy)
+          if (len * zoom > head * 2.5) {
+            const ux = (dx / len) * head
+            const uy = (dy / len) * head
+            const px = (-uy / head) * (head * 0.45)
+            const py = (ux / head) * (head * 0.45)
+            ctx.moveTo(x1, y1)
+            ctx.lineTo(x1 - ux + px, y1 - uy + py)
+            ctx.moveTo(x1, y1)
+            ctx.lineTo(x1 - ux - px, y1 - uy - py)
+          }
+          any = true
+        }
+        if (any) ctx.stroke()
+      }
+    }
+    drawBatch(0, '#f59e0b', 'rgba(100, 116, 139, 0.55)')
+    drawBatch(1, '#38bdf8', 'rgba(100, 116, 139, 0.55)')
+    ctx.globalAlpha = 1
+  }
+})
 
 /** The active overlay's legend entries (the sub-block modes stay on
  *  the Macroblocks tab — this column is compact). */
@@ -989,6 +1050,7 @@ const caption = computed(() => {
           :scanlines="scanlines"
           :completed-count="completedCount"
           :byte-range="null"
+          :overlay-paint="vectorsOverlayPaint"
           @hover="(p) => (hover = p)"
           @pixel-click="onPixelClick"
         />

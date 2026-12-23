@@ -832,11 +832,14 @@ regenerate as needed; never referenced by committed code)
     decode instead. The Motion tab's DPB thumbnails got the same
     pin (click → the Image tab with that reference). The vectors
     overlay: the motion arrows over the decoded picture — list
-    tints at a third strength, pixel-true arrows (mv/4) baked at
-    image resolution like the mode overlays, skip dimmed, intra a
-    faint slate; an I frame's option deactivates. The refs model
-    entries carry their sampleIndex now (threaded from the
-    sequence state).
+    tints at a third strength, pixel-true arrows (mv/4) drawn as
+    REAL canvas vectors through PixelCanvas's new `overlayPaint`
+    hook (constant screen width, batched paths, screen-sized
+    arrowheads — the Motion tab's exact treatment; the first
+    version baked them into the pixels and the user rejected it),
+    skip dimmed, intra a faint slate; an I frame's option
+    deactivates. The refs model entries carry their sampleIndex
+    now (threaded from the sequence state).
 2. S5 (playback).
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
