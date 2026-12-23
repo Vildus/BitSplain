@@ -45,6 +45,7 @@ import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
+import AvcPlaybackPanel from '@/components/panels/AvcPlaybackPanel.vue'
 import AvcContextsPanel from '@/components/panels/AvcContextsPanel.vue'
 import AvcDctPanel from '@/components/panels/AvcDctPanel.vue'
 import BrotliPanel from '@/components/panels/BrotliPanel.vue'
@@ -88,6 +89,7 @@ const panels = {
 const activePanel = computed(() => {
   if (effectiveTab.value === 'audio' && fileStore.isOpus) return OpusAudioPanel
   if (effectiveTab.value === 'audio' && fileStore.isMp3) return Mp3AudioPanel
+  if (effectiveTab.value === 'playback') return AvcPlaybackPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
   if (effectiveTab.value === 'motion') return AvcMotionPanel
   if (effectiveTab.value === 'contexts' && fileStore.avcSampleCabac) return AvcContextsPanel
@@ -114,6 +116,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk) &&
+      (tab.id !== 'playback' || fileStore.avcTrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (scopeKind.value !== 'lzma' &&

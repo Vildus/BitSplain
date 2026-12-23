@@ -360,16 +360,17 @@ decision like these is made, append it here AND tell the user (§1.8).
   highlight); the tooltip names the disagreement ("an IDR the sync table
   does not list") instead of hiding it.
 
-- **The S5 player is PICTURE-LEVEL and manual (the user's decisions):**
-  the playback player lives at the top of the AVC Image tab (the
-  WebP/GIF player-block precedent, §4.3) and NEVER splices the timeline
-  scope — a decode request warms a picture cache keyed by sample index
-  (`ensureAvcPicture`, the lazy-closure machinery minus the step
-  records), and playing shows those pictures on the canvas. One canvas,
-  one source: the open frame's decode (default), a pinned reference
-  (the ref chips), or the playback picture (the scrubber) — any action
-  on another source clears the others, and a FAILED open never touches
-  the playback display (nothing may visibly change on a failure).
+- **The S5 player is its own TAB, picture-level and manual (the
+  user's decisions):** the Playback tab (`AvcPlaybackPanel`) exists as
+  soon as the file has an AVC video track — NO sample needs to be open
+  (the gate is `avcTrackPresent`, a file-level truth). It NEVER splices
+  the timeline scope: a decode request warms a picture cache keyed by
+  sample index (`ensureAvcPicture`, the lazy-closure machinery minus
+  the step records), and playing shows those pictures on the tab's own
+  canvas. The Image tab shows NO playback state at all (the first
+  version was a player block there; the user moved it out — "takes
+  too much space") — its canvas sources stay the open frame's decode
+  and the pinned reference ONLY.
   - The DISPLAY order is the container's ctts composition order
     (`presentationOrder` on the track model). Read ctts offsets SIGNED
     regardless of the box version: v1 says signed in the spec, but v0
@@ -387,20 +388,17 @@ decision like these is made, append it here AND tell the user (§1.8).
   - Playing shows each frame for its REAL duration (the composition-
     timestamp gap to the next display frame — variable frame rates play
     honestly), loops within the window, and the timer lives in the
-    PANEL (unmounting the tab stops it). The frame on the canvas shows
+    PANEL (leaving the tab stops it). The frame on the canvas shows
     for its own duration first — playing never jumps.
-  - The decode-order strip stays a PLAIN SELECTOR (the user's decision:
-    tint only, no follow chip): the sample the player is showing
-    carries an OUTLINE tint (border + text, no fill — distinguishable
-    from the open chip's full sky, the pending chip's faint fill, and
-    the IDR border), and clicking it opens that sample's decode and
-    stops playback. Both orders stay readable side by side — the
-    pedagogical point of the app.
-  - The §4.2 deactivation set over a playback picture is the ref-view
-    set COMPLETE: the view switcher AND the macroblock-map column
-    deactivate (a silently decoded picture has no pipeline stages and
-    none of the open frame's modes); the caption names the display
-    frame and its sample.
+  - The THUMBNAIL GRID (the tab's reason to exist, per the user):
+    one small rendered thumbnail per DECODED display frame (a
+    downscaled compose WeakMap-cached per picture, the DPB-strip
+    data-URL precedent), the display-frame number and the picture-kind
+    letter in the strip's colors, the shown frame ringed. Clicking a
+    thumbnail OPENS that frame's decode (the sidebar's video-samples
+    behavior — the "jump") and SWITCHES to the Image tab, where the
+    row-by-row decode walks. The scrubber stays for play-position
+    control; the thumbnails are for choosing what to open.
 
 - **Multi-slice pictures are the ER hunt's lesson set (slices are
   SELF-CONTAINED):** a picture made of several slice NALs (x264's

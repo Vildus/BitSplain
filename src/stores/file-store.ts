@@ -247,6 +247,12 @@ export const useFileStore = defineStore('file', () => {
   const isLossyWebp = computed(() => isWebp.value && model.value?.kind === 'webp' && model.value.lossy)
   /** True when the loaded file is an MP4 container. */
   const isMp4 = computed(() => model.value?.kind === 'mp4')
+  /** MP4 only: the file carries an AVC video track to play — the
+   *  Playback tab's gate. A FILE-level truth (no sample needs to be
+   *  open): the tab exists right after the file loads. */
+  const avcTrackPresent = computed(
+    () => isMp4.value && !!(model.value?.kind === 'mp4' && model.value.videoTrack?.avcC),
+  )
   /** True when the loaded WebP is lossy WITH an ALPH alpha channel —
    *  it carries a whole VP8L sub-image (codes, pixels, rows). */
   const isLossyWebpWithAlpha = computed(
@@ -1060,6 +1066,7 @@ export const useFileStore = defineStore('file', () => {
     isWebp,
     isLossyWebp,
     isMp4,
+    avcTrackPresent,
     isLossyWebpWithAlpha,
     flacSegmentSize,
     activeFlacSegment,

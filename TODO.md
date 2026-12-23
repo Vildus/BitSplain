@@ -841,8 +841,18 @@ regenerate as needed; never referenced by committed code)
     skip dimmed, intra a faint slate; an I frame's option
     deactivates. The refs model entries carry their sampleIndex
     now (threaded from the sequence state).
-2. **S5 (playback) — LANDED:** the player block at the top of the
-   AVC Image tab (the WebP/GIF precedent). The container now parses
+2. **S5 (playback) — LANDED, then reshaped per the user's
+   feedback into its own TAB:** the Playback tab
+   (`AvcPlaybackPanel`) exists as soon as the file has an AVC video
+   track — no sample needs to be open — and carries the manual
+   range/decode controls, the big canvas (the current playback
+   picture), the play/scrub machinery, and a THUMBNAIL GRID: one
+   small rendered thumbnail per decoded display frame, clicking one
+   OPENS that frame's decode (the sidebar's video-samples behavior)
+   and jumps to the Image tab. The first version was a player block
+   inside the Image tab; the user moved it out ("takes too much
+   space") and asked for the thumbnails ("so I can see the frame I
+   want decoded"). The container now parses
    ctts (composition offsets — read SIGNED regardless of the box
    version: v0 boxes with negative bit patterns are in the wild and
    ffmpeg's demuxer sign-extends unconditionally; a real file's
@@ -859,14 +869,10 @@ regenerate as needed; never referenced by committed code)
    opens and the cache's eviction cap. Playing walks the display
    order at each frame's REAL duration (the ctts gap to the next
    frame), loops within the window, and the timer lives in the panel.
-   One canvas, one source: the open frame, a pinned reference, or the
-   playback picture — the ref-view §4.2 deactivation set applies to
-   playback pictures too, the caption names the display frame and
-   its sample, and the decode-order strip's chip for the shown
-   sample carries an outline tint (plain selector stays — the user's
-   decision: no follow chip). Clicking that chip opens the sample's
-   decode and stops playback; a FAILED open never touches the
-   playback display. Video-only, honestly captioned.
+   The tab's caption names the display frame and its sample; the
+   Image tab carries NO playback state (its canvas sources are the
+   open frame and the pinned reference only). A FAILED open never
+   touches the playback display. Video-only, honestly captioned.
    (The committed B-frame fixtures are DONE — the high-cabac corpus
    fixture pins a spatial-direct B byte-exact, and high-cabac-bt
    (libx264 direct=temporal) pins the temporal form.)
