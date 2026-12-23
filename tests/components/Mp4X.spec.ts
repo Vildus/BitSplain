@@ -38,10 +38,13 @@ describe('Mp4Sidebar', () => {
     const first = wrapper.find('[title*="an I picture — intra-coded"]')
     expect(first.exists()).toBe(true)
     // The rows carry the letters: the sync sample 'I', the rest 'P'
-    // (from each slice header's slice_type, not the sync flag).
+    // (from each slice header's slice_type, not the sync flag), in
+    // the order the user asked for: id · kind · time · size.
     expect(wrapper.find('[data-testid="mp4-sample-0"]').text()).toContain('· I')
     expect(wrapper.find('[data-testid="mp4-sample-1"]').text()).toContain('· P')
     expect(wrapper.find('[data-testid="mp4-sample-3"]').text()).toContain('· P')
+    const row = wrapper.find('[data-testid="mp4-sample-0"]').text()
+    expect(row, 'the row order: id · kind · time · size').toMatch(/1\s*·\s*I\s*·\s*[\d.]+s\s*·\s*[\d,]+ B/)
   })
 
   it('marks the OPEN sample amber — never the keyframe blue (the two must stay distinguishable)', async () => {

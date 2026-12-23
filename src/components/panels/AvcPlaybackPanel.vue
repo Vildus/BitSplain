@@ -17,7 +17,6 @@ import PixelCanvas from '@/components/PixelCanvas.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
-import { SLICE_KIND_LABELS } from '@/lib/avc/nal'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -323,7 +322,7 @@ const caption = computed(() => {
   }
   const sampleIndex = presentationOrder.value[d] ?? -1
   const sample = sampleIndex >= 0 ? track.value?.samples[sampleIndex] : undefined
-  return `display frame ${d + 1} of ${presentationOrder.value.length} — video sample ${sampleIndex + 1}${sample?.sliceKind ? ` (a ${sample.sliceKind} frame, ${SLICE_KIND_LABELS[sample.sliceKind]})` : ''}, the deblocked final; click a thumbnail below to open that frame's own decode`
+  return `display frame ${d + 1} of ${presentationOrder.value.length} — video sample ${sampleIndex + 1}${sample?.sliceKind ? `, ${sample.sliceKind} frame` : ''}, the deblocked final; click a thumbnail below to open that frame's own decode`
 })
 </script>
 
@@ -492,7 +491,7 @@ const caption = computed(() => {
           "
           :style="thumbStyle"
           :data-testid="`avc-thumb-${d}`"
-          :title="`display frame ${d + 1} — video sample ${(presentationOrder[d] ?? 0) + 1}${track!.samples[presentationOrder[d] ?? 0]?.sliceKind ? ` (a ${track!.samples[presentationOrder[d] ?? 0]!.sliceKind} frame)` : ''}, shows for ${displayDurationMs(d)} ms; click to open its decode (the timeline walks that sample's own steps)`"
+          :title="`display frame ${d + 1} — video sample ${(presentationOrder[d] ?? 0) + 1}${track!.samples[presentationOrder[d] ?? 0]?.sliceKind ? ` (${track!.samples[presentationOrder[d] ?? 0]!.sliceKind} frame)` : ''}, shows for ${displayDurationMs(d)} ms; click to open its decode (the timeline walks that sample's own steps)`"
           @click="openFromThumbnail(d)"
         >
           <img

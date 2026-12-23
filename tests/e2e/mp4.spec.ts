@@ -873,7 +873,7 @@ test.describe('MP4 files', () => {
     const src = await thumbs.nth(1).locator('img').evaluate((el) => (el as HTMLImageElement).src)
     expect(src).toMatch(/^data:image\/png/)
     await expect(thumbs.nth(1)).toHaveAttribute('title', /video sample 3/)
-    await expect(thumbs.nth(1)).toHaveAttribute('title', /a B frame/)
+    await expect(thumbs.nth(1)).toHaveAttribute('title', /B frame/)
 
     // The big canvas REALLY paints (a real regression: the wrapper
     // was a plain block, so PixelCanvas's flex-1 root collapsed and

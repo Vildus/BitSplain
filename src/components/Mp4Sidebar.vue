@@ -196,11 +196,12 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
               <span
                 class="mr-0.5 inline-block w-3 text-center text-amber-400"
                 :class="s.index === fileStore.activeAvcSampleIndex ? '' : 'opacity-0'"
-              >▸</span>{{ s.index + 1 }} · {{ s.size.toLocaleString() }} B ·
-              {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s
+              >▸</span>{{ s.index + 1 }}
               <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
               <span v-else-if="s.sync" class="text-sky-400">· I</span>
               <span v-else-if="model.videoTrack?.avcC" class="text-slate-500">· inter</span>
+              · {{ fmtTime(s.timeStart, model.videoTrack!.timescale) }}s ·
+              {{ s.size.toLocaleString() }} B
               <span v-if="s.fragmented" class="text-slate-600">· frag</span>
             </button>
           </li>

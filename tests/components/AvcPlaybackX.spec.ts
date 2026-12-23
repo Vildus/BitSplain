@@ -104,7 +104,7 @@ describe('AvcPlaybackPanel — the Playback tab', () => {
     expect(thumbs.length).toBe(4)
     expect(thumbs[1]!.attributes('data-testid')).toBe('avc-thumb-1')
     expect(thumbs[1]!.attributes('title')).toContain('video sample 3')
-    expect(thumbs[1]!.attributes('title')).toContain('a B frame')
+    expect(thumbs[1]!.attributes('title')).toContain('B frame')
     // Every thumbnail carries an image element (jsdom's canvas is a
     // stub, so the data URL itself is pinned by the e2e in a real
     // browser — the DPB strip's precedent).
