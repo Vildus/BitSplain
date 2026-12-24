@@ -321,6 +321,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['mkv', 'avc', 'cabac', 'opus', 'container'],
   },
   {
+    id: 'mkv-vp8-flac',
+    fileName: 'sample-mkv-flac.mkv',
+    title: 'MKV: VP8 video + FLAC audio',
+    description:
+      'A Matroska file with two decodable tracks: the VP8 keyframes open in the Image tab, and the FLAC audio track opens as a native FLAC scope — its CodecPrivate is the STREAMINFO metadata, and the frames reconstruct the stream the Audio tab decodes (byte-exact with ffmpeg). The two scopes are exclusive; the breadcrumb pops each.',
+    tags: ['mkv', 'vp8', 'flac', 'audio', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

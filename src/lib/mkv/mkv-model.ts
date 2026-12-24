@@ -17,6 +17,7 @@ import type { DecodeStep } from '../steps'
 import { mkvCodecIdCodec, type MediaCodec } from '../../formats/media-codecs'
 import { parseAvcCRecord } from '../mp4/decode-mp4'
 import { parseOpusHeadInfo } from '../opus/opus-model'
+import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
 import { opusConfig } from '../opus/decode-packet'
 
 export interface MkvSample {
@@ -808,4 +809,69 @@ export function mkvOpusModel(
       tagsPacketSize: 0,
     },
   }
+}
+
+/** An MKV FLAC track AS a FlacFileModel: the CodecPrivate IS the
+ *  FLAC metadata blocks (STREAMINFO first), so the native stream is
+ *  `'fLaC' + metadata + frames` — the frames are the track's block
+ *  bytes concatenated in decode order (FLAC frames are independent;
+ *  only the metadata header needs to precede them). The last
+ *  metadata block's last-flag is FORCED (a muxer may have cleared
+ *  it) so the decoder stops reading metadata where the frames begin.
+ *  The reconstruction COPIES the frames into one buffer — the
+ *  decoder scans the stream; a lazy-range adapter is a later
+ *  refinement. */
+export function mkvFlacModel(
+  mkv: MkvFileModel,
+  track: MkvTrack,
+  bytes: Uint8Array,
+): { model: FlacFileModel; bytes: Uint8Array } {
+  const priv = track.codecPrivate
+  if (!priv || priv.length < 4 + 34) {
+    throw new Error('the FLAC track carries no CodecPrivate (no STREAMINFO)')
+  }
+  // Two muxer forms exist in the wild: the CodecPrivate is the
+  // metadata blocks alone (STREAMINFO first), or the whole native
+  // header INCLUDING the 'fLaC' marker (ffmpeg's muxer).
+  const hasMagic = priv[0] === 0x66 && priv[1] === 0x4c && priv[2] === 0x61 && priv[3] === 0x43
+  const metaStart = hasMagic ? 4 : 0
+  if ((priv[metaStart]! & 0x7f) !== 0) {
+    throw new Error('the FLAC CodecPrivate does not start with a STREAMINFO block')
+  }
+  // The prefix the decoder sees: 'fLaC' + the metadata blocks.
+  const prefix = new Uint8Array((hasMagic ? 0 : 4) + priv.length)
+  let po = 0
+  if (!hasMagic) {
+    prefix.set([0x66, 0x4c, 0x61, 0x43], 0)
+    po = 4
+  }
+  prefix.set(priv, po)
+  // Walk the metadata blocks and force the LAST block's last-flag —
+  // a muxer may have cleared it, and the decoder would otherwise
+  // keep reading metadata into the frame bytes.
+  let at = po + metaStart
+  let lastHeader = at
+  let blocks = 0
+  while (at + 4 <= prefix.length) {
+    lastHeader = at
+    const len = (prefix[at + 1]! << 16) | (prefix[at + 2]! << 8) | prefix[at + 3]!
+    at += 4 + len
+    blocks++
+    if (at > prefix.length) break
+  }
+  if (blocks === 0) throw new Error('the FLAC CodecPrivate carries no metadata blocks')
+  prefix[lastHeader] = prefix[lastHeader]! | 0x80
+
+  const metaLen = prefix.length
+  let framesLen = 0
+  for (const s of track.samples) framesLen += s.size
+  const out = new Uint8Array(metaLen + framesLen)
+  out.set(prefix, 0)
+  let o = metaLen
+  for (const s of track.samples) {
+    out.set(bytes.subarray(s.byteStart, s.byteStart + s.size), o)
+    o += s.size
+  }
+  const model = decodeFlac(out, `${mkv.fileName} · track ${track.trackNumber}`)
+  return { model, bytes: out }
 }

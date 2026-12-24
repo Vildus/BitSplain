@@ -17,7 +17,11 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 const viewStore = useViewStore()
 
+// The FLAC model in scope: a direct FLAC file, or an MKV FLAC
+// track's scope presenting as one (the container revolution).
 const model = computed(() => {
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'flac') return scope
   const m = fileStore.model
   return m?.kind === 'flac' ? m : null
 })

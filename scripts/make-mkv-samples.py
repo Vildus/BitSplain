@@ -62,6 +62,20 @@ def main():
         ],
         check=True,
     )
+    # The FLAC-in-MKV sample: the CodecPrivate IS the FLAC metadata
+    # blocks — the Audio tab decodes the reconstructed native stream.
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t", "4",
+            "-c:v", "libvpx", "-b:v", "120k",
+            "-c:a", "flac", "-sample_fmt", "s16",
+            f"{OUT}/mkv-flac-sample.mkv",
+        ],
+        check=True,
+    )
     print("mkv samples done")
 
 

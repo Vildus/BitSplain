@@ -149,6 +149,31 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('mkv-open-error')).toContainText('inter frame')
   })
 
+  test('a FLAC track opens as a native FLAC scope (the CodecPrivate gold)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mkv-vp8-flac').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The FLAC chip claims decodable — and the decode path exists.
+    await expect(page.getByTestId('mkv-track-1')).toContainText('FLAC')
+    await page.getByTestId('mkv-track-1').click()
+
+    // The Audio tab: the native FLAC panel (waveform) + the FLAC
+    // sidebar (the segment/frame list).
+    await expect(page.getByTestId('audio-panel')).toBeVisible()
+    await expect(page.getByTestId('flac-sidebar')).toBeVisible()
+    await expect(page.getByTestId('waveform-canvas')).toBeVisible()
+    // The trail carries the FLAC track crumb.
+    await expect(page.getByTestId('scope-trail-track-1')).toContainText('FLAC')
+
+    // The file crumb pops back to the container: the FLAC track
+    // crumb is gone (the VP8 video track's default crumb stays — the
+    // file has a decodable video track too).
+    await page.getByTestId('scope-trail-file-0').click()
+    await expect(page.getByTestId('mkv-sidebar')).toBeVisible()
+    await expect(page.getByTestId('scope-trail')).not.toContainText('FLAC')
+  })
+
   test('an AVC track in MKV gets the entropy codes tab and the player plays', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mkv-avc-opus').click()

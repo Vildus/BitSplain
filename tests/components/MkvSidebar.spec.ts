@@ -102,6 +102,37 @@ describe('MkvSidebar', () => {
     expect(fileStore.activeMkvAudioTrackIndex).toBe(-1)
   })
 
+  it('opening a FLAC audio track presents the native FLAC scope', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(getSampleBytes('mkv-vp8-flac')!, 'sample-mkv-flac.mkv')
+    mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The FLAC chip is decodable (the registry already claimed it —
+    // the decode path now exists).
+    expect(fileStore.model?.kind).toBe('mkv')
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv model')
+    const flacTrack = m.tracks.find((t) => t.codecId === 'A_FLAC')!
+    expect(flacTrack.codec.supported).toBe(true)
+    // Open the track: a native FLAC scope (bytes + model).
+    fileStore.openMkvAudioTrack(m.tracks.indexOf(flacTrack))
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('flac')
+    expect(fileStore.isFlac).toBe(true)
+    const scope = fileStore.scopeModel
+    expect(scope?.kind).toBe('flac')
+    if (scope?.kind !== 'flac') throw new Error('expected flac scope')
+    expect(scope.container.frames.length).toBe(flacTrack.samples.length)
+    // The first segment decoded eagerly (the direct-FLAC behavior).
+    expect(fileStore.activeFlacSegment?.pcm.length).toBeGreaterThan(0)
+    // Closing returns to the container.
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mkv')
+    expect(fileStore.activeMediaTrackBytes).toBeNull()
+  })
+
   it('the breadcrumb trail carries the audio-track scope and pops it', async () => {
     const { pinia, fileStore } = setup()
     mount(MkvSidebar, { global: { plugins: [pinia] } })

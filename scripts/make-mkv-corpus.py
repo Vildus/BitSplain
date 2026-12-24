@@ -103,6 +103,48 @@ for i in range(len(yuv) // frame_bytes):
 with open(f"{OUT}/{vp8_name}.i420.json", "w") as f:
     json.dump({"width": w, "height": h, "frameSha256": hashes}, f, indent=1)
 
+# MKV: VP8 video + FLAC audio — stage 3's FLAC scope: the CodecPrivate
+# IS the FLAC metadata blocks, the frames are the track's block bytes;
+# the decoded PCM must match the reference decoder's own output.
+flac_name = "mkv-vp8-flac"
+flac_path = f"{OUT}/{flac_name}.mkv"
+subprocess.run(
+    ["ffmpeg", "-y", "-loglevel", "error",
+     "-f", "lavfi", "-i", SRC,
+     "-f", "lavfi", "-i", f"{AUDIO}:duration=4",
+     "-t", "4",
+     "-c:v", "libvpx", "-b:v", "120k",
+     "-c:a", "flac", "-sample_fmt", "s16",
+     flac_path],
+    check=True)
+dump = subprocess.run(
+    ["ffprobe", "-v", "error", "-show_packets", "-of", "json", flac_path],
+    check=True, capture_output=True, text=True).stdout
+packets = json.loads(dump)["packets"]
+oracle = [
+    {"stream": int(p["stream_index"]), "pos": int(p["pos"]), "size": int(p["size"]),
+     "pts": p.get("pts"), "dts": p.get("dts"), "flags": p.get("flags", "")}
+    for p in packets
+    if p.get("pos") is not None
+]
+with open(f"{OUT}/{flac_name}.packets.json", "w") as f:
+    json.dump(oracle, f, indent=1)
+streams = subprocess.run(
+    ["ffprobe", "-v", "error", "-show_entries", "stream=index,codec_name,codec_type",
+     "-of", "csv=p=0", flac_path],
+    check=True, capture_output=True, text=True).stdout
+with open(f"{OUT}/{flac_name}.streams.csv", "w") as f:
+    f.write(streams)
+# The PCM oracle: the reference decoder's interleaved signed-LE PCM
+# for the whole audio stream — the scope's concatenated segments must
+# match it byte for byte.
+pcm = subprocess.run(
+    ["ffmpeg", "-v", "error", "-i", flac_path, "-map", "0:a",
+     "-f", "s16le", "-"],
+    check=True, capture_output=True).stdout
+with open(f"{OUT}/{flac_name}.pcm", "wb") as f:
+    f.write(pcm)
+
 # MKV: two video tracks (AVC + VP9) + Opus — the track-first sidebar's
 # multi-track shape: two selectable video tracks, distinct sample tables.
 subprocess.run(

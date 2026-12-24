@@ -24,6 +24,8 @@ import { mkvFormat } from '@/formats/registry'
 import { startOpusStreamDecode, decodeOpusSegment } from '@/lib/opus/decode-pcm'
 import { avcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
+import { mkvFlacModel } from '@/lib/mkv/mkv-model'
+import { openFlacSegment } from '@/lib/flac/flac-model'
 
 const dir = ensureCorpus('mkv-corpus', () => {
   runScript('make-mkv-corpus.py')
@@ -80,6 +82,7 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
     { file: 'mkv-avc-opus.mkv', name: 'mkv-avc-opus', videoStreams: 1, audioStream: 1 },
     { file: 'webm-vp9-opus.webm', name: 'webm-vp9-opus', videoStreams: 1, audioStream: 1 },
     { file: 'webm-vp8-opus.webm', name: 'webm-vp8-opus', videoStreams: 1, audioStream: 1 },
+    { file: 'mkv-vp8-flac.mkv', name: 'mkv-vp8-flac', videoStreams: 1, audioStream: 1 },
     { file: 'mkv-two-video.mkv', name: 'mkv-two-video', videoStreams: 2, audioStream: 2 },
   ]
 
@@ -348,6 +351,64 @@ describe('mkv VP8 video (stage A: keyframes)', () => {
     let nonzero = 0
     for (const v of sample.pixels) if (v !== 0) nonzero++
     expect(nonzero).toBeGreaterThan(sample.pixels.length / 4)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The FLAC track scope: the CodecPrivate is the metadata blocks; the
+// native stream reconstructs ('fLaC' + metadata + frames) and decodes
+// BYTE-EXACT against the reference decoder's PCM.
+// ---------------------------------------------------------------------------
+
+describe('mkv FLAC audio (stage 3)', () => {
+  it('the track chip decodes and the reconstructed stream is a real FLAC', () => {
+    const bytes = readFixture('mkv-vp8-flac.mkv')
+    const model = decodeMkv(bytes, 'mkv-vp8-flac.mkv')
+    const track = model.tracks.find((t) => t.codecId === 'A_FLAC')!
+    expect(track.codec.supported).toBe(true)
+    expect(track.codec.label).toBe('FLAC')
+    const built = mkvFlacModel(model, track, bytes)
+    expect(built.model.error).toBeUndefined()
+    expect(built.model.container.frames.length).toBe(track.samples.length)
+    // The reconstructed stream starts with the native magic.
+    expect([...built.bytes.slice(0, 4)]).toEqual([0x66, 0x4c, 0x61, 0x43])
+  })
+
+  it('every segment decodes to PCM BYTE-EXACT with the reference decoder', () => {
+    const bytes = readFixture('mkv-vp8-flac.mkv')
+    const model = decodeMkv(bytes, 'mkv-vp8-flac.mkv')
+    const track = model.tracks.find((t) => t.codecId === 'A_FLAC')!
+    const built = mkvFlacModel(model, track, bytes)
+    const ref = new Uint8Array(readFileSync(join(dir, 'mkv-vp8-flac.pcm')))
+    // The segments cover the frame list; concatenate their PCM.
+    let pcm = new Uint8Array(0)
+    const size = 4
+    for (let frame = 0; frame < built.model.container.frames.length; frame += size) {
+      const seg = openFlacSegment(built.bytes, built.model, frame, size)
+      expect(seg, `segment at frame ${frame}`).not.toBeNull()
+      const merged = new Uint8Array(pcm.length + seg!.pcm.length)
+      merged.set(pcm)
+      merged.set(seg!.pcm, pcm.length)
+      pcm = merged
+    }
+    expect(pcm.length).toBe(ref.length)
+    let equal = true
+    for (let i = 0; i < pcm.length; i++) {
+      if (pcm[i] !== ref[i]) {
+        equal = false
+        break
+      }
+    }
+    expect(equal, 'the reconstructed FLAC decodes to the reference PCM').toBe(true)
+  })
+
+  it('an MKV FLAC track without a CodecPrivate names the error', () => {
+    const bytes = readFixture('mkv-vp8-flac.mkv')
+    const model = decodeMkv(bytes, 'mkv-vp8-flac.mkv')
+    const track = model.tracks.find((t) => t.codecId === 'A_FLAC')!
+    expect(() => mkvFlacModel(model, { ...track, codecPrivate: undefined }, bytes)).toThrow(
+      /no CodecPrivate/,
+    )
   })
 })
 
