@@ -115,8 +115,9 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('vp8-video-panel')).toBeVisible()
     await expect(page.getByTestId('vp8-canvas')).toBeVisible()
-    // The strip marks the open frame amber.
-    await expect(page.getByTestId('vp8-frame-0')).toHaveClass(/border-amber-600/)
+    // The strip marks the open frame with the full sky fill (the
+    // AVC strip's language).
+    await expect(page.getByTestId('vp8-frame-0')).toHaveClass(/bg-sky-600/)
 
     // The pipeline views switch.
     await page.getByTestId('vp8-view-prediction').click()

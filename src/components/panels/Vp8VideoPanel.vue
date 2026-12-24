@@ -12,6 +12,7 @@
  * box); the frame's decode is the next stage.
  */
 import { computed, ref, watch } from 'vue'
+import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
@@ -37,6 +38,21 @@ function openSample(index: number): void {
   // inter frame's error keeps the timeline and names the stage).
   if (fileStore.activeVp8SampleIndex >= 0) timeline.goTo(0)
 }
+
+// The strip keeps the open chip in view (the AVC strip's scroll).
+const stripRef = ref<HTMLElement | null>(null)
+watch(
+  () => fileStore.activeVp8SampleIndex,
+  async (idx) => {
+    if (idx < 0 || !stripRef.value) return
+    await nextTick()
+    stripRef.value.querySelector<HTMLElement>(`[data-chip="${idx}"]`)?.scrollIntoView?.({
+      inline: 'nearest',
+      block: 'nearest',
+    })
+  },
+  { immediate: true, flush: 'post' },
+)
 
 // ---- The pipeline views (lazy, like the WebP panel) ----
 type LossyView = 'final' | 'prediction' | 'residual' | 'idct'
@@ -240,26 +256,32 @@ const kindSummary = computed(() => {
 
 <template>
   <div data-testid="vp8-video-panel" class="flex h-full min-h-0 flex-col gap-2 p-4">
-    <!-- The frame strip: the track's samples, I/P letters from the
-         frame tag; the open frame amber ("this picture"), keyframes
-         sky. AMBER vs SKY is the AVC strip's language. -->
-    <div class="flex flex-wrap gap-1" data-testid="vp8-frame-strip">
-      <button
-        v-for="s in samples"
-        :key="s.index"
-        type="button"
-        class="rounded border px-2 py-0.5 font-mono text-[11px] transition-colors"
-        :class="[
-          s.index === activeSampleIndex
-            ? 'border-amber-600 bg-amber-950/40 text-amber-200'
-            : s.idr
-              ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
-              : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
-        ]"
-        :data-testid="`vp8-frame-${s.index}`"
-        :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): decodes standalone' : 'an inter frame — the decode is the next stage'}; click to open`"
-        @click="openSample(s.index)"
-      >{{ s.index + 1 }}<span class="ml-1" :class="s.idr ? 'text-sky-400' : 'text-slate-500'">{{ s.sliceKind }}</span></button>
+    <!-- The frame strip: the AVC Image tab's shape — a horizontal
+         scroll (never a wrap, §4.2/§4.1), the "frames" label, the
+         full sky fill on the open chip, sky border for keyframes.
+         AMBER vs SKY is the SIDEBAR lists' language; the strip's
+         open chip is the full sky fill (concrete chips pin). -->
+    <div v-if="samples.length > 1" class="flex items-center gap-2" data-testid="vp8-frame-strip">
+      <span class="shrink-0 text-[10px] uppercase tracking-wider text-slate-600">frames</span>
+      <div ref="stripRef" class="flex min-w-0 flex-1 gap-1 overflow-x-auto pb-0.5">
+        <button
+          v-for="s in samples"
+          :key="s.index"
+          type="button"
+          class="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="[
+            s.index === activeSampleIndex
+              ? 'border-sky-400 bg-sky-600 text-white'
+              : s.idr
+                ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+                : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
+          ]"
+          :data-chip="s.index"
+          :data-testid="`vp8-frame-${s.index}`"
+          :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): decodes standalone' : 'an inter frame — the decode is the next stage'}; click to open`"
+          @click="openSample(s.index)"
+        >{{ s.index + 1 }}<span class="ml-1" :class="s.idr ? 'text-sky-400' : 'text-slate-500'">{{ s.sliceKind }}</span></button>
+      </div>
     </div>
 
     <!-- The toolbar: the view switcher RIGHT-aligned (§4.3), with the

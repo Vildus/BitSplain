@@ -84,10 +84,12 @@ describe('the VP8 video scope', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="vp8-video-panel"]').exists()).toBe(true)
     // The strip: every frame row (the strip container itself is
-    // data-testid="vp8-frame-strip" — excluded), the active one marked.
+    // data-testid="vp8-frame-strip" — excluded), the open one in the
+    // full sky fill (the AVC strip's language — the §4.1 rule: the
+    // SIDEBAR lists carry amber, the strip's concrete chips pin).
     const rows = wrapper.findAll('button[data-testid^="vp8-frame-"]')
     expect(rows.length).toBe(20)
-    expect(wrapper.find('[data-testid="vp8-frame-0"]').classes()).toContain('border-amber-600')
+    expect(wrapper.find('[data-testid="vp8-frame-0"]').classes()).toContain('bg-sky-600')
     // The view chips exist and the prediction one switches (the lazy
     // pipeline compute is async in the panel — the chip toggles the
     // label immediately).
