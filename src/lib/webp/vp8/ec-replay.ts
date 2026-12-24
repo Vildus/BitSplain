@@ -19,6 +19,8 @@ export interface Vp8EcReplayMb {
   mbRow: number
   mbCol: number
   ymode: number
+  /** Inter frames: SPLITMV is the other 4×4 token shape (no Y2). */
+  interMode?: number
   skip: boolean
   ydc: number
   yac: number
@@ -80,7 +82,7 @@ export function deriveVp8TokenBools(
   const perEvent: Vp8BoolRecord[][] = []
   let events: Vp8TokenEvent[] = []
   for (const mb of rowMbs) {
-    const isI4x4 = mb.ymode === 4
+    const isI4x4 = mb.ymode === 4 || mb.interMode === 9
     if (mb.mbCol < targetCol) {
       if (mb.skip) {
         nz.above[mb.mbCol] = 0

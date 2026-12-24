@@ -71,14 +71,49 @@ export function tokenBlockRect(
   return { x: mbCol * 4 + (block % 2) * 2, y: mbRow * 4 + Math.floor(block / 2) * 2, w: 2, h: 2 }
 }
 
+/** The neutral inter-MB color: an inter macroblock has no intra luma
+ *  or chroma prediction mode — its prediction is the motion-compensated
+ *  reference. Coloring it by the (unused) ymode/uvmode fields would be
+ *  a lie. */
+export const INTER_MB_COLOR: readonly [number, number, number] = [71, 85, 105]
+
+/** Inter-mode colors (the Motion tab / the Macroblocks motion view):
+ *  NEAREST/NEAR borrow the census candidates, ZERO is the default,
+ *  NEW carries a fresh delta, SPLIT is the 4×4 family. */
+export const INTER_MODE_COLORS: Readonly<Record<number, readonly [number, number, number]>> = {
+  5: [124, 58, 237], // NEARESTMV — violet
+  6: [2, 132, 199], // NEARMV — sky
+  7: [5, 150, 105], // ZEROMV — emerald
+  8: [217, 119, 6], // NEWMV — amber
+  9: [234, 88, 12], // SPLITMV — orange
+}
+
+/** Reference-picture colors (the Motion tab's vector/fill language):
+ *  last = amber (the copied-from-the-past idiom), golden = sky, alt-ref
+ *  = violet. */
+export const REF_COLORS: Readonly<Record<number, readonly [number, number, number]>> = {
+  1: [217, 119, 6],
+  2: [2, 132, 199],
+  3: [124, 58, 237],
+}
+
+/** A macroblock's color in the motion view; an intra-coded MB in an
+ *  inter frame gets the neutral slate. */
+export function motionMbColor(mb: Vp8Mb): readonly [number, number, number] {
+  const ref = mb.refFrame ?? 0
+  if (ref === 0) return INTER_MB_COLOR
+  return INTER_MODE_COLORS[mb.interMode ?? -1] ?? INTER_MB_COLOR
+}
+
 /** A macroblock's cell color for the given view ('skip' colors by the
  *  coefficient-skip bit). */
 export function mbColor(mb: Vp8Mb, view: 'ymode' | 'uvmode' | 'segment' | 'skip'): readonly [number, number, number] {
   switch (view) {
     case 'ymode':
-      return YMODE_COLORS[mb.ymode] ?? [71, 85, 105]
+      // An inter MB has no intra luma mode: never paint it as DC.
+      return (mb.refFrame ?? 0) !== 0 ? INTER_MB_COLOR : (YMODE_COLORS[mb.ymode] ?? [71, 85, 105])
     case 'uvmode':
-      return UVMODE_COLORS[mb.uvmode] ?? [71, 85, 105]
+      return (mb.refFrame ?? 0) !== 0 ? INTER_MB_COLOR : (UVMODE_COLORS[mb.uvmode] ?? [71, 85, 105])
     case 'segment':
       return SEGMENT_COLORS[mb.segmentId] ?? [71, 85, 105]
     case 'skip':
@@ -86,8 +121,10 @@ export function mbColor(mb: Vp8Mb, view: 'ymode' | 'uvmode' | 'segment' | 'skip'
   }
 }
 
-/** The macroblock-map overlay's views (the Image tab's side column). */
-export type Vp8OverlayView = 'off' | 'ymode' | 'uvmode' | 'segment' | 'skip'
+/** The macroblock-map overlay's views (the Image tab's side column).
+ *  `vectors` is the motion-arrow overlay (painted as vectors, not
+ *  blended into the bitmap). */
+export type Vp8OverlayView = 'off' | 'ymode' | 'uvmode' | 'segment' | 'skip' | 'vectors'
 
 /** Blend the macroblock map over a full-frame RGBA view — the Image
  *  tab's overlay, shared by the WebP lossy image and the VP8 video
@@ -102,7 +139,7 @@ export function blendVp8MbOverlay(
   width: number,
   height: number,
 ): Uint8Array {
-  if (view === 'off' || opacity <= 0) return base
+  if (view === 'off' || view === 'vectors' || opacity <= 0) return base
   const out = new Uint8Array(base.length)
   out.set(base)
   const blend = (
@@ -124,7 +161,7 @@ export function blendVp8MbOverlay(
   for (const mb of mbs) {
     const x0 = mb.mbCol * 16
     const y0 = mb.mbRow * 16
-    if (view === 'ymode' && mb.ymode === 4) {
+    if (view === 'ymode' && (mb.refFrame ?? 0) === 0 && mb.ymode === 4) {
       for (let n = 0; n < 16; n++) {
         blend(
           BMODE_COLORS[mb.bmodes[n] ?? 0] ?? [71, 85, 105],
@@ -135,7 +172,9 @@ export function blendVp8MbOverlay(
         )
       }
     } else {
-      blend(mbColor(mb, view), x0, y0, 16, 16)
+      // The caller narrowed `view` to a real bitmap overlay; the
+      // 'vectors' case returned above.
+      blend(mbColor(mb, view as 'ymode' | 'uvmode' | 'segment' | 'skip'), x0, y0, 16, 16)
     }
   }
   return out

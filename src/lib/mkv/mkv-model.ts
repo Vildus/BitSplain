@@ -37,6 +37,13 @@ export interface MkvSample {
   /** The picture's slice kind for video tracks (from the first
    *  NAL's peek — the same 24-byte read mp4 does; AVC tracks only). */
   sliceKind?: import('../avc/nal').AvcSliceKind
+  /** VP8 only: the frame tag's show_frame bit. A show_frame=0 frame
+   *  is a reference-only alt-ref: decoded and used, never displayed
+   *  (ffmpeg's I420 oracle omits it). */
+  vp8ShowFrame?: boolean
+  /** VP8 only: the frame tag's version bits (bit 0 selects the
+   *  interpolation filter; version 3 = full-pel chroma MVs). */
+  vp8Version?: number
   idr: boolean
   /** Lacing produced multiple FRAMES inside one block payload: the
    *  frames' byte ranges (equal to the block itself for a single
@@ -535,6 +542,8 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
         const tag = bytesArg[frame.byteStart]!
         const keyframe = (tag & 1) === 0
         sample.sliceKind = keyframe ? 'I' : 'P'
+        sample.vp8ShowFrame = (tag & 0x10) !== 0
+        sample.vp8Version = (tag >> 1) & 7
         sample.idr = keyframe
       }
       list.push(sample)
@@ -573,10 +582,16 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
       }
     }
     // The presentation order: sort by composition timestamp (the
-    // model's clock is already ms).
-    mkvTrack.presentationOrder = mkvTrack.samples
-      .map((_, i) => i)
-      .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
+    // model's clock is already ms). VP8 never reorders, and its
+    // show_frame=0 alt-ref pictures are references only — they are
+    // decoded but never displayed, so the player's order excludes
+    // them (the same mapping ffmpeg's I420 oracle uses).
+    mkvTrack.presentationOrder =
+      draft.codecId === 'V_VP8'
+        ? mkvTrack.samples.filter((s) => s.vp8ShowFrame !== false).map((s) => s.index)
+        : mkvTrack.samples
+            .map((_, i) => i)
+            .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
     tracks.push(mkvTrack)
   }
   tracks.sort((a, b) => a.trackNumber - b.trackNumber)

@@ -187,15 +187,25 @@ const builtModes = computed(() => {
   const records = bools.value.slice(0, built.value)
   if (!mb || !records || (step?.type !== 'vp8:mb' && step?.type !== 'vp8:field')) return null
   const segBools = records.filter((r) => r.context.startsWith('segment'))
-  const skipSeen = records.some((r) => r.context === 'coefficient skip')
-  const lumaDone = records.some((r) => r.context.startsWith('luma mode'))
+  const skipSeen = records.some((r) => r.context.endsWith(' skip') || r.context === 'coefficient skip')
+  const lumaDone = records.some(
+    (r) => r.context.startsWith('luma mode') || r.context.endsWith(' y mode'),
+  )
   const subDone = new Set<number>()
   for (const r of records) {
-    const m = /^4×4 #(\d+)/.exec(r.context)
+    const m = /^4×4 #(\d+)/.exec(r.context) ?? / bmode (\d+)$/.exec(r.context)
     if (m) subDone.add(+m[1]!)
   }
-  const chromaDone = records.some((r) => r.context.startsWith('chroma mode'))
-  return { segBools, skipSeen, lumaDone, subDone, chromaDone }
+  const chromaDone = records.some(
+    (r) => r.context.startsWith('chroma mode') || r.context.endsWith(' uv mode'),
+  )
+  const isInter = (mb.refFrame ?? 0) !== 0
+  const refSeen = records.some((r) => r.context.endsWith(' intra?'))
+  const interModeSeen = records.some((r) => r.context.includes(' mode context '))
+  const mvSeen = records.some(
+    (r) => r.context.includes(' mv') || r.context.includes('submv:') || r.context.includes('split:'),
+  )
+  return { segBools, skipSeen, lumaDone, subDone, chromaDone, isInter, refSeen, interModeSeen, mvSeen }
 })
 
 /** For a token step: the block being decoded + the coefficient
@@ -238,6 +248,13 @@ function cellFilled(plane: number, block: number, position: number): boolean {
 }
 
 const PLANE_LABELS = ['Y2', 'Y', 'U', 'V'] as const
+const INTER_MODE_NAMES: Record<number, string> = {
+  5: 'NEARESTMV',
+  6: 'NEARMV',
+  7: 'ZEROMV',
+  8: 'NEWMV',
+  9: 'SPLITMV',
+}
 </script>
 
 <template>
@@ -353,20 +370,42 @@ const PLANE_LABELS = ['Y2', 'Y', 'U', 'V'] as const
           >
             {{ builtModes.skipSeen ? (buildMb?.skip ? 'skip: no coefficients' : 'has coefficients') : 'skip: ?' }}
           </span>
-          <span
-            class="rounded px-2 py-0.5 font-mono text-[10px]"
-            :class="builtModes.lumaDone ? 'text-slate-100' : 'border border-dashed border-slate-700 text-slate-600'"
-            :style="builtModes.lumaDone && buildMb ? { backgroundColor: rgbCss(mbColor(buildMb, 'ymode')) } : {}"
-          >
-            luma {{ builtModes.lumaDone ? (buildMb?.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[buildMb?.ymode ?? 0]) : '?' }}
-          </span>
-          <span
-            class="rounded px-2 py-0.5 font-mono text-[10px]"
-            :class="builtModes.chromaDone ? 'text-slate-100' : 'border border-dashed border-slate-700 text-slate-600'"
-            :style="builtModes.chromaDone && buildMb ? { backgroundColor: rgbCss(mbColor(buildMb, 'uvmode')) } : {}"
-          >
-            chroma {{ builtModes.chromaDone ? UV_MODE_NAMES[buildMb?.uvmode ?? 0] : '?' }}
-          </span>
+          <template v-if="builtModes.isInter">
+            <span
+              class="rounded px-2 py-0.5 font-mono text-[10px]"
+              :class="builtModes.refSeen ? 'bg-slate-800 text-slate-200' : 'border border-dashed border-slate-700 text-slate-600'"
+            >
+              ref {{ builtModes.refSeen ? (buildMb?.refFrame === 1 ? 'last' : buildMb?.refFrame === 2 ? 'golden' : 'alt-ref') : '?' }}
+            </span>
+            <span
+              class="rounded px-2 py-0.5 font-mono text-[10px]"
+              :class="builtModes.interModeSeen ? 'bg-slate-800 text-slate-200' : 'border border-dashed border-slate-700 text-slate-600'"
+            >
+              mode {{ builtModes.interModeSeen ? (INTER_MODE_NAMES[buildMb?.interMode ?? -1] ?? 'inter') : '?' }}
+            </span>
+            <span
+              class="rounded px-2 py-0.5 font-mono text-[10px]"
+              :class="builtModes.mvSeen ? 'bg-slate-800 text-slate-200' : 'border border-dashed border-slate-700 text-slate-600'"
+            >
+              MV {{ builtModes.mvSeen && buildMb?.mv ? `(${buildMb.mv.row},${buildMb.mv.col})` : '?' }}
+            </span>
+          </template>
+          <template v-else>
+            <span
+              class="rounded px-2 py-0.5 font-mono text-[10px]"
+              :class="builtModes.lumaDone ? 'text-slate-100' : 'border border-dashed border-slate-700 text-slate-600'"
+              :style="builtModes.lumaDone && buildMb ? { backgroundColor: rgbCss(mbColor(buildMb, 'ymode')) } : {}"
+            >
+              luma {{ builtModes.lumaDone ? (buildMb?.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[buildMb?.ymode ?? 0]) : '?' }}
+            </span>
+            <span
+              class="rounded px-2 py-0.5 font-mono text-[10px]"
+              :class="builtModes.chromaDone ? 'text-slate-100' : 'border border-dashed border-slate-700 text-slate-600'"
+              :style="builtModes.chromaDone && buildMb ? { backgroundColor: rgbCss(mbColor(buildMb, 'uvmode')) } : {}"
+            >
+              chroma {{ builtModes.chromaDone ? UV_MODE_NAMES[buildMb?.uvmode ?? 0] : '?' }}
+            </span>
+          </template>
         </div>
         <!-- The 4×4 sub-block modes appearing one by one (B_PRED). -->
         <div v-if="buildMb?.ymode === 4" class="mt-2 grid w-fit grid-cols-4 gap-px" data-testid="vp8-ec-subblocks">

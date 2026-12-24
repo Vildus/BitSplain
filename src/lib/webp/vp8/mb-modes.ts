@@ -13,6 +13,10 @@ import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokenStep } from '../../step
 import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
 import { Vp8BoolDecoder, withBools, type Vp8BoolSnapshot } from './bool-decoder'
+
+/** MB_PREDICTION_MODE SPLITMV (libvpx blockd.h) — an inter-only
+ *  mode; it shares the 4×4 token shape with B_PRED (no Y2 block). */
+const SPLITMV = 9
 import { buildBands, parseResiduals, type Vp8MbData, type Vp8NzState } from './tokens'
 import { planesToRgba, Vp8FrameReconstructor, type Vp8Planes } from './reconstruct'
 import {
@@ -48,6 +52,23 @@ export interface Vp8Mb {
   uvmode: number
   /** The 16 luma sub-block modes (meaningful when ymode is B_PRED). */
   bmodes: number[]
+  /** Inter frames: the reference frame (0 intra, 1 last, 2 golden,
+   *  3 alt-ref). Undefined on a keyframe. */
+  refFrame?: number
+  /** Inter frames: the MB's motion vector (1/8 px). */
+  mv?: { row: number; col: number }
+  /** Inter frames: the 16 sub-block MVs (SPLITMV; 1/8 px). */
+  mv4?: { row: number; col: number }[]
+  /** Inter frames: chroma MVs (one per MB, or four for SPLITMV). */
+  uvMvs?: { row: number; col: number }[]
+  /** Inter frames: the inter mode (NEARESTMV…SPLITMV). */
+  interMode?: number
+  /** Inter frames: SPLITMV's partition shape (libvpx MB_SPLIT_CONFIG:
+   *  0 = 16×8, 1 = 8×16, 2 = 8×8, 3 = 4×4). */
+  splitConfig?: number
+  /** Inter frames: the MV may cross the UMV border (clamped at
+   *  prediction time). */
+  needClamp?: boolean
   /** The dequant factors for this MB (QIndex + segment + deltas). */
   ydc: number
   yac: number
@@ -277,7 +298,7 @@ export function* decodeVp8Keyframe(
     }
   }
 
-  const tokenResult = yield* decodeAndReconstruct(bytes, payloadEnd, header, mbs)
+  const tokenResult = yield* decodeVp8FrameBody(bytes, payloadEnd, header, mbs)
   return {
     header,
     mbs,
@@ -297,11 +318,12 @@ export function* decodeVp8Keyframe(
  * filter) and the RGBA conversion. Emits one step per macroblock's
  * tokens, one per reconstructed row, one for the final conversion.
  */
-function* decodeAndReconstruct(
+export function* decodeVp8FrameBody(
   bytes: Uint8Array,
   payloadEnd: number,
   header: Vp8FrameHeader,
   mbs: Vp8Mb[],
+  inter?: import('./reconstruct').Vp8InterReconstruct,
 ): Generator<
   DecodeStep,
   Pick<
@@ -347,7 +369,11 @@ function* decodeAndReconstruct(
   // ORDER, interleaved with their token decodes (the real decoder's
   // order — a row's pixels appear right after its coefficients).
   const modeInfo = mbs.map((mb) => ({
-    isI4x4: mb.ymode === B_PRED,
+    // The loop filter's "inner edges always" class: 4x4 intra
+    // B_PRED, and the inter SPLITMV (libvpx's mode_lf_lut: SPLIT = 3,
+    // B_PRED = 0 — both keep the inner-edge filters regardless of
+    // the skip bit).
+    isI4x4: mb.ymode === B_PRED || mb.interMode === 9,
     imodes: mb.ymode === B_PRED ? mb.bmodes : [mb.ymode],
     uvmode: mb.uvmode,
     segment: mb.segmentId,
@@ -359,8 +385,12 @@ function* decodeAndReconstruct(
     modeInfo,
     residuals,
     bitSkips: mbs.map((mb) => mb.skip),
+    inter,
   })
-  const filterType = header.filter.level === 0 ? 0 : header.filter.type === 1 ? 1 : 2
+  // VP8 versions 2 and 3 have NO loop filter (libvpx's no_lpf from
+  // vp8_setup_version), regardless of the level the header carries.
+  const filterType =
+    header.version >= 2 ? 0 : header.filter.level === 0 ? 0 : header.filter.type === 1 ? 1 : 2
   for (let row = 0; row < mbH; row++) {
     nz.left = 0
     nz.leftDc = 0
@@ -377,7 +407,12 @@ function* decodeAndReconstruct(
     })
     for (let col = 0; col < mbW; col++) {
       const mb = mbs[row * mbW + col]!
-      const isI4x4 = mb.ymode === B_PRED
+      // The token walk's is_4x4: B_PRED and SPLITMV are both 4×4
+      // (no Y2 block). SPLITMV is an INTER mode whose luma has no
+      // second-order DC transform — treating it as 16×16 made the
+      // token decoder read a phantom Y2 block and desynced the whole
+      // DCT partition.
+      const isI4x4 = mb.ymode === B_PRED || mb.interMode === SPLITMV
       let res: Vp8MbData | null = null
       if (!mb.skip) {
         res = parseResiduals(

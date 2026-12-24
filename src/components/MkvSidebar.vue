@@ -110,7 +110,7 @@ function selectTrack(i: number): void {
     fileStore.openMkvAudioTrack(i)
     viewStore.setTab('audio')
   } else if (t.codecId === 'V_VP8') {
-    // The VP8 video scope (stage A: keyframes only).
+    // The VP8 video scope: keyframes and inter frames.
     fileStore.selectVp8Track(i)
   } else {
     fileStore.selectAvcTrack(i)
@@ -144,9 +144,23 @@ const activeSampleIndex = computed(() =>
   fileStore.activeVideoKind === 'vp8' ? fileStore.activeVp8SampleIndex : fileStore.activeAvcSampleIndex,
 )
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
+const referenceOnlyCount = computed(
+  () => videoSamples.value.filter((s) => s.vp8ShowFrame === false).length,
+)
 
 function fmtTime(ms: number): string {
   return (ms / 1000).toFixed(2)
+}
+
+/** The row's full tooltip: the codec name follows the active kind
+ *  (the old text always said AVC), and a hidden alt-ref is named as
+ *  reference-only. */
+function sampleTitle(s: MkvSample): string {
+  const codec = fileStore.activeVideoKind === 'vp8' ? 'VP8' : 'AVC'
+  const hidden = s.vp8ShowFrame === false ? ' · reference-only (show_frame=0, never displayed)' : ''
+  return `sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${
+    s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'
+  }${keyframeNote(s)}${hidden}; click to open its ${codec} decode`
 }
 
 /** The keyframe commentary for a sample row's tooltip. */
@@ -257,6 +271,9 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">video samples</h3>
         <p class="mb-1 text-slate-500">
           {{ videoSamples.length.toLocaleString() }} samples · {{ kindSummary || `${syncCount} keyframes` }}
+          <template v-if="referenceOnlyCount > 0">
+            · {{ referenceOnlyCount }} reference-only
+          </template>
           — click any sample to open its decode
         </p>
         <ul class="max-h-72 space-y-0.5 overflow-y-auto">
@@ -275,7 +292,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
                     : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
               ]"
               :data-testid="`mkv-sample-${s.index}`"
-              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
+              :title="sampleTitle(s)"
               @click="openSample(s.index)"
             >
               <!-- A PERMANENT marker slot (never appears/disappears —

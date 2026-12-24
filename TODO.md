@@ -1030,14 +1030,26 @@ video track).
   pipeline views, hover, pixel jump); Modes/DCT/EC re-gated on the
   video scope; the frozen `sample-vp8.webm`; the I420 frame-hash
   oracle in the mkv corpus.
-- **Stage B — inter frames:** the inter frame header (refresh
-  last/golden/altref, sign bias, entropy persistence), the 3-buffer
-  model, the inter MB modes + MV decode (nearest/near contexts,
-  clamping, SPLITMV per-4×4), the 6-tap inter prediction + edge
-  emulation, golden/altref modes + sign bias, the loop-filter inter
-  deltas, and the Motion-tab/pipeline UI depth. Roughly a third of
-  the AVC inter epic (one entropy coder, no B-frames, no reordering,
-  no slices). Oracle: vpxdec/ffmpeg per frame.
+- **Stage B — inter frames — LANDED:** the inter frame header
+  (refresh last/golden/altref, sign bias, entropy persistence), the
+  3-buffer model, the inter MB modes + MV decode (nearest/near
+  contexts, clamping, SPLITMV per-4×4), 6-tap and bilinear inter
+  prediction with edge emulation, golden/altref modes + sign bias,
+  the loop-filter inter deltas (persistent ref/mode deltas, INTER
+  hev table), version 1/3 filter semantics (bilinear, no loop filter
+  for versions 2/3, full-pel chroma for version 3), and the UI depth:
+  inter pipeline views (prediction/residual/iDCT), reference-role
+  chips (last/golden/alt-ref with sample provenance), the
+  motion-vector overlay, a Motion tab (reference-colored map, 1/8-pel
+  arrows, SPLITMV anatomy, reference strip), and a Playback tab (a
+  manual decode window, shown-frame thumbnails, real frame
+  durations). State is threaded silently from the keyframe (bounded
+  per-frame cache); the decode oracle is vpxdec/ffmpeg I420 for EVERY
+  frame of five fixtures (P frames, 4 DCT partitions, hidden
+  alt-ref, bilinear, full-pel), including the invisible alt-ref's
+  dependents. Remaining depth: the VP8 interpolation-trace/reference
+  landing view (the AVC Motion treatment) and a corpus fixture for
+  every split configuration/source if the encoder can be coerced.
 
 ### Stage 3 — the remaining wiring (each verified independently)
 

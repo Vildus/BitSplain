@@ -263,12 +263,12 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
 })
 
 // ---------------------------------------------------------------------------
-// The VP8 video scope (stage A): keyframes decode byte-exactly
-// against the reference decoder's own I420 output; inter frames are
-// rejected with the named stage error.
+// The VP8 video scope: keyframes and INTER frames decode byte-exactly
+// against the reference decoder's own I420 output through the threaded
+// stream state (three reference buffers, persistent probabilities).
 // ---------------------------------------------------------------------------
 
-describe('mkv VP8 video (stage A: keyframes)', () => {
+describe('mkv VP8 video (stages A+B: keyframes and inter frames)', () => {
   it('the frame peeks name the picture kinds from the frame tag (a one-byte read)', () => {
     const bytes = readFixture('webm-vp8-opus.webm')
     const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
@@ -321,15 +321,115 @@ describe('mkv VP8 video (stage A: keyframes)', () => {
     expect(keyframes).toBeGreaterThan(0)
   })
 
-  it('an inter frame is rejected with the named stage error', () => {
-    const bytes = readFixture('webm-vp8-opus.webm')
-    const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
+  it('the hidden alt-ref is reference-only: show_frame=0, absent from display order', () => {
+    const bytes = readFixture('webm-vp8-altref.webm')
+    const model = decodeMkv(bytes, 'webm-vp8-altref.webm')
     const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
-    const inter = track.samples.find((s) => !s.idr)
-    expect(inter).toBeDefined()
-    expect(() => decodeVp8VideoFrame(bytes, inter!.byteStart, inter!.byteStart + inter!.size)).toThrow(
-      /inter frame.*next stage/,
-    )
+    expect(track.samples.length).toBe(21)
+    expect(track.samples[1]!.vp8ShowFrame).toBe(false)
+    expect(track.samples.filter((s) => s.vp8ShowFrame === false).length).toBe(1)
+    // VP8 never reorders, and the player's order is the SHOWN samples.
+    expect(track.presentationOrder.length).toBe(20)
+    expect(track.presentationOrder).not.toContain(1)
+    expect(track.presentationOrder.slice(0, 3)).toEqual([0, 2, 3])
+    // Version bits ride the same one-byte peek.
+    expect(track.samples[0]!.vp8Version).toBe(0)
+  })
+
+  it('every INTER frame decodes byte-exact through the threaded stream state', () => {
+    // The three inter fixture classes: the ordinary P-frame stream,
+    // the 4-DCT-partition stream (segmentation, persistent probs,
+    // tree-prob resets), and the 2-pass alt-ref stream (an invisible
+    // show_frame=0 reference whose dependent frames prove it decoded
+    // correctly). The oracle is the reference decoder's I420 output;
+    // VP8 never reorders, and ffmpeg emits only SHOWN frames, so the
+    // shown frames map in order onto the hash list.
+    for (const name of [
+      'webm-vp8-opus',
+      'webm-vp8-parts',
+      'webm-vp8-altref',
+      'webm-vp8-bilinear',
+      'webm-vp8-fullpel',
+    ]) {
+      const bytes = readFixture(`${name}.webm`)
+      const model = decodeMkv(bytes, `${name}.webm`)
+      const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
+      const oracle = JSON.parse(readFileSync(join(dir, `${name}.i420.json`), 'utf-8')) as {
+        width: number
+        height: number
+        frameSha256: string[]
+      }
+      const w = oracle.width
+      const h = oracle.height
+      const frameBytes = w * h + 2 * (w / 2) * (h / 2)
+      expect(oracle.frameSha256.length).toBeGreaterThan(0)
+
+      let state
+      let shown = 0
+      let hidden = 0
+      let splitMv = 0
+      let goldenUses = 0
+      let altRefUses = 0
+      const splitConfigs = new Set<number>()
+      for (const s of track.samples) {
+        const decoded = decodeVp8VideoFrame(bytes, s.byteStart, s.byteStart + s.size, state)
+        state = decoded.state
+        for (const mb of decoded.sample.mbs) {
+          if (mb.interMode === 9) {
+            splitMv++
+            expect(mb.splitConfig, `${name} sample ${s.index}`).toBeGreaterThanOrEqual(0)
+            splitConfigs.add(mb.splitConfig!)
+          }
+          if (mb.refFrame === 2) goldenUses++
+          if (mb.refFrame === 3) altRefUses++
+        }
+        if (!decoded.sample.header.showFrame) {
+          hidden++
+          continue
+        }
+        const planes = decoded.sample.planes
+        const i420 = new Uint8Array(frameBytes)
+        for (let r = 0; r < h; r++) {
+          for (let c = 0; c < w; c++) i420[r * w + c] = planes.y[r * planes.yStride + c]!
+        }
+        const uvW = w / 2
+        const uvH = h / 2
+        for (let r = 0; r < uvH; r++) {
+          for (let c = 0; c < uvW; c++) i420[w * h + r * uvW + c] = planes.u[r * planes.uvStride + c]!
+        }
+        for (let r = 0; r < uvH; r++) {
+          for (let c = 0; c < uvW; c++) {
+            i420[w * h + uvW * uvH + r * uvW + c] = planes.v[r * planes.uvStride + c]!
+          }
+        }
+        const hash = createHash('sha256').update(i420).digest('hex')
+        expect(hash, `${name} sample ${s.index} (shown frame ${shown})`).toBe(
+          oracle.frameSha256[shown],
+        )
+        shown++
+      }
+      expect(shown, name).toBe(oracle.frameSha256.length)
+      // The inter machinery actually runs: SPLITMV in every inter
+      // fixture, and the alt-ref fixture's invisible frame.
+      expect(splitMv, name).toBeGreaterThan(0)
+      // Every split shape (16×8, 8×16, 8×8, 4×4) is exercised — the
+      // per-subset decode fills and the chroma 2×2 grouping all run.
+      expect([...splitConfigs].sort(), name).toEqual([0, 1, 2, 3])
+      if (name === 'webm-vp8-opus' || name === 'webm-vp8-altref') {
+        expect(goldenUses, name).toBeGreaterThan(0)
+        expect(altRefUses, name).toBeGreaterThan(0)
+      }
+      if (name === 'webm-vp8-bilinear') {
+        expect(track.samples.every((s) => s.vp8Version === 1)).toBe(true)
+      }
+      if (name === 'webm-vp8-fullpel') {
+        expect(track.samples.every((s) => s.vp8Version === 3)).toBe(true)
+      }
+      if (name === 'webm-vp8-altref') {
+        expect(hidden).toBe(1)
+        expect(altRefUses).toBeGreaterThan(0)
+      }
+    }
   })
 
   it('the final RGBA is the PICTURE-size buffer (the macroblock-dims regression)', () => {

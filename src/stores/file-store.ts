@@ -176,7 +176,35 @@ export const useFileStore = defineStore('file', () => {
   /** The open sample's decoded view (the panels' model). */
   const activeVp8SampleModel =
     shallowRef<import('@/lib/webp/vp8/video-frame').Vp8VideoSampleModel | null>(null)
+  /** The VP8 decoder-state cache: state AFTER each decoded frame of
+   *  the open video scope. Inter frames are not self-contained — a
+   *  frame's decode starts from the nearest keyframe (or cached
+   *  state) and walks forward, so repeated opens stay cheap. Cleared
+   *  with the scope. */
+  const vp8StateCache = new Map<number, import('@/lib/webp/vp8/state').Vp8DecoderState>()
+  /** The cache holds whole reference planes; a long video must not
+   *  retain every decoded frame. Eight is enough for the player's
+   *  forward walk and a few re-opens; eviction is correctness-safe
+   *  (a miss re-walks from the keyframe). */
+  const VP8_STATE_CACHE_MAX = 8
+  function rememberVp8State(
+    index: number,
+    state: import('@/lib/webp/vp8/state').Vp8DecoderState,
+  ): void {
+    vp8StateCache.delete(index)
+    vp8StateCache.set(index, state)
+    while (vp8StateCache.size > VP8_STATE_CACHE_MAX) {
+      const oldest = vp8StateCache.keys().next().value
+      if (oldest === undefined) break
+      vp8StateCache.delete(oldest)
+    }
+  }
   const activeVp8SampleIndex = ref(-1)
+  /** The Image tab's pinned VP8 reference view (last/golden/alt-ref
+   *  instead of the open frame). Null = the frame itself. Cleared by
+   *  every open/close/load/track switch — a pin on a frame it does
+   *  not belong to would be a lie. */
+  const vp8RefView = ref<'last' | 'golden' | 'altref' | null>(null)
   /** MKV only: WHICH video track the VP8 decode serves (the AVC
    *  index's own space — the filtered VP8 track list). */
   const activeVp8TrackIndex = ref(0)
@@ -507,6 +535,8 @@ export const useFileStore = defineStore('file', () => {
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
     activeVp8TrackIndex.value = 0
+    vp8StateCache.clear()
+    vp8RefView.value = null
     videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
     // would decode the new bytes against the old container's state
@@ -1164,6 +1194,8 @@ export const useFileStore = defineStore('file', () => {
       activeVp8Sample.value = null
       activeVp8SampleModel.value = null
       activeVp8SampleIndex.value = -1
+      vp8RefView.value = null
+      vp8StateCache.clear()
       activeVp8TrackIndex.value = pos
     }
   }
@@ -1272,47 +1304,131 @@ export const useFileStore = defineStore('file', () => {
     opusDecodeVersion.value++
   }
 
-  /** MKV/VP8 only: open a frame's decode (stage A: keyframes only —
-   *  an inter frame throws the named stage error). The steps REPLACE
-   *  the container steps; the scopes are exclusive (an open drops the
-   *  AVC sample and the audio-track scopes). */
+  /** MKV/VP8 only: open a frame's decode. The steps REPLACE the
+   *  container steps; the scopes are exclusive (an open drops the
+   *  AVC sample and the audio-track scopes).
+   *
+   *  An INTER frame is not self-contained: the decoder state walks
+   *  from the nearest keyframe (or a cached state) through the
+   *  intermediate frames silently, then the target decodes with
+   *  steps. The states cache per frame, so a forward walk is paid
+   *  once per scope. */
+  /** Resolve the decoder state a frame decodes against: a keyframe
+   *  needs none; an inter frame walks silently from its keyframe (or
+   *  the nearest cached state). Shared by the interactive open and
+   *  the Playback tab's silent decode. */
+  function vp8StateBefore(
+    sampleIndex: number,
+    trackIndex: number,
+  ): import('@/lib/webp/vp8/state').Vp8DecoderState | undefined {
+    const raw = bytes.value
+    const entry = vp8VideoTracks.value[trackIndex]
+    if (!entry || !raw) return undefined
+    const track = entry.track
+    const sample = track.samples[sampleIndex]
+    if (!sample || sample.idr) return undefined
+    let key = sampleIndex - 1
+    while (key >= 0 && !track.samples[key]!.idr) key--
+    if (key < 0) throw new Error('no keyframe before this inter frame (VP8 streams start with one)')
+    let state: import('@/lib/webp/vp8/state').Vp8DecoderState | undefined
+    let start = key
+    for (let i = sampleIndex - 1; i >= key; i--) {
+      const cached = vp8StateCache.get(i)
+      if (cached) {
+        state = cached
+        start = i + 1
+        break
+      }
+    }
+    if (start <= sampleIndex - 1) {
+      for (let i = start; i < sampleIndex; i++) {
+        const s = track.samples[i]!
+        const walked = decodeVp8VideoFrame(raw, s.byteStart, s.byteStart + s.size, state, i)
+        state = walked.state
+        rememberVp8State(i, state)
+      }
+    }
+    return state
+  }
+
+  /** Decode one frame WITHOUT making it the open scope. The Playback
+   *  tab's silent decode: same threaded state and per-frame state
+   *  cache as opening, but the timeline and the active sample stay
+   *  where they are. */
+  function decodeVp8FrameAt(
+    sampleIndex: number,
+    trackIndex = activeVp8TrackIndex.value,
+  ): import('@/lib/webp/vp8/video-frame').Vp8VideoSampleResult | null {
+    const raw = bytes.value
+    const entry = vp8VideoTracks.value[trackIndex]
+    if (!entry || !raw) return null
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return null
+    const state = vp8StateBefore(sampleIndex, trackIndex)
+    const decoded = decodeVp8VideoFrame(
+      raw,
+      sample.byteStart,
+      sample.byteStart + sample.size,
+      state,
+      sampleIndex,
+    )
+    rememberVp8State(sampleIndex, decoded.state)
+    return decoded
+  }
+
+  /** Pin one of the open frame's reference pictures in the Image
+   *  tab (the Motion tab's thumbnails and the ref-role chips). */
+  function pinVp8Ref(view: 'last' | 'golden' | 'altref'): void {
+    if (!activeVp8SampleModel.value?.referencePlanes) return
+    vp8RefView.value = view
+  }
+  function clearVp8RefView(): void {
+    vp8RefView.value = null
+  }
+
   function openVp8SampleAt(sampleIndex: number, trackIndex = activeVp8TrackIndex.value): void {
     const raw = bytes.value
     const entry = vp8VideoTracks.value[trackIndex]
     if (!entry || !raw) return
+    vp8RefView.value = null
     // A track switch drops the old scope first (the AVC behavior).
     if (trackIndex !== activeVp8TrackIndex.value) {
       activeVp8Sample.value = null
       activeVp8SampleModel.value = null
       activeVp8SampleIndex.value = -1
+      vp8StateCache.clear()
       activeVp8TrackIndex.value = trackIndex
     }
-    const track = entry.track
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return
     try {
-      const decoded = decodeVp8VideoFrame(raw, track.samples[sampleIndex]!.byteStart, track.samples[sampleIndex]!.byteStart + track.samples[sampleIndex]!.size)
+      const decoded = decodeVp8FrameAt(sampleIndex, trackIndex)
+      if (!decoded) return
       activeVp8Sample.value = decoded.steps
       activeVp8SampleModel.value = decoded.sample
       activeVp8SampleIndex.value = sampleIndex
+      vp8RefView.value = null
       // The exclusive scopes: the other video scope and the audio
       // track scope close (the timeline shows one payload at a time).
       closeMkvAudioTrack()
       avcOpenError.value = null
     } catch (error) {
-      // The inter frame's named stage error rides the open-error ref
-      // (the late-mutation lesson: a store REF, never a late field).
       activeVp8Sample.value = null
       activeVp8SampleModel.value = null
       activeVp8SampleIndex.value = -1
+      vp8RefView.value = null
       avcOpenError.value = error instanceof Error ? error.message : String(error)
     }
   }
 
   /** MKV/VP8 only: close the open frame — back to the container. */
   function closeVp8Sample(): void {
+    vp8RefView.value = null
     if (activeVp8SampleIndex.value < 0) return
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
+    vp8StateCache.clear()
   }
 
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
@@ -1438,6 +1554,14 @@ export const useFileStore = defineStore('file', () => {
   /** True when a VP8 sample scope is open (the Image tab's gate and
    *  the VP8 codes tabs'). */
   const vp8SampleOk = computed(() => activeVp8SampleIndex.value >= 0)
+  /** True when the open VP8 frame actually uses inter prediction
+   *  (the Motion tab's gate — a keyframe references nothing). */
+  const vp8SampleInter = computed(
+    () => activeVp8SampleModel.value?.mbs.some((mb) => (mb.refFrame ?? 0) !== 0) ?? false,
+  )
+  /** MP4/MKV: the file has a VP8 video track (the Playback tab's
+   *  gate — no sample needs to be open). */
+  const vp8TrackPresent = computed(() => vp8VideoTracks.value.length > 0)
 
   /** MP4 only: is the open sample's slice CABAC-coded? (The codes tab
    *  dispatches on this — the arithmetic view vs the VLC view.) */
@@ -1572,6 +1696,8 @@ export const useFileStore = defineStore('file', () => {
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
     activeVp8TrackIndex.value = 0
+    vp8StateCache.clear()
+    vp8RefView.value = null
     videoKindOverride.value = null
     activeFlacSegment.value = null
     activeMp3Segment.value = null
@@ -1652,6 +1778,7 @@ export const useFileStore = defineStore('file', () => {
     openMp4FlacAudioTrack,
     closeMkvAudioTrack,
     openVp8SampleAt,
+    decodeVp8FrameAt,
     closeVp8Sample,
     activeMediaTrackScope,
     activeMediaTrackBytes,
@@ -1659,10 +1786,16 @@ export const useFileStore = defineStore('file', () => {
     activeFlacAudioTrackIndex,
     activeVp8SampleModel,
     activeVp8SampleIndex,
+    activeVp8TrackIndex,
+    vp8RefView,
+    pinVp8Ref,
+    clearVp8RefView,
     vp8VideoTracks,
     activeVp8VideoTrack,
     activeVideoKind,
     vp8SampleOk,
+    vp8SampleInter,
+    vp8TrackPresent,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

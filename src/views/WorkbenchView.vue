@@ -44,6 +44,8 @@ import LzwPanel from '@/components/panels/LzwPanel.vue'
 import DctPanel from '@/components/panels/DctPanel.vue'
 import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
+import Vp8MotionPanel from '@/components/panels/Vp8MotionPanel.vue'
+import Vp8PlaybackPanel from '@/components/panels/Vp8PlaybackPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
 import AvcPlaybackPanel from '@/components/panels/AvcPlaybackPanel.vue'
@@ -91,8 +93,15 @@ const panels = {
 const activePanel = computed(() => {
   if (effectiveTab.value === 'audio' && fileStore.isOpus) return OpusAudioPanel
   if (effectiveTab.value === 'audio' && fileStore.isMp3) return Mp3AudioPanel
+  if (
+    effectiveTab.value === 'playback' &&
+    fileStore.vp8TrackPresent &&
+    (fileStore.activeVideoKind === 'vp8' || !fileStore.avcTrackPresent)
+  )
+    return Vp8PlaybackPanel
   if (effectiveTab.value === 'playback') return AvcPlaybackPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
+  if (effectiveTab.value === 'motion' && fileStore.vp8SampleOk) return Vp8MotionPanel
   if (effectiveTab.value === 'motion') return AvcMotionPanel
   if (effectiveTab.value === 'contexts' && fileStore.avcSampleCabac) return AvcContextsPanel
   return panels[effectiveTab.value]
@@ -118,7 +127,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
-      (tab.id !== 'playback' || fileStore.avcTrackPresent) &&
+      (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (scopeKind.value !== 'lzma' &&
@@ -159,7 +168,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
       (tab.id !== 'vp8dct' || fileStore.isLossyWebp || fileStore.vp8SampleOk) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
-      (tab.id !== 'motion' || fileStore.avcSampleInter) &&
+      (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter) &&
       (tab.id !== 'contexts' || fileStore.isBrotli || fileStore.avcSampleCabac),
   ),
 )

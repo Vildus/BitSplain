@@ -76,32 +76,84 @@ make("webm-vp9-opus", "webm", ["-c:v", "libvpx-vp9", "-b:v", "120k"])
 # mp4-model reuse end to end.
 make("mkv-avc-opus", "mkv", ["-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "keyint=10:bframes=2", "-pix_fmt", "yuv420p"])
 
-# WebM: VP8 video + Opus audio — stage A of the VP8 epic: the
-# keyframes decode (the WebP lossy decoder over the track's frame
-# byte ranges), inter frames are the next stage. The PIXEL oracle is
+# WebM: VP8 video + Opus audio — keyframes and inter frames decode
+# through the WebP lossy frame decoder over the track's frame byte
+# ranges. The PIXEL oracle is
 # the reference decoder's own I420 output (ffmpeg's rawvideo and
 # vpxdec agree byte for byte): one sha256 per frame, tight-packed
 # Y plane then U then V, in DECODE order (VP8 never reorders).
+def vp8_frame_oracle(name: str) -> None:
+    """The reference decoder's I420 output, hashed per frame
+    (tight-packed Y/U/V, decode order = display order — VP8 never
+    reorders)."""
+    path = f"{OUT}/{name}.webm"
+    yuv = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, "-map", "0:v",
+         "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
+        check=True, capture_output=True).stdout
+    dims = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
+        check=True, capture_output=True, text=True).stdout.strip()
+    w, h = (int(x) for x in dims.split(","))
+    frame_bytes = w * h + 2 * (w // 2) * (h // 2)
+    assert len(yuv) % frame_bytes == 0, f"the I420 dump is not a whole number of {w}x{h} frames"
+    hashes = []
+    for i in range(len(yuv) // frame_bytes):
+        frame = yuv[i * frame_bytes:(i + 1) * frame_bytes]
+        hashes.append(hashlib.sha256(frame).hexdigest())
+    with open(f"{OUT}/{name}.i420.json", "w") as f:
+        json.dump({"width": w, "height": h, "frameSha256": hashes}, f, indent=1)
+
+
 vp8_name = "webm-vp8-opus"
 make(vp8_name, "webm", ["-c:v", "libvpx", "-b:v", "120k"])
-vp8_path = f"{OUT}/{vp8_name}.webm"
-yuv = subprocess.run(
-    ["ffmpeg", "-v", "error", "-i", vp8_path, "-map", "0:v",
-     "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
-    check=True, capture_output=True).stdout
-dims = subprocess.run(
-    ["ffprobe", "-v", "error", "-select_streams", "v:0",
-     "-show_entries", "stream=width,height", "-of", "csv=p=0", vp8_path],
-    check=True, capture_output=True, text=True).stdout.strip()
-w, h = (int(x) for x in dims.split(","))
-frame_bytes = w * h + 2 * (w // 2) * (h // 2)
-assert len(yuv) % frame_bytes == 0, f"the I420 dump is not a whole number of {w}x{h} frames"
-hashes = []
-for i in range(len(yuv) // frame_bytes):
-    frame = yuv[i * frame_bytes:(i + 1) * frame_bytes]
-    hashes.append(hashlib.sha256(frame).hexdigest())
-with open(f"{OUT}/{vp8_name}.i420.json", "w") as f:
-    json.dump({"width": w, "height": h, "frameSha256": hashes}, f, indent=1)
+vp8_frame_oracle(vp8_name)
+
+# The inter-frame fixture classes (stage B). vpxenc exposes what the
+# ffmpeg wrapper hides (token partitions, 2-pass alt-ref); the frames
+# come from the same deterministic lavfi source.
+vp8_src = f"{OUT}/vp8-src.i420"
+subprocess.run(
+    ["ffmpeg", "-y", "-loglevel", "error",
+     "-f", "lavfi", "-i", SRC,
+     "-t", "4", "-f", "rawvideo", "-pix_fmt", "yuv420p", vp8_src],
+    check=True)
+
+
+def vpx_encode(name: str, vpx_args: list) -> None:
+    subprocess.run(
+        ["vpxenc", "--codec=vp8", "--width=96", "--height=64", "--fps=5/1",
+         "--end-usage=cbr", "--target-bitrate=200",
+         *vpx_args,
+         "-o", f"{OUT}/{name}.webm", vp8_src],
+        check=True)
+
+
+def vpx_fixture(name: str, vpx_args: list) -> None:
+    vpx_encode(name, vpx_args)
+    vp8_frame_oracle(name)
+
+
+# Golden/altref: a 2-pass encode with lookahead creates alt-ref frames
+# (invisible show_frame=0 pictures the encoder filters).
+vp8_altref = "webm-vp8-altref"
+vpx_encode(vp8_altref, ["--passes=2", "--pass=1", f"--fpf={OUT}/vp8-altref.fpf",
+                         "--lag-in-frames=12", "--auto-alt-ref=1"])
+vpx_encode(vp8_altref, ["--passes=2", "--pass=2", f"--fpf={OUT}/vp8-altref.fpf",
+                         "--lag-in-frames=12", "--auto-alt-ref=1", "--arnr-maxframes=3"])
+vp8_frame_oracle(vp8_altref)
+
+# Multiple DCT partitions (the error-resilience shape).
+vpx_fixture("webm-vp8-parts", ["--token-parts=2"])
+
+# The reconstruction-filter profiles: version 1 (bilinear, simple loop
+# filter), version 3 (bilinear + full-pel chroma MVs, no loop filter).
+# The version bits change the prediction and filtering rules, so they
+# are their own fixtures; the frame tag's version is a one-byte peek
+# the sample table carries.
+vpx_fixture("webm-vp8-bilinear", ["--profile=1"])
+vpx_fixture("webm-vp8-fullpel", ["--profile=3"])
 
 # MKV: VP8 video + FLAC audio — stage 3's FLAC scope: the CodecPrivate
 # IS the FLAC metadata blocks, the frames are the track's block bytes;

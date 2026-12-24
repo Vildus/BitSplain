@@ -96,7 +96,7 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('tab-audio')).toHaveCount(0)
   })
 
-  test('a VP8 track decodes its keyframes (stage A): the Image tab, the strip, the pipeline views', async ({ page }) => {
+  test('a VP8 track decodes keyframes and inter frames: the Image tab, reference views, and Motion', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-webm-vp8-opus').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
@@ -144,9 +144,47 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('vp8-overlay-panel')).toBeVisible()
     await page.getByTestId('vp8-overlay-ymode').click()
 
-    // An inter frame names the stage honestly.
+    // An inter frame decodes against the silently-walked state (no
+    // stage error): the caption names an inter frame, the reference
+    // row pins the pre-frame buffers, and the Motion tab opens.
     await page.getByTestId('mkv-sample-1').click()
-    await expect(page.getByTestId('mkv-open-error')).toContainText('inter frame')
+    await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
+    await expect(page.getByTestId('vp8-ref-views')).toBeVisible()
+    await page.getByTestId('vp8-ref-last').click()
+    await expect(page.getByTestId('vp8-ref-last')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('reference picture')
+    await page.getByTestId('vp8-ref-frame').click()
+
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('vp8-motion-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-motion-anatomy')).toBeVisible()
+  })
+
+  test('the VP8 Playback tab decodes a window with no sample open, and a thumbnail opens its frame', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The tab exists from the TRACK alone (no sample scope).
+    await expect(page.getByTestId('tab-playback')).toBeVisible()
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('vp8-playback-panel')).toBeVisible()
+
+    await page.getByTestId('vp8-play-range-length').fill('3')
+    await page.getByTestId('vp8-play-decode').click()
+    await expect(page.getByTestId('vp8-play-thumbs')).toBeVisible()
+    await expect(page.getByTestId('vp8-play-thumb-2')).toBeVisible()
+    // The silent window never opened a sample scope (the trail has
+    // no track/sample crumbs — the playback tab is still the only
+    // scope-level surface in play).
+    await expect(page.getByTestId('scope-trail')).not.toContainText('sample 2')
+
+    // A thumbnail opens the real step decode in the Image tab.
+    await page.getByTestId('vp8-play-thumb-1').click()
+    await expect(page.getByTestId('vp8-video-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
   })
 
   test('a FLAC track opens as a native FLAC scope (the CodecPrivate gold)', async ({ page }) => {

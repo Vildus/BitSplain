@@ -2852,6 +2852,19 @@ export interface Vp8MbStep extends StepBase {
   uvmode: number
   /** The 16 sub-block luma modes, present when ymode is B_PRED (4). */
   bmodes?: number[]
+  /** Inter frames: the reference frame — 0 = intra-coded MB, 1 =
+   *  last, 2 = golden, 3 = alt-ref. */
+  refFrame?: number
+  /** Inter frames: the MB's motion vector (1/8 pixel units; the
+   *  16×16 luma prediction's, or the SPLITMV's first sub-block's). */
+  mv?: { row: number; col: number }
+  /** Inter frames: the 16 sub-block motion vectors (SPLITMV; 1/8 px). */
+  mv4?: { row: number; col: number }[]
+  /** Inter frames: the inter mode (NEARESTMV…SPLITMV). */
+  interMode?: number
+  /** Inter frames: SPLITMV's partition shape (0 = 16×8, 1 = 8×16,
+   *  2 = 8×8, 3 = 4×4). */
+  splitConfig?: number
   /** The bool decisions this macroblock consumed, in order. */
   bools: Vp8BoolRecord[]
 }

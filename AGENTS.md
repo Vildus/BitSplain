@@ -713,27 +713,76 @@ decision like these is made, append it here AND tell the user (§1.8).
     MKV audio scope shows the Opus cards, closing it brings the
     container cards back — and the Ogg-page fields (page count, CRCs)
     stay ABSENT for a Matroska scope, never "0 pages · CRCs ✓".
-  - **VP8 video, stage A (keyframes):** `V_VP8` is SUPPORTED — the
-    same `decodeVp8Keyframe` the WebP lossy image runs, over the
+  - **VP8 video, stages A+B (keyframes AND inter):** `V_VP8` is
+    SUPPORTED — the same decoder the WebP lossy image uses, over the
     track's frame byte range (`decodeVp8VideoFrame` in
-    `webp/vp8/video-frame.ts`); an inter frame throws the NAMED stage
-    error ("the next stage"), surfaced in the sidebar's rose box. The
-    picture-kind peek is ONE byte (the frame tag's bit 0; `idr` = the
-    tag's truth, `sync` = the muxer's bit — the AVC disagreement
-    convention). The scope state mirrors the AVC shape minus the
-    inter machinery: `activeVp8Sample[Model|Index]`,
+    `webp/vp8/video-frame.ts`). The picture-kind peek is ONE byte
+    (the frame tag's bit 0; `idr` = the tag's truth, `sync` = the
+    muxer's bit — the AVC disagreement convention); the same byte
+    carries `vp8ShowFrame` (bit 4) and `vp8Version` (bits 1–3). The
+    scope state mirrors the AVC shape: `activeVp8Sample[Model|Index]`,
     `activeVp8TrackIndex` (its own filtered-list space), and
-    `activeVideoKind` (the sample section reads ONE kind — `vp8` or
-    `avc`; derived by default, the sidebar's clicks override). The
-    video scopes are EXCLUSIVE: an open of one kind closes the others
-    (the timeline shows one payload at a time). The three VP8 panels
-    (Modes/DCT/EC) read `activeVp8SampleModel` FIRST, the WebP
-    container's image second; `vp8ModelFromSteps` (webp-model.ts) is
-    the shared step-index builder. The ORACLE: ffmpeg's rawvideo
-    I420 dump — byte-identical with `vpxdec --i420`, tight-packed
-    Y/U/V, and VP8 never reorders so decode-order sample i IS the
-    dump's frame i; the corpus script hashes every frame, the test
-    checks every keyframe.
+    `activeVideoKind`; video scopes are EXCLUSIVE (one payload in
+    the timeline at a time). Modes/DCT/EC read
+    `activeVp8SampleModel` FIRST, the WebP container's image second;
+    `vp8ModelFromSteps` (webp-model.ts) is the shared step-index
+    builder.
+    - **Inter state is THREADED, never guessed:** a keyframe creates
+      the state (three reference buffers + probabilities + segment
+      state); an inter frame decodes against the state walked
+      silently from the nearest keyframe (or a cached state), and
+      the target then decodes WITH steps. The per-frame state cache
+      is BOUNDED (8, oldest evicted) — every entry holds reference
+      planes, so an unbounded cache would retain a whole video; a
+      miss is correctness-safe (re-walk from the keyframe). State
+      that persists across frames and must not be reset: token probs
+      (unless refresh_entropy), quant deltas, loop-filter ref/mode
+      deltas. The segment tree probs are the trap: an update-map
+      frame RESETS all three to 255 before reading the per-entry
+      updates; a no-update frame inherits. Keyframes reset the
+      loop-filter deltas; a keyframe's own feature/quant data seeds
+      the next inter frame.
+    - **Alt/golden copies follow `swap_frame_buffers` ORDER:** the
+      alt-ref copy lands FIRST, then the golden copy (so
+      `copy_gf=2` may take the JUST-copied alt-ref), then the
+      refreshes; assigning both copies from the old buffers breaks
+      the chain. Reference sample provenance (which sample each
+      buffer holds) threads through the identical order, so the
+      reference chips can honestly say "golden · sample 12".
+    - **show_frame=0 is a REFERENCE-ONLY picture:** decoded, used by
+      later frames, never displayed. VP8 never reorders, so its
+      presentation order is the SHOWN samples in decode order
+      (ffmpeg's I420 oracle omits the hidden frame — 21 samples map
+      to 20 hashes); `presentationOrder` filters the hidden one and
+      the Playback tab decodes it as a dependency but never
+      thumbnails it. The corpus hashes every SHOWN frame, and the
+      alt-ref fixture is verified through its dependent frames.
+    - **VP8 inter semantics are NOT AVC's:** references are
+      last/golden/alt-ref (no list 0/list 1, no POC, no bipred),
+      MV units are 1/8 px (`mv.row`, `mv.col`), modes are
+      NEARESTMV/NEARMV/ZEROMV/NEWMV/SPLITMV, and interpolation is
+      the version-selected 6-tap bicubic or 2-tap bilinear filter
+      (version 3 also forces full-pel chroma; versions 2/3 have NO
+      loop filter). The bilinear support starts AT the integer
+      sample (x,x+1 rows y..y+h) — the 6-tap's centered −2 offset
+      must not be reused. SPLITMV and B_PRED are the two 4×4 token
+      shapes (no Y2); other inter modes DO carry Y2. Chroma MV
+      rounding is libvpx's biased integer division, and SPLITMV's
+      four chroma MVs come from the 2×2 luma groups
+      (`yoffset = (i>>1)*8 + (i&1)*2`).
+    - **The UI surfaces:** inter pipeline views (prediction /
+      residual / iDCT, computed from the SAME `predictInterMbPlanes`
+      the reconstructor used), reference-role chips (last/golden/
+      alt-ref with sample provenance; a keyframe keeps the row and
+      says it references nothing), the motion-vector overlay
+      (vectors, never baked arrows; one per MB or per 4×4 for
+      SPLITMV), the Motion tab (reference-colored map, anatomy, the
+      reference strip), and the Playback tab (manual shown-frame
+      window, hidden dependencies decoded silently, thumbnails that
+      open the real step decode). The ORACLE is ffmpeg's rawvideo
+      I420 dump, byte-identical with `vpxdec --i420`, over five
+      fixtures: P frames, 4 DCT partitions, hidden alt-ref, bilinear
+      (profile 1), full-pel (profile 3).
 
 ---
 

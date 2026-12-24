@@ -9,6 +9,13 @@
 import type { Vp8Planes } from './reconstruct'
 import { planesToRgba } from './reconstruct'
 import { predictLuma4, predictSquare } from './predict-view'
+import {
+  interChromaMv,
+  predictInterMbPlanes,
+  splitChromaMv,
+  type Vp8InterMbInfo,
+  type Vp8RefFrame,
+} from './inter-predict'
 
 /** The per-MB data the prediction pass needs. */
 export interface Vp8PipelineMb {
@@ -17,11 +24,28 @@ export interface Vp8PipelineMb {
   ymode: number
   uvmode: number
   bmodes: number[]
+  /** Inter frames: absent/0 = intra; 1 last, 2 golden, 3 alt-ref. */
+  refFrame?: number
+  /** Inter frames: the inter mode; SPLITMV means mv4 is present. */
+  interMode?: number
+  mv?: { row: number; col: number }
+  mv4?: { row: number; col: number }[]
+  uvMvs?: { row: number; col: number }[]
+}
+
+/** What an inter frame needs to rebuild its prediction: the three
+ *  pre-frame reference pictures + the version-dependent filter rules. */
+export interface Vp8InterPipelineRefs {
+  refs: Record<number, Vp8RefFrame>
+  version: number
+  fullPixel: boolean
 }
 
 export interface Vp8PipelineViews {
   /** The prediction as RGBA. */
   predictionRgba: Uint8Array
+  /** The prediction PLANES (the hover's raw prediction math). */
+  predictionPlanes: Vp8Planes
   /** The pre-filter reconstruction (the iDCT output) as RGBA. */
   idctRgba: Uint8Array
   /** The luma residual (pre-filter − prediction) as mod-256 delta
@@ -37,6 +61,7 @@ export function computeVp8PipelineViews(
   mbW: number,
   width: number,
   height: number,
+  inter?: Vp8InterPipelineRefs,
 ): Vp8PipelineViews {
   // The prediction planes, MB-aligned like the reconstruction's.
   const mk = (): Vp8Planes => ({
@@ -51,6 +76,42 @@ export function computeVp8PipelineViews(
   for (const mb of mbs) {
     const x0 = mb.mbCol * 16
     const y0 = mb.mbRow * 16
+    const refFrame = mb.refFrame ?? 0
+    if (refFrame !== 0 && inter) {
+      // Inter prediction: the reference picture + the motion vector
+      // (one per MB, or sixteen for SPLITMV). The reconstructor used
+      // the same routine — these are the real predictors.
+      const mv = mb.mv ?? { row: 0, col: 0 }
+      const mvs =
+        mb.interMode === 9 && mb.mv4?.length === 16
+          ? mb.mv4
+          : new Array(16).fill(null).map(() => ({ row: mv.row, col: mv.col }))
+      let uvMvs = mb.uvMvs
+      if (!uvMvs || uvMvs.length === 0) {
+        if (mb.interMode === 9) {
+          uvMvs = []
+          for (let i = 0; i < 4; i++) {
+            const yoffset = (i >> 1) * 8 + (i & 1) * 2
+            uvMvs.push(
+              splitChromaMv([
+                mvs[yoffset]!,
+                mvs[yoffset + 1]!,
+                mvs[yoffset + 4]!,
+                mvs[yoffset + 5]!,
+              ]),
+            )
+          }
+        } else {
+          uvMvs = [interChromaMv(mv)]
+        }
+      }
+      const info: Vp8InterMbInfo = { isInter: true, refFrame, mvs, uvMvs, needClamp: false }
+      if (!inter.refs[refFrame]) {
+        throw new Error(`VP8 prediction references missing reference frame ${refFrame}`)
+      }
+      predictInterMbPlanes(pred, mb.mbCol, mb.mbRow, info, inter.refs, inter.version, inter.fullPixel)
+      continue
+    }
     if (mb.ymode === B_PRED) {
       for (let n = 0; n < 16; n++) {
         const bx = x0 + (n % 4) * 4
@@ -93,6 +154,7 @@ export function computeVp8PipelineViews(
 
   return {
     predictionRgba: planesToRgba(pred, width, height),
+    predictionPlanes: pred,
     idctRgba: planesToRgba(preFilter, width, height),
     residualRgba,
   }

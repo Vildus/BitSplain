@@ -20,10 +20,24 @@ import { UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
 import { BMODE_NAMES } from '@/lib/webp/vp8/tables'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import { vp8IdctAdd, vp8IdctResidual, vp8TransformForCode } from '@/lib/webp/vp8/reconstruct'
+import {
+  interChromaMv,
+  predictInterBlock,
+  type Vp8InterMbInfo,
+} from '@/lib/webp/vp8/inter-predict'
+import { vp8ReferenceFrames } from '@/lib/webp/vp8/video-frame'
 import { vp8MbAtCursor, type WebpVp8MbModel } from '@/lib/webp/webp-model'
 import type { Vp8MbData } from '@/lib/webp/vp8/tokens'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+
+const INTER_MODE_NAMES: Record<number, string> = {
+  5: 'NEARESTMV',
+  6: 'NEARMV',
+  7: 'ZEROMV',
+  8: 'NEWMV',
+  9: 'SPLITMV',
+}
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -194,7 +208,9 @@ const blocks = computed<{ y2: BlockView | null; y: BlockView[]; u: BlockView[]; 
   if (!m || !v) return { y2: null, y: [], u: [], v: [] }
   const nzY = res?.nonZeroY ?? 0
   const nzUV = res?.nonZeroUV ?? 0
-  const isI4x4 = m.ymode === 4
+  // B_PRED and SPLITMV are the two 4×4 token shapes (no Y2). Other
+  // inter modes (NEAREST/NEAR/ZERO/NEW) keep the Y2 block.
+  const isI4x4 = m.ymode === 4 || m.interMode === 9
   const yBlocks: BlockView[] = []
   for (let n = 0; n < 16; n++) {
     yBlocks.push({
@@ -264,14 +280,48 @@ const currentBlock = computed<{ plane: number; block: number } | null>(() => {
   return last
 })
 
-/** The block's prediction, computed from the PRE-FILTER planes —
- *  exactly what the reconstruction used (the edge rules mirror the
- *  cache initialization). Null for Y2 (no spatial prediction). */
+/** The MB's inter-prediction inputs (for the DCT block view). */
+function interInfoOf(m: WebpVp8MbModel): Vp8InterMbInfo | null {
+  const refFrame = m.refFrame ?? 0
+  if (refFrame === 0) return null
+  const mv = m.mv ?? { row: 0, col: 0 }
+  const mvs =
+    m.interMode === 9 && m.mv4?.length === 16
+      ? m.mv4
+      : new Array(16).fill(null).map(() => ({ row: mv.row, col: mv.col }))
+  const uvMvs =
+    m.uvMvs && m.uvMvs.length > 0
+      ? m.uvMvs
+      : [interChromaMv(mv)]
+  return { isInter: true, refFrame, mvs, uvMvs, needClamp: m.needClamp ?? false }
+}
+
+/** The block's prediction, computed exactly as the reconstructor did
+ *  it: an inter MB reads its reference with its MV (the DCT block's
+ *  own sub-MV for SPLITMV); an intra MB uses the neighbor predictors.
+ *  Null for Y2 (no spatial prediction). */
 const prediction = computed<number[] | null>(() => {
   const v = vp8.value
   const m = mb.value
   const cb = currentBlock.value
   if (!v || !m || !cb || cb.plane === 0) return null
+  const refs =
+    'referencePlanes' in v
+      ? vp8ReferenceFrames(v as import('@/lib/webp/vp8/video-frame').Vp8VideoSampleModel)
+      : null
+  const info = interInfoOf(m)
+  if (refs && info) {
+    return predictInterBlock(
+      info,
+      refs,
+      m.mbCol,
+      m.mbRow,
+      cb.plane === 1 ? 0 : cb.plane === 2 ? 1 : 2,
+      cb.block,
+      v.header.version,
+      v.header.version === 3,
+    )
+  }
   const pre = v.preFilter
   if (cb.plane === 1) {
     if (m.ymode === 4) {
@@ -380,6 +430,14 @@ const blockModeName = computed<string | null>(() => {
   const cb = currentBlock.value
   if (!m || !cb) return null
   if (cb.plane === 0) return 'Y2 — the Walsh–Hadamard luma DCs (no spatial prediction)'
+  const refFrame = m.refFrame ?? 0
+  if (refFrame !== 0) {
+    const refName = refFrame === 1 ? 'last' : refFrame === 2 ? 'golden' : 'alt-ref'
+    const modeName = INTER_MODE_NAMES[m.interMode ?? -1] ?? 'inter'
+    const mv = cb.plane === 1 && m.interMode === 9 ? m.mv4?.[cb.block] : m.mv
+    const where = cb.plane === 1 ? 'luma 4×4' : cb.plane === 2 ? 'U 4×4' : 'V 4×4'
+    return `${where} ${modeName} from ${refName}, MV (${mv?.row ?? 0},${mv?.col ?? 0}) 1/8 px`
+  }
   if (cb.plane === 1) {
     if (m.ymode === 4) return `4×4 ${BMODE_NAMES[m.bmodes[cb.block] ?? 0]} (the sub-block's directional prediction)`
     return `16×16 ${YMODE_NAMES[m.ymode]} (the whole macroblock's prediction, this 4×4 corner)`
@@ -403,10 +461,17 @@ const blockDone = computed(() => {
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="text-sm font-bold text-slate-200">
           <template v-if="mb">
-            MB ({{ mb.mbRow }},{{
-              mb.mbCol
-            }}): {{ mb.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[mb.ymode] }} luma ·
-            {{ UV_MODE_NAMES[mb.uvmode] }} chroma
+            <template v-if="(mb.refFrame ?? 0) !== 0">
+              MB ({{ mb.mbRow }},{{ mb.mbCol }}):
+              {{ INTER_MODE_NAMES[mb.interMode ?? -1] ?? 'inter' }} from
+              {{ mb.refFrame === 1 ? 'last' : mb.refFrame === 2 ? 'golden' : 'alt-ref' }} ·
+              MV ({{ mb.mv?.row ?? 0 }},{{ mb.mv?.col ?? 0 }}) 1/8 px
+            </template>
+            <template v-else>
+              MB ({{ mb.mbRow }},{{ mb.mbCol }}):
+              {{ mb.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[mb.ymode] }} luma ·
+              {{ UV_MODE_NAMES[mb.uvmode] }} chroma
+            </template>
           </template>
           <template v-else>no macroblock decoded yet</template>
         </h3>

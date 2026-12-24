@@ -7,17 +7,19 @@
  * readout (raw Y samples + the prediction math), and the pixel
  * click-jump to the macroblock's own mode step.
  *
- * Stage A scope: KEYFRAMES decode. An inter frame's strip row is
- * clickable and its open names the stage honestly (the sidebar's rose
- * box); the frame's decode is the next stage.
+ * Keyframes decode standalone; inter frames decode against the
+ * silently-walked stream state (the store's keyframe/state cache),
+ * and the same panel shows their reference-role views, inter
+ * pipeline views and motion-vector overlay.
  */
 import { computed, ref, watch } from 'vue'
 import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
-import { blendVp8MbOverlay, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
+import { blendVp8MbOverlay, REF_COLORS, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
+import { planesToRgba } from '@/lib/webp/vp8/reconstruct'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
 import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import { useFileStore } from '@/stores/file-store'
@@ -32,13 +34,61 @@ const frame = computed(() => fileStore.activeVp8SampleModel)
 const samples = computed(() => fileStore.activeVp8VideoTrack?.track.samples ?? [])
 const activeSampleIndex = computed(() => fileStore.activeVp8SampleIndex)
 
+/** The track has inter frames — the reference-role row exists from
+ *  this TRACK-level truth, never from the open frame (a keyframe
+ *  must not collapse the row and shift the toolbar). */
+const trackHasInter = computed(() => samples.value.some((s) => !s.idr))
+const refView = computed(() => fileStore.vp8RefView)
+
 function openSample(index: number): void {
   timeline.pause()
   fileStore.openVp8SampleAt(index)
-  // Jump to the frame's first step only when the open succeeded (an
-  // inter frame's error keeps the timeline and names the stage).
+  // Jump to the frame's first step only when the open succeeded.
   if (fileStore.activeVp8SampleIndex >= 0) timeline.goTo(0)
 }
+
+function openRefSample(index: number | null): void {
+  if (index === null) return
+  openSample(index)
+}
+
+/** The reference chips for the open frame (sample provenance from
+ *  the state cache). */
+const refChips = computed(() => {
+  const f = frame.value
+  if (!f?.referencePlanes) return []
+  const samples = f.referenceSamples
+  return [
+    { id: 'last' as const, name: 'last', sample: samples?.last ?? null },
+    { id: 'golden' as const, name: 'golden', sample: samples?.golden ?? null },
+    { id: 'altref' as const, name: 'alt-ref', sample: samples?.altref ?? null },
+  ]
+})
+
+// Reference pictures are frozen once decoded — compose each once.
+const refPixelsCache = new WeakMap<object, Uint8Array>()
+const referencePixels = computed<Uint8Array | null>(() => {
+  const f = frame.value
+  const rv = refView.value
+  if (!f?.referencePlanes || !rv) return null
+  const planes =
+    rv === 'last'
+      ? f.referencePlanes.last
+      : rv === 'golden'
+        ? f.referencePlanes.golden
+        : f.referencePlanes.altref
+  const cached = refPixelsCache.get(planes)
+  if (cached) return cached
+  const rgba = planesToRgba(planes, f.width, f.height)
+  refPixelsCache.set(planes, rgba)
+  return rgba
+})
+const referenceLabel = computed(() => {
+  const rv = refView.value
+  if (!rv) return ''
+  const chip = refChips.value.find((c) => c.id === rv)
+  return chip ? `${chip.name} reference${chip.sample !== null ? ` · sample ${chip.sample + 1}` : ''}` : rv
+})
 
 // The strip keeps the open chip in view (the AVC strip's scroll).
 const stripRef = ref<HTMLElement | null>(null)
@@ -65,11 +115,27 @@ const lossyViewsFrame = ref<object | null>(null)
 watch(
   [frame, view],
   ([f, v]) => {
-    if (!f || v === 'final') return
+    if (!f) return
+    // Inter frames need the prediction planes for the hover readout
+    // too (and for every pipeline view), so compute them once even on
+    // the final view. Keyframes keep the old lazy behavior.
+    const isInter = f.referencePlanes !== undefined
+    if (v === 'final' && !isInter) return
     if (lossyViewsFrame.value === f && lossyViews.value) return
     lossyViewsFrame.value = f
     lossyViews.value = null
     lossyViewsLoading.value = true
+    const refs = f.referencePlanes
+      ? {
+          refs: {
+            1: { planes: f.referencePlanes.last, width: f.width, height: f.height },
+            2: { planes: f.referencePlanes.golden, width: f.width, height: f.height },
+            3: { planes: f.referencePlanes.altref, width: f.width, height: f.height },
+          },
+          version: f.header.version,
+          fullPixel: f.header.version === 3,
+        }
+      : undefined
     setTimeout(() => {
       try {
         if (!frame.value) return
@@ -79,6 +145,7 @@ watch(
           frame.value.mbW,
           frame.value.width,
           frame.value.height,
+          refs,
         )
       } finally {
         lossyViewsLoading.value = false
@@ -95,8 +162,8 @@ const VIEW_LABELS: Record<LossyView, string> = {
   idct: 'iDCT output',
 }
 const VIEW_TOOLTIPS: Record<LossyView, string> = {
-  final: 'the deblocked keyframe — what a decoder outputs',
-  prediction: 'the intra prediction alone (the image if every residual were zero)',
+  final: 'the deblocked frame — what a decoder outputs (keyframe or inter)',
+  prediction: 'the prediction alone — intra neighbors, or the motion-compensated reference for inter MBs (the image if every residual were zero)',
   residual: 'the prediction error: an auto-gained error tint, or the raw delta bytes',
   idct: 'the reconstruction before the loop filter (the prediction inputs)',
 }
@@ -144,6 +211,7 @@ const info = computed(() => ({
 const canvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
+  if (referencePixels.value) return referencePixels.value
   if (view.value === 'final') {
     return blendVp8MbOverlay(f.pixels, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
   }
@@ -191,8 +259,90 @@ const OVERLAY_LABELS: Record<Vp8OverlayView, string> = {
   uvmode: 'chroma modes',
   segment: 'segments',
   skip: 'skip bit',
+  vectors: 'motion vectors',
 }
-const overlayInactive = computed(() => view.value === 'residual')
+// ---- Motion-vector overlay: vector strokes (never baked into the
+//      bitmap — a hairline becomes a dark seam when rescaled).
+//      One arrow per MB, or per 4×4 sub-block for SPLITMV; decoded
+//      MBs only, so the arrows appear with the timeline. ----
+const vectorSegments = computed(() => {
+  const f = frame.value
+  const byRef = new Map<number, number[]>()
+  if (!f) return byRef
+  for (const mb of f.mbs) {
+    const ref = mb.refFrame ?? 0
+    if (ref === 0) continue
+    const split = mb.interMode === 9 && mb.mv4?.length === 16
+    const count = split ? 16 : 1
+    for (let b = 0; b < count; b++) {
+      const mv = split ? mb.mv4![b]! : (mb.mv ?? { row: 0, col: 0 })
+      const bx = mb.mbCol * 16 + (split ? (b % 4) * 4 : 0)
+      const by = mb.mbRow * 16 + (split ? Math.floor(b / 4) * 4 : 0)
+      const size = split ? 4 : 16
+      const key = mb.skip ? -ref : ref
+      const arr = byRef.get(key) ?? []
+      arr.push(bx + size / 2, by + size / 2, bx + size / 2 + mv.col / 8, by + size / 2 + mv.row / 8)
+      byRef.set(key, arr)
+    }
+  }
+  return byRef
+})
+
+function paintVectors(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
+  const f = frame.value
+  if (!f) return
+  const zoom = vp.zoom || 1
+  const cur = timeline.current
+  ctx.lineWidth = 1.25 / zoom
+  const head = 4 / zoom
+  for (const [key, segs] of vectorSegments.value) {
+    const dim = key < 0
+    const color = REF_COLORS[Math.abs(key)] ?? [148, 163, 184]
+    ctx.strokeStyle = `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${dim ? 0.3 : 0.95})`
+    ctx.beginPath()
+    for (let i = 0; i < segs.length; i += 4) {
+      const x0 = segs[i]!
+      const y0 = segs[i + 1]!
+      const x1 = segs[i + 2]!
+      const y1 = segs[i + 3]!
+      const mb = f.mbs[Math.floor(y0 / 16) * f.mbW + Math.floor(x0 / 16)]
+      if (!mb || mb.modeStepIndex > cur) continue
+      ctx.moveTo(x0, y0)
+      ctx.lineTo(x1, y1)
+      const dx = x1 - x0
+      const dy = y1 - y0
+      const len = Math.hypot(dx, dy)
+      if (len * zoom > head * 2.5) {
+        const ux = (dx / len) * head
+        const uy = (dy / len) * head
+        const px = -uy * 0.45
+        const py = ux * 0.45
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x1 - ux + px, y1 - uy + py)
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x1 - ux - px, y1 - uy - py)
+      }
+    }
+    ctx.stroke()
+  }
+}
+
+// A fresh paint closure per timeline position so PixelCanvas's
+// overlay watcher repaints the arrows as their MBs decode.
+const vectorPainter = computed(() => {
+  void timeline.current
+  return (ctx: CanvasRenderingContext2D, vp: { zoom: number }): void => paintVectors(ctx, vp)
+})
+
+const hasInter = computed(() => frame.value?.mbs.some((mb) => (mb.refFrame ?? 0) !== 0) ?? false)
+watch(
+  () => [frame.value, hasInter.value] as const,
+  () => {
+    if (!hasInter.value && overlay.value === 'vectors') overlay.value = 'off'
+  },
+)
+
+const overlayInactive = computed(() => view.value === 'residual' || refView.value !== null)
 
 // ---- The reveal: each 16-row band completes at its MB row's
 //      vp8:row step (the WebP row reveal, on the video scope). ----
@@ -221,9 +371,34 @@ const completedCount = computed(() => {
   }
   return n
 })
+// A pinned reference is a silently decoded picture — every row is
+// present from step 0, like the playback tab (the reveal walk belongs
+// to the open frame's own decode).
+const displayScanlines = computed(() => {
+  const f = frame.value
+  if (!f || !refView.value) return scanlines.value
+  return Array.from({ length: f.height }, (_, rowIndex) => ({
+    pass: 0,
+    rowIndex,
+    filteredStart: rowIndex * f.width * 4 - 1,
+    filteredEnd: (rowIndex + 1) * f.width * 4,
+    stepIndex: 0,
+    filterType: 0,
+  }))
+})
+const displayCompleted = computed(() => (refView.value ? displayScanlines.value.length : completedCount.value))
 
 // ---- The hover: the raw samples + the prediction math (the WebP
 //      lossy readout, on the video scope's frame). ----
+const INTER_MODE_NAMES: Record<number, string> = {
+  5: 'NEARESTMV',
+  6: 'NEARMV',
+  7: 'ZEROMV',
+  8: 'NEWMV',
+  9: 'SPLITMV',
+}
+const REF_NAMES: Record<number, string> = { 1: 'last', 2: 'golden', 3: 'alt-ref' }
+
 const hovered = ref<{ x: number; y: number } | null>(null)
 const hover = computed(() => {
   const f = frame.value
@@ -234,33 +409,79 @@ const hover = computed(() => {
   const mbCol = Math.floor(h.x / 16)
   const mb = f.mbs[mbRow * f.mbW + mbCol]
   if (!mb) return null
+  if (refView.value && f.referencePlanes) {
+    const planes =
+      refView.value === 'last'
+        ? f.referencePlanes.last
+        : refView.value === 'golden'
+          ? f.referencePlanes.golden
+          : f.referencePlanes.altref
+    const y = planes.y[h.y * planes.yStride + h.x]!
+    const u = planes.u[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
+    const v = planes.v[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
+    const i = (h.y * f.width + h.x) * 4
+    return {
+      isRef: true as const,
+      refName: referenceLabel.value,
+      y,
+      u,
+      v,
+      rgba: [f.pixels[i]!, f.pixels[i + 1]!, f.pixels[i + 2]!, 255] as [number, number, number, number],
+    }
+  }
   const row = scanlines.value[h.y]
   if (!row || row.stepIndex > timeline.current) return null
   const sub = Math.floor((h.y % 16) / 4) * 4 + Math.floor((h.x % 16) / 4)
-  const is4x4 = mb.ymode === 4
-  const lumaMode = is4x4 ? (mb.bmodes[sub] ?? 0) : mb.ymode
-  let predLuma: number
-  if (is4x4) {
-    const values = predictLuma4(f.preFilter, mbCol, mbRow, sub, lumaMode, mbCol === f.mbW - 1)
-    predLuma = values[(h.y % 4) * 4 + (h.x % 4)]!
-  } else {
-    const values = predictSquare(f.preFilter, 0, mbCol * 16, mbRow * 16, 16, lumaMode)
-    predLuma = values[(h.y % 16) * 16 + (h.x % 16)]!
-  }
+  const refFrame = mb.refFrame ?? 0
+  const isInter = refFrame !== 0
   const pre = f.preFilter
   const actualLuma = pre.y[h.y * pre.yStride + h.x]!
+  let predLuma: number | null = null
+  let modeName: string
+  let explanation: string
+  let chromaModeName: string
+  let mv: { row: number; col: number } | null = null
+  if (isInter) {
+    // The inter prediction the reconstructor used: the reference's
+    // motion-compensated sample. The pipeline computes the same
+    // prediction planes lazily for the hover.
+    const pred = lossyViews.value?.predictionPlanes
+    predLuma = pred ? pred.y[h.y * pred.yStride + h.x]! : null
+    modeName = INTER_MODE_NAMES[mb.interMode ?? -1] ?? 'inter'
+    const refName = REF_NAMES[refFrame] ?? `reference ${refFrame}`
+    explanation = `motion-compensated from the ${refName} reference`
+    chromaModeName = 'motion-compensated (shared chroma MV)'
+    mv = mb.interMode === 9 ? (mb.mv4?.[sub] ?? mb.mv ?? null) : (mb.mv ?? null)
+  } else {
+    const is4x4 = mb.ymode === 4
+    const lumaMode = is4x4 ? (mb.bmodes[sub] ?? 0) : mb.ymode
+    if (is4x4) {
+      const values = predictLuma4(f.preFilter, mbCol, mbRow, sub, lumaMode, mbCol === f.mbW - 1)
+      predLuma = values[(h.y % 4) * 4 + (h.x % 4)]!
+    } else {
+      const values = predictSquare(f.preFilter, 0, mbCol * 16, mbRow * 16, 16, lumaMode)
+      predLuma = values[(h.y % 16) * 16 + (h.x % 16)]!
+    }
+    modeName = is4x4 ? (BMODE_NAMES[lumaMode] ?? '?') : (YMODE_NAMES[lumaMode] ?? '?')
+    explanation = is4x4 ? (BMODE_EXPLANATIONS[lumaMode] ?? '') : (SQUARE_EXPLANATIONS[lumaMode] ?? '')
+    chromaModeName = UV_MODE_NAMES[mb.uvmode] ?? '?'
+  }
   const i = (h.y * f.width + h.x) * 4
   const rgba: [number, number, number, number] = [f.pixels[i]!, f.pixels[i + 1]!, f.pixels[i + 2]!, 255]
   return {
+    isRef: false as const,
     mbRow,
     mbCol,
     sub,
-    modeName: is4x4 ? (BMODE_NAMES[lumaMode] ?? '?') : (YMODE_NAMES[lumaMode] ?? '?'),
-    explanation: is4x4 ? (BMODE_EXPLANATIONS[lumaMode] ?? '') : (SQUARE_EXPLANATIONS[lumaMode] ?? ''),
-    chromaModeName: UV_MODE_NAMES[mb.uvmode] ?? '?',
+    isInter,
+    refName: isInter ? REF_NAMES[refFrame] : null,
+    mv,
+    modeName,
+    explanation,
+    chromaModeName,
     predLuma,
     actualLuma,
-    delta: actualLuma - predLuma,
+    delta: predLuma === null ? null : actualLuma - predLuma,
     rgba,
   }
 })
@@ -268,7 +489,7 @@ const hover = computed(() => {
 /** Click a pixel: jump to that macroblock's mode read. */
 function onPixelClick(p: { x: number; y: number }): void {
   const f = frame.value
-  if (!f) return
+  if (!f || refView.value) return
   const mbRow = Math.floor(p.y / 16)
   const mbCol = Math.floor(p.x / 16)
   const mb = f.mbs[mbRow * f.mbW + mbCol]
@@ -280,7 +501,9 @@ function onPixelClick(p: { x: number; y: number }): void {
 
 const kindSummary = computed(() => {
   const i = samples.value.filter((s) => s.idr).length
-  return `${samples.value.length} samples · ${i} keyframe${i === 1 ? '' : 's'} — keyframes decode; inter frames are the next stage`
+  const inter = samples.value.length - i
+  const hidden = samples.value.filter((s) => s.vp8ShowFrame === false).length
+  return `${samples.value.length} samples · ${i} keyframe${i === 1 ? '' : 's'} · ${inter} inter frame${inter === 1 ? '' : 's'}${hidden > 0 ? ` · ${hidden} reference-only` : ''} — click any frame to decode it`
 })
 </script>
 
@@ -308,10 +531,56 @@ const kindSummary = computed(() => {
           ]"
           :data-chip="s.index"
           :data-testid="`vp8-frame-${s.index}`"
-          :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): decodes standalone' : 'an inter frame — the decode is the next stage'}; click to open`"
+          :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): starts a fresh decode' : 'an inter frame: decodes from the last/golden/alt-ref references'}${s.vp8ShowFrame === false ? ' · reference-only (show_frame=0, never displayed)' : ''}; click to open`"
           @click="openSample(s.index)"
         >{{ s.index + 1 }}<span class="ml-1" :class="s.idr ? 'text-sky-400' : 'text-slate-500'">{{ s.sliceKind }}</span></button>
       </div>
+    </div>
+
+    <!-- The reference-role row (the track HAS inter frames — a
+         keyframe keeps the row and names why it is empty; no auto
+         chip: only an explicit click moves the reference view). -->
+    <div v-if="trackHasInter" class="flex flex-wrap items-center gap-1" data-testid="vp8-ref-views">
+      <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">reference</span>
+      <button
+        type="button"
+        class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+        :class="refView === null ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+        data-testid="vp8-ref-frame"
+        title="Show the open frame itself"
+        @click="fileStore.clearVp8RefView()"
+      >
+        frame
+      </button>
+      <template v-if="refChips.length > 0">
+        <button
+          v-for="chip in refChips"
+          :key="chip.id"
+          type="button"
+          class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="refView === chip.id ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :data-testid="`vp8-ref-${chip.id}`"
+          :title="`Show the ${chip.name} reference picture (the open frame's pre-frame buffer)`"
+          @click="fileStore.pinVp8Ref(chip.id)"
+        >
+          {{ chip.name }}{{ chip.sample !== null ? ` · sample ${chip.sample + 1}` : '' }}
+        </button>
+        <button
+          v-for="chip in refChips"
+          :key="`${chip.id}-open`"
+          type="button"
+          class="rounded-full border border-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition-colors hover:border-slate-600 hover:text-slate-300 disabled:opacity-30"
+          :disabled="chip.sample === null"
+          :data-testid="`vp8-ref-open-${chip.id}`"
+          :title="chip.sample !== null ? `Open sample ${chip.sample + 1}'s own decode` : 'the reference sample is unknown (no index was threaded)'"
+          @click="openRefSample(chip.sample)"
+        >
+          ▸
+        </button>
+      </template>
+      <span v-else class="text-[10px] text-slate-600" data-testid="vp8-ref-none">
+        {{ frame ? 'this keyframe is intra-coded — it references nothing' : 'open a frame to pin one of its reference pictures' }}
+      </span>
     </div>
 
     <!-- The toolbar: ONE right-aligned group (§4.2) — the
@@ -320,8 +589,12 @@ const kindSummary = computed(() => {
          switcher) — the view chips. The controls are the canonical
          PNG/WebP set, copy-for-copy. -->
     <div class="flex items-center gap-2">
-      <div class="ml-auto flex items-center gap-1">
-        <template v-if="view === 'residual' && lossyViews">
+      <div
+        class="ml-auto flex items-center gap-1 transition-opacity"
+        :class="refView ? 'pointer-events-none opacity-30' : ''"
+        :title="refView ? 'the reference view is a finished picture — the open frame\'s pipeline stages do not apply' : undefined"
+      >
+        <template v-if="view === 'residual' && lossyViews && !refView">
           <template v-if="residualMode === 'error'">
             <input
               v-model.number="gainSlider"
@@ -393,9 +666,10 @@ const kindSummary = computed(() => {
         <PixelCanvas
           :pixels="canvasPixels"
           :info="info"
-          :scanlines="scanlines"
-          :completed-count="completedCount"
+          :scanlines="displayScanlines"
+          :completed-count="displayCompleted"
           :byte-range="null"
+          :overlay-paint="!refView && overlay === 'vectors' ? vectorPainter : null"
           hint="scroll = zoom · drag = pan · click a pixel to jump to its macroblock"
           @hover="(p) => (hovered = p)"
           @pixel-click="onPixelClick"
@@ -418,9 +692,19 @@ const kindSummary = computed(() => {
             :key="role"
             type="button"
             class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
-            :class="overlay === role ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+            :class="[
+              overlay === role ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800',
+              role === 'vectors' && !hasInter ? 'opacity-30' : '',
+            ]"
             :data-testid="`vp8-overlay-${role}`"
-            :title="role === 'off' ? 'No overlay' : `Superimpose the macroblocks' ${label} onto the image`"
+            :disabled="role === 'vectors' && !hasInter"
+            :title="
+              role === 'vectors' && !hasInter
+                ? 'This frame has no motion-compensated macroblocks — no vectors to draw'
+                : role === 'off'
+                  ? 'No overlay'
+                  : `Superimpose the macroblocks' ${label} onto the image`
+            "
             @click="overlay = role"
           >
             {{ label }}
@@ -445,11 +729,15 @@ const kindSummary = computed(() => {
     <!-- The caption: always rendered (an empty span keeps the
          layout, §4.2) -->
     <p class="min-h-[16px] text-[11px] text-slate-500">
-      <template v-if="frame">
-        frame {{ activeSampleIndex + 1 }} — a VP8 keyframe, {{ frame.width }}×{{ frame.height }},
+      <template v-if="refView && frame">
+        {{ referenceLabel }} — a reference picture of frame {{ activeSampleIndex + 1 }},
+        {{ frame.width }}×{{ frame.height }} · the open frame's pre-frame buffer
+      </template>
+      <template v-else-if="frame">
+        frame {{ activeSampleIndex + 1 }} — a VP8 {{ frame.header.frameType === 'key' ? 'keyframe' : 'inter frame' }}, {{ frame.width }}×{{ frame.height }},
         {{ frame.mbW * frame.mbH }} macroblocks · {{ lossyViewsLoading ? 'computing the prediction view…' : VIEW_LABELS[view] }}
       </template>
-      <span v-else>{{ kindSummary }} — click a keyframe to open its decode</span>
+      <span v-else>{{ kindSummary }} — click a frame to open its decode</span>
     </p>
 
     <!-- The hover toolbox -->
@@ -458,17 +746,33 @@ const kindSummary = computed(() => {
       class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400"
       data-testid="vp8-hover"
     >
+      <template v-if="hover.isRef">
+        <p>
+          <span class="font-bold text-sky-300">{{ hover.refName }}</span> — raw reference samples, no prediction math here.
+        </p>
+        <p class="mt-1 font-mono">
+          Y {{ hover.y }} · U {{ hover.u }} · V {{ hover.v }}
+        </p>
+      </template>
+      <template v-else>
       <p>
-        MB ({{ hover.mbRow }},{{ hover.mbCol }}){{ hover.modeName }}
+        MB ({{ hover.mbRow }},{{ hover.mbCol }})
         <span class="font-bold text-sky-300">{{ hover.modeName }}</span>
-        {{ hover.explanation }}. Chroma: {{ hover.chromaModeName }}.
+        {{ hover.explanation }}.
+        <template v-if="hover.isInter && hover.mv">
+          MV ({{ hover.mv.row }},{{ hover.mv.col }}) 1/8 px
+          <span class="text-slate-500">= ({{ (hover.mv.col / 8).toFixed(2) }} px, {{ (hover.mv.row / 8).toFixed(2) }} px)</span>.
+        </template>
+        <template v-else>Chroma: {{ hover.chromaModeName }}.</template>
       </p>
       <p class="mt-1 flex items-center gap-2">
         <span class="inline-block h-3 w-3 rounded-sm border border-slate-600" :style="{ backgroundColor: `rgb(${hover.rgba[0]}, ${hover.rgba[1]}, ${hover.rgba[2]})` }"></span>
         final RGBA {{ hover.rgba.slice(0, 3).join(', ') }}
-        · prediction {{ hover.predLuma }} · actual {{ hover.actualLuma }} ·
-        <span :class="hover.delta === 0 ? 'text-slate-500' : 'text-amber-300'">delta {{ hover.delta > 0 ? '+' : '' }}{{ hover.delta }}</span>
+        · prediction {{ hover.predLuma ?? 'computing…' }} · actual {{ hover.actualLuma }} ·
+        <span v-if="hover.delta !== null" :class="hover.delta === 0 ? 'text-slate-500' : 'text-amber-300'">delta {{ hover.delta > 0 ? '+' : '' }}{{ hover.delta }}</span>
+        <span v-else class="text-slate-600">delta pending the prediction pass</span>
       </p>
+      </template>
     </div>
   </div>
 </template>

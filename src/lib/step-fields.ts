@@ -10,6 +10,14 @@ import type { DecodeStep } from '@/lib/steps'
 
 const INTRA_16x16 = ['DC', 'vertical', 'horizontal', 'plane'] as const
 const INTRA_CHROMA = ['DC', 'horizontal', 'vertical', 'plane'] as const
+/** VP8 inter MB prediction modes (libvpx MB_PREDICTION_MODE). */
+const INTER_MODE_NAMES: Record<number, string> = {
+  5: 'NEARESTMV',
+  6: 'NEARMV',
+  7: 'ZEROMV',
+  8: 'NEWMV',
+  9: 'SPLITMV',
+}
 /** The display binary of a VLC code (the module's `binary`). */
 const INTRA_BINARY = binary
 
@@ -1480,15 +1488,37 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('filter', ['none', 'horizontal', 'vertical', 'gradient'][step.filter] ?? step.filter)
       if (step.preProcessing) push('pre-processing', `level reduction (${step.preProcessing})`)
       break
-    case 'vp8:mb':
+    case 'vp8:mb': {
       push('macroblock', `(${step.mbRow},${step.mbCol})`)
       push('segment', String(step.segmentId))
       push('coefficients', step.skip ? 'none (skipped)' : 'present')
-      push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : YMODE_NAMES[step.ymode]!)
-      if (step.bmodes) push('4×4 modes', step.bmodes.map((m) => BMODE_NAMES[m]!).join(' '))
-      push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
+      const ref = step.refFrame ?? 0
+      if (ref !== 0) {
+        const refName = ref === 1 ? 'last' : ref === 2 ? 'golden' : 'alt-ref'
+        const interName = INTER_MODE_NAMES[step.interMode ?? -1] ?? `inter mode ${step.interMode}`
+        push('reference', `${refName} (${ref})`)
+        push('inter mode', interName)
+        if (step.mv) push('motion vector', `(${step.mv.row},${step.mv.col}) 1/8 px`)
+        if (step.splitConfig !== undefined) {
+          push(
+            'split shape',
+            ['16×8', '8×16', '8×8', '4×4'][step.splitConfig] ?? String(step.splitConfig),
+          )
+        }
+        if (step.mv4?.length === 16) {
+          push(
+            'sub-block MVs',
+            step.mv4.map((mv) => `(${mv.row},${mv.col})`).join(' '),
+          )
+        }
+      } else {
+        push('luma mode', step.ymode === 4 ? 'B_PRED (4×4)' : YMODE_NAMES[step.ymode]!)
+        if (step.bmodes) push('4×4 modes', step.bmodes.map((m) => BMODE_NAMES[m]!).join(' '))
+        push('chroma mode', UV_MODE_NAMES[step.uvmode]!)
+      }
       push('bool decisions', `${step.bools.length}`)
       break
+    }
     case 'vp8:row':
       push('macroblock row', String(step.mbRow))
       push('reconstructs', `pixel rows ${step.mbRow * 16}–${step.mbRow * 16 + 15}`)

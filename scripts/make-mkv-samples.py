@@ -30,10 +30,9 @@ def main():
         ],
         check=True,
     )
-    # The VP8 sample (stage A of the VP8 epic): the keyframes decode
+    # The VP8 sample: keyframes and inter frames decode (stage B).
     # through the same frame decoder the WebP lossy image uses; the
-    # inter frames are the next stage (their strip rows open with the
-    # named stage error).
+    # inter frames decode against the threaded stream state.
     subprocess.run(
         [
             "ffmpeg", "-y", "-loglevel", "error",

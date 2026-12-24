@@ -65,16 +65,27 @@ describe('the VP8 video scope', () => {
     expect(fileStore.activeVp8SampleModel?.mbs.length).toBe(24)
   })
 
-  it('an inter frame opens with the named stage error, the scope stays closed', async () => {
+  it('an inter frame opens against the silent forward-walked state', async () => {
     const { pinia, fileStore } = setup()
     const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
     await nextTick()
     wrapper.find('[data-testid="mkv-sample-1"]').trigger('click')
     await nextTick()
-    expect(fileStore.activeVp8SampleIndex).toBe(-1)
-    expect(fileStore.vp8SampleOk).toBe(false)
-    // The rose box names the stage honestly.
-    expect(wrapper.find('[data-testid="mkv-open-error"]').text()).toContain('inter frame')
+    expect(fileStore.activeVp8SampleIndex).toBe(1)
+    expect(fileStore.vp8SampleOk).toBe(true)
+    // The frame really is inter-coded: the header names it and the
+    // macroblocks carry references and motion vectors.
+    const model = fileStore.activeVp8SampleModel!
+    expect(model.header.frameType).toBe('inter')
+    expect(model.mbs.some((mb) => (mb.refFrame ?? 0) !== 0)).toBe(true)
+    expect(model.mbs.some((mb) => mb.interMode === 9)).toBe(true)
+    // The pre-frame references ride along for the Motion/pipeline UI.
+    expect(model.referencePlanes).toBeDefined()
+    // The timeline walks the frame's own steps, not the container's.
+    expect(fileStore.timelineSteps.some((s) => s.type === 'vp8:row')).toBe(true)
+    expect(fileStore.timelineSteps.some((s) => s.type === 'mkv:element')).toBe(false)
+    // No stale error box on success.
+    expect(wrapper.find('[data-testid="mkv-open-error"]').exists()).toBe(false)
   })
 
   it('the Image panel renders the strip, the views, and switches the pipeline', async () => {
@@ -168,6 +179,28 @@ describe('the VP8 video scope', () => {
     await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="residual-mode-error"]').exists()).toBe(true)
+  })
+
+  it('the reference row pins a reference picture and returns to the frame', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The row is track-level (the file has inter frames), with sample
+    // provenance from the threaded state.
+    expect(wrapper.find('[data-testid="vp8-ref-views"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ref-last"]').text()).toMatch(/last · sample \d+/)
+    await wrapper.find('[data-testid="vp8-ref-last"]').trigger('click')
+    await nextTick()
+    expect(fileStore.vp8RefView).toBe('last')
+    expect(wrapper.text()).toContain('reference picture')
+    // Back to the frame itself.
+    await wrapper.find('[data-testid="vp8-ref-frame"]').trigger('click')
+    await nextTick()
+    expect(fileStore.vp8RefView).toBeNull()
+    // The motion-vector overlay is available on the inter frame.
+    expect(wrapper.find('[data-testid="vp8-overlay-vectors"]').exists()).toBe(true)
   })
 
   it('the EC tab serves the video scope (the bool coder, not the Opus fallback)', async () => {

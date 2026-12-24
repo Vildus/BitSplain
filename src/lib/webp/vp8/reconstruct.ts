@@ -552,9 +552,30 @@ function filterLoop24(p: Uint8Array, off: number, hstride: number, vstride: numb
   }
 }
 
+import { predictInterMb, type Vp8InterMbInfo } from './inter-predict'
+
 // ---------------------------------------------------------------------------
 // The row reconstructor.
 // ---------------------------------------------------------------------------
+
+export interface Vp8FilterLevel {
+  /** Apply the inner (sub-block) edge filters too. */
+  fInner: boolean
+  fILevel: number
+  fLimit: number
+  hevThresh: number
+}
+
+export interface Vp8InterReconstruct {
+  refs: Record<number, import('./inter-predict').Vp8RefFrame>
+  mbs: (Vp8InterMbInfo | null)[]
+  /** The frame tag's version bits (bit 0 = bilinear). */
+  version: number
+  /** Version 3: chroma MVs are full-pel. */
+  fullPixel: boolean
+  /** The per-MB loop-filter levels (the inter rules). */
+  mbFilterLevels?: Vp8FilterLevel[]
+}
 
 export interface Vp8MbModeInfo {
   isI4x4: boolean
@@ -576,6 +597,12 @@ export interface Vp8ReconstructInput {
   residuals: (Vp8MbData | null)[]
   /** Per-MB bit-skip flags. */
   bitSkips: boolean[]
+  /** Inter frames: the reference buffers and per-MB motion (the
+   *  inter prediction path replaces the intra predictors). */
+  inter?: Vp8InterReconstruct
+  /** Inter frames: the per-MB loop-filter strength/mode class (the
+   *  inter rules differ from a keyframe's). */
+  mbFilterLevels?: Vp8FilterLevel[]
 }
 
 export interface Vp8Planes {
@@ -692,6 +719,8 @@ export class Vp8FrameReconstructor {
   private readonly uvStride: number
   private readonly filterType: number
   private readonly strengths: ReturnType<typeof computeFilterStrengths>
+  private readonly inter?: Vp8InterReconstruct
+  private readonly mbFilterLevels?: Vp8FilterLevel[]
   /** The row cache's offsets (BPS-stride Y / interleaved U+V). */
   private readonly yOff = Y_OFF
   private readonly uOff = U_OFF
@@ -718,6 +747,8 @@ export class Vp8FrameReconstructor {
     this.uvStride = 8 * input.mbW
     this.filterType = input.header.filter.level === 0 ? 0 : input.header.filter.type === 1 ? 1 : 2
     this.strengths = computeFilterStrengths(input.header)
+    this.inter = input.inter
+    this.mbFilterLevels = input.mbFilterLevels
     this.topY = new Uint8Array(16 * input.mbW)
     this.topU = new Uint8Array(8 * input.mbW)
     this.topV = new Uint8Array(8 * input.mbW)
@@ -782,8 +813,32 @@ export class Vp8FrameReconstructor {
 
       const coeffs = res ? res.coeffs : null
       let bits = res ? res.nonZeroY : 0
+      const interMb = this.inter?.mbs[mbIdx] ?? null
 
-      if (mi.isI4x4) {
+      if (interMb?.isInter) {
+        // The reference-frame prediction (the whole MB, or the 16
+        // sub-blocks of a SPLITMV) lands in the cache first; the
+        // residual transforms then add into it exactly like the
+        // 16×16 intra path.
+        predictInterMb(
+          yuvB,
+          yOff,
+          uOff,
+          vOff,
+          BPS,
+          mbX,
+          mbY,
+          interMb,
+          this.inter!.refs,
+          this.inter!.version,
+          this.inter!.fullPixel,
+        )
+        if (bits !== 0) {
+          for (let n = 0; n < 16; n++, bits = (bits << 2) >>> 0) {
+            doTransform(bits, n * 16, coeffs!, yuvB, yOff + K_SCAN[n]!)
+          }
+        }
+      } else if (mi.isI4x4) {
         // The 4 top-right pixels (from the next MB's top, or the
         // last top pixel at the right border), replicated below.
         const tr = yOff - BPS + 16
@@ -819,12 +874,16 @@ export class Vp8FrameReconstructor {
         }
       }
 
-      // Chroma
+      // Chroma. Inter MBs already have their U/V prediction in the
+      // cache (predictInterMb above); intra MBs predict from the
+      // reconstructed neighbors.
       {
         const bitsUV = res ? res.nonZeroUV : 0
-        const predFunc = checkMode(mbX, mbY, YMODE_TO_PRED[mi.uvmode] ?? 0)
-        predChroma8(yuvB, uOff, predFunc)
-        predChroma8(yuvB, vOff, predFunc)
+        if (!interMb?.isInter) {
+          const predFunc = checkMode(mbX, mbY, YMODE_TO_PRED[mi.uvmode] ?? 0)
+          predChroma8(yuvB, uOff, predFunc)
+          predChroma8(yuvB, vOff, predFunc)
+        }
         if (coeffs) {
           doUVTransform(bitsUV >>> 0, 16 * 16, coeffs, yuvB, uOff)
           doUVTransform(bitsUV >>> 8, 20 * 16, coeffs, yuvB, vOff)
@@ -867,14 +926,30 @@ export class Vp8FrameReconstructor {
         const mbIdx = mbY * mbW + mbX
         const mi = modeInfo[mbIdx]!
         const res = residuals[mbIdx]
-        // f_inner: the is-4x4 default, or "has any coefficients".
-        const skip = bitSkips[mbIdx] || (res ? res.allSkip : true)
-        const f = strengths[mi.segment]![mi.isI4x4 ? 1 : 0]!
-        const fInner = f.fInner | (skip ? 0 : 1)
-        const limit = f.fLimit
+        // Inter frames carry their per-MB levels (the ref/mode delta
+        // rules + the INTER hev table); keyframes use the segment
+        // table (the keyframe formula).
+        let fInner: number
+        let limit: number
+        let ilevel: number
+        let hevThresh: number
+        const mbLevels = this.inter?.mbFilterLevels ?? this.mbFilterLevels
+        if (mbLevels) {
+          const fl = mbLevels[mbIdx]!
+          fInner = fl.fInner ? 1 : 0
+          limit = fl.fLimit
+          ilevel = fl.fILevel
+          hevThresh = fl.hevThresh
+        } else {
+          // f_inner: the is-4x4 default, or "has any coefficients".
+          const skip = bitSkips[mbIdx] || (res ? res.allSkip : true)
+          const f = strengths[mi.segment]![mi.isI4x4 ? 1 : 0]!
+          fInner = f.fInner | (skip ? 0 : 1)
+          limit = f.fLimit
+          ilevel = f.fILevel
+          hevThresh = f.hevThresh
+        }
         if (limit === 0) continue
-        const ilevel = f.fILevel
-        const hevThresh = f.hevThresh
         const yDst = mbY * 16 * yStride + mbX * 16
         const uDst = mbY * 8 * uvStride + mbX * 8
         if (filterType === 1) {

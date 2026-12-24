@@ -50,7 +50,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
     label: 'VP8',
     kind: 'video',
     supported: true,
-    note: 'keyframes (intra frames) decode; inter frames are the next stage',
+    note: 'keyframes and inter frames decode (motion compensation, last/golden/alt-ref, SPLITMV) with Image, Motion and Playback tabs',
   },
   mpeg2: { family: 'mpeg2', label: 'MPEG-2', kind: 'video', supported: false, note: 'not decoded yet' },
   aac: { family: 'aac', label: 'AAC', kind: 'audio', supported: false, note: 'not decoded yet — the audio decoder is next' },

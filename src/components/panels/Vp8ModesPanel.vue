@@ -20,10 +20,13 @@ import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
 import {
   BMODE_COLORS,
+  INTER_MB_COLOR,
+  INTER_MODE_COLORS,
   SEGMENT_COLORS,
   UVMODE_COLORS,
   YMODE_COLORS,
   mbColor,
+  motionMbColor,
   tokenBlockRect,
 } from '@/lib/webp/vp8/colors'
 import { vp8MbAtCursor, type WebpVp8MbModel } from '@/lib/webp/webp-model'
@@ -42,15 +45,38 @@ const vp8 = computed(() => {
   return m?.kind === 'webp' ? (m.vp8 ?? null) : null
 })
 
-type View = 'ymode' | 'uvmode' | 'segment' | 'skip'
+type View = 'ymode' | 'uvmode' | 'segment' | 'skip' | 'motion'
 const view = ref<View>('ymode')
 
-const VIEWS: { id: View; label: string }[] = [
-  { id: 'ymode', label: 'luma modes' },
-  { id: 'uvmode', label: 'chroma modes' },
-  { id: 'segment', label: 'segments' },
-  { id: 'skip', label: 'skip bit' },
-]
+const INTER_MODE_NAMES: Record<number, string> = {
+  5: 'NEARESTMV',
+  6: 'NEARMV',
+  7: 'ZEROMV',
+  8: 'NEWMV',
+  9: 'SPLITMV',
+}
+
+const hasInter = computed(() => vp8.value?.mbs.some((mb) => (mb.refFrame ?? 0) !== 0) ?? false)
+const views = computed<{ id: View; label: string }[]>(() => {
+  const base: { id: View; label: string }[] = [
+    { id: 'ymode', label: 'luma modes' },
+    { id: 'uvmode', label: 'chroma modes' },
+    { id: 'segment', label: 'segments' },
+    { id: 'skip', label: 'skip bit' },
+  ]
+  if (hasInter.value) base.push({ id: 'motion', label: 'motion modes' })
+  return base
+})
+// A frame that HAS motion opens on the motion map; a keyframe opens
+// on its intra modes. The user can still pick any view afterwards.
+watch(
+  () => vp8.value?.header.frameType,
+  (type, prev) => {
+    if (type === prev) return
+    view.value = hasInter.value ? 'motion' : 'ymode'
+  },
+  { immediate: true },
+)
 
 const LEGENDS: Record<View, { color: readonly [number, number, number]; label: string }[]> = {
   ymode: [
@@ -71,7 +97,22 @@ const LEGENDS: Record<View, { color: readonly [number, number, number]; label: s
     { color: [45, 55, 72] as const, label: 'skipped (no coefficients)' },
     { color: [5, 150, 105] as const, label: 'has coefficients' },
   ],
+  motion: [
+    { color: INTER_MODE_COLORS[5]!, label: 'NEARESTMV' },
+    { color: INTER_MODE_COLORS[6]!, label: 'NEARMV' },
+    { color: INTER_MODE_COLORS[7]!, label: 'ZEROMV' },
+    { color: INTER_MODE_COLORS[8]!, label: 'NEWMV' },
+    { color: INTER_MODE_COLORS[9]!, label: 'SPLITMV' },
+    { color: INTER_MB_COLOR, label: 'intra-coded MB' },
+  ],
 }
+const legendEntries = computed(() => {
+  const base = LEGENDS[view.value]
+  if ((view.value === 'ymode' || view.value === 'uvmode') && hasInter.value) {
+    return [...base, { color: INTER_MB_COLOR, label: 'inter (motion-compensated)' }]
+  }
+  return base
+})
 
 /** Sub-block detail legend (luma view only, shown under the main one). */
 const SUB_LEGEND = BMODE_COLORS.map((color, i) => ({ color, label: BMODE_NAMES[i]! }))
@@ -106,7 +147,7 @@ const mapCanvas = computed<HTMLCanvasElement | null>(() => {
         img.data[o + 3] = 255
       }
     } else {
-      const c = mbColor(mb, view.value)
+      const c = view.value === 'motion' ? motionMbColor(mb) : mbColor(mb, view.value)
       for (let dy = 0; dy < 4; dy++) {
         for (let dx = 0; dx < 4; dx++) {
           const px = (y0 + dy) * mapW.value + x0 + dx
@@ -237,7 +278,7 @@ const hovered = computed<WebpVp8MbModel | null>(() => {
         </h3>
         <div class="flex gap-1">
           <button
-            v-for="v of VIEWS"
+            v-for="v of views"
             :key="v.id"
             type="button"
             class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
@@ -262,24 +303,36 @@ const hovered = computed<WebpVp8MbModel | null>(() => {
 
       <p class="font-mono text-[11px] text-slate-500" data-testid="vp8-modes-readout">
         <template v-if="hovered">
-          MB ({{ hovered.mbRow }},{{
-            hovered.mbCol
-          }}): {{ hovered.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[hovered.ymode] }} luma,
-          {{ UV_MODE_NAMES[hovered.uvmode] }} chroma{{
-            hovered.segmentId ? `, segment ${hovered.segmentId}` : ''
-          }}{{ hovered.skip ? ', no coefficients' : '' }} — dequant y AC {{ hovered.yac }}
+          <template v-if="(hovered.refFrame ?? 0) !== 0">
+            MB ({{ hovered.mbRow }},{{ hovered.mbCol }}):
+            {{ INTER_MODE_NAMES[hovered.interMode ?? -1] ?? 'inter' }} from
+            {{ hovered.refFrame === 1 ? 'last' : hovered.refFrame === 2 ? 'golden' : 'alt-ref' }},
+            MV ({{ hovered.mv?.row ?? 0 }},{{ hovered.mv?.col ?? 0 }}) 1/8 px
+          </template>
+          <template v-else>
+            MB ({{ hovered.mbRow }},{{ hovered.mbCol }}):
+            {{ hovered.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[hovered.ymode] }} luma,
+            {{ UV_MODE_NAMES[hovered.uvmode] }} chroma
+          </template>
+          {{ hovered.segmentId ? `, segment ${hovered.segmentId}` : '' }}{{ hovered.skip ? ', no coefficients' : '' }} — dequant y AC {{ hovered.yac }}
         </template>
         <template v-else-if="currentMb">
-          decoding MB ({{ currentMb.mbRow }},{{
-            currentMb.mbCol
-          }}) — {{ currentMb.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[currentMb.ymode] }} luma
+          <template v-if="(currentMb.refFrame ?? 0) !== 0">
+            decoding MB ({{ currentMb.mbRow }},{{ currentMb.mbCol }}) —
+            {{ INTER_MODE_NAMES[currentMb.interMode ?? -1] ?? 'inter' }},
+            MV ({{ currentMb.mv?.row ?? 0 }},{{ currentMb.mv?.col ?? 0 }}) 1/8 px
+          </template>
+          <template v-else>
+            decoding MB ({{ currentMb.mbRow }},{{ currentMb.mbCol }}) —
+            {{ currentMb.ymode === 4 ? '4×4 B_PRED' : YMODE_NAMES[currentMb.ymode] }} luma
+          </template>
         </template>
         <template v-else>no macroblocks decoded yet</template>
       </p>
 
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span
-          v-for="entry of LEGENDS[view]"
+          v-for="entry of legendEntries"
           :key="entry.label"
           class="flex items-center gap-1 text-[11px] text-slate-400"
         >
