@@ -313,6 +313,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webm', 'mkv', 'vp8', 'opus', 'container'],
   },
   {
+    id: 'mkv-avc-opus',
+    fileName: 'sample-mkv-avc.mkv',
+    title: 'MKV: AVC video + Opus audio',
+    description:
+      'A Matroska file with a decodable AVC track: the CodecPrivate IS an avcC record, so the whole AVC machinery — the CABAC/CABAC-or-CAVLC codes tab with the inline EC view, the Motion tab, the Image tab, the Playback player — serves the Matroska track exactly as it serves an MP4\'s. The ffprobe packet list pins the sample tables.',
+    tags: ['mkv', 'avc', 'cabac', 'opus', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

@@ -122,7 +122,10 @@ const visibleTabs = computed(() =>
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (scopeKind.value !== 'lzma' &&
-          scopeKind.value !== 'mkv' &&
+          // An mkv scope hides the generic blocks view — EXCEPT while
+          // an AVC sample is open: the AVC codes tab (the CAVLC/CABAC
+          // detail with the inline EC view) lives there.
+          !(scopeKind.value === 'mkv' && !fileStore.avcSampleOk) &&
           !fileStore.isJpeg &&
           !fileStore.isLz4 &&
           !(fileStore.isLossyWebp && !fileStore.isLossyWebpWithAlpha))) &&

@@ -442,6 +442,7 @@ function makeMkvSamples() {
   return {
     'webm-vp9-opus': readFileSync(join(tmp, 'webm-sample.webm')),
     'webm-vp8-opus': readFileSync(join(tmp, 'webm-vp8-sample.webm')),
+    'mkv-avc-opus': readFileSync(join(tmp, 'mkv-avc-sample.mkv')),
   }
 }
 

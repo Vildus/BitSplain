@@ -970,9 +970,11 @@ export const useFileStore = defineStore('file', () => {
    *  300) — the range selector offers more. 0 when there is no AVC
    *  track. */
   const avcDefaultPlayLength = computed(() => {
-    const m = model.value
-    if (m?.kind !== 'mp4') return 0
-    const track = m.videoTrack
+    // The ACTIVE video track (the container-aware shape — an mp4-only
+    // guard once returned 0 for MKV files and the default decode
+    // window collapsed to a single frame, which the play loop wraps
+    // onto itself: the timer ticked, the position never moved).
+    const track = activeAvcVideoTrack.value?.track
     const sps = track?.avcC?.parsedSps[0]
     if (!track || !sps) return 0
     const bytesPerFrame = sps.picWidthInMbs * 16 * sps.picHeightInMapUnits * 16 * 1.5
@@ -1032,9 +1034,11 @@ export const useFileStore = defineStore('file', () => {
    *  pinned reference view (one canvas, one source — the pin and the
    *  playback picture are both "not the open frame"). */
   function avcPlayGo(index: number): void {
-    const m = model.value
-    if (m?.kind !== 'mp4') return
-    const track = m.videoTrack
+    // The ACTIVE video track (the player plays the selected track —
+    // the container-aware decision); an mp4-only guard once returned
+    // early for MKV files and the play timer ticked without ever
+    // moving the frame.
+    const track = activeAvcVideoTrack.value?.track
     if (!track) return
     avcRefView.value = null
     const range = avcPlayRange.value
@@ -1052,11 +1056,11 @@ export const useFileStore = defineStore('file', () => {
   /** The sample index of the display frame currently shown (the
    *  frame strip's tint), −1 when playback shows nothing. */
   const avcPlaySampleIndex = computed(() => {
-    const m = model.value
-    if (m?.kind !== 'mp4' || !m.videoTrack) return -1
+    const track = activeAvcVideoTrack.value?.track
+    if (!track) return -1
     const d = avcPlayFrame.value
     if (d < 0) return -1
-    return m.videoTrack.presentationOrder[d] ?? -1
+    return track.presentationOrder[d] ?? -1
   })
 
   /** Above this many reference pictures, the open goes chunked-async

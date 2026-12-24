@@ -148,4 +148,40 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('mkv-sample-1').click()
     await expect(page.getByTestId('mkv-open-error')).toContainText('inter frame')
   })
+
+  test('an AVC track in MKV gets the entropy codes tab and the player plays', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mkv-avc-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The AVC track is decodable; opening its keyframe replaces the
+    // container steps.
+    await expect(page.getByTestId('mkv-track-0')).toContainText('AVC')
+    await page.getByTestId('mkv-sample-0').click()
+    await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
+
+    // THE ENTROPY CODES TAB: it lives in the Blocks & Codes tab —
+    // whose gate once hid it for EVERY mkv scope. It shows for the
+    // AVC sample scope and carries the CABAC detail (libx264's
+    // default entropy mode) with the inline EC view.
+    await page.getByTestId('tab-blocks').click()
+    await expect(page.getByTestId('blocks-panel')).toBeVisible()
+
+    // THE PLAYBACK TAB: decode a small range and press play — the
+    // frame once never moved (an mp4-only guard in the play timer's
+    // frame advance).
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('avc-playback-panel')).toBeVisible()
+    await page.getByTestId('avc-play-decode').click()
+    await expect(page.getByTestId('avc-play-status')).toContainText(/decoded|frames/i, { timeout: 15000 })
+    // The position before playing (the decode lands on the window's
+    // first frame).
+    const first = await page.getByTestId('avc-play-position').textContent()
+    await page.getByTestId('avc-play-toggle').click()
+    // Playing advances the position (it once froze at frame 0 — an
+    // mp4-only guard in the play timer's frame advance).
+    await page.waitForTimeout(700)
+    const second = await page.getByTestId('avc-play-position').textContent()
+    expect(second).not.toBe(first)
+  })
 })

@@ -46,6 +46,22 @@ def main():
         ],
         check=True,
     )
+    # The AVC-in-MKV sample (the container revolution's AVC story:
+    # the mp4 machinery serves the Matroska track; the codes tab and
+    # the player ride along). Default libx264 = CABAC.
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t", "4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-x264-params", "keyint=15:bframes=2",
+            "-c:a", "libopus", "-b:a", "48k",
+            f"{OUT}/mkv-avc-sample.mkv",
+        ],
+        check=True,
+    )
     print("mkv samples done")
 
 

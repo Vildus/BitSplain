@@ -677,6 +677,18 @@ decision like these is made, append it here AND tell the user (§1.8).
     also resets the view store's tab — a tab chosen for one file
     must never resurrect for the next (`effectiveTab` hides an
     invisible tab, but a later matching scope would jump back).
+  - **The AVC-in-MKV parity (the user's Kern-file hunt):** the mp4
+    playback machinery carried THREE mp4-only guards that silently
+    disabled the player on MKV files — `avcPlayGo` (the play timer's
+    frame advance returned early: the timer ticked, the frame never
+    moved), `avcPlaySampleIndex`, and `avcDefaultPlayLength` (the
+    default decode window collapsed to ONE frame, which the play
+    loop wraps onto itself — the visible symptom: pressing play did
+    nothing). All three read the ACTIVE video track now. And the
+    AVC codes tab (the CAVLC/CABAC detail with the inline EC view)
+    lives in the BLOCKS tab — the mkv exclusion in that gate must
+    carve out the AVC sample scope (`scopeKind === 'mkv' &&
+    !avcSampleOk` hides, an open AVC sample shows it).
   - **The Overview is scope-aware** (the zstd/lzma/xz/bz computeds
     were already reading `scopeModel`; the opus one joined them): an
     MKV audio scope shows the Opus cards, closing it brings the

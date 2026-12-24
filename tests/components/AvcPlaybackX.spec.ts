@@ -178,6 +178,38 @@ describe('AvcPlaybackPanel — the Playback tab', () => {
     }
   })
 
+  it('plays through an MKV track the same way (the mp4-guard regression: the timer ticked, the frame never moved)', async () => {
+    const mkvDir = ensureCorpus('mkv-corpus', () => {
+      runScript('make-mkv-corpus.py')
+    })
+    const bytes = new Uint8Array(readFileSync(join(mkvDir, 'mkv-avc-opus.mkv')))
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'mkv-avc-opus.mkv')
+    expect(fileStore.activeAvcVideoTrack).not.toBeNull()
+    const wrapper = mount(AvcPlaybackPanel)
+    await nextTick()
+    await wrapper.find('[data-testid="avc-play-decode"]').trigger('click')
+    await waitForDecode()
+    await nextTick()
+    expect(fileStore.avcPlayFrame).toBe(0)
+
+    vi.useFakeTimers()
+    try {
+      await wrapper.find('[data-testid="avc-play-toggle"]').trigger('click')
+      expect(fileStore.avcPlayPlaying).toBe(true)
+      // The MKV fixture is 5 fps — each frame shows for its 200 ms.
+      await vi.advanceTimersByTimeAsync(200)
+      expect(fileStore.avcPlayFrame, 'the timer advanced one display frame on an MKV too').toBe(1)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(fileStore.avcPlayFrame).toBe(2)
+      // Unmounting the tab stops the timer.
+      wrapper.unmount()
+      expect(fileStore.avcPlayPlaying).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a playback decode failure is named, not silent', async () => {
     loadFile('baseline-cavlc')
     const fileStore = useFileStore()
