@@ -21,7 +21,7 @@ import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeMkv, mkvOpusModel } from '@/lib/mkv/mkv-model'
 import { mkvFormat } from '@/formats/registry'
 import { startOpusStreamDecode, decodeOpusSegment } from '@/lib/opus/decode-pcm'
-import { openAvcSample } from '@/lib/mp4/mp4-model'
+import { avcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 
 const dir = ensureCorpus('mkv-corpus', () => {
   runScript('make-mkv-corpus.py')
@@ -176,6 +176,42 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
     expect(opened.frame.width).toBe(96)
     expect(opened.frame.height).toBe(64)
     expect(opened.steps.length).toBeGreaterThan(100)
+  })
+
+  it('mkv-avc-opus: NON-IDR samples open through every decode path (the dropped-track regression)', () => {
+    const bytes = readFixture('mkv-avc-opus.mkv')
+    const model = decodeMkv(bytes, 'mkv-avc-opus.mkv')
+    const track = model.tracks.find((t) => t.codecId === 'V_MPEG4/ISO/AVC')!
+    // The first non-IDR sample: opening it must decode its reference
+    // chain SILENTLY — a chain call once dropped the track argument,
+    // avcTrackOf fell back to `container.videoTrack` (an mp4-only
+    // field an MKV model lacks) and threw "no AVC video track to
+    // decode samples of". I-frames opened fine (an IDR decodes no
+    // chain), which is exactly why only they worked.
+    const pFrame = track.samples.findIndex((s) => !s.idr)
+    expect(pFrame).toBeGreaterThan(0)
+
+    // 3 (first — the open below CACHES the dependencies, and the
+    // closure's walk skips cached entries). The chunked pre-decode
+    // path's dependency set: the DEPENDENCIES only, never the target.
+    // A deep sample (its ancestry crosses the mid-GOP P frames — an
+    // IDR alone would give an empty closure, correctly: an IDR needs
+    // nothing).
+    const deepSample = track.samples.length - 1
+    const closure = avcReferenceClosure(model, bytes, deepSample, track)
+    expect(closure.length).toBeGreaterThan(0)
+    expect(closure).not.toContain(deepSample)
+
+    // 1. The open path (the sidebar's click).
+    const opened = openAvcSample(model, bytes, pFrame, track)
+    expect(opened.frame.width).toBe(96)
+    expect(opened.frame.height).toBe(64)
+    expect(opened.steps.length).toBeGreaterThan(100)
+
+    // 2. The playback path (one display picture, silent).
+    const picture = ensureAvcPicture(model, bytes, pFrame, track)
+    expect(picture.mbW * 16).toBe(96)
+    expect(picture.y.length).toBe(96 * 64)
   })
 
   it('webm-vp9-opus: the video chip is honest (VP9 unsupported) and the Opus track decodes', () => {

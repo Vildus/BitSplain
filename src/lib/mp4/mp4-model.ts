@@ -486,7 +486,7 @@ export function openAvcSample(
       // Only the ACTIVE list members decode; the buffer's other
       // pictures ride along as metadata (see ensureDecoded).
       const active = new Set([...rec.l0, ...rec.l1])
-      state.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, state.frames) : e))
+      state.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, state.frames, t) : e))
     }
   }
   sequences.set(t, state)
@@ -1010,6 +1010,7 @@ function ensureDecoded(
   sampleIndex: number,
   sim: Map<number, AvcSimFrame>,
   cache: Map<number, AvcSeqFrame>,
+  track?: AvcTrackLike,
 ): AvcSeqFrame {
   const cached = cache.get(sampleIndex)
   if (cached) return cached
@@ -1019,7 +1020,7 @@ function ensureDecoded(
     // A sync sample references nothing.
     const st = newSequenceState()
     st.frames = cache
-    decodeFrameSilently(container, bytes, sampleIndex, st)
+    decodeFrameSilently(container, bytes, sampleIndex, st, track)
   } else {
     // Materialize the reference buffer: the ACTIVE members decoded,
     // the rest as the simulation's metadata.
@@ -1027,8 +1028,8 @@ function ensureDecoded(
     Object.assign(st, rec.stateBefore)
     st.frames = cache
     const active = new Set([...rec.l0, ...rec.l1])
-    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache) : e))
-    decodeFrameSilently(container, bytes, sampleIndex, st)
+    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache, track) : e))
+    decodeFrameSilently(container, bytes, sampleIndex, st, track)
   }
   const made = cache.get(sampleIndex)
   if (!made) throw new Error(`sample ${sampleIndex + 1} produced no reference picture (not a reference frame)`)
@@ -1074,9 +1075,9 @@ export function ensureAvcPicture(
   } else {
     Object.assign(st, rec.stateBefore)
     const active = new Set([...rec.l0, ...rec.l1])
-    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache) : e))
+    st.shortRef = rec.dpbBefore.map((e) => (active.has(e.sampleIndex) ? ensureDecoded(container, bytes, e.sampleIndex, sim, cache, t) : e))
   }
-  return decodeFrameSilently(container, bytes, sampleIndex, st)
+  return decodeFrameSilently(container, bytes, sampleIndex, st, t)
 }
 
 /** The pictures the target's decode depends on, transitively — the
@@ -1153,7 +1154,7 @@ export async function decodeAvcReferenceClosure(
   if (live.frames !== cache) live.frames = cache
   let done = 0
   for (const idx of closure) {
-    if (!cache.has(idx)) ensureDecoded(container, bytes, idx, sim, cache)
+    if (!cache.has(idx)) ensureDecoded(container, bytes, idx, sim, cache, t)
     done++
     onProgress?.(done, closure.length)
     // Yield every frame: one 720p decode is ~300 ms — a chunk of
