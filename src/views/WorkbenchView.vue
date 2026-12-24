@@ -122,6 +122,7 @@ const visibleTabs = computed(() =>
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (scopeKind.value !== 'lzma' &&
+          scopeKind.value !== 'mkv' &&
           !fileStore.isJpeg &&
           !fileStore.isLz4 &&
           !(fileStore.isLossyWebp && !fileStore.isLossyWebpWithAlpha))) &&
@@ -146,7 +147,8 @@ const visibleTabs = computed(() =>
           scopeKind.value !== 'jpeg' &&
           scopeKind.value !== 'mp3' &&
           scopeKind.value !== 'webp' &&
-          scopeKind.value !== 'mp4')) &&
+          scopeKind.value !== 'mp4' &&
+          scopeKind.value !== 'mkv')) &&
       (tab.id !== 'bwt' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&

@@ -124,10 +124,25 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('vp8-video-panel')).toContainText('prediction')
     await page.getByTestId('vp8-view-final').click()
 
+    // The irrelevant tabs are GONE for the mkv scopes: no Blocks &
+    // Codes, no LZ77 window (the container's framing is the element
+    // tree; the video scopes have their own codes tabs).
+    await expect(page.getByTestId('tab-blocks')).toHaveCount(0)
+    await expect(page.getByTestId('tab-lz77')).toHaveCount(0)
+
     // The codes tabs walk the video scope's frame (the same panels
     // the WebP lossy image uses, now serving the video scope).
     await page.getByTestId('tab-modes').click()
     await expect(page.getByTestId('workbench')).toContainText('macroblock', { ignoreCase: true })
+
+    // The EC tab: the bool-decoder view — never the Opus fallback.
+    await page.getByTestId('tab-ec').click()
+    await expect(page.getByTestId('vp8-ec-panel')).toBeVisible()
+
+    // The Image tab's macroblock-map overlay column exists.
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('vp8-overlay-panel')).toBeVisible()
+    await page.getByTestId('vp8-overlay-ymode').click()
 
     // An inter frame names the stage honestly.
     await page.getByTestId('mkv-sample-1').click()

@@ -16,6 +16,7 @@ import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
+import { blendVp8MbOverlay, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
 import { gainToSlider, lumaDelta, sliderToGain, tintFor } from '@/lib/residual-view'
@@ -137,12 +138,19 @@ const info = computed(() => ({
 const canvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
-  if (view.value === 'final') return f.pixels
+  if (view.value === 'final') {
+    return blendVp8MbOverlay(f.pixels, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+  }
   const views = lossyViews.value
   if (!views) return new Uint8Array(0)
-  if (view.value === 'prediction') return views.predictionRgba
-  if (view.value === 'idct') return views.idctRgba
-  // The residual: the raw delta bytes, or the error tint.
+  if (view.value === 'prediction') {
+    return blendVp8MbOverlay(views.predictionRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+  }
+  if (view.value === 'idct') {
+    return blendVp8MbOverlay(views.idctRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+  }
+  // The residual: the raw delta bytes, or the error tint (no overlay
+  // — the delta bytes' geometry is not the macroblock map's).
   const base = views.residualRgba
   if (residualMode.value === 'raw') {
     const out = new Uint8Array(base.length)
@@ -163,6 +171,22 @@ const canvasPixels = computed<Uint8Array>(() => {
 })
 
 const residualMode = ref<'error' | 'raw'>('error')
+
+// ---- The macroblock-map overlay (the WebP lossy column, on the
+//      video scope): the modes superimposed on the frame; OFF by
+//      default; the residual view deactivates it (the delta bytes
+//      have a different geometry — dimmed, never gone, §4.2). ----
+const overlay = ref<Vp8OverlayView>('off')
+const overlayOpacityPct = ref(50)
+const overlayOpacity = computed(() => (Math.round(overlayOpacityPct.value / 5) * 5) / 100)
+const OVERLAY_LABELS: Record<Vp8OverlayView, string> = {
+  off: 'off',
+  ymode: 'luma modes',
+  uvmode: 'chroma modes',
+  segment: 'segments',
+  skip: 'skip bit',
+}
+const overlayInactive = computed(() => view.value === 'residual')
 
 // ---- The reveal: each 16-row band completes at its MB row's
 //      vp8:row step (the WebP row reveal, on the video scope). ----
@@ -323,7 +347,7 @@ const kindSummary = computed(() => {
           :key="id"
           type="button"
           class="rounded border px-2 py-0.5 text-[11px] transition-colors"
-          :class="view === id ? 'bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :class="view === id ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
           :data-testid="`vp8-view-${id}`"
           :title="VIEW_TOOLTIPS[id]"
           @click="view = id as LossyView"
@@ -331,18 +355,60 @@ const kindSummary = computed(() => {
       </div>
     </div>
 
-    <!-- The canvas -->
-    <div class="flex min-h-0 flex-1 flex-col" data-testid="vp8-canvas">
-      <PixelCanvas
-        :pixels="canvasPixels"
-        :info="info"
-        :scanlines="scanlines"
-        :completed-count="completedCount"
-        :byte-range="null"
-        hint="scroll = zoom · drag = pan · click a pixel to jump to its macroblock"
-        @hover="(p) => (hovered = p)"
-        @pixel-click="onPixelClick"
-      />
+    <!-- The canvas row: the canvas column + the macroblock-map
+         column beside it (the WebP lossy layout). -->
+    <div class="flex min-h-0 flex-1 gap-3" data-testid="vp8-canvas">
+      <div class="flex min-w-0 flex-1 flex-col">
+        <PixelCanvas
+          :pixels="canvasPixels"
+          :info="info"
+          :scanlines="scanlines"
+          :completed-count="completedCount"
+          :byte-range="null"
+          hint="scroll = zoom · drag = pan · click a pixel to jump to its macroblock"
+          @hover="(p) => (hovered = p)"
+          @pixel-click="onPixelClick"
+        />
+      </div>
+
+      <!-- The macroblock-map column: always rendered while a frame
+           shows (no layout shift); deactivated (dimmed) on the
+           residual view — the delta bytes have a different geometry. -->
+      <div
+        class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+        :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
+        :title="overlayInactive ? 'the residual stream has a different geometry — no macroblock map over it' : undefined"
+        data-testid="vp8-overlay-panel"
+      >
+        <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
+        <div class="flex flex-col gap-1">
+          <button
+            v-for="(label, role) in OVERLAY_LABELS"
+            :key="role"
+            type="button"
+            class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+            :class="overlay === role ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+            :data-testid="`vp8-overlay-${role}`"
+            :title="role === 'off' ? 'No overlay' : `Superimpose the macroblocks' ${label} onto the image`"
+            @click="overlay = role"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+          opacity {{ overlayOpacityPct }}%
+          <input
+            v-model.number="overlayOpacityPct"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="accent-sky-500"
+            data-testid="vp8-overlay-opacity"
+            :disabled="overlay === 'off'"
+          />
+        </label>
+      </div>
     </div>
 
     <!-- The caption: always rendered (an empty span keeps the

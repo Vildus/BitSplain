@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 
 import MkvSidebar from '@/components/MkvSidebar.vue'
 import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
+import EcPanel from '@/components/panels/EcPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -100,5 +101,42 @@ describe('the VP8 video scope', () => {
     expect(wrapper.text()).toContain('prediction')
     // The caption names the frame.
     expect(wrapper.text()).toContain('96×64')
+  })
+
+  it('the Image panel has the macroblock-map overlay column (on par with WebP)', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(0)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The column: the five views + the opacity slider.
+    expect(wrapper.find('[data-testid="vp8-overlay-panel"]').exists()).toBe(true)
+    for (const role of ['off', 'ymode', 'uvmode', 'segment', 'skip']) {
+      expect(wrapper.find(`[data-testid="vp8-overlay-${role}"]`).exists(), role).toBe(true)
+    }
+    const slider = wrapper.find('[data-testid="vp8-overlay-opacity"]')
+    expect((slider.element as HTMLInputElement).disabled).toBe(true) // off by default
+    await wrapper.find('[data-testid="vp8-overlay-ymode"]').trigger('click')
+    await nextTick()
+    expect(((wrapper.find('[data-testid="vp8-overlay-opacity"]').element) as HTMLInputElement).disabled).toBe(false)
+    // The residual view deactivates the column (dimmed, never gone).
+    await wrapper.find('[data-testid="vp8-view-residual"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-overlay-panel"]').classes()).toContain('opacity-30')
+  })
+
+  it('the EC tab serves the video scope (the bool coder, not the Opus fallback)', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    fileStore.openVp8SampleAt(0)
+    // Walk to a token step (the EC view rides the timeline).
+    const idx = fileStore.timelineSteps.findIndex((s) => s.type === 'vp8:token')
+    expect(idx).toBeGreaterThan(0)
+    timeline.goTo(idx)
+    const wrapper = mount(EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The bool-decoder view renders — never the Opus "no packet"
+    // fallback.
+    expect(wrapper.find('[data-testid="vp8-ec-panel"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('No packet open')
   })
 })

@@ -17,10 +17,12 @@ const lzmaFamily = computed(() => {
   const kind = fileStore.scopeKind
   return kind === 'lzma' || kind === 'xz' || kind === '7z'
 })
+
+const vp8 = computed(() => fileStore.isLossyWebp || fileStore.vp8SampleOk)
 </script>
 
 <template>
   <LzmaEcPanel v-if="lzmaFamily" />
-  <Vp8EcPanel v-else-if="fileStore.isLossyWebp" />
+  <Vp8EcPanel v-else-if="vp8" />
   <OpusEcPanel v-else />
 </template>

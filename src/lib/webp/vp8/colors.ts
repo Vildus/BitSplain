@@ -85,3 +85,58 @@ export function mbColor(mb: Vp8Mb, view: 'ymode' | 'uvmode' | 'segment' | 'skip'
       return mb.skip ? [45, 55, 72] : [5, 150, 105]
   }
 }
+
+/** The macroblock-map overlay's views (the Image tab's side column). */
+export type Vp8OverlayView = 'off' | 'ymode' | 'uvmode' | 'segment' | 'skip'
+
+/** Blend the macroblock map over a full-frame RGBA view — the Image
+ *  tab's overlay, shared by the WebP lossy image and the VP8 video
+ *  scope. B_PRED macroblocks color each 4×4 sub-block by its own
+ *  mode (the map IS sub-block resolved there), everything else per
+ *  macroblock. `opacity` is 0..1; `view === 'off'` returns the base. */
+export function blendVp8MbOverlay(
+  base: Uint8Array,
+  mbs: readonly Vp8Mb[],
+  view: Vp8OverlayView,
+  opacity: number,
+  width: number,
+  height: number,
+): Uint8Array {
+  if (view === 'off' || opacity <= 0) return base
+  const out = new Uint8Array(base.length)
+  out.set(base)
+  const blend = (
+    color: readonly [number, number, number],
+    x0: number,
+    y0: number,
+    w: number,
+    h: number,
+  ): void => {
+    for (let y = y0; y < Math.min(y0 + h, height); y++) {
+      for (let x = x0; x < Math.min(x0 + w, width); x++) {
+        const o = (y * width + x) * 4
+        out[o] = base[o]! * (1 - opacity) + color[0] * opacity
+        out[o + 1] = base[o + 1]! * (1 - opacity) + color[1] * opacity
+        out[o + 2] = base[o + 2]! * (1 - opacity) + color[2] * opacity
+      }
+    }
+  }
+  for (const mb of mbs) {
+    const x0 = mb.mbCol * 16
+    const y0 = mb.mbRow * 16
+    if (view === 'ymode' && mb.ymode === 4) {
+      for (let n = 0; n < 16; n++) {
+        blend(
+          BMODE_COLORS[mb.bmodes[n] ?? 0] ?? [71, 85, 105],
+          x0 + (n % 4) * 4,
+          y0 + Math.floor(n / 4) * 4,
+          4,
+          4,
+        )
+      }
+    } else {
+      blend(mbColor(mb, view), x0, y0, 16, 16)
+    }
+  }
+  return out
+}
