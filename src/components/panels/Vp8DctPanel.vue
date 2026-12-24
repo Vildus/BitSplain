@@ -32,7 +32,13 @@ const model = computed(() => {
   const m = fileStore.model
   return m?.kind === 'webp' ? m : null
 })
-const vp8 = computed(() => model.value?.vp8 ?? null)
+const vp8 = computed(() => {
+  // The VP8 video scope's frame (an MKV track) takes precedence; the
+  // WebP container's own lossy image is the fallback.
+  const scope = fileStore.activeVp8SampleModel
+  if (scope) return scope
+  return model.value?.vp8 ?? null
+})
 
 /** The macroblock index at the cursor (the last vp8:mb step at or
  *  before the timeline position — ascending in raster order). */

@@ -1,0 +1,102 @@
+/**
+ * The VP8 video scope (the container revolution, stage A): the
+ * sidebar's VP8 track selects, the keyframes open through the same
+ * scope shape the AVC samples use, the inter frames name the stage,
+ * and the Image tab's VP8 panel renders the strip + pipeline views.
+ */
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { describe, expect, it } from 'vitest'
+
+import MkvSidebar from '@/components/MkvSidebar.vue'
+import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
+import { getSampleBytes } from '../helpers/sample-bytes'
+
+function setup() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const fileStore = useFileStore()
+  fileStore.loadBytes(getSampleBytes('webm-vp8-opus')!, 'sample-vp8.webm')
+  const timeline = useTimelineStore()
+  const viewStore = useViewStore()
+  return { pinia, fileStore, timeline, viewStore }
+}
+
+describe('the VP8 video scope', () => {
+  it('the sidebar selects the VP8 track and lists its samples with I/P letters', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(fileStore.model?.kind).toBe('mkv')
+    // The VP8 track is the only video track: the kind defaults to it
+    // and its samples list with the frame-tag letters.
+    expect(fileStore.activeVideoKind).toBe('vp8')
+    expect(wrapper.find('[data-testid="mkv-track-0"]').text()).toContain('VP8')
+    const samples = fileStore.activeVp8VideoTrack?.track.samples ?? []
+    expect(samples.length).toBe(20)
+    expect(wrapper.find('[data-testid="mkv-sample-0"]').text()).toContain('· I')
+    expect(wrapper.find('[data-testid="mkv-sample-1"]').text()).toContain('· P')
+  })
+
+  it('a keyframe opens: the steps replace the container, the trail gains the crumbs', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    wrapper.find('[data-testid="mkv-sample-0"]').trigger('click')
+    await nextTick()
+    expect(fileStore.activeVp8SampleIndex).toBe(0)
+    expect(fileStore.vp8SampleOk).toBe(true)
+    // The timeline walks the FRAME's steps (the vp8:* types), not the
+    // container's.
+    expect(fileStore.timelineSteps.some((s) => s.type === 'vp8:mb')).toBe(true)
+    expect(fileStore.timelineSteps.some((s) => s.type === 'mkv:element')).toBe(false)
+    // The trail: file › track › sample.
+    const trail = fileStore.scopeTrail
+    expect(trail.length).toBe(3)
+    expect(trail[1]!.label).toContain('VP8')
+    expect(trail[2]!.level).toBe('sample')
+    // The decoded model carries the real geometry.
+    expect(fileStore.activeVp8SampleModel?.width).toBe(96)
+    expect(fileStore.activeVp8SampleModel?.mbs.length).toBe(24)
+  })
+
+  it('an inter frame opens with the named stage error, the scope stays closed', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    wrapper.find('[data-testid="mkv-sample-1"]').trigger('click')
+    await nextTick()
+    expect(fileStore.activeVp8SampleIndex).toBe(-1)
+    expect(fileStore.vp8SampleOk).toBe(false)
+    // The rose box names the stage honestly.
+    expect(wrapper.find('[data-testid="mkv-open-error"]').text()).toContain('inter frame')
+  })
+
+  it('the Image panel renders the strip, the views, and switches the pipeline', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(0)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-video-panel"]').exists()).toBe(true)
+    // The strip: every frame row (the strip container itself is
+    // data-testid="vp8-frame-strip" — excluded), the active one marked.
+    const rows = wrapper.findAll('button[data-testid^="vp8-frame-"]')
+    expect(rows.length).toBe(20)
+    expect(wrapper.find('[data-testid="vp8-frame-0"]').classes()).toContain('border-amber-600')
+    // The view chips exist and the prediction one switches (the lazy
+    // pipeline compute is async in the panel — the chip toggles the
+    // label immediately).
+    expect(wrapper.find('[data-testid="vp8-view-final"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-view-prediction"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="vp8-view-prediction"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('prediction')
+    // The caption names the frame.
+    expect(wrapper.text()).toContain('96×64')
+  })
+})

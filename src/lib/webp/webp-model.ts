@@ -16,6 +16,7 @@ import {
   type WebpFrameData,
 } from './anim'
 import type { Vp8FrameHeader } from './vp8/frame-header'
+import type { Vp8KeyframeResult } from './vp8/mb-modes'
 import type { Vp8Mb, Vp8RowSnapshot } from './vp8/mb-modes'
 import type { Vp8MbData } from './vp8/tokens'
 import type { Vp8Planes } from './vp8/reconstruct'
@@ -125,6 +126,55 @@ export function vp8MbAtCursor(mbs: readonly WebpVp8MbModel[], current: number): 
   const byToken = search((mb) => mb.tokenStepIndex)
   if (byToken >= 0) return byToken
   return search((mb) => mb.modeStepIndex)
+}
+
+/** Build the lossy-VP8 view from a decoded frame's step log — the
+ *  step-index bookkeeping (which step read this MB's modes, its first
+ *  token step, its row's reconstruction) the Macroblocks/DCT/EC
+ *  panels jump with. Shared by the WebP container decode AND the
+ *  MKV/WebM video scope (the same frame decoder serves both). */
+export function vp8ModelFromSteps(steps: DecodeStep[], kf: Vp8KeyframeResult): WebpVp8Model {
+  const modeSteps: number[] = []
+  const rowSteps = new Map<number, number>()
+  /** The FIRST token step per macroblock, raster order. */
+  const firstToken: number[] = []
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!
+    if (s.type === 'vp8:mb') modeSteps.push(i)
+    else if (s.type === 'vp8:row') rowSteps.set(s.mbRow, i)
+  }
+  const mbW = (kf.header.width + 15) >> 4
+  const mbH = (kf.header.height + 15) >> 4
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]!
+    if (s.type !== 'vp8:token') continue
+    const idx = s.mbRow * mbW + s.mbCol
+    if (firstToken[idx] === undefined) firstToken[idx] = i
+  }
+  /** A skipped macroblock has no token steps: its "tokens read"
+   *  state resolves at the NEXT macroblock's first token (the
+   *  binary-search-preserving monotonic fill), or past the last
+   *  one for trailing skipped macroblocks. */
+  let next = steps.length
+  for (let i = mbW * mbH - 1; i >= 0; i--) {
+    if (firstToken[i] !== undefined) next = firstToken[i]!
+    else firstToken[i] = next
+  }
+  return {
+    header: kf.header,
+    mbW,
+    mbH,
+    mbs: kf.mbs.map((mb, i) => ({
+      ...mb,
+      modeStepIndex: modeSteps[i] ?? 0,
+      tokenStepIndex: firstToken[i] ?? steps.length,
+      rowStepIndex: rowSteps.get(mb.mbRow) ?? 0,
+    })),
+    residuals: kf.residuals,
+    planes: kf.planes,
+    preFilter: kf.preFilter,
+    rowSnapshots: kf.rowSnapshots,
+  }
 }
 
 /** The lossy (VP8) view of the file: everything the Macroblocks and
@@ -722,48 +772,7 @@ function buildWebpModel(
   // The lossy view: MB info with the step indices each panel jumps to.
   let vp8: WebpVp8Model | undefined
   if (result?.vp8) {
-    const kf = result.vp8
-    const modeSteps: number[] = []
-    const rowSteps = new Map<number, number>()
-    /** The FIRST token step per macroblock, raster order. */
-    const firstToken: number[] = []
-    for (let i = 0; i < steps.length; i++) {
-      const s = steps[i]!
-      if (s.type === 'vp8:mb') modeSteps.push(i)
-      else if (s.type === 'vp8:row') rowSteps.set(s.mbRow, i)
-    }
-    const mbW = (kf.header.width + 15) >> 4
-    const mbH = (kf.header.height + 15) >> 4
-    for (let i = 0; i < steps.length; i++) {
-      const s = steps[i]!
-      if (s.type !== 'vp8:token') continue
-      const idx = s.mbRow * mbW + s.mbCol
-      if (firstToken[idx] === undefined) firstToken[idx] = i
-    }
-    /** A skipped macroblock has no token steps: its "tokens read"
-     *  state resolves at the NEXT macroblock's first token (the
-     *  binary-search-preserving monotonic fill), or past the last
-     *  one for trailing skipped macroblocks. */
-    let next = steps.length
-    for (let i = mbW * mbH - 1; i >= 0; i--) {
-      if (firstToken[i] !== undefined) next = firstToken[i]!
-      else firstToken[i] = next
-    }
-    vp8 = {
-      header: kf.header,
-      mbW,
-      mbH,
-      mbs: kf.mbs.map((mb, i) => ({
-        ...mb,
-        modeStepIndex: modeSteps[i] ?? 0,
-        tokenStepIndex: firstToken[i] ?? steps.length,
-        rowStepIndex: rowSteps.get(mb.mbRow) ?? 0,
-      })),
-      residuals: kf.residuals,
-      planes: kf.planes,
-      preFilter: kf.preFilter,
-      rowSnapshots: kf.rowSnapshots,
-    }
+    vp8 = vp8ModelFromSteps(steps, result.vp8)
   }
 
   return {

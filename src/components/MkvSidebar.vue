@@ -61,9 +61,15 @@ function codecChipClass(t: MkvTrack): string {
     ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
     : 'border-slate-700 bg-slate-900 text-slate-400'
 }
-/** Video rows: is this the ACTIVE video track? */
-function isVideoActive(i: number): boolean {
-  return fileStore.activeAvcVideoTrack?.index === i
+/** Video rows: is this the ACTIVE video track? The sample section
+ *  reads ONE kind (the sidebar's clicks move it) — a mixed container
+ *  has both an AVC and a VP8 list, and only the active kind's track
+ *  can be the active one. */
+function isVideoActive(i: number, t: MkvTrack): boolean {
+  if (t.codecId === 'V_VP8') {
+    return fileStore.activeVideoKind === 'vp8' && fileStore.activeVp8VideoTrack?.index === i
+  }
+  return fileStore.activeVideoKind === 'avc' && fileStore.activeAvcVideoTrack?.index === i
 }
 /** Click behavior per track kind: a supported VIDEO track selects
  *  (the samples list + player follow); a supported AUDIO track opens
@@ -73,7 +79,7 @@ function trackClickable(t: MkvTrack): boolean {
   return t.trackType === 'video' || t.trackType === 'audio'
 }
 function trackRowClass(t: MkvTrack, i: number): string {
-  const active = t.trackType === 'audio' ? fileStore.activeMkvAudioTrackIndex === i : isVideoActive(i)
+  const active = t.trackType === 'audio' ? fileStore.activeMkvAudioTrackIndex === i : isVideoActive(i, t)
   if (trackClickable(t)) {
     return active
       ? 'border-sky-500 bg-sky-950/40 text-sky-200'
@@ -103,6 +109,9 @@ function selectTrack(i: number): void {
   if (t.trackType === 'audio') {
     fileStore.openMkvAudioTrack(i)
     viewStore.setTab('audio')
+  } else if (t.codecId === 'V_VP8') {
+    // The VP8 video scope (stage A: keyframes only).
+    fileStore.selectVp8Track(i)
   } else {
     fileStore.selectAvcTrack(i)
   }
@@ -111,15 +120,29 @@ function selectTrack(i: number): void {
 
 function openSample(index: number): void {
   timeline.pause()
-  fileStore.openAvcSampleAt(index)
+  // The open dispatches on the active kind (the AVC machinery vs the
+  // VP8 one — different decoders, the same scope shape).
+  if (fileStore.activeVideoKind === 'vp8') fileStore.openVp8SampleAt(index)
+  else fileStore.openAvcSampleAt(index)
   // Jump to the sample's first step — only if the open succeeded
   // (a failure keeps the timeline where it is; the error banner says why).
-  if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
+  if (fileStore.activeVideoKind === 'vp8'
+    ? fileStore.activeVp8SampleIndex >= 0
+    : fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
 }
 
-// The active video track's samples (an MKV's are MkvSamples; the
-// timestamps are milliseconds already).
-const videoSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as MkvSample[] | undefined) ?? [])
+// The active video track's samples, of the ACTIVE kind (the AVC list
+// or the VP8 one; an MKV's timestamps are milliseconds already).
+const videoSamples = computed<MkvSample[]>(() => {
+  if (fileStore.activeVideoKind === 'vp8') {
+    return (fileStore.activeVp8VideoTrack?.track.samples as MkvSample[] | undefined) ?? []
+  }
+  return (fileStore.activeAvcVideoTrack?.track.samples as MkvSample[] | undefined) ?? []
+})
+/** The active sample's index, of the active kind. */
+const activeSampleIndex = computed(() =>
+  fileStore.activeVideoKind === 'vp8' ? fileStore.activeVp8SampleIndex : fileStore.activeAvcSampleIndex,
+)
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 
 function fmtTime(ms: number): string {
@@ -245,7 +268,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
               type="button"
               class="block w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors"
               :class="[
-                s.index === fileStore.activeAvcSampleIndex
+                s.index === activeSampleIndex
                   ? 'border-amber-600 bg-amber-950/40 text-amber-200'
                   : s.idr
                     ? 'border-sky-800 bg-sky-950/30 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
@@ -259,7 +282,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
                    the row must not shift when selected, §4.2). -->
               <span
                 class="mr-0.5 inline-block w-3 text-center text-amber-400"
-                :class="s.index === fileStore.activeAvcSampleIndex ? '' : 'opacity-0'"
+                :class="s.index === activeSampleIndex ? '' : 'opacity-0'"
               >▸</span>{{ s.index + 1 }}
               <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
               <span v-else-if="s.sync" class="text-sky-400">· I</span>

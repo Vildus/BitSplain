@@ -526,6 +526,15 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
       if (draft.codecId === 'V_MPEG4/ISO/AVC' && draft.codecPrivate) {
         sample.sliceKind = peekMkvAvcSliceKind(bytesArg, draft, frame)
         sample.idr = sample.sliceKind === 'I'
+      } else if (draft.codecId === 'V_VP8' && frame.size > 0) {
+        // VP8: the picture kind IS the frame tag's bit 0 (0 = keyframe)
+        // — a one-byte read. `sync` stays the muxer's keyframe bit; a
+        // disagreement (the tag vs the muxer) is the AVC convention's
+        // named-lie case.
+        const tag = bytesArg[frame.byteStart]!
+        const keyframe = (tag & 1) === 0
+        sample.sliceKind = keyframe ? 'I' : 'P'
+        sample.idr = keyframe
       }
       list.push(sample)
     }

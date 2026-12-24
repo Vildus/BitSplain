@@ -305,6 +305,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['webm', 'mkv', 'ebml', 'opus', 'container'],
   },
   {
+    id: 'webm-vp8-opus',
+    fileName: 'sample-vp8.webm',
+    title: 'WebM: VP8 video + Opus audio',
+    description:
+      'A Matroska/WebM file with a decodable video track: the VP8 keyframes decode through the same frame decoder the WebP lossy image uses — the Image tab shows the frame strip, the pipeline views (prediction, residual, iDCT output) and the macroblock modes on hover; the Macroblocks/DCT/EC tabs walk the boolean coder and the tokens. Inter frames are the next stage: their strip rows open with the named stage error.',
+    tags: ['webm', 'mkv', 'vp8', 'opus', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

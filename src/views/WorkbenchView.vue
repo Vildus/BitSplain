@@ -117,7 +117,7 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
       (tab.id !== 'playback' || fileStore.avcTrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
@@ -133,7 +133,8 @@ const visibleTabs = computed(() =>
         scopeKind.value === 'lzma' ||
         scopeKind.value === 'xz' ||
         scopeKind.value === '7z' ||
-        fileStore.isLossyWebp) &&
+        fileStore.isLossyWebp ||
+        fileStore.vp8SampleOk) &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
@@ -150,8 +151,8 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk) &&
-      (tab.id !== 'vp8dct' || fileStore.isLossyWebp) &&
+      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
+      (tab.id !== 'vp8dct' || fileStore.isLossyWebp || fileStore.vp8SampleOk) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
       (tab.id !== 'motion' || fileStore.avcSampleInter) &&
       (tab.id !== 'contexts' || fileStore.isBrotli || fileStore.avcSampleCabac),

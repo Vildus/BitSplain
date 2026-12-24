@@ -13,6 +13,7 @@
  * the 8-byte size vint whose nonzero value once read as "unknown" and
  * swallowed the whole Segment.
  */
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -22,6 +23,7 @@ import { decodeMkv, mkvOpusModel } from '@/lib/mkv/mkv-model'
 import { mkvFormat } from '@/formats/registry'
 import { startOpusStreamDecode, decodeOpusSegment } from '@/lib/opus/decode-pcm'
 import { avcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
+import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
 
 const dir = ensureCorpus('mkv-corpus', () => {
   runScript('make-mkv-corpus.py')
@@ -77,6 +79,7 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
   const CASES = [
     { file: 'mkv-avc-opus.mkv', name: 'mkv-avc-opus', videoStreams: 1, audioStream: 1 },
     { file: 'webm-vp9-opus.webm', name: 'webm-vp9-opus', videoStreams: 1, audioStream: 1 },
+    { file: 'webm-vp8-opus.webm', name: 'webm-vp8-opus', videoStreams: 1, audioStream: 1 },
     { file: 'mkv-two-video.mkv', name: 'mkv-two-video', videoStreams: 2, audioStream: 2 },
   ]
 
@@ -252,6 +255,77 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
     // The AVC track's avcC parses; the VP9 track carries none.
     expect(videos[0]!.avcC).toBeDefined()
     expect(videos[1]!.avcC).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The VP8 video scope (stage A): keyframes decode byte-exactly
+// against the reference decoder's own I420 output; inter frames are
+// rejected with the named stage error.
+// ---------------------------------------------------------------------------
+
+describe('mkv VP8 video (stage A: keyframes)', () => {
+  it('the frame peeks name the picture kinds from the frame tag (a one-byte read)', () => {
+    const bytes = readFixture('webm-vp8-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
+    const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
+    expect(track.codec.supported).toBe(true)
+    expect(track.samples.some((s) => s.sliceKind === 'I' && s.idr)).toBe(true)
+    expect(track.samples.some((s) => s.sliceKind === 'P' && !s.idr)).toBe(true)
+    // The muxer's keyframe bit agrees with the frame tag on this file.
+    for (const s of track.samples) expect(s.sync).toBe(s.idr)
+  })
+
+  it('every keyframe decodes BYTE-EXACT against the reference I420 dump', () => {
+    const bytes = readFixture('webm-vp8-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
+    const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
+    const oracle = JSON.parse(readFileSync(join(dir, 'webm-vp8-opus.i420.json'), 'utf-8')) as {
+      width: number
+      height: number
+      frameSha256: string[]
+    }
+    const w = oracle.width
+    const h = oracle.height
+    let keyframes = 0
+    for (const s of track.samples) {
+      if (!s.idr) continue
+      const { steps, sample } = decodeVp8VideoFrame(bytes, s.byteStart, s.byteStart + s.size)
+      expect(steps.length).toBeGreaterThan(100)
+      // Tight-packed I420: Y then U then V, from the MB-strided planes.
+      const planes = sample.planes
+      const i420 = new Uint8Array(w * h + 2 * (w / 2) * (h / 2))
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) i420[r * w + c] = planes.y[r * planes.yStride + c]!
+      }
+      const uvW = w / 2
+      const uvH = h / 2
+      for (let r = 0; r < uvH; r++) {
+        for (let c = 0; c < uvW; c++) i420[w * h + r * uvW + c] = planes.u[r * planes.uvStride + c]!
+      }
+      for (let r = 0; r < uvH; r++) {
+        for (let c = 0; c < uvW; c++) {
+          i420[w * h + uvW * uvH + r * uvW + c] = planes.v[r * planes.uvStride + c]!
+        }
+      }
+      // VP8 never reorders frames: the decode-order sample i IS the
+      // reference dump's frame i.
+      const hash = createHash('sha256').update(i420).digest('hex')
+      expect(hash, `keyframe at sample index ${s.index}`).toBe(oracle.frameSha256[s.index])
+      keyframes++
+    }
+    expect(keyframes).toBeGreaterThan(0)
+  })
+
+  it('an inter frame is rejected with the named stage error', () => {
+    const bytes = readFixture('webm-vp8-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
+    const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
+    const inter = track.samples.find((s) => !s.idr)
+    expect(inter).toBeDefined()
+    expect(() => decodeVp8VideoFrame(bytes, inter!.byteStart, inter!.byteStart + inter!.size)).toThrow(
+      /inter frame.*next stage/,
+    )
   })
 })
 

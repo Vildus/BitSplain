@@ -22,6 +22,7 @@ import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, openA
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 import { mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
@@ -165,6 +166,25 @@ export const useFileStore = defineStore('file', () => {
   const avcRefView = ref<{ list: 0 | 1; refIdx: number } | null>(null)
   /** Animated WebP only: the open frame's index. */
   const activeWebpFrameIndex = ref(0)
+
+  // ---- The VP8 video scope (the container revolution, stage A:
+  //      keyframes only — the same frame decoder the WebP lossy
+  //      panels consume, over the track's frame byte range). ----
+  /** The open sample's steps (the timeline replaces the container
+   *  steps with these — the mp4 lesson). */
+  const activeVp8Sample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
+  /** The open sample's decoded view (the panels' model). */
+  const activeVp8SampleModel =
+    shallowRef<import('@/lib/webp/vp8/video-frame').Vp8VideoSampleModel | null>(null)
+  const activeVp8SampleIndex = ref(-1)
+  /** MKV only: WHICH video track the VP8 decode serves (the AVC
+   *  index's own space — the filtered VP8 track list). */
+  const activeVp8TrackIndex = ref(0)
+  /** Which kind of video track the sample section reads: the AVC
+   *  list or the VP8 one (a mixed container has both; the sidebar's
+   *  track clicks move it). Null = the derived default (an AVC track
+   *  when one exists, else a VP8 track). */
+  const videoKindOverride = ref<'avc' | 'vp8' | null>(null)
 
   /** 7z only: the currently decoded folder (null = none yet). */
   const activeSevenzFolder = ref<SevenzFolderModel | null>(null)
@@ -340,10 +360,12 @@ export const useFileStore = defineStore('file', () => {
       return activeAvcSample.value ?? m.steps
     }
     if (m.kind === 'mkv') {
-      // The same lesson: an opened video sample replaces the
-      // container steps; an opened AUDIO track's opus segment walk
-      // replaces them too (the track scope presents as an opus file).
+      // The same lesson: an opened video sample (either codec)
+      // replaces the container steps; an opened AUDIO track's opus
+      // segment walk replaces them too (the track scope presents as
+      // an opus file).
       if (activeAvcSample.value) return activeAvcSample.value
+      if (activeVp8Sample.value) return activeVp8Sample.value
       if (activeMediaTrackScope.value) return activeOpusScope.value?.steps ?? m.steps
       return m.steps
     }
@@ -447,6 +469,11 @@ export const useFileStore = defineStore('file', () => {
     // stale track index lit the wrong row.
     activeMediaTrackScope.value = null
     activeMkvAudioTrackIndex.value = -1
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    activeVp8TrackIndex.value = 0
+    videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
     // would decode the new bytes against the old container's state
     // (the ??= in ensureOpusAudio would happily reuse it).
@@ -828,6 +855,10 @@ export const useFileStore = defineStore('file', () => {
     const entry = avcVideoTracks.value[trackIndex]
     if (!entry || !raw) return
     const m = entry.container
+    // The scopes are exclusive: an AVC open closes the VP8 one, and
+    // the sample section reads the AVC list.
+    closeVp8Sample()
+    videoKindOverride.value = 'avc'
     // The sample list is the ACTIVE track's: a track switch that
     // arrives with a pending open drops the old scope first.
     if (trackIndex !== activeAvcTrackIndex.value) {
@@ -1049,6 +1080,7 @@ export const useFileStore = defineStore('file', () => {
     const pos = avcVideoTracks.value.findIndex((e) => e.index === trackIndex)
     if (pos < 0) return
     if (pos === activeAvcTrackIndex.value) return
+    videoKindOverride.value = 'avc'
     closeMkvAudioTrack()
     avcDecodeToken++
     avcDecodeProgress.value = null
@@ -1061,6 +1093,29 @@ export const useFileStore = defineStore('file', () => {
     avcPlayFrame.value = -1
     activeAvcTrackIndex.value = trackIndex
   }
+  /** MKV/VP8 only: select a VP8 video track (the sidebar's row
+   *  click) — the sample section reads the VP8 list; the AVC and
+   *  audio scopes close (exclusive). The arg is the CONTAINER's
+   *  track index, translated to the filtered VP8 list's position. */
+  function selectVp8Track(trackIndex: number): void {
+    const pos = vp8VideoTracks.value.findIndex((e) => e.index === trackIndex)
+    if (pos < 0) return
+    videoKindOverride.value = 'vp8'
+    closeMkvAudioTrack()
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+    if (pos !== activeVp8TrackIndex.value) {
+      activeVp8Sample.value = null
+      activeVp8SampleModel.value = null
+      activeVp8SampleIndex.value = -1
+      activeVp8TrackIndex.value = pos
+    }
+  }
+
 
   /** MKV only: open a SUPPORTED audio track as its format's scope
    *  (the zip-inner pattern): an Opus track becomes an OpusFileModel
@@ -1081,6 +1136,7 @@ export const useFileStore = defineStore('file', () => {
     avcRefView.value = null
     avcPlayPlaying.value = false
     avcPlayFrame.value = -1
+    closeVp8Sample()
     activeMkvAudioTrackIndex.value = trackIndex
     // A different track's opus machinery must not leak into this
     // scope: the stream decode is bound to ONE container.
@@ -1114,6 +1170,49 @@ export const useFileStore = defineStore('file', () => {
     opusDecodeVersion.value++
   }
 
+  /** MKV/VP8 only: open a frame's decode (stage A: keyframes only —
+   *  an inter frame throws the named stage error). The steps REPLACE
+   *  the container steps; the scopes are exclusive (an open drops the
+   *  AVC sample and the audio-track scopes). */
+  function openVp8SampleAt(sampleIndex: number, trackIndex = activeVp8TrackIndex.value): void {
+    const raw = bytes.value
+    const entry = vp8VideoTracks.value[trackIndex]
+    if (!entry || !raw) return
+    // A track switch drops the old scope first (the AVC behavior).
+    if (trackIndex !== activeVp8TrackIndex.value) {
+      activeVp8Sample.value = null
+      activeVp8SampleModel.value = null
+      activeVp8SampleIndex.value = -1
+      activeVp8TrackIndex.value = trackIndex
+    }
+    const track = entry.track
+    try {
+      const decoded = decodeVp8VideoFrame(raw, track.samples[sampleIndex]!.byteStart, track.samples[sampleIndex]!.byteStart + track.samples[sampleIndex]!.size)
+      activeVp8Sample.value = decoded.steps
+      activeVp8SampleModel.value = decoded.sample
+      activeVp8SampleIndex.value = sampleIndex
+      // The exclusive scopes: the other video scope and the audio
+      // track scope close (the timeline shows one payload at a time).
+      closeMkvAudioTrack()
+      avcOpenError.value = null
+    } catch (error) {
+      // The inter frame's named stage error rides the open-error ref
+      // (the late-mutation lesson: a store REF, never a late field).
+      activeVp8Sample.value = null
+      activeVp8SampleModel.value = null
+      activeVp8SampleIndex.value = -1
+      avcOpenError.value = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /** MKV/VP8 only: close the open frame — back to the container. */
+  function closeVp8Sample(): void {
+    if (activeVp8SampleIndex.value < 0) return
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+  }
+
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
    *  the current scope path, most general first. The LAST crumb is
    *  where you are; clicking an earlier one pops the scope. */
@@ -1137,6 +1236,22 @@ export const useFileStore = defineStore('file', () => {
       return crumbs
     }
     if (m.kind === 'mp4' || m.kind === 'mkv') {
+      // The kind the sample section reads (the AVC list or the VP8
+      // one — a mixed container has both; the sidebar's clicks move
+      // the kind, the trail follows it).
+      const kind = activeVideoKind.value
+      const vp8Entry = kind === 'vp8' ? activeVp8VideoTrack.value : null
+      if (vp8Entry) {
+        crumbs.push({
+          label: `Video track #${vp8Entry.track.trackNumber} (${vp8Entry.track.codec.label})`,
+          level: 'track',
+          sampleIndex: -1,
+        })
+        if (activeVp8SampleIndex.value >= 0) {
+          crumbs.push({ label: `sample ${activeVp8SampleIndex.value + 1}`, level: 'sample', sampleIndex: activeVp8SampleIndex.value })
+        }
+        return crumbs
+      }
       const track = activeAvcVideoTrack.value?.track
       if (track) {
         if (m.kind === 'mp4' && 'sampleType' in track) {
@@ -1183,6 +1298,33 @@ export const useFileStore = defineStore('file', () => {
     if (tracks.length === 0) return null
     return tracks[Math.min(activeAvcTrackIndex.value, tracks.length - 1)]!
   })
+
+  // ---- The VP8 video tracks (the container revolution, stage A) ----
+  /** MKV/WebM: the VP8 video tracks, in track order — the sidebar's
+   *  track rows and the sample list. */
+  const vp8VideoTracks = computed(() => {
+    const m = model.value
+    if (m?.kind !== 'mkv') return []
+    return m.tracks
+      .map((track, index) => ({ track, index, container: m }))
+      .filter(({ track }) => track.trackType === 'video' && track.codecId === 'V_VP8' && track.codec.supported)
+  })
+  /** The ACTIVE VP8 video track (defaults to the first; clamped). */
+  const activeVp8VideoTrack = computed(() => {
+    const tracks = vp8VideoTracks.value
+    if (tracks.length === 0) return null
+    return tracks[Math.min(activeVp8TrackIndex.value, tracks.length - 1)]!
+  })
+  /** Which video kind the sample section reads (the sidebar's clicks
+   *  move it; the derived default prefers AVC — the historical single
+   *  kind — and falls to VP8 when the container has no AVC track). */
+  const activeVideoKind = computed<'avc' | 'vp8'>(() => {
+    if (videoKindOverride.value) return videoKindOverride.value
+    return avcVideoTracks.value.length > 0 ? 'avc' : 'vp8'
+  })
+  /** True when a VP8 sample scope is open (the Image tab's gate and
+   *  the VP8 codes tabs'). */
+  const vp8SampleOk = computed(() => activeVp8SampleIndex.value >= 0)
 
   /** MP4 only: is the open sample's slice CABAC-coded? (The codes tab
    *  dispatches on this — the arithmetic view vs the VLC view.) */
@@ -1310,6 +1452,11 @@ export const useFileStore = defineStore('file', () => {
     avcDecodeToken++
     activeMediaTrackScope.value = null
     activeMkvAudioTrackIndex.value = -1
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    activeVp8TrackIndex.value = 0
+    videoKindOverride.value = null
     activeFlacSegment.value = null
     activeMp3Segment.value = null
     activeGifFrame.value = null
@@ -1384,10 +1531,19 @@ export const useFileStore = defineStore('file', () => {
     avcVideoTracks,
     activeAvcVideoTrack,
     selectAvcTrack,
+    selectVp8Track,
     openMkvAudioTrack,
     closeMkvAudioTrack,
+    openVp8SampleAt,
+    closeVp8Sample,
     activeMediaTrackScope,
     activeMkvAudioTrackIndex,
+    activeVp8SampleModel,
+    activeVp8SampleIndex,
+    vp8VideoTracks,
+    activeVp8VideoTrack,
+    activeVideoKind,
+    vp8SampleOk,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

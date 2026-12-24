@@ -29,6 +29,10 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const model = computed(() => {
+  // The VP8 video scope's frame (an MKV track) takes precedence; the
+  // WebP container's own lossy image is the fallback.
+  const scope = fileStore.activeVp8SampleModel
+  if (scope) return scope
   const m = fileStore.model
   return m?.kind === 'webp' ? (m.vp8 ?? null) : null
 })

@@ -9,6 +9,7 @@ packet for packet, and the codec/track layout must match too.
 ffmpeg (with libvpx-vp9 / libx264 / libopus) is required — a missing
 tool fails loudly. Files land in .corpus/mkv-corpus/ (gitignored).
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -74,6 +75,33 @@ make("webm-vp9-opus", "webm", ["-c:v", "libvpx-vp9", "-b:v", "120k"])
 # the frame peeks (I/P/B letters) and the sample opens exercise the
 # mp4-model reuse end to end.
 make("mkv-avc-opus", "mkv", ["-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "keyint=10:bframes=2", "-pix_fmt", "yuv420p"])
+
+# WebM: VP8 video + Opus audio — stage A of the VP8 epic: the
+# keyframes decode (the WebP lossy decoder over the track's frame
+# byte ranges), inter frames are the next stage. The PIXEL oracle is
+# the reference decoder's own I420 output (ffmpeg's rawvideo and
+# vpxdec agree byte for byte): one sha256 per frame, tight-packed
+# Y plane then U then V, in DECODE order (VP8 never reorders).
+vp8_name = "webm-vp8-opus"
+make(vp8_name, "webm", ["-c:v", "libvpx", "-b:v", "120k"])
+vp8_path = f"{OUT}/{vp8_name}.webm"
+yuv = subprocess.run(
+    ["ffmpeg", "-v", "error", "-i", vp8_path, "-map", "0:v",
+     "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"],
+    check=True, capture_output=True).stdout
+dims = subprocess.run(
+    ["ffprobe", "-v", "error", "-select_streams", "v:0",
+     "-show_entries", "stream=width,height", "-of", "csv=p=0", vp8_path],
+    check=True, capture_output=True, text=True).stdout.strip()
+w, h = (int(x) for x in dims.split(","))
+frame_bytes = w * h + 2 * (w // 2) * (h // 2)
+assert len(yuv) % frame_bytes == 0, f"the I420 dump is not a whole number of {w}x{h} frames"
+hashes = []
+for i in range(len(yuv) // frame_bytes):
+    frame = yuv[i * frame_bytes:(i + 1) * frame_bytes]
+    hashes.append(hashlib.sha256(frame).hexdigest())
+with open(f"{OUT}/{vp8_name}.i420.json", "w") as f:
+    json.dump({"width": w, "height": h, "frameSha256": hashes}, f, indent=1)
 
 # MKV: two video tracks (AVC + VP9) + Opus — the track-first sidebar's
 # multi-track shape: two selectable video tracks, distinct sample tables.

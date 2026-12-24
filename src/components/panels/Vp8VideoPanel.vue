@@ -1,0 +1,355 @@
+<script setup lang="ts">
+/**
+ * The VP8 VIDEO Image panel (the container revolution, stage A): the
+ * frame strip (the track's samples, I/P letters from the frame tag),
+ * the pipeline views (final / prediction / residual / iDCT — the same
+ * `computeVp8PipelineViews` the WebP lossy panel uses), the hover
+ * readout (raw Y samples + the prediction math), and the pixel
+ * click-jump to the macroblock's own mode step.
+ *
+ * Stage A scope: KEYFRAMES decode. An inter frame's strip row is
+ * clickable and its open names the stage honestly (the sidebar's rose
+ * box); the frame's decode is the next stage.
+ */
+import { computed, ref, watch } from 'vue'
+
+import PixelCanvas from '@/components/PixelCanvas.vue'
+import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
+import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
+import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
+import { gainToSlider, lumaDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+
+/** The open frame's model (the store's VP8 scope). */
+const frame = computed(() => fileStore.activeVp8SampleModel)
+/** The track's samples (the frame strip). */
+const samples = computed(() => fileStore.activeVp8VideoTrack?.track.samples ?? [])
+const activeSampleIndex = computed(() => fileStore.activeVp8SampleIndex)
+
+function openSample(index: number): void {
+  timeline.pause()
+  fileStore.openVp8SampleAt(index)
+  // Jump to the frame's first step only when the open succeeded (an
+  // inter frame's error keeps the timeline and names the stage).
+  if (fileStore.activeVp8SampleIndex >= 0) timeline.goTo(0)
+}
+
+// ---- The pipeline views (lazy, like the WebP panel) ----
+type LossyView = 'final' | 'prediction' | 'residual' | 'idct'
+const view = ref<LossyView>('final')
+const lossyViews = ref<Vp8PipelineViews | null>(null)
+const lossyViewsLoading = ref(false)
+const lossyViewsFrame = ref<object | null>(null)
+
+watch(
+  [frame, view],
+  ([f, v]) => {
+    if (!f || v === 'final') return
+    if (lossyViewsFrame.value === f && lossyViews.value) return
+    lossyViewsFrame.value = f
+    lossyViews.value = null
+    lossyViewsLoading.value = true
+    setTimeout(() => {
+      try {
+        if (!frame.value) return
+        lossyViews.value = computeVp8PipelineViews(
+          frame.value.preFilter,
+          frame.value.mbs,
+          frame.value.mbW,
+          frame.value.width,
+          frame.value.height,
+        )
+      } finally {
+        lossyViewsLoading.value = false
+      }
+    }, 0)
+  },
+  { immediate: true },
+)
+
+const VIEW_LABELS: Record<LossyView, string> = {
+  final: 'final',
+  prediction: 'prediction',
+  residual: 'residual',
+  idct: 'iDCT output',
+}
+const VIEW_TOOLTIPS: Record<LossyView, string> = {
+  final: 'the deblocked keyframe — what a decoder outputs',
+  prediction: 'the intra prediction alone (the image if every residual were zero)',
+  residual: 'the prediction error: an auto-gained error tint, or the raw delta bytes',
+  idct: 'the reconstruction before the loop filter (the prediction inputs)',
+}
+
+// ---- The residual gain (the shared §4.1 control: auto parks the
+//      slider at the auto gain's position) ----
+const gainIsAuto = ref(true)
+const gainSlider = ref(50)
+const residualGainAuto = computed(() => {
+  const res = lossyViews.value?.residualRgba
+  if (!res) return 1
+  let sum = 0
+  let count = 0
+  for (let i = 0; i < res.length; i += 4) {
+    const d = lumaDelta(res[i]!, res[i + 1]!, res[i + 2]!)
+    sum += d * d
+    count++
+  }
+  if (count === 0) return 1
+  return Math.max(1, Math.min(40, Math.sqrt(sum / count) > 0 ? 24 / Math.sqrt(sum / count) : 1))
+})
+const residualGain = computed(() =>
+  gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
+)
+function useAutoGain(): void {
+  gainIsAuto.value = true
+  gainSlider.value = gainToSlider(residualGainAuto.value)
+}
+
+// ---- The canvas pixels per view ----
+const info = computed(() => ({
+  width: frame.value?.width ?? 0,
+  height: frame.value?.height ?? 0,
+  bitDepth: 8,
+  colorType: 2 as const,
+  interlaced: false,
+}))
+
+const canvasPixels = computed<Uint8Array>(() => {
+  const f = frame.value
+  if (!f) return new Uint8Array(0)
+  if (view.value === 'final') return f.pixels
+  const views = lossyViews.value
+  if (!views) return new Uint8Array(0)
+  if (view.value === 'prediction') return views.predictionRgba
+  if (view.value === 'idct') return views.idctRgba
+  // The residual: the raw delta bytes, or the error tint.
+  const base = views.residualRgba
+  if (residualMode.value === 'raw') {
+    const out = new Uint8Array(base.length)
+    out.set(base)
+    for (let i = 3; i < out.length; i += 4) out[i] = 255
+    return out
+  }
+  const out = new Uint8Array(base.length)
+  const gain = residualGain.value
+  for (let i = 0; i < out.length; i += 4) {
+    const [r, g, b] = tintFor(lumaDelta(base[i]!, base[i + 1]!, base[i + 2]!), gain)
+    out[i] = r
+    out[i + 1] = g
+    out[i + 2] = b
+    out[i + 3] = 255
+  }
+  return out
+})
+
+const residualMode = ref<'error' | 'raw'>('error')
+
+// ---- The reveal: each 16-row band completes at its MB row's
+//      vp8:row step (the WebP row reveal, on the video scope). ----
+const scanlines = computed(() => {
+  const f = frame.value
+  if (!f) return []
+  return Array.from({ length: f.height }, (_, rowIndex) => {
+    const mbRow = Math.min(Math.floor(rowIndex / 16), f.mbH - 1)
+    return {
+      pass: 0,
+      rowIndex,
+      filteredStart: rowIndex * f.width * 4 - 1,
+      filteredEnd: (rowIndex + 1) * f.width * 4,
+      stepIndex: f.mbs[mbRow * f.mbW]?.rowStepIndex ?? 0,
+      filterType: 0,
+    }
+  })
+})
+const completedCount = computed(() => {
+  const f = frame.value
+  if (!f) return 0
+  let n = 0
+  for (const row of scanlines.value) {
+    if (row.stepIndex <= timeline.current) n++
+    else break
+  }
+  return n
+})
+
+// ---- The hover: the raw samples + the prediction math (the WebP
+//      lossy readout, on the video scope's frame). ----
+const hovered = ref<{ x: number; y: number } | null>(null)
+const hover = computed(() => {
+  const f = frame.value
+  const h = hovered.value
+  if (!f || !h) return null
+  if (h.x >= f.width || h.y >= f.height) return null
+  const mbRow = Math.floor(h.y / 16)
+  const mbCol = Math.floor(h.x / 16)
+  const mb = f.mbs[mbRow * f.mbW + mbCol]
+  if (!mb) return null
+  const row = scanlines.value[h.y]
+  if (!row || row.stepIndex > timeline.current) return null
+  const sub = Math.floor((h.y % 16) / 4) * 4 + Math.floor((h.x % 16) / 4)
+  const is4x4 = mb.ymode === 4
+  const lumaMode = is4x4 ? (mb.bmodes[sub] ?? 0) : mb.ymode
+  let predLuma: number
+  if (is4x4) {
+    const values = predictLuma4(f.preFilter, mbCol, mbRow, sub, lumaMode, mbCol === f.mbW - 1)
+    predLuma = values[(h.y % 4) * 4 + (h.x % 4)]!
+  } else {
+    const values = predictSquare(f.preFilter, 0, mbCol * 16, mbRow * 16, 16, lumaMode)
+    predLuma = values[(h.y % 16) * 16 + (h.x % 16)]!
+  }
+  const pre = f.preFilter
+  const actualLuma = pre.y[h.y * pre.yStride + h.x]!
+  const i = (h.y * f.width + h.x) * 4
+  const rgba: [number, number, number, number] = [f.pixels[i]!, f.pixels[i + 1]!, f.pixels[i + 2]!, 255]
+  return {
+    mbRow,
+    mbCol,
+    sub,
+    modeName: is4x4 ? (BMODE_NAMES[lumaMode] ?? '?') : (YMODE_NAMES[lumaMode] ?? '?'),
+    explanation: is4x4 ? (BMODE_EXPLANATIONS[lumaMode] ?? '') : (SQUARE_EXPLANATIONS[lumaMode] ?? ''),
+    chromaModeName: UV_MODE_NAMES[mb.uvmode] ?? '?',
+    predLuma,
+    actualLuma,
+    delta: actualLuma - predLuma,
+    rgba,
+  }
+})
+
+/** Click a pixel: jump to that macroblock's mode read. */
+function onPixelClick(p: { x: number; y: number }): void {
+  const f = frame.value
+  if (!f) return
+  const mbRow = Math.floor(p.y / 16)
+  const mbCol = Math.floor(p.x / 16)
+  const mb = f.mbs[mbRow * f.mbW + mbCol]
+  if (mb && mb.modeStepIndex >= 0) {
+    timeline.pause()
+    timeline.goTo(mb.modeStepIndex)
+  }
+}
+
+const kindSummary = computed(() => {
+  const i = samples.value.filter((s) => s.idr).length
+  return `${samples.value.length} samples · ${i} keyframe${i === 1 ? '' : 's'} — keyframes decode; inter frames are the next stage`
+})
+</script>
+
+<template>
+  <div data-testid="vp8-video-panel" class="flex h-full min-h-0 flex-col gap-2 p-4">
+    <!-- The frame strip: the track's samples, I/P letters from the
+         frame tag; the open frame amber ("this picture"), keyframes
+         sky. AMBER vs SKY is the AVC strip's language. -->
+    <div class="flex flex-wrap gap-1" data-testid="vp8-frame-strip">
+      <button
+        v-for="s in samples"
+        :key="s.index"
+        type="button"
+        class="rounded border px-2 py-0.5 font-mono text-[11px] transition-colors"
+        :class="[
+          s.index === activeSampleIndex
+            ? 'border-amber-600 bg-amber-950/40 text-amber-200'
+            : s.idr
+              ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+              : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
+        ]"
+        :data-testid="`vp8-frame-${s.index}`"
+        :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): decodes standalone' : 'an inter frame — the decode is the next stage'}; click to open`"
+        @click="openSample(s.index)"
+      >{{ s.index + 1 }}<span class="ml-1" :class="s.idr ? 'text-sky-400' : 'text-slate-500'">{{ s.sliceKind }}</span></button>
+    </div>
+
+    <!-- The toolbar: the view switcher RIGHT-aligned (§4.3), with the
+         residual controls appearing LEFT of the stable buttons. -->
+    <div class="flex items-center gap-2">
+      <template v-if="view === 'residual' && lossyViews">
+        <template v-if="residualMode === 'error'">
+          <input
+            v-model.number="gainSlider"
+            type="range"
+            min="0"
+            max="100"
+            class="w-20"
+            data-testid="vp8-residual-gain"
+            title="amplify the error tint"
+            @input="gainIsAuto = false"
+          />
+          <button
+            type="button"
+            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 transition-colors hover:bg-slate-800"
+            data-testid="vp8-residual-gain-auto"
+            @click="useAutoGain()"
+          >
+            auto ×{{ residualGainAuto.toFixed(1) }}
+          </button>
+        </template>
+        <button
+          type="button"
+          class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+          :class="'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          data-testid="vp8-residual-mode"
+          title="the error tint (how wrong the prediction was) vs the raw delta bytes (what is actually in the stream)"
+          @click="residualMode = residualMode === 'error' ? 'raw' : 'error'"
+        >{{ residualMode === 'error' ? 'error tint' : 'raw' }}</button>
+      </template>
+      <div class="ml-auto flex gap-1">
+        <button
+          v-for="(label, id) in VIEW_LABELS"
+          :key="id"
+          type="button"
+          class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+          :class="view === id ? 'bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :data-testid="`vp8-view-${id}`"
+          :title="VIEW_TOOLTIPS[id]"
+          @click="view = id as LossyView"
+        >{{ label }}</button>
+      </div>
+    </div>
+
+    <!-- The canvas -->
+    <div class="flex min-h-0 flex-1 flex-col" data-testid="vp8-canvas">
+      <PixelCanvas
+        :pixels="canvasPixels"
+        :info="info"
+        :scanlines="scanlines"
+        :completed-count="completedCount"
+        :byte-range="null"
+        hint="scroll = zoom · drag = pan · click a pixel to jump to its macroblock"
+        @hover="(p) => (hovered = p)"
+        @pixel-click="onPixelClick"
+      />
+    </div>
+
+    <!-- The caption: always rendered (an empty span keeps the
+         layout, §4.2) -->
+    <p class="min-h-[16px] text-[11px] text-slate-500">
+      <template v-if="frame">
+        frame {{ activeSampleIndex + 1 }} — a VP8 keyframe, {{ frame.width }}×{{ frame.height }},
+        {{ frame.mbW * frame.mbH }} macroblocks · {{ lossyViewsLoading ? 'computing the prediction view…' : VIEW_LABELS[view] }}
+      </template>
+      <span v-else>{{ kindSummary }} — click a keyframe to open its decode</span>
+    </p>
+
+    <!-- The hover toolbox -->
+    <div
+      v-if="hover"
+      class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400"
+      data-testid="vp8-hover"
+    >
+      <p>
+        MB ({{ hover.mbRow }},{{ hover.mbCol }}){{ hover.modeName }}
+        <span class="font-bold text-sky-300">{{ hover.modeName }}</span>
+        {{ hover.explanation }}. Chroma: {{ hover.chromaModeName }}.
+      </p>
+      <p class="mt-1 flex items-center gap-2">
+        <span class="inline-block h-3 w-3 rounded-sm border border-slate-600" :style="{ backgroundColor: `rgb(${hover.rgba[0]}, ${hover.rgba[1]}, ${hover.rgba[2]})` }"></span>
+        final RGBA {{ hover.rgba.slice(0, 3).join(', ') }}
+        · prediction {{ hover.predLuma }} · actual {{ hover.actualLuma }} ·
+        <span :class="hover.delta === 0 ? 'text-slate-500' : 'text-amber-300'">delta {{ hover.delta > 0 ? '+' : '' }}{{ hover.delta }}</span>
+      </p>
+    </div>
+  </div>
+</template>

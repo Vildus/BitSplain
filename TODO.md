@@ -1020,6 +1020,25 @@ video track).
   packet (pos/size/keyframe/pts). 16 unit + 4 component tests, the
   mkv e2e.
 
+### The VP8 epic (NEW — the WebM video track)
+
+- **Stage A — keyframes only — LANDED:** `V_VP8` supported; the WebP
+  lossy frame decoder serves the MKV track's frames
+  (`webp/vp8/video-frame.ts`, byte-exact against ffmpeg/vpxdec I420);
+  the VP8 video scope (`activeVp8Sample*`, `activeVideoKind`, the
+  exclusive-scopes rule); the Image tab's `Vp8VideoPanel` (strip,
+  pipeline views, hover, pixel jump); Modes/DCT/EC re-gated on the
+  video scope; the frozen `sample-vp8.webm`; the I420 frame-hash
+  oracle in the mkv corpus.
+- **Stage B — inter frames:** the inter frame header (refresh
+  last/golden/altref, sign bias, entropy persistence), the 3-buffer
+  model, the inter MB modes + MV decode (nearest/near contexts,
+  clamping, SPLITMV per-4×4), the 6-tap inter prediction + edge
+  emulation, golden/altref modes + sign bias, the loop-filter inter
+  deltas, and the Motion-tab/pipeline UI depth. Roughly a third of
+  the AVC inter epic (one entropy coder, no B-frames, no reordering,
+  no slices). Oracle: vpxdec/ffmpeg per frame.
+
 ### Stage 3 — the remaining wiring (each verified independently)
 
 - H.264-in-MKV: the avcC reuse is LANDED at the model level

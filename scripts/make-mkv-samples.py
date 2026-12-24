@@ -30,6 +30,22 @@ def main():
         ],
         check=True,
     )
+    # The VP8 sample (stage A of the VP8 epic): the keyframes decode
+    # through the same frame decoder the WebP lossy image uses; the
+    # inter frames are the next stage (their strip rows open with the
+    # named stage error).
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t", "4",
+            "-c:v", "libvpx", "-b:v", "120k",
+            "-c:a", "libopus", "-b:a", "48k",
+            f"{OUT}/webm-vp8-sample.webm",
+        ],
+        check=True,
+    )
     print("mkv samples done")
 
 

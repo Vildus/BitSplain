@@ -441,6 +441,7 @@ function makeMkvSamples() {
   execFileSync('python3', [join(here, 'make-mkv-samples.py'), tmp], { stdio: 'pipe' })
   return {
     'webm-vp9-opus': readFileSync(join(tmp, 'webm-sample.webm')),
+    'webm-vp8-opus': readFileSync(join(tmp, 'webm-vp8-sample.webm')),
   }
 }
 

@@ -95,4 +95,41 @@ test.describe('WebM / MKV files', () => {
     await expect(overviewTab).toHaveClass(/bg-sky-600/)
     await expect(page.getByTestId('tab-audio')).toHaveCount(0)
   })
+
+  test('a VP8 track decodes its keyframes (stage A): the Image tab, the strip, the pipeline views', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The VP8 track's chip claims decodable (the registry flip), and
+    // its samples list with the frame-tag letters.
+    await expect(page.getByTestId('mkv-track-0')).toContainText('VP8')
+    await expect(page.getByTestId('mkv-track-0')).toBeEnabled()
+    await expect(page.getByTestId('mkv-sidebar')).toContainText('· I')
+    await expect(page.getByTestId('mkv-sidebar')).toContainText('· P')
+
+    // Opening the keyframe replaces the container steps; the Image
+    // tab becomes available and shows the VP8 panel with the strip
+    // and the canvas.
+    await page.getByTestId('mkv-sample-0').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('vp8-video-panel')).toBeVisible()
+    await expect(page.getByTestId('vp8-canvas')).toBeVisible()
+    // The strip marks the open frame amber.
+    await expect(page.getByTestId('vp8-frame-0')).toHaveClass(/border-amber-600/)
+
+    // The pipeline views switch.
+    await page.getByTestId('vp8-view-prediction').click()
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('prediction')
+    await page.getByTestId('vp8-view-final').click()
+
+    // The codes tabs walk the video scope's frame (the same panels
+    // the WebP lossy image uses, now serving the video scope).
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('workbench')).toContainText('macroblock', { ignoreCase: true })
+
+    // An inter frame names the stage honestly.
+    await page.getByTestId('mkv-sample-1').click()
+    await expect(page.getByTestId('mkv-open-error')).toContainText('inter frame')
+  })
 })

@@ -682,6 +682,27 @@ decision like these is made, append it here AND tell the user (§1.8).
     MKV audio scope shows the Opus cards, closing it brings the
     container cards back — and the Ogg-page fields (page count, CRCs)
     stay ABSENT for a Matroska scope, never "0 pages · CRCs ✓".
+  - **VP8 video, stage A (keyframes):** `V_VP8` is SUPPORTED — the
+    same `decodeVp8Keyframe` the WebP lossy image runs, over the
+    track's frame byte range (`decodeVp8VideoFrame` in
+    `webp/vp8/video-frame.ts`); an inter frame throws the NAMED stage
+    error ("the next stage"), surfaced in the sidebar's rose box. The
+    picture-kind peek is ONE byte (the frame tag's bit 0; `idr` = the
+    tag's truth, `sync` = the muxer's bit — the AVC disagreement
+    convention). The scope state mirrors the AVC shape minus the
+    inter machinery: `activeVp8Sample[Model|Index]`,
+    `activeVp8TrackIndex` (its own filtered-list space), and
+    `activeVideoKind` (the sample section reads ONE kind — `vp8` or
+    `avc`; derived by default, the sidebar's clicks override). The
+    video scopes are EXCLUSIVE: an open of one kind closes the others
+    (the timeline shows one payload at a time). The three VP8 panels
+    (Modes/DCT/EC) read `activeVp8SampleModel` FIRST, the WebP
+    container's image second; `vp8ModelFromSteps` (webp-model.ts) is
+    the shared step-index builder. The ORACLE: ffmpeg's rawvideo
+    I420 dump — byte-identical with `vpxdec --i420`, tight-packed
+    Y/U/V, and VP8 never reorders so decode-order sample i IS the
+    dump's frame i; the corpus script hashes every frame, the test
+    checks every keyframe.
 
 ---
 
