@@ -1005,6 +1005,14 @@ video track).
   chip honestly unsupported + Opus audio clickable into the full
   Audio tab), e2e-tested through the sidebar, the trail and the
   scope pop.
+- **Follow-up fixes (the user's Zidi.webm probes):** the Overview is
+  scope-aware (an MKV audio scope showed the Matroska cards — the
+  opus computed now reads the scope model, the zstd/bz precedent);
+  and the per-file scope reset: `loadBytes`/`reset()` clear
+  `activeMediaTrackScope` + `activeMkvAudioTrackIndex` + the opus
+  machinery + the AVC error/progress state, and the loader resets the
+  view store's tab — a new file begins at the subfile selection (a
+  stale scope once presented the NEXT webm "as decoded").
 - **Corpus** (`scripts/make-mkv-corpus.py`): webm-vp9-opus,
   mkv-avc-opus (B frames — the signed timecodes + the I/P/B peeks
   verified), mkv-two-video (the track-first multi-track shape); the

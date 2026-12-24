@@ -6,19 +6,27 @@ import FileDropzone from '@/components/FileDropzone.vue'
 import SamplePicker from '@/components/SamplePicker.vue'
 import { registry } from '@/formats/registry'
 import { useFileStore } from '@/stores/file-store'
+import { useViewStore } from '@/stores/view-store'
 
 const router = useRouter()
 const fileStore = useFileStore()
+const viewStore = useViewStore()
 
 /** The registry's short display names ("gzip (RFC 1952…)" → "gzip"). */
 const formatNames = computed(() => registry.map((p) => p.name.split(' (')[0]!))
 
 async function onFile(file: File): Promise<void> {
+  // A new file begins at the overview — the previous file's tab
+  // selection must never resurrect (the effectiveTab fallback hides
+  // an invisible tab, but the moment a matching scope appears the
+  // old choice would jump back).
+  viewStore.reset()
   await fileStore.loadFile(file)
   if (fileStore.status === 'ready') router.push('/decode')
 }
 
 async function onSample(id: string): Promise<void> {
+  viewStore.reset()
   await fileStore.loadSample(id)
   if (fileStore.status === 'ready') router.push('/decode')
 }

@@ -665,6 +665,23 @@ decision like these is made, append it here AND tell the user (§1.8).
     would drown the timeline (the mp4 box-level precedent; the sample
     table is separate). `MkvElement.stepIndex` keys the sidebar tree's
     jumps; elements deeper than the walk get −1 and don't lie about it.
+  - **A new file begins at the subfile selection — the memory-effect
+    lesson:** `loadBytes` AND `reset()` reset EVERY per-file scope
+    ref (`activeMediaTrackScope`, `activeMkvAudioTrackIndex`, the
+    opus machinery (`opusDecode` is bound to ONE container — the
+    `??=` reuse would decode new bytes against the old container's
+    state), `avcOpenError`, `avcDecodeProgress`, `avcDecodeToken`).
+    A stale scope once presented the NEXT file "as decoded": the
+    scope model read the new MKV and returned the old file's opus
+    model, and the stale track index lit the wrong row. The loader
+    also resets the view store's tab — a tab chosen for one file
+    must never resurrect for the next (`effectiveTab` hides an
+    invisible tab, but a later matching scope would jump back).
+  - **The Overview is scope-aware** (the zstd/lzma/xz/bz computeds
+    were already reading `scopeModel`; the opus one joined them): an
+    MKV audio scope shows the Opus cards, closing it brings the
+    container cards back — and the Ogg-page fields (page count, CRCs)
+    stay ABSENT for a Matroska scope, never "0 pages · CRCs ✓".
 
 ---
 

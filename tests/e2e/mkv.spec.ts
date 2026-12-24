@@ -45,4 +45,54 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('mkv-sidebar')).toBeVisible()
     await expect(page.getByTestId('scope-trail')).not.toBeVisible()
   })
+
+  test('the overview follows the scope: Opus cards while the track scope is open, Matroska cards after', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp9-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('overview-panel')).toContainText('WebM (EBML)')
+
+    // Open the audio track scope (the sidebar jumps to the Audio
+    // tab), then visit the Overview tab: the cards must follow the
+    // scope (they once kept reading the container).
+    await page.getByTestId('mkv-track-1').click()
+    await expect(page.getByTestId('opus-audio-panel')).toBeVisible()
+    await page.getByTestId('tab-overview').click()
+    await expect(page.getByTestId('overview-panel')).toContainText('Matroska track —')
+    await expect(page.getByTestId('overview-panel')).not.toContainText('WebM (EBML)')
+    // No Ogg pages for a Matroska scope — the fields stay absent.
+    await expect(page.getByTestId('overview-panel')).not.toContainText('page CRCs OK')
+
+    // Popping the scope brings the container cards back.
+    await page.getByTestId('scope-trail-file-0').click()
+    await expect(page.getByTestId('overview-panel')).toContainText('WebM (EBML)')
+  })
+
+  test('a new file begins at the subfile selection (no memory effect)', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp9-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // Open the Opus track, then leave via "Load another file".
+    await page.getByTestId('mkv-track-1').click()
+    await expect(page.getByTestId('opus-audio-panel')).toBeVisible()
+    await page.getByTestId('load-another').click()
+    await expect(page.getByTestId('sample-picker')).toBeVisible()
+
+    // The SAME webm loads again (standing in for the user's Vorbis
+    // file): nothing of the previous file's scope survives — no track
+    // crumb, no audio scope, the overview is the container's.
+    await page.getByTestId('sample-webm-vp9-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('mkv-sidebar')).toBeVisible()
+    await expect(page.getByTestId('scope-trail')).not.toBeVisible()
+    await expect(page.getByTestId('overview-panel')).toContainText('WebM (EBML)')
+    await expect(page.getByTestId('opus-audio-panel')).not.toBeVisible()
+    // The audio tab is not the active one (the loader reset the tab):
+    // for the container scope the Audio tab is not even rendered, and
+    // the overview carries the active fill.
+    const overviewTab = page.getByTestId('tab-overview')
+    await expect(overviewTab).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('tab-audio')).toHaveCount(0)
+  })
 })

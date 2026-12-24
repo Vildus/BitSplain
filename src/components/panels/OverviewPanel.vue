@@ -46,9 +46,20 @@ const gifModel = computed(() => {
 })
 
 const opusModel = computed(() => {
+  // The opus model in SCOPE (the zstd/bz precedent): a direct opus
+  // file, or an MKV audio track's scope presenting as one — the
+  // Overview follows the scope, not the container.
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'opus') return scope
   const m = fileStore.model
   return m?.kind === 'opus' ? m : null
 })
+
+/** The opus scope is an MKV audio track: the Ogg-page fields (page
+ *  count, CRCs) do not apply and must stay absent, not read 0. */
+const opusScopeIsMkvTrack = computed(
+  () => opusModel.value !== null && fileStore.model?.kind === 'mkv',
+)
 
 // ---- opus packets: the decode-on-demand grid ----
 import { ref } from 'vue'
@@ -761,10 +772,12 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
           <p class="mt-1 truncate font-mono text-sm text-sky-300">🎵 {{ opusModel.fileName }}</p>
           <p class="text-xs text-slate-500">
-            Ogg Opus — {{ opusModel.container.head.channels }} channel{{
+            {{ opusScopeIsMkvTrack ? 'Matroska track' : 'Ogg Opus' }} —
+            {{ opusModel.container.head.channels }} channel{{
               opusModel.container.head.channels === 1 ? '' : 's'
-            }}, {{ opusModel.fileSize.toLocaleString() }} bytes,
-            {{ opusModel.container.pages.length.toLocaleString() }} Ogg pages
+            }}, {{ opusModel.fileSize.toLocaleString() }} bytes<template
+              v-if="opusModel.container.pages.length > 0"
+            >, {{ opusModel.container.pages.length.toLocaleString() }} Ogg pages</template>
           </p>
         </div>
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
@@ -780,12 +793,15 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
         </div>
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <p class="text-[10px] uppercase tracking-wider text-slate-500">integrity</p>
-          <p class="mt-1 font-mono text-sm" :class="opusModel.container.pages.every((p) => p.crcOk) ? 'text-emerald-300' : 'text-red-400'">
-            {{ opusModel.container.pages.filter((p) => p.crcOk).length }}/{{
-              opusModel.container.pages.length
-            }}
-            page CRCs OK
-          </p>
+          <template v-if="opusModel.container.pages.length > 0">
+            <p class="mt-1 font-mono text-sm" :class="opusModel.container.pages.every((p) => p.crcOk) ? 'text-emerald-300' : 'text-red-400'">
+              {{ opusModel.container.pages.filter((p) => p.crcOk).length }}/{{
+                opusModel.container.pages.length
+              }}
+              page CRCs OK
+            </p>
+          </template>
+          <p v-else class="mt-1 font-mono text-sm text-slate-400">no Ogg pages — the packets are Matroska blocks</p>
           <p class="text-xs text-slate-500">
             vendor "{{ opusModel.container.vendor.slice(0, 40) }}" ·
             {{ opusModel.container.comments.length }} comments

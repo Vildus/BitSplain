@@ -440,6 +440,28 @@ export const useFileStore = defineStore('file', () => {
     activeAvcSampleIndex.value = -1
     activeAvcTrackIndex.value = 0
     avcRefView.value = null
+    // The per-file scope state (the container revolution): a NEW file
+    // begins at the subfile selection — a stale track scope from the
+    // previous file once presented the new file "as decoded" (the
+    // scope-model read an MKV and returned the OLD opus model), and a
+    // stale track index lit the wrong row.
+    activeMediaTrackScope.value = null
+    activeMkvAudioTrackIndex.value = -1
+    // The opus machinery is bound to ONE container — a stale decode
+    // would decode the new bytes against the old container's state
+    // (the ??= in ensureOpusAudio would happily reuse it).
+    opusDecode.value = null
+    opusDecodeVersion.value++
+    activeOpusPacket.value = null
+    activeOpusSegment.value = null
+    activeOpusScope.value = null
+    opusScopeCache.clear()
+    // Late errors and in-flight opens belong to the OLD file: a stale
+    // rose box must not greet the new file's sidebar, and a pending
+    // async open must not land on it.
+    avcOpenError.value = null
+    avcDecodeProgress.value = null
+    avcDecodeToken++
     avcPlayToken++
     avcPlayRange.value = null
     avcPlayPictures.value = new Map()
@@ -1275,7 +1297,19 @@ export const useFileStore = defineStore('file', () => {
     model.value = null
     error.value = null
     warning.value = null
+    // The same per-file reset loadBytes does — "Load another file"
+    // must leave NOTHING of the old file's scopes behind.
     activeEntry.value = null
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    activeAvcTrackIndex.value = 0
+    avcRefView.value = null
+    avcOpenError.value = null
+    avcDecodeProgress.value = null
+    avcDecodeToken++
+    activeMediaTrackScope.value = null
+    activeMkvAudioTrackIndex.value = -1
     activeFlacSegment.value = null
     activeMp3Segment.value = null
     activeGifFrame.value = null
@@ -1287,8 +1321,13 @@ export const useFileStore = defineStore('file', () => {
     activeOpusSegment.value = null
     activeOpusScope.value = null
     opusScopeCache.clear()
-    activeOpusScope.value = null
-    opusScopeCache.clear()
+    avcPlayToken++
+    avcPlayRange.value = null
+    avcPlayPictures.value = new Map()
+    avcPlayFrame.value = -1
+    avcPlayPlaying.value = false
+    avcPlayProgress.value = null
+    avcPlayError.value = null
   }
 
   return {
