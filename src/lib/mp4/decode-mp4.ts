@@ -824,6 +824,16 @@ function nextBoxEnd(at: number, bytes: Uint8Array, limit: number): number {
 /** The avcC record: the AVC configuration, its SPS and PPS fully
  *  parsed (the parameter sets are cold structural data — a few dozen
  *  bytes — and every later stage needs them). */
+/** Parse one avcC record WITHOUT steps (the MKV CodecPrivate is an
+ *  avcC record byte-for-byte — the container revolution reuses the
+ *  parser for it). */
+export function parseAvcCRecord(bytes: Uint8Array, start: number, end: number): Mp4AvcC {
+  const gen = parseAvcC(bytes, start, end, 0)
+  let r = gen.next()
+  while (!r.done) r = gen.next()
+  return r.value
+}
+
 function* parseAvcC(
   bytes: Uint8Array,
   start: number,

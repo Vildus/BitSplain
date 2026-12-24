@@ -28,6 +28,7 @@ import { decodeWebp } from '@/lib/webp/webp-model'
 import { decodeMp3 } from '@/lib/mp3/mp3-model'
 import { hdrValid } from '@/lib/mp3/decode-mp3-container'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
+import { decodeMkv } from '@/lib/mkv/mkv-model'
 
 const fourCCAt = (bytes: Uint8Array, at: number): string =>
   String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
@@ -413,6 +414,22 @@ export const mp3Format: FormatPlugin = {
   },
 }
 
+export const mkvFormat: FormatPlugin = {
+  id: 'mkv',
+  name: 'Matroska / WebM (EBML)',
+  extensions: ['mkv', 'webm', 'mka'],
+  detect(bytes) {
+    // The EBML magic: 0x1A45DFA3 (the first element, always present).
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeMkv(bytes, fileName)
+  },
+}
+
 export const mp4Format: FormatPlugin = {
   id: 'mp4',
   name: 'MP4 (ISO BMFF / AVC)',
@@ -445,6 +462,7 @@ export const registry: FormatPlugin[] = [
   opusFormat,
   mp3Format,
   mp4Format,
+  mkvFormat,
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */

@@ -103,7 +103,7 @@ const pinnedRefImage = computed(() => {
 
 /** The container model — the strip lists the video track's samples,
  *  not just the open one. */
-const frameStripSamples = computed(() => fileStore.activeAvcVideoTrack?.track.samples ?? [])
+const frameStripSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as import('@/lib/mp4/decode-mp4').Mp4Sample[] | undefined) ?? [])
 /** A chunked-async open in flight (far frames): its chip shows the
  *  outline state until the decode completes and the fill moves. */
 const pendingSampleIndex = computed(() => fileStore.avcDecodeProgress?.sampleIndex ?? -1)

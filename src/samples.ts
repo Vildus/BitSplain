@@ -297,6 +297,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['mp4', 'avc', 'cabac', 'container'],
   },
   {
+    id: 'webm-vp9-opus',
+    fileName: 'sample-webm.webm',
+    title: 'WebM: VP9 video + Opus audio',
+    description:
+      'A Matroska/WebM file: the EBML element tree walks level by level (the header, the Segment, the Info and Tracks, one step per Cluster), the track-first sidebar lists every track with its codec capability chip — the VP9 video track honestly reads unsupported, the Opus audio track opens as a full Opus scope (its CodecPrivate IS an OpusHead and its blocks are the packets) on the Audio tab.',
+    tags: ['webm', 'mkv', 'ebml', 'opus', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

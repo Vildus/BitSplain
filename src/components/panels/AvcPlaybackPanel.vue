@@ -148,8 +148,16 @@ function displayDurationMs(d: number): number {
   if (!cur) return 40
   const nextIdx = t.presentationOrder[d + 1]
   const nxt = nextIdx !== undefined ? t.samples[nextIdx] : undefined
+  // The containers differ in clock units: the mp4 model's timeStart
+  // is ticks scaled by `timescale`, the mkv model's is already ms.
+  const nextC = nxt && 'compositionOffset' in nxt ? nxt.compositionOffset : 0
+  if (!('timescale' in t) || !('compositionOffset' in cur)) {
+    // The mkv model's timestamps are milliseconds already.
+    const ms = nxt ? nxt.timeStart - cur.timeStart : cur.duration
+    return Math.max(20, Math.round(ms))
+  }
   const ticks = nxt
-    ? (nxt.timeStart + nxt.compositionOffset) - (cur.timeStart + cur.compositionOffset)
+    ? nxt.timeStart + nextC - (cur.timeStart + cur.compositionOffset)
     : cur.duration
   const ts = t.timescale || 1
   return Math.max(20, Math.round((ticks / ts) * 1000))

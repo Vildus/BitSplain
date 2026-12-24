@@ -6,7 +6,7 @@ import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
   it('registers every format plugin', () => {
-    expect(registry).toHaveLength(17)
+    expect(registry).toHaveLength(18)
     expect(registry.map((p) => p.id)).toEqual([
       'gzip',
       'zip',
@@ -23,7 +23,9 @@ describe('format registry', () => {
       'brotli',
       'lz4',
       'opus',
-      'mp3',      'mp4',
+      'mp3',
+      'mp4',
+      'mkv',
     ])
   })
 

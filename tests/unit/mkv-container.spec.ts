@@ -1,0 +1,444 @@
+/**
+ * The Matroska/WebM container decode, pinned against ffmpeg's demuxer.
+ *
+ * The corpus (scripts/make-mkv-corpus.py) carries ffprobe's
+ * `-show_packets` dump beside every fixture: every demuxed frame with
+ * its position, size, timestamps and keyframe flag. The sample tables
+ * the EBML walk builds must match that packet list packet for packet —
+ * the byte-exactness of the container's extraction is the oracle,
+ * exactly like the MP4 corpus's annex-B dump.
+ *
+ * Synthetic fixtures (hand-built EBML) cover the forms real files
+ * rarely show: the three lacing shapes, the unknown-size Segment, and
+ * the 8-byte size vint whose nonzero value once read as "unknown" and
+ * swallowed the whole Segment.
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import { ensureCorpus, runScript } from '../helpers/corpus'
+import { decodeMkv, mkvOpusModel } from '@/lib/mkv/mkv-model'
+import { mkvFormat } from '@/formats/registry'
+import { startOpusStreamDecode, decodeOpusSegment } from '@/lib/opus/decode-pcm'
+import { openAvcSample } from '@/lib/mp4/mp4-model'
+
+const dir = ensureCorpus('mkv-corpus', () => {
+  runScript('make-mkv-corpus.py')
+})
+
+function readFixture(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(join(dir, name)))
+}
+
+interface OraclePacket {
+  stream: number
+  pos: number
+  size: number
+  pts: string | null
+  flags: string
+}
+
+function readOracle(name: string): OraclePacket[] {
+  return JSON.parse(readFileSync(join(dir, `${name}.packets.json`), 'utf-8')) as OraclePacket[]
+}
+
+/** The block-header size between ffprobe's packet pos (the BLOCK
+ *  payload start) and the frame's own start: a 1-byte track vint +
+ *  the int16 timecode + the flags byte = 4. Every fixture's tracks
+ *  are numbered 1..3, so the vint is always one byte. */
+const BLOCK_HEADER = 4
+
+describe('mkv detection', () => {
+  it('detects the EBML magic on every corpus fixture', () => {
+    for (const name of ['mkv-avc-opus.mkv', 'webm-vp9-opus.webm', 'mkv-two-video.mkv']) {
+      expect(mkvFormat.detect(readFixture(name)), name).toBe(true)
+    }
+    expect(mkvFormat.detect(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]))).toBe(true)
+    expect(mkvFormat.detect(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]))).toBe(false)
+  })
+
+  it('rejects a foreign DocType with a named error', () => {
+    // An EBML header whose DocType claims an exotic doctype; there is
+    // no Segment — the DocType check fires first, naming it.
+    const doctype = [...'foobar'].map((c) => c.charCodeAt(0))
+    const buf = new Uint8Array([
+      ...idVint(0x1a45dfa3),
+      ...sizeVint(idVint(0x4282).length + sizeVint(doctype.length).length + doctype.length),
+      ...idVint(0x4282),
+      ...sizeVint(doctype.length),
+      ...doctype,
+    ])
+    expect(() => decodeMkv(new Uint8Array(buf), 'x.mkv')).toThrow(/DocType.*foobar/)
+  })
+})
+
+describe('mkv sample tables vs the ffprobe packet list', () => {
+  const CASES = [
+    { file: 'mkv-avc-opus.mkv', name: 'mkv-avc-opus', videoStreams: 1, audioStream: 1 },
+    { file: 'webm-vp9-opus.webm', name: 'webm-vp9-opus', videoStreams: 1, audioStream: 1 },
+    { file: 'mkv-two-video.mkv', name: 'mkv-two-video', videoStreams: 2, audioStream: 2 },
+  ]
+
+  for (const { file, name, videoStreams, audioStream } of CASES) {
+    it(`${name}: every track's frames match the packet list`, () => {
+      const bytes = readFixture(file)
+      const model = decodeMkv(bytes, file)
+      const oracle = readOracle(name)
+
+      const byStream = new Map<number, OraclePacket[]>()
+      for (const p of oracle) {
+        const list = byStream.get(p.stream) ?? []
+        list.push(p)
+        byStream.set(p.stream, list)
+      }
+
+      // The stream layout: the tracks and their codecs in ffprobe's order.
+      const streamsCsv = readFileSync(join(dir, `${name}.streams.csv`), 'utf-8').trim()
+      const streamKinds = streamsCsv.split('\n').map((line) => {
+        const [, codec, kind] = line.split(',')
+        return { codec, kind }
+      })
+      expect(model.tracks.length).toBe(streamKinds.length)
+
+      const videoTracks = model.tracks.filter((t) => t.trackType === 'video')
+      expect(videoTracks.length).toBe(videoStreams)
+
+      // Every VIDEO track: one sample per packet, byte ranges and
+      // keyframe flags and presentation timestamps exact.
+      videoTracks.forEach((track, vi) => {
+        const packets = byStream.get(vi)!
+        expect(track.samples.length, `${name} video track ${vi} count`).toBe(packets.length)
+        let ptsOffset: number | null = null
+        for (let i = 0; i < packets.length; i++) {
+          const s = track.samples[i]!
+          const p = packets[i]!
+          expect(s.byteStart, `${name} sample ${i} pos`).toBe(p.pos + BLOCK_HEADER)
+          expect(s.size, `${name} sample ${i} size`).toBe(p.size)
+          expect(s.sync, `${name} sample ${i} keyframe`).toBe(p.flags.startsWith('K'))
+          if (ptsOffset === null) ptsOffset = s.timeStart - Number(p.pts)
+          // The block timecodes are the PRESENTATION timestamps (a
+          // B frame carries its own display timecode) — one constant
+          // offset, no drift.
+          expect(s.timeStart - Number(p.pts), `${name} sample ${i} time`).toBe(ptsOffset)
+        }
+        // The keyframe count matches too (flags can repeat K on
+        // non-first streams).
+        expect(track.samples.filter((s) => s.sync).length).toBe(
+          packets.filter((p) => p.flags.startsWith('K')).length,
+        )
+      })
+
+      // The AUDIO track: the opus packets likewise, with the demuxer's
+      // CodecDelay shift (pts starts NEGATIVE by the pre-skip; our
+      // clock starts at the first block's own timestamp).
+      const audioTrack = model.tracks.find((t) => t.trackType === 'audio')!
+      expect(audioTrack).toBeDefined()
+      const audioPackets = byStream.get(audioStream)!
+      expect(audioTrack.samples.length).toBe(audioPackets.length)
+      let audioOffset: number | null = null
+      for (let i = 0; i < audioPackets.length; i++) {
+        const s = audioTrack.samples[i]!
+        const p = audioPackets[i]!
+        expect(s.byteStart, `${name} audio ${i} pos`).toBe(p.pos + BLOCK_HEADER)
+        expect(s.size, `${name} audio ${i} size`).toBe(p.size)
+        if (audioOffset === null) audioOffset = s.timeStart - Number(p.pts)
+        expect(s.timeStart - Number(p.pts), `${name} audio ${i} time`).toBe(audioOffset)
+      }
+      // The CodecDelay shift: the demuxer shifts the Opus timestamps
+      // back by the pre-skip (rounded to the stream's 1 ms timebase),
+      // our clock does not — the constant offset IS that shift.
+      const firstPts = Number(audioPackets[0]!.pts)
+      if (firstPts < 0) {
+        expect(audioOffset!).toBeGreaterThan(4)
+        expect(audioOffset!).toBeLessThan(9)
+      }
+    })
+  }
+
+  it('mkv-avc-opus: the CodecPrivate parses as avcC and the sample opens', () => {
+    const bytes = readFixture('mkv-avc-opus.mkv')
+    const model = decodeMkv(bytes, 'mkv-avc-opus.mkv')
+    const track = model.tracks.find((t) => t.codecId === 'V_MPEG4/ISO/AVC')!
+    expect(track.codec.supported).toBe(true)
+    expect(track.avcC).toBeDefined()
+    // The SPS the avcC carries describes the lavfi source.
+    expect(track.avcC!.parsedSps.length).toBeGreaterThan(0)
+    expect(track.avcC!.parsedSps[0]!.width).toBe(96)
+    expect(track.avcC!.parsedSps[0]!.height).toBe(64)
+    // The frame peeks name the picture kinds (B frames from the
+    // keyint=10:bframes=2 encode).
+    expect(track.samples.some((s) => s.sliceKind === 'I')).toBe(true)
+    expect(track.samples.some((s) => s.sliceKind === 'B')).toBe(true)
+
+    // The mp4 model's AVC machinery serves the mkv track unchanged.
+    const opened = openAvcSample(model, bytes, 0, track)
+    expect(opened.frame.width).toBe(96)
+    expect(opened.frame.height).toBe(64)
+    expect(opened.steps.length).toBeGreaterThan(100)
+  })
+
+  it('webm-vp9-opus: the video chip is honest (VP9 unsupported) and the Opus track decodes', () => {
+    const bytes = readFixture('webm-vp9-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp9-opus.webm')
+    const vp9 = model.tracks.find((t) => t.codecId === 'V_VP9')!
+    expect(vp9.codec.supported).toBe(false)
+    expect(vp9.codec.label).toBe('VP9')
+    const opus = model.tracks.find((t) => t.codecId === 'A_OPUS')!
+    expect(opus.codec.supported).toBe(true)
+
+    // The opus adapter: the CodecPrivate IS an OpusHead; the packets
+    // are the track's blocks at their file byte ranges; the decode
+    // produces real PCM through the same machinery as a direct .opus.
+    const om = mkvOpusModel(model, opus, bytes)
+    expect(om.container.head.channels).toBe(1)
+    expect(om.container.head.preSkip).toBe(312)
+    expect(om.container.audioPackets.length).toBe(opus.samples.length)
+    // The TOC estimate: 201 packets × 960 samples − 312 pre-skip ≈ 4.01 s.
+    expect(Math.abs(om.container.totalSamples / 48000 - 4.007)).toBeLessThan(0.02)
+    const decode = startOpusStreamDecode(om.container)
+    const segment = decodeOpusSegment(decode, bytes, om.container, 0, 20)
+    expect(segment).not.toBeNull()
+    expect(segment!.perPacket.length).toBe(20)
+    expect(segment!.pcm.filter((v) => v !== 0).length).toBeGreaterThan(1000)
+  })
+
+  it('mkv-two-video: both video tracks carry distinct sample tables', () => {
+    const bytes = readFixture('mkv-two-video.mkv')
+    const model = decodeMkv(bytes, 'mkv-two-video.mkv')
+    const videos = model.tracks.filter((t) => t.trackType === 'video')
+    expect(videos.length).toBe(2)
+    // Distinct tracks: the tables must not be the same list (a
+    // track-shared table would be the classic container bug).
+    expect(videos[0]!.samples[0]!.byteStart).not.toBe(videos[1]!.samples[0]!.byteStart)
+    expect(videos[0]!.codecId).toBe('V_MPEG4/ISO/AVC')
+    expect(videos[1]!.codecId).toBe('V_VP9')
+    // The AVC track's avcC parses; the VP9 track carries none.
+    expect(videos[0]!.avcC).toBeDefined()
+    expect(videos[1]!.avcC).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Synthetic EBML: the forms real files rarely show.
+// ---------------------------------------------------------------------------
+
+/** An EBML vint (ID form — marker kept). The length class comes from
+ *  the ID's magnitude; the marker bits are set the way real EBML IDs
+ *  carry them. */
+function idVint(id: number): number[] {
+  const len = id >= 0x10000000 ? 4 : id >= 0x200000 ? 3 : id >= 0x4000 ? 2 : 1
+  const marker = [0x80, 0x40, 0x20, 0x10][len - 1]!
+  const out = new Array<number>(len).fill(0)
+  let x = id
+  for (let i = len - 1; i >= 0; i--) {
+    out[i] = x & 0xff
+    x >>= 8
+  }
+  out[0] = (out[0]! & (marker - 1)) | marker
+  return out
+}
+
+/** An EBML vint (size form — marker dropped). */
+function sizeVint(v: number, forcedLength = 0): number[] {
+  for (let len = forcedLength > 0 ? forcedLength : 1; len <= 8; len++) {
+    const capacity = (1 << (7 * len)) - 2
+    if (v <= capacity || len === forcedLength) {
+      const out = new Array<number>(len).fill(0)
+      let x = v
+      for (let i = len - 1; i >= 0; i--) {
+        out[i] = x & 0xff
+        x >>= 8
+      }
+      out[0]! |= 1 << (8 - len)
+      return out
+    }
+  }
+  throw new Error('size too large')
+}
+
+function element(id: number, payload: number[]): number[] {
+  return [...idVint(id), ...sizeVint(payload.length), ...payload]
+}
+
+/** A SimpleBlock: track vint, int16 rel timecode, flags, laced frames. */
+function simpleBlock(track: number, relTc: number, flags: number, frameData: number[][]): number[] {
+  const out = [...idVint(track), (relTc >> 8) & 0xff, relTc & 0xff, flags]
+  if (flags & 0x06) {
+    // Laced: the count byte first.
+    out.push(frameData.length - 1)
+    const laceType = (flags >> 1) & 3
+    if (laceType === 1) {
+      // Xiph: N−1 one-byte sizes.
+      for (let i = 0; i < frameData.length - 1; i++) out.push(frameData[i]!.length)
+    } else if (laceType === 2) {
+      // Fixed: frames divide the remainder evenly (sizes implicit).
+    } else {
+      // EBML lacing: the first size as a vint, then deltas (all zero
+      // deltas here — equal sizes).
+      out.push(...sizeVint(frameData[0]!.length))
+      for (let i = 1; i < frameData.length - 1; i++) out.push(...sizeVint(0))
+    }
+  }
+  for (const f of frameData) out.push(...f)
+  return out
+}
+
+const CLUSTER = 0x1f43b675
+const CLUSTER_TIMECODE = 0xe7
+const SIMPLE_BLOCK = 0xa3
+const SEGMENT = 0x18538067
+const INFO = 0x1549a966
+const TRACKS = 0x1654ae6b
+const TRACK_ENTRY = 0xae
+const TRACK_NUMBER = 0xd7
+const TRACK_TYPE = 0x83
+const TRACK_CODEC_ID = 0x86
+
+function makeFile(segmentPayload: number[], segmentSizeOverride?: number[]): Uint8Array {
+  const ebml = element(0x1a45dfa3, [...idVint(0x4282), ...sizeVint(8), ...'matroska'.split('').map((c) => c.charCodeAt(0))])
+  const segmentHeader = [...idVint(SEGMENT), ...(segmentSizeOverride ?? sizeVint(segmentPayload.length))]
+  return new Uint8Array([...ebml, ...segmentHeader, ...segmentPayload])
+}
+
+function makeTracksAndCluster(blocks: number[]): Uint8Array {
+  const track = element(TRACK_ENTRY, [
+    ...element(TRACK_NUMBER, [0x01]),
+    ...element(TRACK_TYPE, [0x01]),
+    ...element(TRACK_CODEC_ID, [0x83, 0x56, 0x5f, 0x56, 0x50]), // "V_VP"
+  ])
+  const tracks = element(TRACKS, track)
+  const info = element(INFO, [])
+  const cluster = element(CLUSTER, [...element(CLUSTER_TIMECODE, [0x00]), ...blocks])
+  return makeFile([...info, ...tracks, ...cluster])
+}
+
+describe('mkv synthetic EBML: lacing and exotic forms', () => {
+  it('Xiph lacing splits one block into per-frame samples', () => {
+    const frames = [
+      [1, 2, 3],
+      [4, 5],
+      [6, 7, 8, 9],
+    ]
+    // flags: bit1..2 = lacing 1 (Xiph); keyframe bit clear.
+    const block = simpleBlock(0x81, 0, 0x02, frames)
+    const bytes = makeTracksAndCluster([...element(SIMPLE_BLOCK, block)])
+    const model = decodeMkv(bytes, 'laced.mkv')
+    const track = model.tracks[0]!
+    expect(track.samples.length).toBe(3)
+    // The payload starts after header(4)+count(1)+sizes(2) = the
+    // frames lie packed in file order.
+    const base = track.samples[0]!.byteStart
+    expect(track.samples[0]!.size).toBe(3)
+    expect(track.samples[1]!.byteStart).toBe(base + 3)
+    expect(track.samples[1]!.size).toBe(2)
+    expect(track.samples[2]!.byteStart).toBe(base + 5)
+    expect(track.samples[2]!.size).toBe(4)
+  })
+
+  it('fixed-size lacing divides the payload evenly', () => {
+    const frames = [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+      [7, 8],
+    ]
+    // flags: lacing 2 (fixed) = (2 << 1) = 0x04.
+    const block = simpleBlock(0x81, 0, 0x04, frames)
+    const bytes = makeTracksAndCluster([...element(SIMPLE_BLOCK, block)])
+    const model = decodeMkv(bytes, 'fixed.mkv')
+    const track = model.tracks[0]!
+    expect(track.samples.length).toBe(4)
+    for (const s of track.samples) expect(s.size).toBe(2)
+    for (let i = 1; i < 4; i++) {
+      expect(track.samples[i]!.byteStart).toBe(track.samples[i - 1]!.byteStart + 2)
+    }
+  })
+
+  it('EBML lacing splits on the vint sizes (zero deltas)', () => {
+    const frames = [
+      [1, 2, 3],
+      [4, 5, 6],
+      [7, 8, 9],
+    ]
+    // flags: lacing 3 (EBML) = (3 << 1) = 0x06.
+    const block = simpleBlock(0x81, 0, 0x06, frames)
+    const bytes = makeTracksAndCluster([...element(SIMPLE_BLOCK, block)])
+    const model = decodeMkv(bytes, 'ebml-laced.mkv')
+    const track = model.tracks[0]!
+    expect(track.samples.length).toBe(3)
+    for (const s of track.samples) expect(s.size).toBe(3)
+    for (let i = 1; i < 3; i++) {
+      expect(track.samples[i]!.byteStart).toBe(track.samples[i - 1]!.byteStart + 3)
+    }
+  })
+
+  it('a NEGATIVE relative block timecode reads signed (B frames before the cluster)', () => {
+    // rel timecode −5 = 0xfffb.
+    const block = simpleBlock(0x81, 0xfffb, 0, [[1, 2, 3]])
+    const bytes = makeTracksAndCluster([...element(SIMPLE_BLOCK, block)])
+    const model = decodeMkv(bytes, 'neg.mkv')
+    expect(model.tracks[0]!.samples[0]!.timeStart).toBe(-5)
+  })
+
+  it('an unknown-size Segment (all-ones size vint) parses to the end', () => {
+    const frames = [[1, 2, 3]]
+    const block = simpleBlock(0x81, 0, 0x80, frames) // keyframe set
+    const track = element(TRACK_ENTRY, [
+      ...element(TRACK_NUMBER, [0x01]),
+      ...element(TRACK_TYPE, [0x01]),
+      ...element(TRACK_CODEC_ID, [0x83, 0x56, 0x5f, 0x56, 0x50]),
+    ])
+    const payload = [
+      ...element(INFO, []),
+      ...element(TRACKS, track),
+      ...element(CLUSTER, [...element(CLUSTER_TIMECODE, [0x00]), ...element(SIMPLE_BLOCK, block)]),
+    ]
+    // The segment's size vint: the 8-byte UNKNOWN form — first byte
+    // 0x01 (the length class), the rest all ones.
+    const bytes = makeFile(payload, [0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
+    const model = decodeMkv(bytes, 'unknown.mkv')
+    expect(model.tracks.length).toBe(1)
+    expect(model.tracks[0]!.samples.length).toBe(1)
+    expect(model.tracks[0]!.samples[0]!.sync).toBe(true)
+  })
+
+  it('an 8-byte size vint with a REAL value parses (the unknown-size misread regression)', () => {
+    const frames = [[1, 2, 3]]
+    const block = simpleBlock(0x81, 0, 0, frames)
+    const track = element(TRACK_ENTRY, [
+      ...element(TRACK_NUMBER, [0x01]),
+      ...element(TRACK_TYPE, [0x01]),
+      ...element(TRACK_CODEC_ID, [0x83, 0x56, 0x5f, 0x56, 0x50]),
+    ])
+    const payload = [
+      ...element(INFO, []),
+      ...element(TRACKS, track),
+      ...element(CLUSTER, [...element(CLUSTER_TIMECODE, [0x00]), ...element(SIMPLE_BLOCK, block)]),
+    ]
+    // Force the segment's size vint to its 8-byte form with the real
+    // value — the form an 8-byte vint misread as "unknown" once.
+    const bytes = makeFile(payload, sizeVint(payload.length, 8))
+    const model = decodeMkv(bytes, 'eight.mkv')
+    expect(model.tracks.length).toBe(1)
+    expect(model.tracks[0]!.samples.length).toBe(1)
+  })
+
+  it('an unknown track number in a block is skipped, not crashed on', () => {
+    const block = simpleBlock(0x89, 0, 0, [[1, 2, 3]]) // track 9: absent
+    const bytes = makeTracksAndCluster([...element(SIMPLE_BLOCK, block)])
+    const model = decodeMkv(bytes, 'ghost.mkv')
+    expect(model.tracks.length).toBe(1)
+    expect(model.tracks[0]!.samples.length).toBe(0)
+  })
+
+  it('mkvOpusModel names a missing or foreign CodecPrivate', () => {
+    const bytes = readFixture('webm-vp9-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp9-opus.webm')
+    const opus = model.tracks.find((t) => t.codecId === 'A_OPUS')!
+    const noPriv = { ...opus, codecPrivate: undefined }
+    expect(() => mkvOpusModel(model, noPriv, bytes)).toThrow(/no CodecPrivate/)
+    const badPriv = { ...opus, codecPrivate: new Uint8Array(19) }
+    expect(() => mkvOpusModel(model, badPriv, bytes)).toThrow(/not an OpusHead/)
+  })
+})

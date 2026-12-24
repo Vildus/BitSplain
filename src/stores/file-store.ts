@@ -21,6 +21,8 @@ import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/we
 import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
+import { mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -206,13 +208,13 @@ export const useFileStore = defineStore('file', () => {
   const isXz = computed(() => model.value?.kind === 'xz')
 
   /** True when the loaded file is a FLAC stream. */
-  const isFlac = computed(() => model.value?.kind === 'flac')
+  const isFlac = computed(() => model.value?.kind === 'flac' || scopeModel.value?.kind === 'flac')
 
   /** True when the loaded file is an MP3 stream. */
   const isMp3 = computed(() => model.value?.kind === 'mp3')
 
   /** True when the loaded file is an Ogg Opus stream. */
-  const isOpus = computed(() => model.value?.kind === 'opus')
+  const isOpus = computed(() => model.value?.kind === 'opus' || scopeModel.value?.kind === 'opus')
 
   /** Opus only: total decoded samples across segments (the coverage). */
   const opusProgress = computed(() => {
@@ -253,12 +255,26 @@ export const useFileStore = defineStore('file', () => {
   const isLossyWebp = computed(() => isWebp.value && model.value?.kind === 'webp' && model.value.lossy)
   /** True when the loaded file is an MP4 container. */
   const isMp4 = computed(() => model.value?.kind === 'mp4')
+
+  /** True when the loaded file is an MKV/WebM (Matroska). */
+  const isMkv = computed(() => model.value?.kind === 'mkv')
   /** MP4 only: the file carries an AVC video track to play — the
    *  Playback tab's gate. A FILE-level truth (no sample needs to be
    *  open): the tab exists right after the file loads. */
-  const avcTrackPresent = computed(
-    () => isMp4.value && !!(model.value?.kind === 'mp4' && model.value.videoTrack?.avcC),
-  )
+  /** MKV only: the opened AUDIO track's scope (the zip inner
+   *  pattern): its model presents as the track's format (an Opus
+   *  file model built from the track's CodecPrivate + packets), so
+   *  the format's own tabs serve it. Null = no track scope. */
+  const activeMediaTrackScope = ref<LoadedFileModel | null>(null)
+  /** MKV only: the open audio track's index in `MkvFileModel.tracks`
+   *  (its OWN index space — activeAvcTrackIndex counts the VIDEO
+   *  tracks, a different list). */
+  const activeMkvAudioTrackIndex = ref(-1)
+  const avcTrackPresent = computed(() => {
+    if (isMp4.value) return !!(model.value?.kind === 'mp4' && model.value.videoTrack?.avcC)
+    const m = model.value
+    return !!(m?.kind === 'mkv' && m.tracks.some((t) => t.trackType === 'video' && !!t.avcC))
+  })
   /** True when the loaded WebP is lossy WITH an ALPH alpha channel —
    *  it carries a whole VP8L sub-image (codes, pixels, rows). */
   const isLossyWebpWithAlpha = computed(
@@ -283,6 +299,12 @@ export const useFileStore = defineStore('file', () => {
     if (m?.kind === 'zip') {
       const inner = activeZipEntry.value?.decoded?.inner
       return inner ? inner.model : m
+    }
+    if (m?.kind === 'mkv') {
+      // An opened AUDIO track presents as its format (the zip inner
+      // pattern): the Opus decoder serves the track's packets through
+      // the same Audio tab.
+      return activeMediaTrackScope.value ?? m
     }
     return m
   })
@@ -317,6 +339,14 @@ export const useFileStore = defineStore('file', () => {
       // returns to the container scope.
       return activeAvcSample.value ?? m.steps
     }
+    if (m.kind === 'mkv') {
+      // The same lesson: an opened video sample replaces the
+      // container steps; an opened AUDIO track's opus segment walk
+      // replaces them too (the track scope presents as an opus file).
+      if (activeAvcSample.value) return activeAvcSample.value
+      if (activeMediaTrackScope.value) return activeOpusScope.value?.steps ?? m.steps
+      return m.steps
+    }
     if (m.kind === '7z') {
       return activeSevenzFolder.value ? [...m.steps, ...activeSevenzFolder.value.steps] : m.steps
     }
@@ -339,6 +369,13 @@ export const useFileStore = defineStore('file', () => {
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') return m.output
     if (m.kind === 'mp4') return new Uint8Array(0)
+    if (m.kind === 'mkv') {
+      // An opened audio track's decoded segment is the scope's output
+      // (the direct-opus behavior); the container and video opens
+      // have no byte output view.
+      const seg = activeMediaTrackScope.value ? activeOpusSegment.value : null
+      return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
+    }
     if (m.kind === 'opus') {
       const seg = activeOpusSegment.value
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
@@ -431,6 +468,7 @@ export const useFileStore = defineStore('file', () => {
       format?.id === 'jpeg' ||
       format?.id === 'mp3' ||
       format?.id === 'mp4' ||
+      format?.id === 'mkv' ||
       (format?.id === 'webp' && isAnimatedWebp(input))
     if (lazy && input.length > GIF_MAX_BYTES) {
       // Big but fine — the decode cost is what you open, not the file.
@@ -444,7 +482,7 @@ export const useFileStore = defineStore('file', () => {
       error.value =
         `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
         `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
-        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, MP4, 7z) have no limit.'
+        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, MP4, MKV, 7z) have no limit.'
       return
     }
     if (!format) {
@@ -571,8 +609,8 @@ export const useFileStore = defineStore('file', () => {
    * the timeline matches the waveform exactly.
    */
   function openOpusPacketAt(packetIndex: number): void {
-    const m = model.value
-    if (m?.kind !== 'opus') return
+    const m = opusScopeModel.value
+    if (!m) return
     try {
       openOpusSegmentAt(packetIndex)
       const d = opusDecode.value
@@ -581,7 +619,7 @@ export const useFileStore = defineStore('file', () => {
         // Reuse the scope when it already shows this segment; generate it
         // (from the segment's entry snapshot) otherwise.
         if (activeOpusScope.value?.segment !== segment) {
-          const cacheKey = `${m.fileName}:${segment.index}:${segment.packetStart}`
+          const cacheKey = `${opusContainerId(m.container)}:${segment.index}:${segment.packetStart}`
           const cached = opusScopeCache.get(cacheKey)
           if (cached && cached.segment === segment) {
             activeOpusScope.value = cached
@@ -615,20 +653,49 @@ export const useFileStore = defineStore('file', () => {
    * Opus only: start (or reuse) the incremental decode and open segment 0.
    * The Audio tab's waveform + energy map render from the decoded segments.
    */
+  /** The opus container in scope: a direct opus file, an mkv audio
+   *  track's scope, or a zip inner — the same machinery serves all. */
+  const opusScopeContainer = computed(() => opusScopeModel.value?.container ?? null)
+  /** The opus MODEL in scope (null when the scope is not opus). */
+  const opusScopeModel = computed(() => {
+    const scope = scopeModel.value
+    return scope?.kind === 'opus' ? scope : null
+  })
+  /** Stable per-container ids (the scope cache's keys must never
+   *  collide across files or tracks). */
+  const opusContainerIds = new WeakMap<object, number>()
+  let opusContainerSeq = 0
+  function opusContainerId(container: object): number {
+    let id = opusContainerIds.get(container)
+    if (id === undefined) {
+      id = ++opusContainerSeq
+      opusContainerIds.set(container, id)
+    }
+    return id
+  }
+
   function ensureOpusAudio(): void {
-    const m = model.value
-    if (m?.kind !== 'opus') return
+    const container = opusScopeContainer.value
+    if (!container) return
     try {
-      opusDecode.value ??= startOpusStreamDecode(m.container)
+      opusDecode.value ??= startOpusStreamDecode(container)
       opusDecodeVersion.value++
       if (!activeOpusSegment.value) {
         activeOpusSegment.value = decodeOpusSegment(
-          opusDecode.value, bytes.value!, m.container, 0, opusSegmentSize.value,
+          opusDecode.value, bytes.value!, container, 0, opusSegmentSize.value,
         )
       }
     } catch (error) {
-      m.error = error instanceof Error ? error.message : String(error)
-      triggerRef(model)
+      const m = model.value
+      const msg = error instanceof Error ? error.message : String(error)
+      if (m && (m.kind === 'opus' || m.kind === 'mkv')) {
+        m.error = msg
+        triggerRef(model)
+      }
+      // An mkv audio scope's errors surface in the breadcrumb'd
+      // sidebar too (the late-mutation identity lesson: a store REF,
+      // never a late field on the shallow model).
+      if (activeMediaTrackScope.value) avcOpenError.value = msg
     }
   }
 
@@ -637,19 +704,27 @@ export const useFileStore = defineStore('file', () => {
    * position, decoding (in order, from the last snapshot) as needed.
    */
   function openOpusSegmentAt(packetPosition: number): void {
-    const m = model.value
-    if (m?.kind !== 'opus') return
+    const container = opusScopeContainer.value
+    if (!container) return
     try {
-      opusDecode.value ??= startOpusStreamDecode(m.container)
+      opusDecode.value ??= startOpusStreamDecode(container)
       const size = opusSegmentSize.value
       const index = Math.max(0, Math.floor(packetPosition / size))
       opusDecodeVersion.value++
       activeOpusSegment.value = decodeOpusSegment(
-        opusDecode.value, bytes.value!, m.container, index, size,
+        opusDecode.value, bytes.value!, container, index, size,
       )
     } catch (error) {
-      m.error = error instanceof Error ? error.message : String(error)
-      triggerRef(model)
+      const m = model.value
+      const msg = error instanceof Error ? error.message : String(error)
+      if (m && (m.kind === 'opus' || m.kind === 'mkv')) {
+        m.error = msg
+        triggerRef(model)
+      }
+      // An mkv audio scope's errors surface in the breadcrumb'd
+      // sidebar too (the late-mutation identity lesson: a store REF,
+      // never a late field on the shallow model).
+      if (activeMediaTrackScope.value) avcOpenError.value = msg
     }
   }
 
@@ -727,9 +802,10 @@ export const useFileStore = defineStore('file', () => {
    * stays responsive and says what it is doing.
    */
   function openAvcSampleAt(sampleIndex: number, trackIndex = activeAvcTrackIndex.value): void {
-    const m = model.value
     const raw = bytes.value
-    if (m?.kind !== 'mp4' || !raw) return
+    const entry = avcVideoTracks.value[trackIndex]
+    if (!entry || !raw) return
+    const m = entry.container
     // The sample list is the ACTIVE track's: a track switch that
     // arrives with a pending open drops the old scope first.
     if (trackIndex !== activeAvcTrackIndex.value) {
@@ -739,7 +815,7 @@ export const useFileStore = defineStore('file', () => {
       avcRefView.value = null
       activeAvcTrackIndex.value = trackIndex
     }
-    const track = avcVideoTracks.value[trackIndex]?.track
+    const track = entry.track
     let closureSize = 0
     try {
       closureSize = avcReferenceClosure(m, raw, sampleIndex, track).length
@@ -757,7 +833,12 @@ export const useFileStore = defineStore('file', () => {
   }
 
   /** The synchronous open (small closures; the historical behavior). */
-  function openAvcSampleAtSync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, track?: import('@/lib/mp4/decode-mp4').Mp4Track): void {
+  function openAvcSampleAtSync(
+    m: Mp4FileModel | MkvFileModel,
+    raw: Uint8Array,
+    sampleIndex: number,
+    track?: import('@/lib/mp4/mp4-model').AvcTrackLike,
+  ): void {
     try {
       const opened = openAvcSample(m, raw, sampleIndex, track)
       activeAvcSample.value = opened.steps
@@ -789,7 +870,13 @@ export const useFileStore = defineStore('file', () => {
    *  it needs is now cached, so it is fast. A newer click (or
    *  closing the sample) supersedes an in-flight open — its result
    *  is dropped. */
-  async function openAvcSampleAtAsync(m: Extract<LoadedFileModel, { kind: 'mp4' }>, raw: Uint8Array, sampleIndex: number, closureSize: number, track?: import('@/lib/mp4/decode-mp4').Mp4Track): Promise<void> {
+  async function openAvcSampleAtAsync(
+    m: Mp4FileModel | MkvFileModel,
+    raw: Uint8Array,
+    sampleIndex: number,
+    closureSize: number,
+    track?: import('@/lib/mp4/mp4-model').AvcTrackLike,
+  ): Promise<void> {
     const token = ++avcDecodeToken
     avcDecodeProgress.value = { done: 0, total: closureSize, sampleIndex, token }
     try {
@@ -812,7 +899,7 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  function reportOpenError(m: Extract<LoadedFileModel, { kind: 'mp4' }>, error: unknown): void {
+  function reportOpenError(m: Mp4FileModel | MkvFileModel, error: unknown): void {
     const msg = error instanceof Error ? error.message : String(error)
     activeAvcSample.value = null
     activeAvcFrame.value = null
@@ -846,12 +933,13 @@ export const useFileStore = defineStore('file', () => {
    *  an in-flight one. Already-decoded samples are skipped (cache
    *  hits), so extending a window only decodes what is new. */
   async function decodeAvcPlayRange(start: number, length: number): Promise<void> {
-    const m = model.value
     const raw = bytes.value
-    if (m?.kind !== 'mp4' || !raw) return
-    const track = m.videoTrack
-    if (!track?.avcC) return
-    const total = track.presentationOrder.length
+    const entry = activeAvcVideoTrack.value
+    if (!entry || !raw) return
+    const m = entry.container
+    const track = entry.track
+    if (!('presentationOrder' in track) || !track.avcC) return
+    const total = (track as { presentationOrder: number[] }).presentationOrder.length
     if (total === 0) return
     const s = Math.max(0, Math.min(start, total - 1))
     const len = Math.max(1, Math.min(length, total - s))
@@ -931,8 +1019,15 @@ export const useFileStore = defineStore('file', () => {
   /** MP4/AVC only: select a video track (the sidebar's track row
    *  click). Clears any open sample scope — the samples belong to
    *  the track. */
+  /** Select a track by its index in the CONTAINER's track list
+   *  (the sidebar's rows) — translated to the filtered AVC list's
+   *  position. Unsupported tracks are simply not selectable (the
+   *  sidebar's row is disabled). */
   function selectAvcTrack(trackIndex: number): void {
-    if (trackIndex === activeAvcTrackIndex.value) return
+    const pos = avcVideoTracks.value.findIndex((e) => e.index === trackIndex)
+    if (pos < 0) return
+    if (pos === activeAvcTrackIndex.value) return
+    closeMkvAudioTrack()
     avcDecodeToken++
     avcDecodeProgress.value = null
     avcOpenError.value = null
@@ -945,6 +1040,58 @@ export const useFileStore = defineStore('file', () => {
     activeAvcTrackIndex.value = trackIndex
   }
 
+  /** MKV only: open a SUPPORTED audio track as its format's scope
+   *  (the zip-inner pattern): an Opus track becomes an OpusFileModel
+   *  whose packets are the track's blocks at their file byte ranges —
+   *  the Audio tab and the whole opus machinery serve it unchanged.
+   *  Any open video-sample scope drops first (the tracks' scopes are
+   *  exclusive — the timeline shows one payload at a time). */
+  function openMkvAudioTrack(trackIndex: number): void {
+    const m = model.value
+    if (m?.kind !== 'mkv') return
+    const track = m.tracks[trackIndex]
+    if (!track) return
+    avcDecodeToken++
+    avcDecodeProgress.value = null
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+    activeMkvAudioTrackIndex.value = trackIndex
+    // A different track's opus machinery must not leak into this
+    // scope: the stream decode is bound to ONE container.
+    if (activeMediaTrackScope.value) {
+      opusDecode.value = null
+      activeOpusSegment.value = null
+      activeOpusScope.value = null
+      opusDecodeVersion.value++
+    }
+    try {
+      if (track.codecId === 'A_OPUS') {
+        activeMediaTrackScope.value = mkvOpusModel(m, track, bytes.value!)
+      } else {
+        throw new Error(`the ${track.codec.label} audio track cannot be decoded yet (${track.codecId})`)
+      }
+      avcOpenError.value = null
+    } catch (error) {
+      activeMediaTrackScope.value = null
+      avcOpenError.value = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /** MKV only: close the audio-track scope — back to the container. */
+  function closeMkvAudioTrack(): void {
+    if (!activeMediaTrackScope.value) return
+    activeMediaTrackScope.value = null
+    activeMkvAudioTrackIndex.value = -1
+    opusDecode.value = null
+    activeOpusSegment.value = null
+    activeOpusScope.value = null
+    opusDecodeVersion.value++
+  }
+
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
    *  the current scope path, most general first. The LAST crumb is
    *  where you are; clicking an earlier one pops the scope. */
@@ -954,15 +1101,36 @@ export const useFileStore = defineStore('file', () => {
     const crumbs: { label: string; level: 'file' | 'container' | 'track' | 'sample'; sampleIndex: number }[] = [
       { label: m.fileName, level: 'file', sampleIndex: -1 },
     ]
-    if (m.kind === 'mp4') {
-      const track = activeAvcVideoTrack.value?.track
+    if (m.kind === 'mkv' && activeMediaTrackScope.value) {
+      // The AUDIO track scope: one track crumb (clicking the file
+      // crumb closes it — the ScopeTrail's navigate handles that).
+      const track = m.tracks[activeMkvAudioTrackIndex.value]
       if (track) {
-        const codec = mp4SampleEntryCodec(track.sampleType)
         crumbs.push({
-          label: `${track.handler === 'vide' ? 'Video' : 'Audio'} track #${track.id} (${codec.label})`,
+          label: `${track.trackType === 'video' ? 'Video' : track.trackType} track #${track.trackNumber} (${track.codec.label})`,
           level: 'track',
           sampleIndex: -1,
         })
+      }
+      return crumbs
+    }
+    if (m.kind === 'mp4' || m.kind === 'mkv') {
+      const track = activeAvcVideoTrack.value?.track
+      if (track) {
+        if (m.kind === 'mp4' && 'sampleType' in track) {
+          const codec = mp4SampleEntryCodec(track.sampleType)
+          crumbs.push({
+            label: `${track.handler === 'vide' ? 'Video' : 'Audio'} track #${track.id} (${codec.label})`,
+            level: 'track',
+            sampleIndex: -1,
+          })
+        } else if (m.kind === 'mkv' && 'codec' in track) {
+          crumbs.push({
+            label: `${track.trackType === 'video' ? 'Video' : track.trackType} track #${track.trackNumber} (${track.codec.label})`,
+            level: 'track',
+            sampleIndex: -1,
+          })
+        }
         if (activeAvcSampleIndex.value >= 0) {
           crumbs.push({ label: `sample ${activeAvcSampleIndex.value + 1}`, level: 'sample', sampleIndex: activeAvcSampleIndex.value })
         }
@@ -973,10 +1141,17 @@ export const useFileStore = defineStore('file', () => {
 
   const avcVideoTracks = computed(() => {
     const m = model.value
-    if (m?.kind !== 'mp4') return []
-    return m.tracks
-      .map((t, i) => ({ track: t, index: i }))
-      .filter(({ track }) => track.handler === 'vide' && !!track.avcC)
+    if (m?.kind === 'mp4') {
+      return m.tracks
+        .map((track, index) => ({ track, index, container: m }))
+        .filter(({ track }) => track.handler === 'vide' && !!track.avcC)
+    }
+    if (m?.kind === 'mkv') {
+      return m.tracks
+        .map((track, index) => ({ track, index, container: m }))
+        .filter(({ track }) => track.trackType === 'video' && !!track.avcC && track.codec.supported)
+    }
+    return []
   })
   /** MP4/AVC only: the ACTIVE video track (the sidebar's selection;
    *  defaults to the first). Clamped at read time so a file change
@@ -1141,6 +1316,7 @@ export const useFileStore = defineStore('file', () => {
     isWebp,
     isLossyWebp,
     isMp4,
+    isMkv,
     avcTrackPresent,
     isLossyWebpWithAlpha,
     flacSegmentSize,
@@ -1169,6 +1345,10 @@ export const useFileStore = defineStore('file', () => {
     avcVideoTracks,
     activeAvcVideoTrack,
     selectAvcTrack,
+    openMkvAudioTrack,
+    closeMkvAudioTrack,
+    activeMediaTrackScope,
+    activeMkvAudioTrackIndex,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

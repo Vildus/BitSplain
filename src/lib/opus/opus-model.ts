@@ -4,7 +4,7 @@
  * machinery), like FLAC's segments.
  */
 import type { DecodeStep } from '../steps'
-import { parseOpusContainer, type OpusContainer } from './decode-opus'
+import { type OpusHeadInfo, parseOpusContainer, type OpusContainer } from './decode-opus'
 import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { CeltFrameResult } from './celt/frame'
 
@@ -32,6 +32,40 @@ export interface OpusPacketModel {
 
 /** Bounded cache of decoded packets (steps are heavy on big files). */
 const PACKET_CACHE_LIMIT = 8
+
+/** Parse the OpusHead's fields from `at` (the magic's start) — the
+ *  shared shape for the Ogg stream's first packet AND the Matroska
+ *  CodecPrivate (which IS an OpusHead; the container revolution's
+ *  adapter feeds it to the same packet decoder). The fields are
+ *  LITTLE-endian (RFC 7845 §5.1). */
+export function parseOpusHeadInfo(bytes: Uint8Array, at: number, size: number): OpusHeadInfo {
+  const headInfo: OpusHeadInfo = {
+    version: 1,
+    channels: 0,
+    preSkip: 0,
+    inputSampleRate: 48000,
+    outputGain: 0,
+    mappingFamily: 0,
+  }
+  if (size < 19) return headInfo
+  headInfo.version = bytes[at + 8]!
+  headInfo.channels = bytes[at + 9]!
+  headInfo.preSkip = bytes[at + 10]! | (bytes[at + 11]! << 8)
+  headInfo.inputSampleRate =
+    (bytes[at + 12]! | (bytes[at + 13]! << 8) | (bytes[at + 14]! << 16) | (bytes[at + 15]! << 24)) >>> 0
+  headInfo.outputGain = (bytes[at + 16]! | (bytes[at + 17]! << 8)) << 16 >> 16
+  headInfo.mappingFamily = bytes[at + 18]!
+  if (headInfo.mappingFamily === 1 || headInfo.mappingFamily === 2) {
+    if (size >= 21) {
+      headInfo.streamCount = bytes[at + 19]!
+      headInfo.coupledCount = bytes[at + 20]!
+      if (size - 21 >= headInfo.channels) {
+        headInfo.channelMapping = [...bytes.subarray(at + 21, at + 21 + headInfo.channels)]
+      }
+    }
+  }
+  return headInfo
+}
 
 /** Decode the container (cheap — no audio decoding). */
 export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {

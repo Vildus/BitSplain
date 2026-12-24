@@ -20,7 +20,13 @@ import {
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const model = computed(() => (fileStore.model?.kind === 'opus' ? fileStore.model : null))
+// The opus model in scope: a direct opus file, or an MKV audio
+// track's scope presenting as one (the container revolution).
+const model = computed(() => {
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'opus') return scope
+  return fileStore.model?.kind === 'opus' ? fileStore.model : null
+})
 const decode = computed(() => {
   if (fileStore.scopeKind !== 'opus') return null
   void fileStore.opusDecodeVersion // re-run when the decode grows

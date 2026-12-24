@@ -24,7 +24,9 @@ const crumbs = computed(() => fileStore.scopeTrail)
 function navigateTo(index: number): void {
   if (index >= crumbs.value.length - 1) return
   timeline.pause()
-  fileStore.closeAvcSample()
+  // An mkv audio-track scope pops back to the container too.
+  if (fileStore.activeMediaTrackScope) fileStore.closeMkvAudioTrack()
+  else fileStore.closeAvcSample()
   timeline.goTo(0)
 }
 

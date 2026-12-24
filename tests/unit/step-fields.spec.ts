@@ -82,6 +82,7 @@ describe('stepFields', () => {
         'vp8',
         'mp3Container',
         'mp4Container',
+        'mkvContainer',
         'avcHeader',
         'avc',
         'literal',

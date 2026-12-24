@@ -138,6 +138,11 @@ const mp4Model = computed(() => {
   return m?.kind === 'mp4' ? m : null
 })
 
+const mkvModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mkv' ? m : null
+})
+
 /** The video track's picture-kind mix: "5 I · 1471 P · 595 B" (from
  *  each sample's slice header; sync-only fallback when the peek
  *  failed). */
@@ -905,6 +910,58 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           log walks the tree box by box, field by field; the sidebar's tree mirrors it and
           jumps to any box. Sample decoding (the AVC bitstream inside
           <span class="text-slate-200">mdat</span>) arrives in the next stages.
+        </p>
+      </section>
+    </template>
+
+    <template v-else-if="mkvModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">container</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎬 {{ mkvModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            {{ mkvModel.docType === 'webm' ? 'WebM' : 'MKV' }} (EBML) · DocType
+            {{ mkvModel.docType }} v{{ mkvModel.docTypeVersion }} ·
+            {{ mkvModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">tracks</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ mkvModel.tracks.length }} track{{ mkvModel.tracks.length === 1 ? '' : 's' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            <template v-for="(t, i) in mkvModel.tracks" :key="t.trackNumber">
+              <template v-if="i > 0"> · </template>
+              {{ t.trackType }} ({{ t.codec.label }}),
+              {{ t.samples.length }} samples
+            </template>
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">video</p>
+          <p v-if="mkvModel.tracks.some((t) => t.trackType === 'video' && t.width)" class="mt-1 font-mono text-sm text-emerald-300">
+            {{ mkvModel.tracks.filter((t) => t.trackType === 'video').map((t) => `${t.width}×${t.height}`).join(' · ') }}
+          </p>
+          <p v-else class="mt-1 font-mono text-sm text-slate-500">no video track</p>
+          <p class="text-xs text-slate-500">
+            {{ mkvModel.tracks.filter((t) => t.trackType === 'video' && t.codec.supported).length }} of
+            {{ mkvModel.tracks.filter((t) => t.trackType === 'video').length }} video tracks decodable
+          </p>
+        </div>
+      </section>
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          A Matroska file is a tree of <span class="text-slate-200">EBML elements</span>: every
+          element is a variable-length ID and a variable-length size (the marker bits are the
+          length — a size vint of all ones means "unknown, runs to the parent's end"). The
+          <span class="text-slate-200">Segment</span> holds the movie: the Info and Tracks
+          describe the streams (each track's <span class="text-slate-200">CodecPrivate</span> is
+          the codec's config record — for AVC it IS an avcC, for Opus an OpusHead), and the
+          <span class="text-slate-200">Clusters</span> carry the media as timestamped Blocks.
+          The step log walks the framing element by element, one step per Cluster — its blocks
+          are the tracks' samples, listed in the sidebar and decodable per track.
         </p>
       </section>
     </template>

@@ -1450,6 +1450,13 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('field', step.field)
       push('value', typeof step.value === 'number' ? step.value.toLocaleString() : step.value)
       break
+    case 'mkv:element':
+      push('element', step.elementName)
+      push('EBML id', `0x${step.elementId.toString(16)}`)
+      push('payload size', `${step.size.toLocaleString()} B`)
+      push('depth', step.depth)
+      if (step.value !== undefined) push('value', step.value.toLocaleString())
+      break
     case 'webp:anim':
       push('background', `rgba(${step.background.join(', ')})`)
       push('loop', step.loopCount === 0 ? 'forever' : `${step.loopCount}×`)

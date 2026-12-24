@@ -5,7 +5,8 @@
  * (SPS/PPS + the NAL length size) is carried for it.
  */
 import type { DecodeStep } from '../steps'
-import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track } from './decode-mp4'
+import { decodeMp4Steps, type Mp4BoxNode, type Mp4Container, type Mp4Sample, type Mp4Track, type Mp4AvcC } from './decode-mp4'
+import type { MkvFileModel } from '../mkv/mkv-model'
 import { splitNals, nalStep } from '../avc/nal'
 import { parseSlice, type AvcSliceHeader } from '../avc/slice'
 import type { AvcMb } from '../avc/mb-layer'
@@ -196,7 +197,7 @@ interface AvcSequenceState {
   longTerm: Map<number, AvcSeqFrame>
 }
 
-const sequences = new WeakMap<Mp4Track, AvcSequenceState>()
+const sequences = new WeakMap<object, AvcSequenceState>()
 
 /** One frame of the metadata simulation (the lazy-open machinery):
  *  everything needed to DECODE the frame on demand without decoding
@@ -247,7 +248,7 @@ interface AvcSim {
   walkedTo: number
 }
 
-const sims = new WeakMap<Mp4Track, AvcSim>()
+const sims = new WeakMap<object, AvcSim>()
 
 /** The picture cache cap: decoded reference pictures (luma+chroma+
  *  the motion field) are the app's biggest per-frame allocation, and
@@ -425,10 +426,10 @@ function applyMmco(state: AvcSequenceState, currPicNum: number, commands: { mmco
 }
 
 export function openAvcSample(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
-  track?: Mp4Track,
+  track?: AvcTrackLike,
 ): { steps: DecodeStep[]; frame: AvcFrameModel } {
   const t = avcTrackOf(container, track)
   if (!t.avcC) throw new Error('no AVC video track to open samples of')
@@ -733,11 +734,11 @@ export function openAvcSample(
  *  cached. NO step of a silent frame is kept — opening IT re-runs
  *  its decode verbosely (the parity is the consistency check). */
 function decodeFrameSilently(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
   state: AvcSequenceState,
-  track?: Mp4Track,
+  track?: AvcTrackLike,
 ): AvcDecodedFrame {
   const t = avcTrackOf(container, track)
   const sample = t.samples[sampleIndex]!
@@ -875,17 +876,35 @@ function advanceSequenceState(
  *  the frame's active reference lists. The LAZY-OPEN machinery: an
  *  open decodes only the pictures the target actually references
  *  (recursively), not the whole segment. */
+/** The AVC decode's structural view of a track: the config record
+ *  and the sample table — what the decoders read, from ANY container
+ *  (an Mp4Track and an MKV AVC track both satisfy it). */
+export interface AvcSampleLike {
+  byteStart: number
+  size: number
+  /** A random-access point (the mp4 sync flag / the Matroska
+   *  keyframe bit). */
+  sync: boolean
+}
+
+export interface AvcTrackLike {
+  /** The config record — the AVC functions throw their named error
+   *  when a track reaches them without one. */
+  avcC?: Mp4AvcC
+  samples: AvcSampleLike[]
+}
+
 /** The AVC track a decode serves: an explicit track (the sidebar's
  *  track selection) or the container's first AVC video track — the
  *  historical single-track behavior. */
-function avcTrackOf(container: Mp4FileModel, track?: Mp4Track): Mp4Track {
+function avcTrackOf(container: Mp4FileModel | MkvFileModel, track?: AvcTrackLike): AvcTrackLike {
   if (track) return track
-  const found = container.videoTrack
-  if (!found) throw new Error('no AVC video track to decode samples of')
+  const found = (container as Mp4FileModel).videoTrack
+  if (!found || !found.avcC) throw new Error('no AVC video track to decode samples of')
   return found
 }
 
-function getSim(container: Mp4FileModel, bytes: Uint8Array, target: number, track?: Mp4Track): Map<number, AvcSimFrame> {
+function getSim(container: Mp4FileModel | MkvFileModel, bytes: Uint8Array, target: number, track?: AvcTrackLike): Map<number, AvcSimFrame> {
   const t = avcTrackOf(container, track)
   const sps = t.avcC!.parsedSps[0]!
   const pps = t.avcC!.parsedPps[0]!
@@ -986,7 +1005,7 @@ function getSim(container: Mp4FileModel, bytes: Uint8Array, target: number, trac
  *  reads picNum/POC only; pixels are read from active slots, which
  *  the simulation's list computation guarantees are covered). */
 function ensureDecoded(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
   sim: Map<number, AvcSimFrame>,
@@ -1032,10 +1051,10 @@ function ensureDecoded(
  * open or re-decode hits it); the CALLER keeps the returned picture
  * alive by reference. */
 export function ensureAvcPicture(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
-  track?: Mp4Track,
+  track?: AvcTrackLike,
 ): AvcDecodedFrame {
   const t = avcTrackOf(container, track)
   const sample = t.samples[sampleIndex]
@@ -1067,10 +1086,10 @@ export function ensureAvcPicture(
  *  genuinely depends on a large ancestry — this makes the dependency
  *  set VISIBLE instead of freezing the UI over it. */
 export function avcReferenceClosure(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
-  track?: Mp4Track,
+  track?: AvcTrackLike,
 ): number[] {
   const t = avcTrackOf(container, track)
   if (!t.avcC) return []
@@ -1115,11 +1134,11 @@ export function avcReferenceClosure(
  *  click handler froze the app for its duration). `onProgress` rides
  *  each finished frame. */
 export async function decodeAvcReferenceClosure(
-  container: Mp4FileModel,
+  container: Mp4FileModel | MkvFileModel,
   bytes: Uint8Array,
   sampleIndex: number,
   onProgress?: (done: number, total: number) => void,
-  track?: Mp4Track,
+  track?: AvcTrackLike,
 ): Promise<void> {
   const t = avcTrackOf(container, track)
   if (!t.avcC) return

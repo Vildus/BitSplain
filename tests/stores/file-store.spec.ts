@@ -134,7 +134,9 @@ describe('fileStore', () => {
                                       ? model.frames.length
                                       : model?.kind === 'mp4'
                                         ? model.boxes.length
-                                        : gzipModel(store).members.length
+                                        : model?.kind === 'mkv'
+                                          ? model.tracks.length
+                                          : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

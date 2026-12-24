@@ -63,7 +63,10 @@ function trackClickable(t: { handler: string; sampleType: string }): boolean {
   return codec.supported && (t.handler === 'vide' || t.handler === 'soun')
 }
 function trackRowClass(t: { handler: string; sampleType: string }, i: number): string {
-  const active = i === fileStore.activeAvcTrackIndex
+  // The row's index is the CONTAINER's track index; the active
+  // comparison is against that same space (activeAvcVideoTrack
+  // carries `.index`, the entry's original track index).
+  const active = i === fileStore.activeAvcVideoTrack?.index
   if (trackClickable(t)) {
     return active
       ? 'border-sky-500 bg-sky-950/40 text-sky-200'
@@ -101,8 +104,10 @@ function openSample(index: number): void {
   if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
 }
 
-const videoSamples = computed(() => fileStore.activeAvcVideoTrack?.track.samples ?? [])
-const activeTimescale = computed(() => fileStore.activeAvcVideoTrack?.track.timescale ?? 0)
+// The Mp4Sidebar serves MP4 files: the active track's samples are
+// Mp4Samples (the mkv tracks get their own sidebar).
+const videoSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as import('@/lib/mp4/decode-mp4').Mp4Sample[] | undefined) ?? [])
+const activeTimescale = computed(() => (fileStore.activeAvcVideoTrack?.track as import('@/lib/mp4/decode-mp4').Mp4Track | undefined)?.timescale ?? 0)
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 
 /** The keyframe commentary for a sample row's tooltip — the

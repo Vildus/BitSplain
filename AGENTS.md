@@ -618,6 +618,54 @@ decision like these is made, append it here AND tell the user (§1.8).
   outright. AREA fills may bake (the mode overlays do); strokes
   may not.
 
+- **The container revolution (the multi-track containers):** MP4 and
+  MKV/WebM present ALL their tracks with codec capability chips
+  (`src/formats/media-codecs.ts`: `CODEC_INFO`, `MediaCodec` — label,
+  kind, `supported`, an honest `note`; the MP4 fourcc and MKV CodecID
+  mappers live there, unmapped ids go through `unknownCodec(id)`,
+  named, never guessed). The sidebar is TRACK-FIRST (tracks, then the
+  selected track's samples) and the `ScopeTrail.vue` bar above the tab
+  area is the ONE breadcrumb (`file › track › sample`) — clicking an
+  earlier crumb pops every later scope; per-sidebar back buttons are
+  gone from the container flows.
+  - **Track-aware decode:** every mp4-model AVC function takes an
+    optional track (`AvcTrackLike` — the structural shape both
+    containers satisfy: an `avcC?` config record + a sample table);
+    sequence/sim caches key on the TRACK object (two AVC tracks must
+    never share sequence state — the WeakMaps key `object` now).
+  - **An inner format scope presents as that format** (the zip-inner
+    pattern): an MKV Opus track's `mkvOpusModel` builds a REAL
+    `OpusFileModel` — the CodecPrivate IS an OpusHead (`parseOpusHeadInfo`,
+    LITTLE-endian per RFC 7845), the packets are the track's blocks at
+    their file byte ranges, `openOpusPacket` machinery unchanged. The
+    scope's kind drives the tabs (`isOpus`/`isFlac` read the SCOPE
+    model); `totalSamples` is a TOC-only estimate (exact, no decode),
+    NOT 0. `activeMediaTrackScope` + `activeMkvAudioTrackIndex` (its
+    own index space — `activeAvcTrackIndex` counts the VIDEO tracks)
+    live in the store; opening one track's scope drops any other's.
+  - **MKV clocks are milliseconds already** — the model normalizes
+    timestamps (cluster timecode + block rel × TimestampScale) so the
+    UI reads one clock; mp4 panels branch on `'timescale' in track`.
+    Block relative timecodes are int16 SIGNED (a B frame composes
+    before its cluster). ffprobe's `-show_packets` is the sample-table
+    oracle (pos = the BLOCK payload start; the frames sit
+    `3 + trackVintLen` bytes later; the demuxer shifts Opus pts back
+    by the CodecDelay — the constant offset IS that shift).
+  - **EBML grammar (the lessons):** a vint's length is the count of
+    LEADING ZEROS of the first byte + 1 (0xff is the 1-byte all-ones
+    form, NOT an 8-byte marker — the canonical 8-byte unknown size is
+    `01 ff ff ff ff ff ff ff`); an 8-byte size vint with a real value
+    once read as "unknown" and swallowed the whole Segment (the
+    unknown check is now EVERY byte being 0xff). EBML lacing sizes 2+
+    are SIGNED deltas (two's complement over the value bits), and all
+    the size vints come BEFORE the packed frames. Real files pin the
+    common shapes; synthetic hand-built EBML pins the exotic ones.
+  - **Framing steps are element-level, one step per CLUSTER** — a
+    real file carries tens of thousands of blocks and a step each
+    would drown the timeline (the mp4 box-level precedent; the sample
+    table is separate). `MkvElement.stepIndex` keys the sidebar tree's
+    jumps; elements deeper than the walk get −1 and don't lie about it.
+
 ---
 
 ## 7. Policies with history behind them

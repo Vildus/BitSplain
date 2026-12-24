@@ -435,6 +435,17 @@ function makeMp4Samples() {
 
 const mp4Samples = makeMp4Samples()
 
+// --- WebM sample (produced by the reference ffmpeg CLI, deterministic) ---
+function makeMkvSamples() {
+  const tmp = join(work, 'mkv')
+  execFileSync('python3', [join(here, 'make-mkv-samples.py'), tmp], { stdio: 'pipe' })
+  return {
+    'webm-vp9-opus': readFileSync(join(tmp, 'webm-sample.webm')),
+  }
+}
+
+const mkvSamples = makeMkvSamples()
+
 // --- 7z samples (created by the reference 7-Zip CLI) ---
 function make7zSamples() {
   const tmp = join(work, '7z')
@@ -716,7 +727,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,

@@ -1,0 +1,120 @@
+/**
+ * The MKV sidebar: the element tree renders and jumps, the track rows
+ * carry codec capability chips (an unsupported VP9 video track is a
+ * badge with a note, the Opus audio track opens its scope), and the
+ * active video track's samples list with keyframes marked.
+ */
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { describe, expect, it } from 'vitest'
+
+import MkvSidebar from '@/components/MkvSidebar.vue'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
+import { getSampleBytes } from '../helpers/sample-bytes'
+
+function setup() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const fileStore = useFileStore()
+  fileStore.loadBytes(getSampleBytes('webm-vp9-opus')!, 'sample-webm.webm')
+  const timeline = useTimelineStore()
+  const viewStore = useViewStore()
+  return { pinia, fileStore, timeline, viewStore }
+}
+
+describe('MkvSidebar', () => {
+  it('shows the file summary, both tracks with their codec chips, and honest capability', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv model')
+    expect(m.error).toBeUndefined()
+    expect(wrapper.text()).toContain('WebM')
+    expect(wrapper.find('[data-testid="mkv-track-0"]').text()).toContain('VP9')
+    expect(wrapper.find('[data-testid="mkv-track-1"]').text()).toContain('Opus')
+    // The VP9 track: unsupported → disabled, no "decodable" claim.
+    const vp9 = wrapper.find('[data-testid="mkv-track-0"]')
+    expect(vp9.attributes('disabled')).toBeDefined()
+    expect(vp9.text()).not.toContain('decodable')
+    // The Opus track: supported → clickable.
+    const opus = wrapper.find('[data-testid="mkv-track-1"]')
+    expect(opus.attributes('disabled')).toBeUndefined()
+    expect(opus.text()).toContain('decodable')
+  })
+
+  it('the element tree renders the framing and a click jumps to a step', async () => {
+    const { pinia, fileStore } = setup()
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv model')
+    // The EBML header and Segment elements are in the tree.
+    expect(wrapper.text()).toContain('EBML header')
+    expect(wrapper.text()).toContain('Segment')
+    // Expanding the Segment reveals Info/Tracks/Cluster rows.
+    const segmentRow = wrapper.findAll('button').find((b) => b.text().startsWith('Segment'))
+    expect(segmentRow).toBeDefined()
+    const segTestid = segmentRow!.attributes('data-testid')!
+    await wrapper.find(`[data-testid="mkv-el-toggle-${segTestid.replace('mkv-el-', '')}"]`).trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('Info')
+    expect(wrapper.text()).toContain('Tracks')
+    expect(wrapper.text()).toContain('Cluster')
+    // Clicking a cluster jumps the timeline to its step.
+    const timeline = useTimelineStore()
+    const cluster = m.elementTree
+      .flatMap((e) => e.children)
+      .find((e) => e.id === 0x1f43b675)
+    expect(cluster).toBeDefined()
+    expect(cluster!.stepIndex).toBeGreaterThanOrEqual(0)
+    const before = timeline.current
+    await wrapper.find(`[data-testid="mkv-el-${cluster!.id}-${cluster!.headerStart}"]`).trigger('click')
+    expect(timeline.current).toBe(cluster!.stepIndex)
+    void before
+  })
+
+  it('opening the Opus audio track presents the opus scope (tabs and steps)', async () => {
+    const { pinia, fileStore, viewStore } = setup()
+    mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    // The click path the sidebar drives: selectTrack → openMkvAudioTrack.
+    fileStore.openMkvAudioTrack(1)
+    viewStore.setTab('audio')
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('opus')
+    expect(fileStore.isOpus).toBe(true)
+    const scope = fileStore.scopeModel
+    expect(scope?.kind).toBe('opus')
+    if (scope?.kind !== 'opus') throw new Error('expected opus scope')
+    expect(scope.container.head.channels).toBe(1)
+    expect(scope.container.audioPackets.length).toBe(201)
+    // The scope's steps are the opus segment walk (an opened segment
+    // replaces the container steps — the mp4 lesson, restated).
+    expect(fileStore.timelineSteps.length).toBeGreaterThan(0)
+    // Closing returns to the container.
+    fileStore.closeMkvAudioTrack()
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('mkv')
+    expect(fileStore.activeMkvAudioTrackIndex).toBe(-1)
+  })
+
+  it('the breadcrumb trail carries the audio-track scope and pops it', async () => {
+    const { pinia, fileStore } = setup()
+    mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    fileStore.openMkvAudioTrack(1)
+    await nextTick()
+    const trail = fileStore.scopeTrail
+    expect(trail.length).toBe(2)
+    expect(trail[0]!.level).toBe('file')
+    expect(trail[1]!.level).toBe('track')
+    expect(trail[1]!.label).toContain('Opus')
+    // Clicking the file crumb closes the scope.
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeTrail.length).toBe(1)
+  })
+})

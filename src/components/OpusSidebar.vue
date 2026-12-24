@@ -8,7 +8,11 @@ import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
+// The opus model in scope: a direct opus file, or an MKV audio
+// track's scope presenting as one (the container revolution).
 const model = computed(() => {
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'opus') return scope
   const m = fileStore.model
   return m?.kind === 'opus' ? m : null
 })
@@ -65,15 +69,21 @@ function closeScope(): void {
         </p>
         <p class="text-[11px] text-slate-600">
           pre-skip {{ model.container.head.preSkip.toLocaleString() }} samples ·
-          gain {{ (model.container.head.outputGain / 256).toFixed(2) }} dB ·
-          {{ model.container.pages.length.toLocaleString() }} pages
-          <span :class="model.container.pages.every((p) => p.crcOk) ? 'text-emerald-500' : 'font-bold text-red-400'">
-            {{
-              model.container.pages.every((p) => p.crcOk)
-                ? '· CRCs ✓'
-                : `· ${model.container.pages.filter((p) => !p.crcOk).length} CRC failures`
-            }}
-          </span>
+          gain {{ (model.container.head.outputGain / 256).toFixed(2) }} dB
+          <!-- An MKV track scope has NO Ogg pages (the packets come
+               from Matroska blocks) — the page line stays absent
+               rather than showing a lying "0 pages · CRCs ✓". -->
+          <template v-if="model.container.pages.length > 0">
+            · {{ model.container.pages.length.toLocaleString() }} pages
+            <span :class="model.container.pages.every((p) => p.crcOk) ? 'text-emerald-500' : 'font-bold text-red-400'">
+              {{
+                model.container.pages.every((p) => p.crcOk)
+                  ? '· CRCs ✓'
+                  : `· ${model.container.pages.filter((p) => !p.crcOk).length} CRC failures`
+              }}
+            </span>
+          </template>
+          <template v-else> · Matroska track packets (no Ogg pages)</template>
         </p>
         <p v-if="model.error" class="mt-1 rounded bg-red-950 px-1.5 py-0.5 text-[10px] text-red-400">
           {{ model.error }}

@@ -31,6 +31,7 @@ export type StepCategory =
   | 'lz4Container'
   | 'webpContainer'
   | 'mp4Container'
+  | 'mkvContainer'
   | 'avcHeader'
   | 'avc'
   | 'vp8Header'
@@ -2583,6 +2584,23 @@ export interface Mp4BoxStep extends StepBase {
   container: boolean
 }
 
+/** One Matroska/EBML element (MKV/WebM) — a master element or a
+ *  leaf field of the framing walk. Clusters emit ONE step (their
+ *  blocks live in the tracks' sample tables). */
+export interface MkvElementStep extends StepBase {
+  type: 'mkv:element'
+  /** The raw EBML element ID (marker bits kept). */
+  elementId: number
+  /** The element's human name, e.g. 'Segment' or 'SimpleBlock'. */
+  elementName: string
+  /** Payload size in bytes (header excluded). */
+  size: number
+  /** Nesting depth (0 = top level). */
+  depth: number
+  /** The leaf's unsigned value (fields of ≤ 8 bytes; else absent). */
+  value?: number
+}
+
 /** One AVC NAL unit (a length-prefixed chunk of the sample's data). */
 export interface AvcNalStep extends StepBase {
   type: 'avc:nal'
@@ -3481,6 +3499,7 @@ export type DecodeStep =
   | WebpFrameStep
   | Mp4BoxStep
   | Mp4FieldStep
+  | MkvElementStep
   | AvcNalStep
   | AvcFieldStep
   | AvcMbStep
@@ -3550,6 +3569,7 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   lz4Container: 'lz4 container',
   webpContainer: 'webp container',
   mp4Container: 'mp4 container',
+  mkvContainer: 'mkv container',
   avcHeader: 'avc header',
   avc: 'avc macroblocks',
   vp8Header: 'vp8 header',

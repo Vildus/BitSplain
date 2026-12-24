@@ -982,35 +982,44 @@ video track).
   trail carries the codec's registry label
   (`Video track #1 (H.264 / AVC)`).
 
-### Stage 2 — MKV/WebM
+### Stage 2 — MKV/WebM — LANDED
 
-- **EBML/Matroska parser** (`src/lib/mkv/`, NEW): the box-walk step
-  style (`mkv:element`) — EBML header (the `0x1A45DFA3` magic;
-  DocType webm/matroska), Segment → Info (TimestampScale, Duration),
-  Tracks (TrackEntry: number, type, CodecID, CodecPrivate, name/
-  language), Cluster → Timecode + SimpleBlock/BlockGroup with xiph/
-  fixed lacing expanded, Cues/SeekHead skimmed. Exotics rejected by
-  name (attachments, chapters, tags, encrypted, multi-segment).
-  Sample tables built from clusters (the fragmented-mp4 precedent):
-  byte ranges + timestamps + keyframe flags per track.
-- **CodecPrivate gold**: Matroska's AVC CodecPrivate IS an avcC
-  record (splitNals + the whole AVC walk work unchanged); Opus
-  CodecPrivate IS OpusHead. A supported track's decode produces a
-  real format model stored as an active-track scope (the zip
-  `inner` pattern) — the tabs (Audio for Opus, Image/Motion for
-  AVC) dispatch on it, the trail gains the track level, and
-  `file › WebM › Audio track (Opus)` navigates back.
-- **The headline demo**: a WebM with AV1 video (unsupported chip)
-  and Opus audio (clickable → the existing Opus decoder runs on the
-  MKV track's packets — `openOpusPacket` unchanged: packets are byte
-  ranges in the file, the head comes from CodecPrivate).
-- **Corpus + fixture**: ffmpeg-generated webm fixtures (VP9 or AV1
-  + Opus), the ffprobe oracle; a small frozen webm for e2e.
+- **EBML/Matroska parser** (`src/lib/mkv/mkv-model.ts`): the
+  `mkv:element` step style — EBML header (DocType webm/matroska),
+  Segment → Info (TimestampScale, Duration) → Tracks (TrackEntry:
+  number, type, CodecID, CodecPrivate, name/language, Video/Audio),
+  Clusters as ONE framing step each (their blocks live in the sample
+  table). Sample tables built from the clusters (the fragmented-mp4
+  precedent): byte ranges + ms timestamps + keyframe flags, lacing
+  (xiph/fixed/EBML) expanded to per-frame ranges, block relative
+  timecodes read SIGNED. Unknown-size and 8-byte size vints handled
+  (the 0xff-everywhere regression pinned by a synthetic test).
+- **CodecPrivate gold**: the AVC CodecPrivate parses as avcC through
+  `parseAvcCRecord` (reused byte-for-byte) — `openAvcSample` already
+  serves an MKV track (AvcTrackLike); the Opus CodecPrivate IS an
+  OpusHead (`parseOpusHeadInfo`, LE) and `mkvOpusModel` builds a real
+  OpusFileModel whose packets are the blocks' byte ranges — the whole
+  opus machinery (segment decode, EC steps, Audio tab) serves it
+  unchanged, `totalSamples` estimated exactly from the TOCs.
+- **The headline demo**: the frozen `sample-webm.webm` (VP9 video
+  chip honestly unsupported + Opus audio clickable into the full
+  Audio tab), e2e-tested through the sidebar, the trail and the
+  scope pop.
+- **Corpus** (`scripts/make-mkv-corpus.py`): webm-vp9-opus,
+  mkv-avc-opus (B frames — the signed timecodes + the I/P/B peeks
+  verified), mkv-two-video (the track-first multi-track shape); the
+  ffprobe `-show_packets` oracle pins every sample table packet for
+  packet (pos/size/keyframe/pts). 16 unit + 4 component tests, the
+  mkv e2e.
 
 ### Stage 3 — the remaining wiring (each verified independently)
 
-- H.264-in-MKV (the avcC reuse — possibly within stage 2 if it
-  stays small, else its own commit).
+- H.264-in-MKV: the avcC reuse is LANDED at the model level
+  (`openAvcSample` serves an MKV track; the corpus's mkv-avc-opus
+  opens sample 0 through the mp4 machinery and decodes 96×64) — the
+  remaining work is the UI end-to-end pass (sidebar sample list on a
+  real MKV-AVC file, the Image/Motion/Playback tabs against an MKV
+  scope) + a frozen sample + e2e.
 - FLAC-in-MKV (`'fLaC' + CodecPrivate + frames` reconstructs a
   native FLAC stream for the existing decoder) and FLAC-in-MP4
   (the `fLaC` sample entry).

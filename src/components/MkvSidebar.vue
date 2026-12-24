@@ -1,0 +1,275 @@
+<script setup lang="ts">
+/**
+ * The MKV/WebM sidebar: the EBML element tree (expandable, the
+ * MP4-box-tree pattern), a TRACK-FIRST section with codec capability
+ * chips (the container revolution), and the active video track's
+ * sample list. Clicking a supported video track selects it; clicking
+ * a supported AUDIO track (Opus) opens it as its format's scope (the
+ * zip-inner pattern) — the Audio tab serves the track's packets.
+ */
+import { computed, ref } from 'vue'
+
+import MkvElementRow from '@/components/MkvElementRow.vue'
+import type { MkvElement, MkvSample, MkvTrack } from '@/lib/mkv/mkv-model'
+import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
+
+const fileStore = useFileStore()
+const timeline = useTimelineStore()
+const viewStore = useViewStore()
+
+const model = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'mkv' ? m : null
+})
+
+/** Which elements are expanded (by "depth:path" key; top level open). */
+const expanded = ref(new Set<string>())
+function toggle(key: string): void {
+  const next = new Set(expanded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expanded.value = next
+}
+
+/** Clicking an element jumps the timeline to its step. */
+function goToElement(el: MkvElement): void {
+  if (el.stepIndex >= 0) {
+    timeline.pause()
+    timeline.goTo(el.stepIndex)
+  }
+}
+
+const durationSec = computed(() => {
+  const m = model.value
+  if (!m) return 0
+  if (m.durationMs !== undefined) return m.durationMs / 1000
+  // No Duration element: the last sample's timestamp + duration.
+  let last = 0
+  for (const t of m.tracks) {
+    const s = t.samples[t.samples.length - 1]
+    if (s) last = Math.max(last, s.timeStart + s.duration)
+  }
+  return last / 1000
+})
+
+/** The codec chip's classes (the registry's capability view). */
+function codecChipClass(t: MkvTrack): string {
+  return t.codec.supported
+    ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
+    : 'border-slate-700 bg-slate-900 text-slate-400'
+}
+/** Video rows: is this the ACTIVE video track? */
+function isVideoActive(i: number): boolean {
+  return fileStore.activeAvcVideoTrack?.index === i
+}
+/** Click behavior per track kind: a supported VIDEO track selects
+ *  (the samples list + player follow); a supported AUDIO track opens
+ *  its format's scope; unsupported tracks don't get here. */
+function trackClickable(t: MkvTrack): boolean {
+  if (!t.codec.supported) return false
+  return t.trackType === 'video' || t.trackType === 'audio'
+}
+function trackRowClass(t: MkvTrack, i: number): string {
+  const active = t.trackType === 'audio' ? fileStore.activeMkvAudioTrackIndex === i : isVideoActive(i)
+  if (trackClickable(t)) {
+    return active
+      ? 'border-sky-500 bg-sky-950/40 text-sky-200'
+      : 'border-slate-700 text-slate-300 hover:border-sky-600 hover:bg-slate-800/40'
+  }
+  return 'border-slate-800 text-slate-500'
+}
+function trackTooltip(t: MkvTrack): string {
+  if (t.codec.supported) {
+    if (t.trackType === 'video') {
+      return `track #${t.trackNumber} — ${t.codec.label}, decodable: click to select it (its samples open below, the player plays it)`
+    }
+    return `track #${t.trackNumber} — ${t.codec.label}, decodable: click to open its decode (the Audio tab walks its packets)`
+  }
+  return `track #${t.trackNumber} — ${t.codec.label}: ${t.codec.note ?? 'not decodable'}`
+}
+function trackDurationSec(t: MkvTrack): number {
+  if (t.samples.length === 0) return 0
+  const last = t.samples[t.samples.length - 1]!
+  return (last.timeStart + last.duration) / 1000
+}
+
+function selectTrack(i: number): void {
+  const t = model.value?.tracks[i]
+  if (!t) return
+  timeline.pause()
+  if (t.trackType === 'audio') {
+    fileStore.openMkvAudioTrack(i)
+    viewStore.setTab('audio')
+  } else {
+    fileStore.selectAvcTrack(i)
+  }
+  timeline.goTo(0)
+}
+
+function openSample(index: number): void {
+  timeline.pause()
+  fileStore.openAvcSampleAt(index)
+  // Jump to the sample's first step — only if the open succeeded
+  // (a failure keeps the timeline where it is; the error banner says why).
+  if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
+}
+
+// The active video track's samples (an MKV's are MkvSamples; the
+// timestamps are milliseconds already).
+const videoSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as MkvSample[] | undefined) ?? [])
+const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
+
+function fmtTime(ms: number): string {
+  return (ms / 1000).toFixed(2)
+}
+
+/** The keyframe commentary for a sample row's tooltip. */
+function keyframeNote(s: { idr: boolean; sync: boolean }): string {
+  if (s.idr && s.sync) return ' · a keyframe SimpleBlock — an IDR, a clean random-access point'
+  if (s.idr) return ' · an IDR not marked keyframe by the muxer'
+  if (s.sync) return ' · marked keyframe by the muxer, but the bitstream slice is not an IDR'
+  return ''
+}
+
+/** The picture kinds (I/P/B — the sidebar's letters). */
+const KIND_COLORS: Record<AvcSliceKind, string> = {
+  I: 'text-sky-400',
+  P: 'text-slate-300',
+  B: 'text-violet-300',
+  SP: 'text-slate-300',
+  SI: 'text-slate-300',
+}
+/** "5 I · 1471 P · 595 B" for the header line. */
+const kindSummary = computed(() => {
+  const counts = new Map<AvcSliceKind, number>()
+  let unknown = 0
+  for (const s of videoSamples.value) {
+    if (s.sliceKind) counts.set(s.sliceKind, (counts.get(s.sliceKind) ?? 0) + 1)
+    else unknown++
+  }
+  const parts: string[] = []
+  for (const kind of ['I', 'P', 'B', 'SP', 'SI'] as const) {
+    const n = counts.get(kind)
+    if (n) parts.push(`${n.toLocaleString()} ${kind}`)
+  }
+  if (unknown) parts.push(`${unknown.toLocaleString()} ?`)
+  return parts.join(' · ')
+})
+
+/** The open/container error: the STORE's ref carries errors set after
+ *  the model loaded; the model's own field carries parse-time errors. */
+const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ?? null)
+</script>
+
+<template>
+  <nav data-testid="mkv-sidebar" class="space-y-4 p-3 text-xs" aria-label="File structure">
+    <template v-if="model">
+      <section v-if="openError">
+        <p class="rounded border border-rose-900 bg-rose-950/30 p-2 text-[11px] leading-relaxed text-rose-300" data-testid="mkv-open-error">
+          {{ openError }}
+        </p>
+      </section>
+      <section>
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">file</h3>
+        <p class="text-slate-300">
+          {{ model.docType === 'webm' ? 'WebM' : 'MKV' }} · DocType {{ model.docType }} v{{ model.docTypeVersion }}
+          <span class="text-slate-500">· {{ model.tracks.length }} track{{ model.tracks.length === 1 ? '' : 's' }} ·
+            {{ durationSec.toFixed(2) }} s</span>
+        </p>
+      </section>
+
+      <section>
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">element tree</h3>
+        <ul class="space-y-0.5 font-mono text-[11px]">
+          <template v-for="el in model.elementTree" :key="el.id + ':' + el.headerStart">
+            <MkvElementRow
+              :element="el"
+              :parent-key="''"
+              :expanded="expanded"
+              :depth="0"
+              @toggle="toggle"
+              @go-to="goToElement"
+            />
+          </template>
+        </ul>
+      </section>
+
+      <!-- The TRACKS section (the container revolution): one row per
+           track — codec chip with the supported/unsupported badge,
+           duration, sample count. A supported video track selects;
+           a supported audio track opens its format's scope; an
+           unsupported one is a badge with an honest note, never a
+           silent skip. -->
+      <section v-if="model.tracks.length">
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">tracks</h3>
+        <ul class="space-y-1">
+          <li v-for="(t, i) in model.tracks" :key="t.trackNumber">
+            <button
+              type="button"
+              class="w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors"
+              :class="trackRowClass(t, i)"
+              :data-testid="`mkv-track-${i}`"
+              :title="trackTooltip(t)"
+              :disabled="!trackClickable(t)"
+              @click="selectTrack(i)"
+            >
+              <span class="text-slate-300">#{{ t.trackNumber }} · {{ t.trackType }}</span>
+              <span
+                class="ml-1.5 rounded px-1 py-0.5 text-[10px]"
+                :class="codecChipClass(t)"
+              >{{ t.codec.label }}</span>
+              <span v-if="trackClickable(t)" class="text-slate-500"> · decodable</span>
+              <span class="text-slate-500"> · {{ trackDurationSec(t).toFixed(2) }} s · {{ t.samples.length.toLocaleString() }} sample{{ t.samples.length === 1 ? '' : 's' }}</span>
+              <span v-if="t.width"> · {{ t.width }}×{{ t.height }}</span>
+              <span v-else-if="t.sampleRate"> · {{ t.sampleRate.toLocaleString() }} Hz · {{ t.channels }} ch</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section v-if="videoSamples.length">
+        <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">video samples</h3>
+        <p class="mb-1 text-slate-500">
+          {{ videoSamples.length.toLocaleString() }} samples · {{ kindSummary || `${syncCount} keyframes` }}
+          — click any sample to open its decode
+        </p>
+        <ul class="max-h-72 space-y-0.5 overflow-y-auto">
+          <li v-for="s in videoSamples" :key="s.index">
+            <!-- AMBER marks the sample you are looking at (the Motion
+                 tab's "this picture" language); sky stays reserved for
+                 keyframes. -->
+            <button
+              type="button"
+              class="block w-full rounded border px-2 py-1 text-left font-mono text-[11px] transition-colors"
+              :class="[
+                s.index === fileStore.activeAvcSampleIndex
+                  ? 'border-amber-600 bg-amber-950/40 text-amber-200'
+                  : s.idr
+                    ? 'border-sky-800 bg-sky-950/30 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+                    : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
+              ]"
+              :data-testid="`mkv-sample-${s.index}`"
+              :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
+              @click="openSample(s.index)"
+            >
+              <!-- A PERMANENT marker slot (never appears/disappears —
+                   the row must not shift when selected, §4.2). -->
+              <span
+                class="mr-0.5 inline-block w-3 text-center text-amber-400"
+                :class="s.index === fileStore.activeAvcSampleIndex ? '' : 'opacity-0'"
+              >▸</span>{{ s.index + 1 }}
+              <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
+              <span v-else-if="s.sync" class="text-sky-400">· I</span>
+              <span v-else class="text-slate-500">· inter</span>
+              · {{ fmtTime(s.timeStart) }}s ·
+              {{ s.size.toLocaleString() }} B
+            </button>
+          </li>
+        </ul>
+      </section>
+    </template>
+  </nav>
+</template>
