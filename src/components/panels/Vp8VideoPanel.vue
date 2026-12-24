@@ -19,7 +19,7 @@ import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YM
 import { blendVp8MbOverlay, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
-import { gainToSlider, lumaDelta, sliderToGain, tintFor } from '@/lib/residual-view'
+import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -101,25 +101,31 @@ const VIEW_TOOLTIPS: Record<LossyView, string> = {
   idct: 'the reconstruction before the loop filter (the prediction inputs)',
 }
 
-// ---- The residual gain (the shared §4.1 control: auto parks the
-//      slider at the auto gain's position) ----
+// ---- The residual gain: the CANONICAL control, copied from the
+//      PNG/WebP panels — the shared auto-gain math, the thumb parked
+//      at the auto gain's position while auto is active (the thumb
+//      shows the truth; a default center position is a lie), the
+//      active auto button carrying the fill. ----
 const gainIsAuto = ref(true)
 const gainSlider = ref(50)
 const residualGainAuto = computed(() => {
   const res = lossyViews.value?.residualRgba
   if (!res) return 1
-  let sum = 0
-  let count = 0
-  for (let i = 0; i < res.length; i += 4) {
-    const d = lumaDelta(res[i]!, res[i + 1]!, res[i + 2]!)
-    sum += d * d
-    count++
-  }
-  if (count === 0) return 1
-  return Math.max(1, Math.min(40, Math.sqrt(sum / count) > 0 ? 24 / Math.sqrt(sum / count) : 1))
+  return residualAutoGain(res.length / 4, (i) =>
+    lumaDelta(res[i * 4]!, res[i * 4 + 1]!, res[i * 4 + 2]!),
+  )
 })
 const residualGain = computed(() =>
   gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value),
+)
+// The thumb always shows the truth: while auto is active (including
+// on first opening a residual view), park it at the auto gain.
+watch(
+  residualGainAuto,
+  (auto) => {
+    if (gainIsAuto.value) gainSlider.value = gainToSlider(auto)
+  },
+  { immediate: true },
 )
 function useAutoGain(): void {
   gainIsAuto.value = true
@@ -308,40 +314,65 @@ const kindSummary = computed(() => {
       </div>
     </div>
 
-    <!-- The toolbar: the view switcher RIGHT-aligned (§4.3), with the
-         residual controls appearing LEFT of the stable buttons. -->
+    <!-- The toolbar: ONE right-aligned group (§4.2) — the
+         conditional residual controls grow to the LEFT of the stable
+         view chips, which never move: (slider · auto) — (error/raw
+         switcher) — the view chips. The controls are the canonical
+         PNG/WebP set, copy-for-copy. -->
     <div class="flex items-center gap-2">
-      <template v-if="view === 'residual' && lossyViews">
-        <template v-if="residualMode === 'error'">
-          <input
-            v-model.number="gainSlider"
-            type="range"
-            min="0"
-            max="100"
-            class="w-20"
-            data-testid="vp8-residual-gain"
-            title="amplify the error tint"
-            @input="gainIsAuto = false"
-          />
-          <button
-            type="button"
-            class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 transition-colors hover:bg-slate-800"
-            data-testid="vp8-residual-gain-auto"
-            @click="useAutoGain()"
+      <div class="ml-auto flex items-center gap-1">
+        <template v-if="view === 'residual' && lossyViews">
+          <template v-if="residualMode === 'error'">
+            <input
+              v-model.number="gainSlider"
+              type="range"
+              min="0"
+              max="100"
+              class="w-20"
+              data-testid="residual-gain"
+              :title="`amplify the error tint (currently ×${residualGain.toFixed(1)})`"
+              @input="gainIsAuto = false"
+            />
+            <button
+              type="button"
+              data-testid="residual-gain-auto"
+              class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+              @click="useAutoGain"
+            >
+              auto ×{{ residualGainAuto.toFixed(1) }}
+            </button>
+          </template>
+          <div
+            class="flex items-center overflow-hidden rounded border border-slate-700"
+            data-testid="residual-mode"
           >
-            auto ×{{ residualGainAuto.toFixed(1) }}
-          </button>
+            <button
+              type="button"
+              data-testid="residual-mode-error"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="How wrong the predictions were — the luma delta, amber +/sky −, amplified"
+              @click="residualMode = 'error'"
+            >
+              error
+            </button>
+            <button
+              type="button"
+              data-testid="residual-mode-raw"
+              class="px-1.5 py-0.5 text-[10px] transition-colors"
+              :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+              title="The delta bytes as stored — the academic view (small +δ ≈ black, small −δ ≈ saturated)"
+              @click="residualMode = 'raw'"
+            >
+              raw
+            </button>
+          </div>
         </template>
-        <button
-          type="button"
-          class="rounded border px-2 py-0.5 text-[11px] transition-colors"
-          :class="'border-slate-700 text-slate-400 hover:bg-slate-800'"
-          data-testid="vp8-residual-mode"
-          title="the error tint (how wrong the prediction was) vs the raw delta bytes (what is actually in the stream)"
-          @click="residualMode = residualMode === 'error' ? 'raw' : 'error'"
-        >{{ residualMode === 'error' ? 'error tint' : 'raw' }}</button>
-      </template>
-      <div class="ml-auto flex gap-1">
+        <span v-if="lossyViewsLoading" class="text-[10px] text-slate-500" data-testid="vp8-views-computing">
+          computing the pipeline views…
+        </span>
         <button
           v-for="(label, id) in VIEW_LABELS"
           :key="id"

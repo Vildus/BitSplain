@@ -125,6 +125,51 @@ describe('the VP8 video scope', () => {
     expect(wrapper.find('[data-testid="vp8-overlay-panel"]').classes()).toContain('opacity-30')
   })
 
+  it('the residual controls are the canonical set (the PNG/WebP copy)', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(0)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    // Switch to the residual view; the lazy pipeline compute lands
+    // in a microtask.
+    await wrapper.find('[data-testid="vp8-view-residual"]').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+    // The segmented error/raw switcher — constant labels, never a
+    // single toggle whose text changes.
+    expect(wrapper.find('[data-testid="residual-mode-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="residual-mode-raw"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="residual-mode-error"]').text()).toBe('error')
+    // The gain slider exists and its thumb is PARKED AT THE AUTO
+    // GAIN's position (the truth — a default center position lied).
+    const slider = wrapper.find('[data-testid="residual-gain"]')
+    expect(slider.exists()).toBe(true)
+    const autoBtn = wrapper.find('[data-testid="residual-gain-auto"]')
+    expect(autoBtn.text()).toContain('auto ×')
+    // The thumb shows the truth: it sits at the AUTO gain's slider
+    // position (parsed from the auto button's own label), not at a
+    // default center.
+    const autoGain = Number(autoBtn.text().replace('auto ×', ''))
+    const expectedPos = (100 * Math.log2(autoGain / 0.25)) / 8
+    expect(Math.abs(Number((slider.element as HTMLInputElement).value) - expectedPos)).toBeLessThan(1.5)
+    // The auto button carries the active fill while auto is on.
+    expect(autoBtn.classes()).toContain('bg-sky-600')
+    // The switcher sits in the RIGHT-ALIGNED group: it grows to the
+    // left of the stable view chips, which never move (§4.2).
+    const toolbar = wrapper.find('.ml-auto')
+    expect(toolbar.exists()).toBe(true)
+    const modeIdx = toolbar.html().indexOf('residual-mode')
+    const chipIdx = toolbar.html().indexOf('vp8-view-final')
+    expect(modeIdx).toBeGreaterThan(-1)
+    expect(chipIdx).toBeGreaterThan(modeIdx)
+    // Switching to raw keeps both segments rendered (the switcher
+    // never becomes one button).
+    await wrapper.find('[data-testid="residual-mode-raw"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="residual-mode-error"]').exists()).toBe(true)
+  })
+
   it('the EC tab serves the video scope (the bool coder, not the Opus fallback)', async () => {
     const { pinia, fileStore, timeline } = setup()
     fileStore.openVp8SampleAt(0)
