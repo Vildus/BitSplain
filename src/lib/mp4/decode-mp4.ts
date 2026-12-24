@@ -78,6 +78,11 @@ export interface Mp4Track {
   sampleType: string
   /** The video track's decoder config, when the track is AVC. */
   avcC?: Mp4AvcC
+  /** The FLAC metadata blocks (STREAMINFO first) of a `fLaC` sample
+   *  entry — the dfLa box payload after its version/flags. The
+   *  container revolution's CodecPrivate gold: 'fLaC' + this +
+   *  frames reconstructs the native stream. */
+  flacC?: Uint8Array
   samples: Mp4Sample[]
   /** The PRESENTATION order: sample indices sorted by their
    *  composition timestamp (decode time + the ctts composition
@@ -174,6 +179,7 @@ interface TrackBuilder {
   height: number
   sampleType: string
   avcC?: Mp4AvcC
+  flacC?: Uint8Array
   // Classic sample tables.
   stts: { count: number; delta: number }[]
   stss: number[] // 1-based sample numbers
@@ -439,7 +445,37 @@ export function* decodeMp4Steps(
           container: true,
           description: `Sample description: ${entryType}${entryType === 'avc1' ? ' — an AVC (H.264) video sample entry' : ''}`,
         }
-        if (entryType === 'avc1') {
+        if (entryType === 'fLaC') {
+          if (currentTrack) currentTrack.sampleType = 'fLaC'
+          // An AudioSampleEntry's child boxes follow its 28-byte
+          // audio header (reserved + data ref + the channel/sample
+          // fields + the sample rate) after the box header.
+          let sub = cursor + 8 + 28
+          while (sub + 8 <= entryEnd) {
+            const subSize = be32(bytes, sub)
+            const subType = fourCC(bytes, sub + 4)
+            if (subSize < 8 || sub + subSize > entryEnd) break
+            yield {
+              type: 'mp4:box',
+              category: 'mp4Container',
+              bitStart: sub * 8,
+              bitEnd: (sub + 8) * 8,
+              boxType: subType,
+              size: subSize,
+              byteStart: sub + 8,
+              depth: depth + 2,
+              container: false,
+              description:
+                subType === 'dfLa'
+                  ? 'The FLAC configuration: version/flags, then the STREAMINFO metadata block'
+                  : `Sample entry sub-box ${subType}`,
+            }
+            if (subType === 'dfLa' && currentTrack) {
+              currentTrack.flacC = bytes.slice(sub + 8 + 4, sub + subSize)
+            }
+            sub += subSize
+          }
+        } else if (entryType === 'avc1') {
           const w = be16(bytes, cursor + 32)
           const h = be16(bytes, cursor + 34)
           if (currentTrack) {
@@ -804,6 +840,7 @@ export function* decodeMp4Steps(
         height: t.height,
         sampleType: t.sampleType,
         avcC: t.avcC,
+        flacC: t.flacC,
         samples: t.samples,
         presentationOrder: t.presentationOrder,
       })),

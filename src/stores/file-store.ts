@@ -21,7 +21,7 @@ import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/we
 import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
-import { mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import { flacStreamFromTrack, mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
@@ -295,6 +295,9 @@ export const useFileStore = defineStore('file', () => {
    *  (its OWN index space — activeAvcTrackIndex counts the VIDEO
    *  tracks, a different list). */
   const activeMkvAudioTrackIndex = ref(-1)
+  /** MP4 only: the open FLAC audio track's index in `Mp4FileModel.tracks`
+   *  (the same role activeMkvAudioTrackIndex plays for MKV). */
+  const activeFlacAudioTrackIndex = ref(-1)
   const avcTrackPresent = computed(() => {
     if (isMp4.value) return !!(model.value?.kind === 'mp4' && model.value.videoTrack?.avcC)
     const m = model.value
@@ -327,8 +330,14 @@ export const useFileStore = defineStore('file', () => {
     }
     if (m?.kind === 'mkv') {
       // An opened AUDIO track presents as its format (the zip inner
-      // pattern): the Opus decoder serves the track's packets through
-      // the same Audio tab.
+      // pattern): the Opus/FLAC decoders serve the track's packets
+      // through the same tabs.
+      return activeMediaTrackScope.value ?? m
+    }
+    if (m?.kind === 'mp4' && activeFlacAudioTrackIndex.value >= 0) {
+      // The FLAC-in-MP4 scope (the fLaC sample entry's dfLa metadata
+      // + the sample table's frames): the same shape as the mkv
+      // flac scope.
       return activeMediaTrackScope.value ?? m
     }
     return m
@@ -361,7 +370,11 @@ export const useFileStore = defineStore('file', () => {
       // An open sample REPLACES the container steps (the Opus
       // segment lesson): walking a slice means walking ITS steps, not
       // clicking past every box first. The sidebar's breadcrumb
-      // returns to the container scope.
+      // returns to the container scope. A FLAC audio scope (the fLaC
+      // sample entry) shows its own decode walk.
+      if (activeFlacAudioTrackIndex.value >= 0) {
+        return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
+      }
       return activeAvcSample.value ?? m.steps
     }
     if (m.kind === 'mkv') {
@@ -400,7 +413,13 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (!m) return new Uint8Array(0)
     if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') return m.output
-    if (m.kind === 'mp4') return new Uint8Array(0)
+    if (m.kind === 'mp4') {
+      // A FLAC audio scope's decoded segment is the scope's output;
+      // the video opens have no byte output view.
+      return activeFlacAudioTrackIndex.value >= 0
+        ? activeFlacSegment.value?.pcm ?? new Uint8Array(0)
+        : new Uint8Array(0)
+    }
     if (m.kind === 'mkv') {
       // An opened audio track's decoded segment is the scope's output
       // (the direct-opus behavior); the container and video opens
@@ -483,6 +502,7 @@ export const useFileStore = defineStore('file', () => {
     activeMediaTrackScope.value = null
     activeMediaTrackBytes.value = null
     activeMkvAudioTrackIndex.value = -1
+    activeFlacAudioTrackIndex.value = -1
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
@@ -1201,12 +1221,50 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** MP4 only: open a FLAC audio track as its format's scope (the
+   *  same CodecPrivate gold as MKV: the dfLa metadata + the sample
+   *  table's frames reconstruct a native FLAC stream). The scopes
+   *  are exclusive: an open drops the video sample scopes. */
+  function openMp4FlacAudioTrack(trackIndex: number): void {
+    const m = model.value
+    const raw = bytes.value
+    if (m?.kind !== 'mp4' || !raw) return
+    const track = m.tracks[trackIndex]
+    if (!track || track.sampleType !== 'fLaC' || !track.flacC) return
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+    closeVp8Sample()
+    activeFlacAudioTrackIndex.value = trackIndex
+    try {
+      const built = flacStreamFromTrack(
+        track.flacC,
+        track.samples,
+        raw,
+        `${m.fileName} · track ${track.id}`,
+      )
+      activeMediaTrackBytes.value = built.bytes
+      activeMediaTrackScope.value = built.model
+      activeFlacSegment.value = openFlacSegment(built.bytes, built.model, 0, flacSegmentSize.value)
+      avcOpenError.value = null
+    } catch (error) {
+      activeMediaTrackScope.value = null
+      activeMediaTrackBytes.value = null
+      avcOpenError.value = error instanceof Error ? error.message : String(error)
+    }
+  }
+
   /** MKV only: close the audio-track scope — back to the container. */
   function closeMkvAudioTrack(): void {
     if (!activeMediaTrackScope.value) return
     activeMediaTrackScope.value = null
     activeMediaTrackBytes.value = null
     activeMkvAudioTrackIndex.value = -1
+    activeFlacAudioTrackIndex.value = -1
+    activeFlacAudioTrackIndex.value = -1
     activeFlacSegment.value = null
     opusDecode.value = null
     activeOpusSegment.value = null
@@ -1273,6 +1331,17 @@ export const useFileStore = defineStore('file', () => {
       if (track) {
         crumbs.push({
           label: `${track.trackType === 'video' ? 'Video' : track.trackType} track #${track.trackNumber} (${track.codec.label})`,
+          level: 'track',
+          sampleIndex: -1,
+        })
+      }
+      return crumbs
+    }
+    if (m.kind === 'mp4' && activeFlacAudioTrackIndex.value >= 0) {
+      const track = m.tracks[activeFlacAudioTrackIndex.value]
+      if (track) {
+        crumbs.push({
+          label: `Audio track #${track.id} (FLAC)`,
           level: 'track',
           sampleIndex: -1,
         })
@@ -1498,6 +1567,7 @@ export const useFileStore = defineStore('file', () => {
     activeMediaTrackScope.value = null
     activeMediaTrackBytes.value = null
     activeMkvAudioTrackIndex.value = -1
+    activeFlacAudioTrackIndex.value = -1
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
@@ -1579,12 +1649,14 @@ export const useFileStore = defineStore('file', () => {
     selectAvcTrack,
     selectVp8Track,
     openMkvAudioTrack,
+    openMp4FlacAudioTrack,
     closeMkvAudioTrack,
     openVp8SampleAt,
     closeVp8Sample,
     activeMediaTrackScope,
     activeMediaTrackBytes,
     activeMkvAudioTrackIndex,
+    activeFlacAudioTrackIndex,
     activeVp8SampleModel,
     activeVp8SampleIndex,
     vp8VideoTracks,

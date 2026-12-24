@@ -1047,8 +1047,13 @@ video track).
   remaining work is the UI end-to-end pass (sidebar sample list on a
   real MKV-AVC file, the Image/Motion/Playback tabs against an MKV
   scope) + a frozen sample + e2e.
-- FLAC-in-MKV (`'fLaC' + CodecPrivate + frames` reconstructs a
-  native FLAC stream for the existing decoder) and FLAC-in-MP4
-  (the `fLaC` sample entry).
+- FLAC-in-MKV and FLAC-in-MP4 — LANDED: the CodecPrivate gold
+  (`flacStreamFromTrack`: `'fLaC' + the metadata + frames` into the
+  existing decoder; both muxer marker forms, the last-flag forced),
+  Mp4Track.flacC from the dfLa box, the store's FLAC audio scope
+  (activeMediaTrackBytes + the scope-aware FLAC machinery, the
+  AudioPanel and FlacSidebar scope-aware), both sidebars' audio
+  rows open it, frozen samples + e2e for both containers; the PCM
+  oracle is ffmpeg's raw s16le (byte-exact).
 - AAC becomes clickable the moment the AAC epic lands — the
   registry flip.

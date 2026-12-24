@@ -826,7 +826,32 @@ export function mkvFlacModel(
   track: MkvTrack,
   bytes: Uint8Array,
 ): { model: FlacFileModel; bytes: Uint8Array } {
-  const priv = track.codecPrivate
+  return flacStreamFromTrack(
+    track.codecPrivate,
+    track.samples,
+    bytes,
+    `${mkv.fileName} · track ${track.trackNumber}`,
+  )
+}
+
+/** The structural shape both containers' FLAC tracks satisfy. */
+export interface FlacFrameRange {
+  byteStart: number
+  size: number
+}
+
+/** The CodecPrivate gold for any container: 'fLaC' + the metadata
+ *  blocks (the CodecPrivate) + the frames (independent) → the native
+ *  stream the existing FLAC decoder reads. */
+export function flacStreamFromTrack(
+  priv: Uint8Array | undefined,
+  samples: readonly FlacFrameRange[],
+  bytes: Uint8Array,
+  label: string,
+): { model: FlacFileModel; bytes: Uint8Array } {
+  if (!priv || priv.length < 4 + 34) {
+    throw new Error('the FLAC track carries no CodecPrivate (no STREAMINFO)')
+  }
   if (!priv || priv.length < 4 + 34) {
     throw new Error('the FLAC track carries no CodecPrivate (no STREAMINFO)')
   }
@@ -864,14 +889,14 @@ export function mkvFlacModel(
 
   const metaLen = prefix.length
   let framesLen = 0
-  for (const s of track.samples) framesLen += s.size
+  for (const s of samples) framesLen += s.size
   const out = new Uint8Array(metaLen + framesLen)
   out.set(prefix, 0)
   let o = metaLen
-  for (const s of track.samples) {
+  for (const s of samples) {
     out.set(bytes.subarray(s.byteStart, s.byteStart + s.size), o)
     o += s.size
   }
-  const model = decodeFlac(out, `${mkv.fileName} · track ${track.trackNumber}`)
+  const model = decodeFlac(out, label)
   return { model, bytes: out }
 }

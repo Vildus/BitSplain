@@ -9,9 +9,11 @@ import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 
 import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
+import FlacSidebar from '@/components/FlacSidebar.vue'
 import ScopeTrail from '@/components/ScopeTrail.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
 import { getSampleBytes } from '../helpers/sample-bytes'
 
 function setup() {
@@ -195,5 +197,49 @@ describe('Mp4Sidebar — the tracks section (the container revolution)', () => {
     // container).
     await crumbs[0]!.trigger('click')
     expect(fileStore.activeAvcSampleIndex).toBe(-1)
+  })
+})
+
+describe('Mp4Sidebar — the FLAC audio track (the fLaC sample entry)', () => {
+  function setupFlac() {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(getSampleBytes('mp4-flac')!, 'sample-mp4-flac.mp4')
+    const viewStore = useViewStore()
+    return { pinia, fileStore, viewStore }
+  }
+
+  it('the FLAC chip decodes: clicking the row opens the native FLAC scope', async () => {
+    const { pinia, fileStore, viewStore } = setupFlac()
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mp4') throw new Error('expected mp4')
+    const flacIndex = m.tracks.findIndex((t) => t.sampleType === 'fLaC')
+    expect(flacIndex).toBeGreaterThanOrEqual(0)
+    // The chip claims decodable (the registry's fLaC mapping).
+    const row = wrapper.find(`[data-testid="mp4-track-${flacIndex}"]`)
+    expect(row.text()).toContain('FLAC')
+    expect(row.text()).toContain('decodable')
+    await row.trigger('click')
+    await nextTick()
+    // The scope presents as FLAC (the Audio tab) and the row is active.
+    expect(fileStore.scopeKind).toBe('flac')
+    expect(fileStore.activeFlacAudioTrackIndex).toBe(flacIndex)
+    expect(viewStore.activeTab).toBe('audio')
+    const scope = fileStore.scopeModel
+    expect(scope?.kind).toBe('flac')
+    if (scope?.kind !== 'flac') throw new Error('expected flac scope')
+    expect(scope.container.frames.length).toBeGreaterThan(0)
+    expect(fileStore.activeFlacSegment?.pcm.length).toBeGreaterThan(0)
+    // The FLAC sidebar reads the same scope.
+    const flacSidebar = mount(FlacSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(flacSidebar.text()).toContain('FLAC')
+    // Closing the scope returns to the MP4 container.
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mp4')
+    expect(fileStore.activeFlacAudioTrackIndex).toBe(-1)
   })
 })

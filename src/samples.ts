@@ -329,6 +329,14 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['mkv', 'vp8', 'flac', 'audio', 'container'],
   },
   {
+    id: 'mp4-flac',
+    fileName: 'sample-mp4-flac.mp4',
+    title: 'MP4: AVC video + FLAC audio',
+    description:
+      'An MP4 with a FLAC audio track: the fLaC sample entry carries the dfLa metadata box, and the Audio tab reconstructs the native FLAC stream (CodecPrivate gold) and decodes it — the same machinery the MKV track uses, byte-exact with ffmpeg.',
+    tags: ['mp4', 'avc', 'flac', 'audio', 'container'],
+  },
+  {
     id: 'webp-palette',
     fileName: 'sample-palette.webp',
     title: 'WebP: palette image',

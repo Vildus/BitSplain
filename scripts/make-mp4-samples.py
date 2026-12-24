@@ -41,6 +41,20 @@ def main():
         ],
         check=True,
     )
+    # FLAC in MP4 (the fLaC sample entry: dfLa metadata + the sample
+    # table's frames — the CodecPrivate gold for the container).
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t", "4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "flac", "-sample_fmt", "s16",
+            f"{OUT}/mp4-flac-sample.mp4",
+        ],
+        check=True,
+    )
     print("mp4 samples done")
 
 

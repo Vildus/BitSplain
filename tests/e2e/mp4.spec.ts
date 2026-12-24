@@ -969,3 +969,26 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-play-status')).toContainText('4 pictures decoded')
   })
 })
+
+test.describe('MP4 files — the FLAC audio track (the fLaC sample entry)', () => {
+  test('the FLAC track opens as a native FLAC scope', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp4-flac').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    // The FLAC chip claims decodable; clicking the row opens the
+    // Audio tab with the native FLAC decode (the dfLa gold).
+    await expect(page.getByTestId('mp4-track-1')).toContainText('FLAC')
+    await expect(page.getByTestId('mp4-track-1')).toContainText('decodable')
+    await page.getByTestId('mp4-track-1').click()
+    await expect(page.getByTestId('audio-panel')).toBeVisible()
+    await expect(page.getByTestId('flac-sidebar')).toBeVisible()
+    await expect(page.getByTestId('waveform-canvas')).toBeVisible()
+    // The trail: file › track (the FLAC scope).
+    await expect(page.getByTestId('scope-trail-track-1')).toContainText('FLAC')
+
+    // The file crumb pops back to the MP4 container.
+    await page.getByTestId('scope-trail-file-0').click()
+    await expect(page.getByTestId('mp4-sidebar')).toBeVisible()
+  })
+})

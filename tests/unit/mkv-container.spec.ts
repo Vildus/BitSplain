@@ -24,7 +24,8 @@ import { mkvFormat } from '@/formats/registry'
 import { startOpusStreamDecode, decodeOpusSegment } from '@/lib/opus/decode-pcm'
 import { avcReferenceClosure, ensureAvcPicture, openAvcSample } from '@/lib/mp4/mp4-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
-import { mkvFlacModel } from '@/lib/mkv/mkv-model'
+import { flacStreamFromTrack, mkvFlacModel } from '@/lib/mkv/mkv-model'
+import { decodeMp4 } from '@/lib/mp4/mp4-model'
 import { openFlacSegment } from '@/lib/flac/flac-model'
 
 const dir = ensureCorpus('mkv-corpus', () => {
@@ -409,6 +410,38 @@ describe('mkv FLAC audio (stage 3)', () => {
     expect(() => mkvFlacModel(model, { ...track, codecPrivate: undefined }, bytes)).toThrow(
       /no CodecPrivate/,
     )
+  })
+
+  it('MP4: the fLaC sample entry carries dfLa metadata and the PCM matches', () => {
+    const bytes = readFixture('mp4-avc-flac.mp4')
+    const model = decodeMp4(bytes, 'mp4-avc-flac.mp4')
+    const track = model.tracks.find((t) => t.sampleType === 'fLaC')
+    expect(track).toBeDefined()
+    expect(track!.flacC).toBeDefined()
+    expect(track!.flacC!.length).toBeGreaterThan(34)
+    const built = flacStreamFromTrack(track!.flacC, track!.samples, bytes, 'mp4-flac')
+    expect(built.model.error).toBeUndefined()
+    expect(built.model.container.frames.length).toBe(track!.samples.length)
+    const ref = new Uint8Array(readFileSync(join(dir, 'mp4-avc-flac.pcm')))
+    let pcm = new Uint8Array(0)
+    const size = 4
+    for (let frame = 0; frame < built.model.container.frames.length; frame += size) {
+      const seg = openFlacSegment(built.bytes, built.model, frame, size)
+      expect(seg, `segment at frame ${frame}`).not.toBeNull()
+      const merged = new Uint8Array(pcm.length + seg!.pcm.length)
+      merged.set(pcm)
+      merged.set(seg!.pcm, pcm.length)
+      pcm = merged
+    }
+    expect(pcm.length).toBe(ref.length)
+    let equal = true
+    for (let i = 0; i < pcm.length; i++) {
+      if (pcm[i] !== ref[i]) {
+        equal = false
+        break
+      }
+    }
+    expect(equal, 'the MP4 FLAC reconstruction decodes to the reference PCM').toBe(true)
   })
 })
 

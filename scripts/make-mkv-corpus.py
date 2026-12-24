@@ -176,4 +176,42 @@ streams = subprocess.run(
 with open(f"{OUT}/mkv-two-video.streams.csv", "w") as f:
     f.write(streams)
 
+# MP4: AVC video + FLAC audio (the `fLaC` sample entry: dfLa metadata +
+# the sample table's frames — the same CodecPrivate gold as MKV).
+mp4_flac = "mp4-avc-flac"
+mp4_path = f"{OUT}/{mp4_flac}.mp4"
+subprocess.run(
+    ["ffmpeg", "-y", "-loglevel", "error",
+     "-f", "lavfi", "-i", SRC,
+     "-f", "lavfi", "-i", f"{AUDIO}:duration=4",
+     "-t", "4",
+     "-c:v", "libx264", "-pix_fmt", "yuv420p",
+     "-c:a", "flac", "-sample_fmt", "s16",
+     mp4_path],
+    check=True)
+dump = subprocess.run(
+    ["ffprobe", "-v", "error", "-show_packets", "-of", "json", mp4_path],
+    check=True, capture_output=True, text=True).stdout
+packets = json.loads(dump)["packets"]
+oracle = [
+    {"stream": int(p["stream_index"]), "pos": int(p["pos"]), "size": int(p["size"]),
+     "pts": p.get("pts"), "dts": p.get("dts"), "flags": p.get("flags", "")}
+    for p in packets
+    if p.get("pos") is not None
+]
+with open(f"{OUT}/{mp4_flac}.packets.json", "w") as f:
+    json.dump(oracle, f, indent=1)
+streams = subprocess.run(
+    ["ffprobe", "-v", "error", "-show_entries", "stream=index,codec_name,codec_type",
+     "-of", "csv=p=0", mp4_path],
+    check=True, capture_output=True, text=True).stdout
+with open(f"{OUT}/{mp4_flac}.streams.csv", "w") as f:
+    f.write(streams)
+pcm = subprocess.run(
+    ["ffmpeg", "-v", "error", "-i", mp4_path, "-map", "0:a",
+     "-f", "s16le", "-"],
+    check=True, capture_output=True).stdout
+with open(f"{OUT}/{mp4_flac}.pcm", "wb") as f:
+    f.write(pcm)
+
 print("mkv corpus written to", OUT)

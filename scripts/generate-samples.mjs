@@ -430,6 +430,7 @@ function makeMp4Samples() {
   return {
     'mp4-baseline': readFileSync(join(tmp, 'mp4-sample.mp4')),
     'mp4-cabac': readFileSync(join(tmp, 'mp4-cabac-sample.mp4')),
+    'mp4-flac': readFileSync(join(tmp, 'mp4-flac-sample.mp4')),
   }
 }
 

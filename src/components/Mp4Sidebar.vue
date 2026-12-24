@@ -13,9 +13,11 @@ import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
+const viewStore = useViewStore()
 
 const model = computed(() => {
   const m = fileStore.model
@@ -65,8 +67,11 @@ function trackClickable(t: { handler: string; sampleType: string }): boolean {
 function trackRowClass(t: { handler: string; sampleType: string }, i: number): string {
   // The row's index is the CONTAINER's track index; the active
   // comparison is against that same space (activeAvcVideoTrack
-  // carries `.index`, the entry's original track index).
-  const active = i === fileStore.activeAvcVideoTrack?.index
+  // carries `.index`, the entry's original track index). FLAC audio
+  // tracks carry their own active index.
+  const active = t.handler === 'soun'
+    ? i === fileStore.activeFlacAudioTrackIndex
+    : i === fileStore.activeAvcVideoTrack?.index
   if (trackClickable(t)) {
     return active
       ? 'border-sky-500 bg-sky-950/40 text-sky-200'
@@ -77,6 +82,9 @@ function trackRowClass(t: { handler: string; sampleType: string }, i: number): s
 function trackTooltip(t: { handler: string; sampleType: string; id: number; samples: unknown[] }): string {
   const codec = trackCodec(t)
   if (codec.supported) {
+    if (t.handler === 'soun') {
+      return `track #${t.id} — ${codec.label}, decodable: click to open its decode (the Audio tab)`
+    }
     return `track #${t.id} — ${codec.label}, decodable: click to select it (its samples open below, the player plays it)`
   }
   return `track #${t.id} — ${codec.label}: ${codec.note ?? 'not decodable'}`
@@ -90,8 +98,17 @@ function trackDurationSec(t: { samples: { timeStart: number; duration: number }[
  *  and the player follow. Unsupported tracks don't get here (the
  *  button is disabled). */
 function selectTrack(i: number): void {
+  const t = model.value?.tracks[i]
+  if (!t) return
   timeline.pause()
-  fileStore.selectAvcTrack(i)
+  if (t.handler === 'soun') {
+    // A FLAC audio track opens as its format's scope (the CodecPrivate
+    // gold) — the Audio tab serves the decode.
+    fileStore.openMp4FlacAudioTrack(i)
+    if (fileStore.scopeKind === 'flac') viewStore.setTab('audio')
+  } else {
+    fileStore.selectAvcTrack(i)
+  }
   timeline.goTo(0)
 }
 

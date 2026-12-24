@@ -677,6 +677,25 @@ decision like these is made, append it here AND tell the user (§1.8).
     also resets the view store's tab — a tab chosen for one file
     must never resurrect for the next (`effectiveTab` hides an
     invisible tab, but a later matching scope would jump back).
+  - **FLAC audio in both containers (the CodecPrivate gold, stage 3):**
+    the registry already CLAIMED A_FLAC/fLaC decodable — the decode
+    path now exists. The CodecPrivate IS the FLAC metadata blocks
+    (the whole 'fLaC'+metadata prefix in ffmpeg's muxer, or the
+    metadata alone): `'fLaC' + metadata + the frames` reconstructs a
+    native stream (FLAC frames are independent — only the header
+    must precede them), with the last metadata block's last-flag
+    FORCED so the decoder never reads metadata into the frame bytes.
+    The reconstruction COPIES the frames into one buffer (the
+    decoder scans the stream; a lazy-range adapter is the
+    refinement) — `activeMediaTrackBytes` carries it, the FLAC
+    machinery (`openFlacSegmentAt`, `setFlacSegmentSize`, the
+    AudioPanel, the FlacSidebar) reads the SCOPE model + the scope
+    bytes. MP4 gets `Mp4Track.flacC` from the dfLa sub-box (version/
+    flags skipped); the MP4 sidebar's audio row opens the scope
+    through `openMp4FlacAudioTrack`, and the trail/scope gates treat
+    it like the MKV audio scope. The ORACLE is ffmpeg's raw s16le
+    decode beside the corpus fixture — the scope's concatenated
+    segments are byte-exact.
   - **The AVC-in-MKV parity (the user's Kern-file hunt):** the mp4
     playback machinery carried THREE mp4-only guards that silently
     disabled the player on MKV files — `avcPlayGo` (the play timer's
