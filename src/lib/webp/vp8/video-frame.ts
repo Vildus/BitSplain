@@ -10,7 +10,6 @@
 import type { DecodeStep } from '../../steps'
 import { vp8ModelFromSteps, type WebpVp8MbModel } from '../webp-model'
 import { decodeVp8Keyframe, type Vp8KeyframeResult } from './mb-modes'
-import { planesToRgba } from './reconstruct'
 
 /** One video frame's decoded view — the same shape the WebP lossy
  *  panels consume (`WebpVp8Model`'s fields) plus the RGBA pixels and
@@ -68,7 +67,13 @@ export function decodeVp8VideoFrame(
       ...view,
       width: kf.header.width,
       height: kf.header.height,
-      pixels: planesToRgba(kf.planes, (kf.header.width + 15) >> 4, (kf.header.height + 15) >> 4),
+      // The keyframe result already carries the final RGBA (cropped
+      // to the PICTURE size, fancy-upsamples chroma like dwebp) —
+      // a first cut re-ran planesToRgba with MACROBLOCK dimensions
+      // here and produced a (mbW×mbH) buffer the canvas read
+      // straight past (the final view went black and the hover's
+      // RGBA read undefined).
+      pixels: kf.pixels,
     },
   }
 }

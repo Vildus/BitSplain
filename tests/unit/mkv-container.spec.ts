@@ -327,6 +327,28 @@ describe('mkv VP8 video (stage A: keyframes)', () => {
       /inter frame.*next stage/,
     )
   })
+
+  it('the final RGBA is the PICTURE-size buffer (the macroblock-dims regression)', () => {
+    // A first cut re-ran planesToRgba with MACROBLOCK dimensions —
+    // the buffer came out mbW×mbH (16× too small in each axis), the
+    // final view read straight past it (all black), and the hover's
+    // RGBA read undefined ("final RGBA , , "). The iDCT view looked
+    // fine because computeVp8PipelineViews got the right dims.
+    const bytes = readFixture('webm-vp8-opus.webm')
+    const model = decodeMkv(bytes, 'webm-vp8-opus.webm')
+    const track = model.tracks.find((t) => t.codecId === 'V_VP8')!
+    const { sample } = decodeVp8VideoFrame(
+      bytes,
+      track.samples[0]!.byteStart,
+      track.samples[0]!.byteStart + track.samples[0]!.size,
+    )
+    expect(sample.pixels.length).toBe(sample.width * sample.height * 4)
+    // Populated: the fixture's keyframe is a testsrc2 frame — the
+    // buffer carries real color content, not just the alpha channel.
+    let nonzero = 0
+    for (const v of sample.pixels) if (v !== 0) nonzero++
+    expect(nonzero).toBeGreaterThan(sample.pixels.length / 4)
+  })
 })
 
 // ---------------------------------------------------------------------------
