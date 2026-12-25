@@ -608,7 +608,12 @@ decision like these is made, append it here AND tell the user (§1.8).
   re-emits `imageHover` through the CURRENT viewport after wheel,
   pan, fit/1:1/zoom buttons, and viewport changes; leaving the
   canvas clears it. Consumers get correct hover for free — never
-  special-case it per panel.
+  special-case it per panel. The CONSUMER must also repaint when
+  its hover-derived selection changes: the VP8 Motion white MB
+  outline moved only on zoom/pan because `selectedMb` changed but
+  nothing called `zoomable.repaint()` (the e2e now compares canvas
+  data URLs across a hover). Hover is a repaint trigger like the
+  timeline, not just a data update.
 - **`putImageData` IGNORES the canvas transform** — it writes
   device pixels at the given (x,y) regardless of zoom/pan, so a
   pannable picture drawn with it is stuck top-left (the reference

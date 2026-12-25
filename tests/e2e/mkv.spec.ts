@@ -199,6 +199,27 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
   })
 
+  test('VP8 Motion hover moves the white outline without a click', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await page.getByTestId('mkv-sample-1').click()
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('vp8-motion-panel')).toBeVisible()
+    const canvas = page.getByTestId('vp8-motion-map').locator('canvas').first()
+    const box = (await canvas.boundingBox())!
+    const y = box.y + box.height / 2
+    const data = async (): Promise<string> => canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL())
+    await page.mouse.move(box.x + box.width * 0.4, y)
+    await page.waitForTimeout(120)
+    const first = await data()
+    await page.mouse.move(box.x + box.width * 0.6, y)
+    await page.waitForTimeout(120)
+    const second = await data()
+    // The hover moved the selected MB and the canvas repainted — the
+    // white outline is on a different macroblock now.
+    expect(second).not.toBe(first)
+  })
+
   test('the VP8 Motion controls keep their geometry across MBs and views', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-webm-vp8-opus').click()

@@ -281,6 +281,15 @@ const selectedMb = computed<WebpVp8MbModel | null>(() => {
   return idx >= 0 ? (m.mbs[idx] ?? null) : null
 })
 
+// Hover moves the auto-followed MB (selectedMb) without touching the
+// timeline or the map, so it needs its OWN repaint trigger — the
+// white outline otherwise stayed on the previous MB until a zoom or
+// pan happened to repaint the canvas (the reported hover glitch).
+watch(
+  [selectedMb, pinnedMb],
+  () => zoomable.value?.repaint(),
+)
+
 function onImageClick({ x, y }: { x: number; y: number }): void {
   const m = model.value
   if (!m) return

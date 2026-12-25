@@ -87,6 +87,23 @@ describe('the VP8 Motion tab', () => {
     expect(wrapper.find('[data-testid="vp8-motion-pin-state"]').text()).toContain('auto')
   })
 
+  it('hover moves the auto-followed MB and repaints the outline', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8MotionPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const model = fileStore.activeVp8SampleModel!
+    const inter = model.mbs.filter((m) => (m.refFrame ?? 0) !== 0)
+    const mb = inter[1] ?? inter[0]!
+    const map = wrapper.findComponent({ name: 'ZoomableCanvas' })
+    map.vm.$emit('imageHover', { x: mb.mbCol * 16 + 1, y: mb.mbRow * 16 + 1 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-motion-pin-state"]').text()).toContain(
+      `MB (${mb.mbRow},${mb.mbCol})`,
+    )
+  })
+
   it('a keyframe has nothing to show (it references nothing)', async () => {
     const { pinia, fileStore } = setup()
     fileStore.openVp8SampleAt(0)
