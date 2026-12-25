@@ -1,0 +1,172 @@
+/** AAC UI: the scope sidebar, the Audio waveform, the Spectrum
+ *  coefficient view, Blocks & Codes, and the MP4/MKV container paths
+ *  into the same AAC scope. */
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import AacSidebar from '@/components/AacSidebar.vue'
+import AacAudioPanel from '@/components/panels/AacAudioPanel.vue'
+import AacSpectrumPanel from '@/components/panels/AacSpectrumPanel.vue'
+import BlocksPanel from '@/components/panels/BlocksPanel.vue'
+import OverviewPanel from '@/components/panels/OverviewPanel.vue'
+import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
+import MkvSidebar from '@/components/MkvSidebar.vue'
+import { useFileStore } from '@/stores/file-store'
+import { useTimelineStore } from '@/stores/timeline-store'
+import { useViewStore } from '@/stores/view-store'
+import { getSampleBytes } from '../helpers/sample-bytes'
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
+function setup(id = 'aac-tone') {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const fileStore = useFileStore()
+  fileStore.loadBytes(getSampleBytes(id)!, id)
+  const timeline = useTimelineStore()
+  const viewStore = useViewStore()
+  return { pinia, fileStore, timeline, viewStore }
+}
+
+function goToStep(timeline: ReturnType<typeof useTimelineStore>, type: string): void {
+  const at = timeline.steps.findIndex((s) => s.type === type)
+  expect(at, `find ${type}`).toBeGreaterThanOrEqual(0)
+  timeline.goTo(at)
+}
+
+describe('AAC panels', () => {
+  it('the sidebar shows the stream config, segments and frame list', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    const wrapper = mount(AacSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('aac')
+    expect(wrapper.text()).toContain('AAC-LC stream')
+    expect(wrapper.text()).toContain('ADTS transport')
+    expect(wrapper.text()).toContain('44,100 Hz')
+    expect(wrapper.text()).toContain('frames in this segment')
+    expect(wrapper.find('[data-testid="segment-scrubber"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="block-0-0"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('segment 1 of')
+
+    await wrapper.find('[data-testid="block-0-1"]').trigger('click')
+    expect(timeline.current).toBeGreaterThanOrEqual(fileStore.activeAacSegment!.frames[1]!.stepStart)
+    expect(timeline.current).toBeLessThan(fileStore.activeAacSegment!.frames[1]!.stepEnd)
+  })
+
+  it('the Audio tab renders the synthesized waveform and segment position', async () => {
+    const { pinia, timeline } = setup()
+    goToStep(timeline, 'aac:synthesis')
+    const wrapper = mount(AacAudioPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.find('[data-testid="audio-panel"]').exists()).toBe(true)
+    const canvas = wrapper.find('[data-testid="waveform-canvas"]')
+    expect(canvas.exists()).toBe(true)
+    expect(canvas.attributes('data-view-visible')).toBeDefined()
+    expect(wrapper.find('[data-testid="audio-play"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('44,100 Hz')
+    expect(wrapper.text()).toContain('2 ch')
+  })
+
+  it('the Spectrum tab shows the coefficient buffer and follows frame/channel selection', async () => {
+    const { pinia, timeline } = setup()
+    goToStep(timeline, 'aac:spectral')
+    const wrapper = mount(AacSpectrumPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(wrapper.find('[data-testid="spectrum-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="spectrum-canvas"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('dequantized AAC MDCT coefficients')
+    expect(wrapper.text()).toContain('lines decoded')
+
+    await wrapper.find('[data-testid="spectrum-channel-1"]').trigger('click')
+    expect(wrapper.text()).toContain('channel 1')
+    const target = wrapper.find('[data-testid="spectrum-frame-1"]')
+    await target.trigger('click')
+    expect(timeline.current).toBeGreaterThan(0)
+  })
+
+  it('Blocks & Codes and Overview render the AAC frame and configuration', async () => {
+    const { pinia, timeline } = setup()
+    goToStep(timeline, 'aac:spectral')
+    const blocks = mount(BlocksPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(blocks.find('[data-testid="aac-frame-detail"]').exists()).toBe(true)
+    expect(blocks.text()).toContain('Sections')
+    expect(blocks.text()).toContain('Scalefactors')
+    expect(blocks.text()).toContain('Current spectral tuple')
+
+    const overview = mount(OverviewPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(overview.text()).toContain('AAC-LC')
+    expect(overview.text()).toContain('how AAC decodes')
+    expect(overview.text()).toContain('channel configuration 2')
+  })
+})
+
+
+  it('a HE-AAC file fails visibly in the sidebar and Audio tab', async () => {
+    const dir = ensureCorpus('aac-corpus', () => runScript('make-aac-corpus.py'))
+    const bytes = new Uint8Array(readFileSync(join(dir, 'he-aac.aac')))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'he-aac.aac')
+    expect(fileStore.model?.kind).toBe('aac')
+    const sidebar = mount(AacSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(sidebar.find('[data-testid="aac-error"]').text()).toMatch(/HE-AAC|SBR/)
+    const audio = mount(AacAudioPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(audio.find('[data-testid="audio-error"]').text()).toMatch(/HE-AAC|SBR/)
+  })
+
+describe('AAC container scopes', () => {
+  it('MP4: the AAC track row opens the AAC scope and the Audio tab', async () => {
+    const { pinia, fileStore, viewStore } = setup('mp4-aac')
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mp4') throw new Error('expected mp4')
+    const index = m.tracks.findIndex((t) => t.handler === 'soun')
+    expect(index).toBeGreaterThanOrEqual(0)
+    const row = wrapper.find(`[data-testid="mp4-track-${index}"]`)
+    expect(row.text()).toContain('AAC')
+    expect(row.text()).toContain('decodable')
+    await row.trigger('click')
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('aac')
+    expect(fileStore.activeFlacAudioTrackIndex).toBe(index)
+    expect(fileStore.activeAacSegment).not.toBeNull()
+    expect(viewStore.activeTab).toBe('audio')
+
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mp4')
+    expect(fileStore.activeAacSegment).toBeNull()
+  })
+
+  it('MKV: the AAC track row opens the AAC scope and the Audio tab', async () => {
+    const { pinia, fileStore, viewStore } = setup('mkv-aac')
+    const wrapper = mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv')
+    const index = m.tracks.findIndex((t) => t.trackType === 'audio')
+    const track = m.tracks[index]!
+    expect(track.codecId).toBe('A_AAC')
+    expect(track.codec).toMatchObject({ family: 'aac', supported: true })
+    const row = wrapper.find(`[data-testid="mkv-track-${index}"]`)
+    expect(row.text()).toContain('AAC')
+    await row.trigger('click')
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('aac')
+    expect(fileStore.activeMkvAudioTrackIndex).toBe(index)
+    expect(fileStore.activeAacSegment).not.toBeNull()
+    expect(viewStore.activeTab).toBe('audio')
+
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mkv')
+    expect(fileStore.activeAacSegment).toBeNull()
+  })
+})

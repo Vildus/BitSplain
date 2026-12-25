@@ -82,6 +82,30 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['mp3', 'joint stereo', 'VBR'],
   },
   {
+    id: 'aac-tone',
+    fileName: 'sample-tone.aac',
+    title: 'AAC-LC (ADTS)',
+    description:
+      'A 3-second AAC-LC stream in ADTS framing, encoded by ffmpeg’s native AAC encoder. Each ADTS header, raw_data_block element, ICS, section, scalefactor and spectral Huffman tuple is scrubbable; the Audio tab plays the synthesized waveform and the Spectrum tab shows the actual dequantized MDCT coefficient buffer.',
+    tags: ['aac', 'AAC-LC', 'ADTS', 'Huffman'],
+  },
+  {
+    id: 'mp4-aac',
+    fileName: 'sample-aac.mp4',
+    title: 'MP4: AAC-LC audio',
+    description:
+      'AAC-LC access units in an MP4 container: the esds descriptor carries the AudioSpecificConfig and the edit list trims encoder priming. Opening the audio track presents the same AAC scopes as the ADTS file — configuration, syntax steps, spectrum and waveform — over the sample table’s byte ranges.',
+    tags: ['mp4', 'aac', 'AAC-LC', 'container'],
+  },
+  {
+    id: 'mkv-aac',
+    fileName: 'sample-aac.mkv',
+    title: 'MKV: AAC-LC audio',
+    description:
+      'AAC-LC access units in Matroska: the CodecPrivate IS the AudioSpecificConfig, and the track’s blocks are the raw access units at their original file offsets. The AAC scope decodes them with the same timeline as ADTS.',
+    tags: ['mkv', 'aac', 'AAC-LC', 'container'],
+  },
+  {
     id: 'opus-speech',
     fileName: 'sample-speech.opus',
     title: 'Ogg Opus (SILK)',

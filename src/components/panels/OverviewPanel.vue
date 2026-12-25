@@ -8,6 +8,7 @@ import type { ZipEntryVerifyStep } from '@/lib/steps'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
+import { aacDuration } from '@/lib/aac/aac-model'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -142,6 +143,26 @@ const webpModel = computed(() => {
 const mp3Model = computed(() => {
   const m = fileStore.model
   return m?.kind === 'mp3' ? m : null
+})
+
+// AAC follows the SCOPE (a direct .aac file or an MP4/MKV audio
+// track's native AAC scope), like the opus/MP3 container adapters.
+const aacModel = computed(() => {
+  const scope = fileStore.scopeModel
+  return scope?.kind === 'aac' ? scope : null
+})
+
+const aacStats = computed(() => {
+  const m = aacModel.value
+  if (!m) return null
+  let bits = 0
+  for (const unit of m.accessUnits) bits += (unit.byteEnd - unit.byteStart) * 8
+  const seconds = aacDuration(m)
+  return {
+    seconds,
+    frames: m.accessUnits.length,
+    meanKbps: seconds > 0 ? bits / seconds / 1000 : 0,
+  }
 })
 
 const mp4Model = computed(() => {
@@ -871,6 +892,90 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             </span>
           </button>
         </div>
+      </section>
+    </template>
+
+    <template v-else-if="aacModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎵 {{ aacModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            AAC-LC · object type {{ aacModel.config.audioObjectType }} ·
+            {{ aacModel.config.source === 'adts' ? 'ADTS transport' : 'AudioSpecificConfig' }} ·
+            {{ aacModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">stream</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ aacStats?.seconds.toFixed(2) }} s
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ aacStats?.frames.toLocaleString() }} frames ·
+            {{ aacStats?.meanKbps.toFixed(0) }} kbps payload mean ·
+            {{ aacModel.sampleRateHz.toLocaleString() }} Hz
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">configuration</p>
+          <p class="mt-1 font-mono text-sm text-slate-200">
+            {{ aacModel.config.channels }} channel{{ aacModel.config.channels === 1 ? '' : 's' }} ·
+            {{ aacModel.config.frameLength }} samples
+          </p>
+          <p class="text-xs text-slate-500">
+            channel configuration {{ aacModel.config.channelConfiguration }} ·
+            sample-rate index {{ aacModel.config.sampleRateIndex }}
+          </p>
+        </div>
+      </section>
+
+      <section
+        v-if="aacModel.trimStart > 0"
+        class="mt-3 rounded-xl border border-emerald-900 bg-emerald-950/30 p-4"
+      >
+        <h3 class="text-sm font-bold text-emerald-300">Presentation trim (the edit list)</h3>
+        <p class="mt-1 text-xs leading-relaxed text-emerald-200/80">
+          The container's edit list skips encoder priming: the audible range is samples
+          {{ aacModel.trimStart.toLocaleString() }}–{{ aacModel.trimEnd.toLocaleString() }} of
+          {{ (aacModel.accessUnits.length * aacModel.config.frameLength).toLocaleString() }} decoded
+          per channel ({{ aacModel.totalSamples.toLocaleString() }} presented). AAC itself has no
+          MP3-style bit reservoir — each access unit is independently framed here.
+        </p>
+      </section>
+
+      <section
+        v-if="aacModel.error"
+        data-testid="aac-overview-error"
+        class="mt-3 rounded-xl border border-rose-900 bg-rose-950/40 p-4 text-sm text-rose-300"
+      >
+        AAC decode error: {{ aacModel.error }}
+      </section>
+
+      <section class="mt-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4 text-xs leading-relaxed text-slate-400">
+        <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          how AAC decodes
+        </h4>
+        <p>
+          An access unit is a raw_data_block: SCE/CPE/LFE elements carry individual channel
+          streams. Each channel's ICS names its window sequence (long, long-start/stop, or eight
+          short), window shape and scalefactor-band count; sections assign a Huffman codebook to
+          runs of bands; scalefactor codes set the per-band gain (and the noise/intensity
+          positions); then spectral Huffman tuples fill the MDCT lines, with pulse escape and
+          escape-coded large magnitudes where present. M/S and intensity stereo unmatrix a
+          common-window CPE, PNS regenerates noise bands, and TNS filters the coefficients over
+          time before the IMDCT and window/overlap-add synthesize PCM.
+        </p>
+        <p class="mt-1">
+          The timeline walks every one of those decisions. The
+          <button type="button" class="text-sky-300 underline" @click="viewStore.setTab('blocks')">Blocks &amp; Codes</button>
+          tab shows the frame's sections, scalefactors, TNS filters and current spectral tuple;
+          the
+          <button type="button" class="text-sky-300 underline" @click="viewStore.setTab('spectrum')">Spectrum</button>
+          tab shows the actual dequantized coefficient buffer; the
+          <button type="button" class="text-sky-300 underline" @click="viewStore.setTab('audio')">Audio</button>
+          tab plays the synthesized waveform.
+        </p>
       </section>
     </template>
 

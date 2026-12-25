@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 /** Scratch space for the generators (gitignored, machine-local). */
 const work = join(here, '..', '.corpus', 'samples-work')
+mkdirSync(work, { recursive: true })
 
 /** Re-pin committed files instead of only creating missing ones. */
 const force = process.argv.includes('--force')
@@ -299,6 +300,47 @@ ensureTmp(mp3ChordsPath, () => {
 const mp3Samples = {
   'mp3-tone': readFileSync(mp3TonePath),
   'mp3-chords': readFileSync(mp3ChordsPath),
+}
+
+// --- AAC samples (ffmpeg's native AAC-LC encoder — the reference the
+// corpus oracle uses). One ADTS .aac and the same access units in the
+// two containers, so the container scopes are testable from the
+// sample picker too. ---
+const aacTonePath = join(work, 'aac-tone.aac')
+ensureTmp(aacTonePath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t)|0.4*sin(2*PI*660*t)+0.2*sin(2*PI*1980*t):d=3:s=44100:channel_layout=stereo',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-f', 'adts',
+      aacTonePath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
+const aacMp4Path = join(work, 'aac-tone.mp4')
+ensureTmp(aacMp4Path, () => {
+  execFileSync(
+    'ffmpeg',
+    ['-y', '-hide_banner', '-loglevel', 'error', '-i', aacTonePath, '-c', 'copy', '-f', 'mp4', aacMp4Path],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
+const aacMkvPath = join(work, 'aac-tone.mkv')
+ensureTmp(aacMkvPath, () => {
+  execFileSync(
+    'ffmpeg',
+    ['-y', '-hide_banner', '-loglevel', 'error', '-i', aacTonePath, '-c', 'copy', '-f', 'matroska', aacMkvPath],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
+const aacSamples = {
+  'aac-tone': readFileSync(aacTonePath),
+  'mp4-aac': readFileSync(aacMp4Path),
+  'mkv-aac': readFileSync(aacMkvPath),
 }
 
 // --- gzip samples ---
@@ -731,7 +773,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...aacSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,
