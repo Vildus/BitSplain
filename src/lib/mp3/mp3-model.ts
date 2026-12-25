@@ -74,6 +74,36 @@ export interface Mp3GaplessInfo {
   endKeep: number
 }
 
+/** A container track's frame byte range (MP4/MKV sample tables). */
+export interface Mp3TrackSample {
+  byteStart: number
+  size: number
+}
+
+/** Reconstruct a native MP3 stream from a container track's frames.
+ *  The frames are independent at the CONTAINER level, but MP3's bit
+ *  reservoir is not: main_data_begin reaches BACK into earlier frames'
+ *  main data. Concatenating the frames in decode order preserves that
+ *  exact byte stream (there are no inter-frame container bytes in an
+ *  MP4/MKV sample), so the existing scanFrames/segment decoder serves
+ *  the track unchanged — the same CodecPrivate-style reconstruction
+ *  FLAC uses. */
+export function mp3StreamFromTrack(
+  samples: readonly Mp3TrackSample[],
+  bytes: Uint8Array,
+  fileName: string,
+): { bytes: Uint8Array; model: Mp3FileModel } {
+  let total = 0
+  for (const s of samples) total += s.size
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const s of samples) {
+    out.set(bytes.subarray(s.byteStart, s.byteStart + s.size), at)
+    at += s.size
+  }
+  return { bytes: out, model: decodeMp3(out, fileName) }
+}
+
 export interface Mp3FileModel {
   kind: 'mp3'
   fileName: string

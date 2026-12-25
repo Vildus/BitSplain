@@ -148,4 +148,38 @@ describe('MkvSidebar', () => {
     fileStore.closeMkvAudioTrack()
     expect(fileStore.scopeTrail.length).toBe(1)
   })
+
+  it('opening an MP3 track presents the MP3 scope (the reservoir survives)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { ensureCorpus, runScript } = await import('../helpers/corpus')
+    const dir = ensureCorpus('audio-container-corpus', () => {
+      runScript('make-audio-container-corpus.py')
+    })
+    const bytes = new Uint8Array(readFileSync(join(dir, 'mp3-in.mkv')))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'mp3-in.mkv')
+    const viewStore = useViewStore()
+    mount(MkvSidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv model')
+    const track = m.tracks.find((t) => t.codecId === 'A_MPEG/L3')!
+    expect(track.codec).toMatchObject({ family: 'mp3', supported: true })
+    const index = m.tracks.indexOf(track)
+    fileStore.openMkvAudioTrack(index)
+    viewStore.setTab('audio')
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('mp3')
+    expect(fileStore.isMp3).toBe(true)
+    expect(fileStore.activeMp3Segment?.frames.length).toBeGreaterThan(0)
+    expect(fileStore.activeMp3Segment?.pcm.length).toBeGreaterThan(0)
+    // Closing returns to the container.
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mkv')
+    expect(fileStore.activeMkvAudioTrackIndex).toBe(-1)
+    expect(fileStore.activeMp3Segment).toBeNull()
+  })
 })

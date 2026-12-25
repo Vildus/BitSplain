@@ -4,8 +4,8 @@
  * machinery), like FLAC's segments.
  */
 import type { DecodeStep } from '../steps'
-import { type OpusHeadInfo, parseOpusContainer, type OpusContainer } from './decode-opus'
-import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
+import { opusMappingSupportError, type OpusHeadInfo, parseOpusContainer, type OpusContainer } from './decode-opus'
+import { opusConfig, parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { CeltFrameResult } from './celt/frame'
 
 export interface OpusFileModel {
@@ -67,6 +67,80 @@ export function parseOpusHeadInfo(bytes: Uint8Array, at: number, size: number): 
   return headInfo
 }
 
+/** One container track's packet byte range (MP4/MKV sample tables). */
+export interface OpusTrackSample {
+  byteStart: number
+  size: number
+}
+
+/** The packet's sample count from its TOC alone (no decode): the
+ *  frame count × the frame duration at 48 kHz. Used for the
+ *  track-scope duration estimate. */
+export function opusPacketSampleCount(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): number | null {
+  if (end - start < 1) return null
+  const toc = bytes[start]!
+  const config = toc >> 3
+  const { frameDurationMs } = opusConfig(config)
+  const code = toc & 3
+  let frameCount = 1
+  if (code !== 0) {
+    if (end - start < 2) return null
+    frameCount = bytes[start + 1]! & 0x3f
+  }
+  if (frameCount === 0) return null
+  const per = (frameDurationMs * 48) | 0
+  if (per * frameCount > 5760) return null
+  return per * frameCount
+}
+
+/** Build an OpusFileModel over a container track's packets at their
+ *  file byte ranges. The Ogg page layer is bypassed; the packet
+ *  decoder reads the file bytes directly (the MKV/MP4 adapter
+ *  shared by both containers). */
+export function opusModelFromTrack(
+  fileName: string,
+  fileSize: number,
+  head: OpusHeadInfo,
+  samples: readonly OpusTrackSample[],
+  vendor: string,
+  bytes: Uint8Array,
+): OpusFileModel {
+  let totalSamples = 0
+  for (const pkt of samples) {
+    const n = opusPacketSampleCount(bytes, pkt.byteStart, pkt.byteStart + pkt.size)
+    if (n !== null) totalSamples += n
+  }
+  totalSamples = Math.max(0, totalSamples - head.preSkip)
+  return {
+    kind: 'opus',
+    fileName,
+    fileSize,
+    steps: [],
+    container: {
+      pages: [],
+      head,
+      vendor,
+      comments: [],
+      packets: [],
+      audioPackets: samples.map((s, i) => ({
+        index: i,
+        start: s.byteStart,
+        end: s.byteStart + s.size,
+        size: s.size,
+        pageSpan: [0, 0] as [number, number],
+        complete: true,
+      })),
+      totalSamples,
+      headPacketSize: 0,
+      tagsPacketSize: 0,
+    },
+  }
+}
+
 /** Decode the container (cheap — no audio decoding). */
 export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {
   const steps: DecodeStep[] = []
@@ -92,6 +166,21 @@ export function decodeOpus(bytes: Uint8Array, fileName: string): OpusFileModel {
       message: globalError,
       description: `Opus container error: ${globalError}`,
     })
+  }
+  if (container) {
+    const mappingError = opusMappingSupportError(container.head)
+    if (mappingError) {
+      globalError = mappingError
+      steps.push({
+        type: 'decode:error',
+        category: 'error',
+        bitStart: 0,
+        bitEnd: 0,
+        stage: 'opus mapping',
+        message: mappingError,
+        description: `Opus decode error: ${mappingError}`,
+      })
+    }
   }
 
   const errorStep = steps.find((s) => s.type === 'decode:error')

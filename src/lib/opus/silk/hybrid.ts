@@ -29,6 +29,9 @@ export interface HybridPayloadResult {
   celt: CeltFrameResult | null
   /** The redundancy flag (a CELT redundancy frame follows, if 1). */
   redundancy: number
+  /** The transition direction when redundancy is present: 0 =
+   *  SILK→CELT, 1 = CELT→SILK (libopus's celt_to_silk). */
+  celtToSilk: number
   /** The summed audio: SILK's speech band + CELT's high band, 48 kHz
    *  interleaved (the CELT frame's pcm — it accumulated onto SILK's). */
   pcm: Int16Array
@@ -51,6 +54,15 @@ export function* decodeHybridPayload(
   packetIndex: number,
   silkState: SilkStreamState,
   celtState: CeltStreamState,
+  /** The previous packet's mode/redundancy — the CELT→SILK
+   *  transition's redundant frame is only used when the previous
+   *  packet actually used CELT (libopus's prev_mode/prev_redundancy). */
+  previousMode: 'silk' | 'hybrid' | 'celt' | null = null,
+  previousRedundancy = false,
+  /** The caller's mode-change reset condition. For CELT→SILK the
+   *  redundant frame must decode with the OLD CELT state, so the
+   *  reset happens here, after it and before the main frame. */
+  resetForMode = false,
 ): Generator<DecodeStep, HybridPayloadResult> {
   // One range coder for the whole payload — SILK first.
   const dec = new EcDecoder(bytes, start, end, packetIndex, 'silk')
@@ -105,6 +117,26 @@ export function* decodeHybridPayload(
   // ---- the CELT high band, on the same range coder ----
   const lm = [2.5, 5, 10, 20].indexOf(frameDurationMs)
   const celtEnd = bandwidth === 'SWB' ? 19 : 21
+  // CELT→SILK: the redundant 5 ms frame is decoded BEFORE the main
+  // CELT frame, with the CURRENT (previous-packet) CELT state —
+  // libopus decodes it before setting the hybrid start band. The
+  // following main decode continues from that state.
+  let celtToSilkAudio: Int16Array | null = null
+  if (redundancy === 1 && celtToSilk === 1 && lm >= 0) {
+    const redGen = decodeCeltFrame(
+      bytes, end - redundancyBytes, end, 1, channels, celtEnd, celtState, packetIndex,
+    )
+    let red = redGen.next()
+    while (!red.done) {
+      yield red.value
+      red = redGen.next()
+    }
+    celtToSilkAudio = red.value.pcm
+  }
+  // The caller deferred its mode-change reset to here: for
+  // CELT→SILK the redundant frame above needed the OLD state; for
+  // SILK→CELT the reset belongs before the main frame.
+  if (resetForMode) celtState.reset()
   let celt: CeltFrameResult | null = null
   if (lm >= 0) {
     const gen = decodeCeltFrame(
@@ -120,11 +152,13 @@ export function* decodeHybridPayload(
   }
 
   // ---- the redundant 5 ms CELT frame (a mode transition's bridge) ----
-  // The packet's last redundancyBytes carry a 5 ms full-band CELT frame
-  // decoded with a RESET state — the next packet (the new mode) continues
-  // from it, and the packet's last 2.5 ms cross-fades with it.
   let pcm = celt?.pcm ?? Int16Array.from(silkAudio)
+  const cc = celtState.channels
+  const f25 = 120 // 2.5 ms at 48 kHz — the fade length
   if (redundancy === 1 && celtToSilk === 0 && lm >= 0) {
+    // SILK→CELT: the redundant frame is decoded AFTER the main one
+    // with a RESET state; the packet's last 2.5 ms cross-fades into
+    // it (the next packet, the new CELT mode, continues from it).
     celtState.reset()
     const redGen = decodeCeltFrame(
       bytes, end - redundancyBytes, end, 1, channels, celtEnd, celtState, packetIndex,
@@ -135,11 +169,7 @@ export function* decodeHybridPayload(
       red = redGen.next()
     }
     const redundantAudio = red.value.pcm
-    // Both pcms carry the STREAM's channel count (mono packets are
-    // up-mixed to the stream's channels by the CELT layer).
-    const cc = celtState.channels
-    const frameSize = (celt?.pcm.length ?? 0) / cc
-    const f25 = 120 // 2.5 ms at 48 kHz — the fade length
+    const frameSize = pcm.length / cc
     if (frameSize > f25 && redundantAudio.length >= 2 * f25 * cc) {
       const out = Int16Array.from(pcm)
       for (let ch = 0; ch < cc; ch++) {
@@ -154,11 +184,38 @@ export function* decodeHybridPayload(
       }
       pcm = out
     }
+  } else if (celtToSilkAudio && lm >= 0) {
+    // CELT→SILK: the redundant frame's first 2.5 ms replaces the
+    // main's, then the next 2.5 ms fades from the redundant frame
+    // into the main CELT/SILK output. libopus only uses it when the
+    // previous packet really was CELT (prev_mode != SILK_ONLY or
+    // prev_redundancy) — a stale CELT state must not leak in.
+    const usable = (previousMode !== null && previousMode !== 'silk') || previousRedundancy
+    if (usable && celtToSilkAudio.length >= 2 * f25 * cc) {
+      const frameSize = pcm.length / cc
+      if (frameSize > f25) {
+        const out = Int16Array.from(pcm)
+        for (let ch = 0; ch < cc; ch++) {
+          for (let i = 0; i < f25; i++) {
+            out[(i * cc + ch) | 0] = celtToSilkAudio[(i * cc + ch) | 0]!
+          }
+          for (let i = 0; i < f25; i++) {
+            const w = window120[i]! * window120[i]!
+            const pos = ((f25 + i) * cc + ch) | 0
+            const red2 = celtToSilkAudio[pos]!
+            const main = pcm[pos]!
+            out[pos] = Math.round((1 - w) * red2 + w * main)
+          }
+        }
+        pcm = out
+      }
+    }
   }
   return {
     silk,
     celt,
     redundancy,
+    celtToSilk,
     pcm,
   }
 }

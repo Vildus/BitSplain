@@ -48,23 +48,23 @@ function fmtTime(ticks: number, timescale: number): string {
 
 /** Open a sync sample's AVC decode (the scope becomes its steps). */
 /** The codec capability of a track (the registry's view). */
-function trackCodec(t: { sampleType: string }) {
-  return mp4SampleEntryCodec(t.sampleType)
+function trackCodec(t: { sampleType: string; audioObjectType?: number }) {
+  return mp4SampleEntryCodec(t.sampleType, t.audioObjectType)
 }
-function codecLabel(t: { sampleType: string }): string {
+function codecLabel(t: { sampleType: string; audioObjectType?: number }): string {
   return trackCodec(t).label
 }
-function codecChipClass(t: { sampleType: string }): string {
+function codecChipClass(t: { sampleType: string; audioObjectType?: number }): string {
   const codec = trackCodec(t)
   return codec.supported
     ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
     : 'border-slate-700 bg-slate-900 text-slate-400'
 }
-function trackClickable(t: { handler: string; sampleType: string }): boolean {
+function trackClickable(t: { handler: string; sampleType: string; audioObjectType?: number }): boolean {
   const codec = trackCodec(t)
   return codec.supported && (t.handler === 'vide' || t.handler === 'soun')
 }
-function trackRowClass(t: { handler: string; sampleType: string }, i: number): string {
+function trackRowClass(t: { handler: string; sampleType: string; audioObjectType?: number }, i: number): string {
   // The row's index is the CONTAINER's track index; the active
   // comparison is against that same space (activeAvcVideoTrack
   // carries `.index`, the entry's original track index). FLAC audio
@@ -102,10 +102,17 @@ function selectTrack(i: number): void {
   if (!t) return
   timeline.pause()
   if (t.handler === 'soun') {
-    // A FLAC audio track opens as its format's scope (the CodecPrivate
-    // gold) — the Audio tab serves the decode.
-    fileStore.openMp4FlacAudioTrack(i)
-    if (fileStore.scopeKind === 'flac') viewStore.setTab('audio')
+    // A supported audio track opens as its format's scope (the
+    // CodecPrivate/reconstruction gold) — the Audio tab serves the
+    // decode. FLAC, MP3 and Opus all present through their own model.
+    fileStore.openMp4AudioTrack(i)
+    if (
+      fileStore.scopeKind === 'flac' ||
+      fileStore.scopeKind === 'mp3' ||
+      fileStore.scopeKind === 'opus'
+    ) {
+      viewStore.setTab('audio')
+    }
   } else {
     fileStore.selectAvcTrack(i)
   }

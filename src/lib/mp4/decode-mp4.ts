@@ -83,6 +83,13 @@ export interface Mp4Track {
    *  container revolution's CodecPrivate gold: 'fLaC' + this +
    *  frames reconstructs the native stream. */
   flacC?: Uint8Array
+  /** The ES descriptor's objectTypeIndication for an `mp4a` sample
+   *  entry (0x40 = AAC, 0x6B = MP3 …) — mp4a alone does not name the
+   *  codec. */
+  audioObjectType?: number
+  /** The Opus-in-MP4 `dOps` box payload (the OpusHead fields, big-
+   *  endian and without the magic). */
+  dOps?: Uint8Array
   samples: Mp4Sample[]
   /** The PRESENTATION order: sample indices sorted by their
    *  composition timestamp (decode time + the ctts composition
@@ -180,6 +187,8 @@ interface TrackBuilder {
   sampleType: string
   avcC?: Mp4AvcC
   flacC?: Uint8Array
+  audioObjectType?: number
+  dOps?: Uint8Array
   // Classic sample tables.
   stts: { count: number; delta: number }[]
   stss: number[] // 1-based sample numbers
@@ -290,6 +299,52 @@ function resolveClassicSamples(t: TrackBuilder): void {
 // ---------------------------------------------------------------------------
 // The walk
 // ---------------------------------------------------------------------------
+
+/** An MPEG-4 descriptor's tag + payload bounds. Descriptor lengths
+ *  are 1–4 seven-bit groups with the high bit as continuation (the
+ *  0x80 0x80 0x80 long form ffmpeg writes for an ES descriptor). */
+interface Mp4Descriptor {
+  tag: number
+  start: number
+  end: number
+}
+
+function readMp4Descriptor(bytes: Uint8Array, at: number, limit: number): Mp4Descriptor | null {
+  if (at >= limit) return null
+  const tag = bytes[at++]!
+  let size = 0
+  for (let i = 0; i < 4 && at < limit; i++) {
+    const b = bytes[at++]!
+    size = (size << 7) | (b & 0x7f)
+    if ((b & 0x80) === 0) break
+  }
+  if (at + size > limit) return null
+  return { tag, start: at, end: at + size }
+}
+
+/** The ES_Descriptor's DecoderConfigDescriptor objectTypeIndication
+ *  (ISO 14496-1 §7.2.6): the field that says whether an `mp4a` sample
+ *  entry carries AAC (0x40/0x66–68) or MPEG audio (0x69/0x6B). */
+function parseEsdsObjectType(
+  bytes: Uint8Array,
+  at: number,
+  limit: number,
+): { objectType: number; at: number } | null {
+  // esds is a FullBox: version/flags, then the ES_Descriptor.
+  const es = readMp4Descriptor(bytes, at + 4, limit)
+  if (!es || es.tag !== 0x03 || es.start + 3 > es.end) return null
+  let p = es.start + 2 // ES_ID
+  const flags = bytes[p++]!
+  if (flags & 0x80) p += 2 // dependsOn_ES_ID
+  if (flags & 0x40) {
+    const urlLen = bytes[p++] ?? 0
+    p += urlLen
+  }
+  if (flags & 0x20) p += 2 // OCR_ES_Id
+  const dcd = readMp4Descriptor(bytes, p, es.end)
+  if (!dcd || dcd.tag !== 0x04 || dcd.start >= dcd.end) return null
+  return { objectType: bytes[dcd.start]!, at: dcd.start }
+}
 
 export function* decodeMp4Steps(
   bytes: Uint8Array,
@@ -472,6 +527,58 @@ export function* decodeMp4Steps(
             }
             if (subType === 'dfLa' && currentTrack) {
               currentTrack.flacC = bytes.slice(sub + 8 + 4, sub + subSize)
+            }
+            sub += subSize
+          }
+        } else if (entryType === 'mp4a' || entryType === 'Opus' || entryType === 'alac') {
+          if (currentTrack) currentTrack.sampleType = entryType
+          // AudioSampleEntry: the same 28-byte audio header, then the
+          // codec configuration child boxes (esds for AAC/MP3, dOps
+          // for Opus, alac for ALAC).
+          let sub = cursor + 8 + 28
+          while (sub + 8 <= entryEnd) {
+            const subSize = be32(bytes, sub)
+            const subType = fourCC(bytes, sub + 4)
+            if (subSize < 8 || sub + subSize > entryEnd) break
+            const subPayload = sub + 8
+            const subEnd = sub + subSize
+            let description = `Sample entry sub-box ${subType}`
+            if (subType === 'esds') {
+              description = 'The ES descriptor: objectTypeIndication names the codec inside mp4a'
+              if (currentTrack) {
+                const parsed = parseEsdsObjectType(bytes, subPayload, subEnd)
+                if (parsed) {
+                  currentTrack.audioObjectType = parsed.objectType
+                  yield field(
+                    bytes,
+                    'esds',
+                    parsed.at,
+                    1,
+                    'objectTypeIndication',
+                    `0x${parsed.objectType.toString(16).padStart(2, '0')}`,
+                    parsed.objectType === 0x6b || parsed.objectType === 0x69
+                      ? 'MPEG-1/2 audio (Layer III) — an MP3 track'
+                      : parsed.objectType === 0x40 || (parsed.objectType >= 0x66 && parsed.objectType <= 0x68)
+                        ? 'MPEG-4 AAC — an AAC track'
+                        : `codec object type 0x${parsed.objectType.toString(16)} — not decoded by this app`,
+                  )
+                }
+              }
+            } else if (subType === 'dOps') {
+              description = 'The Opus configuration: channels, pre-skip, input rate, gain and channel mapping'
+              if (currentTrack) currentTrack.dOps = bytes.slice(subPayload, subEnd)
+            }
+            yield {
+              type: 'mp4:box',
+              category: 'mp4Container',
+              bitStart: sub * 8,
+              bitEnd: (sub + 8) * 8,
+              boxType: subType,
+              size: subSize,
+              byteStart: subPayload,
+              depth: depth + 2,
+              container: false,
+              description,
             }
             sub += subSize
           }
@@ -841,6 +948,8 @@ export function* decodeMp4Steps(
         sampleType: t.sampleType,
         avcC: t.avcC,
         flacC: t.flacC,
+        audioObjectType: t.audioObjectType,
+        dOps: t.dOps,
         samples: t.samples,
         presentationOrder: t.presentationOrder,
       })),

@@ -243,3 +243,41 @@ describe('Mp4Sidebar — the FLAC audio track (the fLaC sample entry)', () => {
     expect(fileStore.activeFlacAudioTrackIndex).toBe(-1)
   })
 })
+
+describe('Mp4Sidebar — the MP3 audio track', () => {
+  it('the MP3 chip decodes: clicking the row opens the reconstructed MP3 scope', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { ensureCorpus, runScript } = await import('../helpers/corpus')
+    const dir = ensureCorpus('audio-container-corpus', () => {
+      runScript('make-audio-container-corpus.py')
+    })
+    const bytes = new Uint8Array(readFileSync(join(dir, 'mp3-in.mp4')))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'mp3-in.mp4')
+    const viewStore = useViewStore()
+    const wrapper = mount(Mp4Sidebar, { global: { plugins: [pinia] } })
+    await nextTick()
+    const m = fileStore.model
+    if (m?.kind !== 'mp4') throw new Error('expected mp4')
+    const mp3Index = m.tracks.findIndex(
+      (t) => t.handler === 'soun' && t.audioObjectType === 0x6b,
+    )
+    expect(mp3Index).toBeGreaterThanOrEqual(0)
+    const row = wrapper.find(`[data-testid="mp4-track-${mp3Index}"]`)
+    expect(row.text()).toContain('MP3')
+    expect(row.text()).toContain('decodable')
+    await row.trigger('click')
+    await nextTick()
+    expect(fileStore.scopeKind).toBe('mp3')
+    expect(fileStore.activeFlacAudioTrackIndex).toBe(mp3Index)
+    expect(viewStore.activeTab).toBe('audio')
+    expect(fileStore.activeMp3Segment?.frames.length).toBeGreaterThan(0)
+    expect(fileStore.activeMp3Segment?.pcm.length).toBeGreaterThan(0)
+    fileStore.closeMkvAudioTrack()
+    expect(fileStore.scopeKind).toBe('mp4')
+    expect(fileStore.activeFlacAudioTrackIndex).toBe(-1)
+  })
+})

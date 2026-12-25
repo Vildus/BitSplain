@@ -13,6 +13,7 @@ import type { AvcMb } from '../avc/mb-layer'
 import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSliceMbs, type AvcRefs } from '../avc/reconstruct'
 import type { AvcSps } from '../avc/param-sets'
 import { MotionField, newMotionCache } from '../avc/motion'
+import { opusModelFromTrack, parseOpusHeadInfo, type OpusFileModel } from '../opus/opus-model'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -27,6 +28,66 @@ export interface Mp4FileModel {
   /** The first AVC video track (the decode target), if any. */
   videoTrack: Mp4Track | null
   error?: string
+}
+
+/** Build a native OpusHead packet from an MP4 `dOps` box. The dOps
+ *  fields are the OpusHead fields in big-endian order without the
+ *  magic; OpusHead is little-endian (RFC 7845 §5.1), so the adapter
+ *  byte-swaps each field and appends the multistream mapping. */
+function opusHeadFromDops(dops: Uint8Array): Uint8Array {
+  if (dops.length < 11) throw new Error('the Opus track\'s dOps box is truncated')
+  const channels = dops[1]!
+  const family = dops[10]!
+  const mappingBytes = family !== 0 ? 2 + channels : 0
+  if (dops.length < 11 + mappingBytes) throw new Error('the Opus track\'s dOps channel mapping is truncated')
+  const head = new Uint8Array(19 + mappingBytes)
+  const put = (at: number, text: string): void => {
+    for (let i = 0; i < text.length; i++) head[at + i] = text.charCodeAt(i)
+  }
+  const le16 = (at: number, v: number): void => {
+    head[at] = v & 0xff
+    head[at + 1] = (v >>> 8) & 0xff
+  }
+  const le32 = (at: number, v: number): void => {
+    head[at] = v & 0xff
+    head[at + 1] = (v >>> 8) & 0xff
+    head[at + 2] = (v >>> 16) & 0xff
+    head[at + 3] = (v >>> 24) & 0xff
+  }
+  put(0, 'OpusHead')
+  head[8] = 1 // version
+  head[9] = channels
+  le16(10, (dops[2]! << 8) | dops[3]!)
+  le32(12, ((dops[4]! << 24) | (dops[5]! << 16) | (dops[6]! << 8) | dops[7]!) >>> 0)
+  le16(16, (dops[8]! << 8) | dops[9]!)
+  head[18] = family
+  if (family !== 0) {
+    head[19] = dops[11]!
+    head[20] = dops[12]!
+    head.set(dops.subarray(13, 13 + channels), 21)
+  }
+  return head
+}
+
+/** An MP4 Opus track AS an OpusFileModel (the dOps box is the codec
+ *  configuration; the sample table supplies the packets). */
+export function mp4OpusModel(
+  track: Mp4Track,
+  bytes: Uint8Array,
+  fileName: string,
+  fileSize: number,
+): OpusFileModel {
+  if (!track.dOps) throw new Error('the Opus track carries no dOps box')
+  const headBytes = opusHeadFromDops(track.dOps)
+  const head = parseOpusHeadInfo(headBytes, 0, headBytes.length)
+  return opusModelFromTrack(
+    fileName,
+    fileSize,
+    head,
+    track.samples,
+    `mp4 track ${track.id}`,
+    bytes,
+  )
 }
 
 export function decodeMp4(bytes: Uint8Array, fileName: string): Mp4FileModel {

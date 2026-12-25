@@ -16,9 +16,8 @@
 import type { DecodeStep } from '../steps'
 import { mkvCodecIdCodec, type MediaCodec } from '../../formats/media-codecs'
 import { parseAvcCRecord } from '../mp4/decode-mp4'
-import { parseOpusHeadInfo } from '../opus/opus-model'
+import { opusModelFromTrack, parseOpusHeadInfo } from '../opus/opus-model'
 import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
-import { opusConfig } from '../opus/decode-packet'
 
 export interface MkvSample {
   index: number
@@ -751,28 +750,6 @@ function peekMkvAvcSliceKind(
 // track's decode produces a REAL format model, the zip inner pattern).
 // ---------------------------------------------------------------------------
 
-/** One Opus packet's decoded-sample count, from its TOC alone (no
- *  decode): the config byte names the frame duration, the code-1/2/3
- *  count byte names the frame count (code 0 is one frame). Returns
- *  null for a packet too broken to read (the total then just omits
- *  it — a best-effort estimate, named as such in the Audio tab). */
-function opusPacketSampleCount(bytes: Uint8Array, start: number, end: number): number | null {
-  if (end - start < 1) return null
-  const toc = bytes[start]!
-  const config = toc >> 3
-  const { frameDurationMs } = opusConfig(config)
-  const code = toc & 3
-  let frameCount = 1
-  if (code !== 0) {
-    if (end - start < 2) return null
-    frameCount = bytes[start + 1]! & 0x3f
-  }
-  if (frameCount === 0) return null
-  const per = (frameDurationMs * 48) | 0
-  if (per * frameCount > 5760) return null
-  return per * frameCount
-}
-
 /** An MKV Opus track AS an OpusFileModel: the head parsed from the
  *  CodecPrivate (which IS an OpusHead), the audio packets at their
  *  file byte ranges. `openOpusPacket` reads packets by byte range in
@@ -789,41 +766,14 @@ export function mkvOpusModel(
   if (priv.length < 19 || priv[0] !== 0x4f || priv[1] !== 0x70) {
     throw new Error('the Opus track\'s CodecPrivate is not an OpusHead')
   }
-  // The total-sample estimate: each packet's TOC names its frame
-  // count and frame duration (RFC 6716 §3.1) — a TOC-only read gives
-  // the exact decoded length WITHOUT decoding (the same best-effort
-  // honesty as the Ogg path's granulepos sum, minus the pre-skip).
-  let totalSamples = 0
-  for (const pkt of track.samples) {
-    const n = opusPacketSampleCount(bytes, pkt.byteStart, pkt.byteStart + pkt.size)
-    if (n !== null) totalSamples += n
-  }
-  totalSamples = Math.max(0, totalSamples - head.preSkip)
-
-  return {
-    kind: 'opus',
-    fileName: mkv.fileName,
-    fileSize: mkv.fileSize,
-    steps: [],
-    container: {
-      pages: [],
-      head,
-      vendor: `matroska track ${track.trackNumber}`,
-      comments: [],
-      packets: [],
-      audioPackets: track.samples.map((s, i) => ({
-        index: i,
-        start: s.byteStart,
-        end: s.byteStart + s.size,
-        size: s.size,
-        pageSpan: [0, 0] as [number, number],
-        complete: true,
-      })),
-      totalSamples,
-      headPacketSize: 0,
-      tagsPacketSize: 0,
-    },
-  }
+  return opusModelFromTrack(
+    mkv.fileName,
+    mkv.fileSize,
+    head,
+    track.samples,
+    `matroska track ${track.trackNumber}`,
+    bytes,
+  )
 }
 
 /** An MKV FLAC track AS a FlacFileModel: the CodecPrivate IS the

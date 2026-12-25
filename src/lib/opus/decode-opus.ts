@@ -24,6 +24,17 @@ export interface OpusHeadInfo {
   channelMapping?: number[]
 }
 
+/** The honest scope limit for multistream Opus. Mapping family 0
+ *  (mono/stereo, one coded stream) is fully decoded; families 1/2
+ *  need per-stream decode + channel mapping, which is not implemented
+ *  — decoding them as independent channels would be a lie. */
+export function opusMappingSupportError(head: OpusHeadInfo): string | null {
+  if (head.mappingFamily !== 1 && head.mappingFamily !== 2) return null
+  const streams = head.streamCount ?? '?'
+  const coupled = head.coupledCount ?? '?'
+  return `Opus mapping family ${head.mappingFamily} (multistream: ${streams} coded streams, ${coupled} coupled) is not decoded yet — only family 0 (mono/stereo) is supported`
+}
+
 export interface OpusPacketInfo {
   index: number
   /** First byte of the packet (its first page part). */
