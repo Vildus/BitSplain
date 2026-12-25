@@ -113,7 +113,10 @@ Deliberate exclusions (named rejections, never a silent LC-core decode):
   steps), FIL extension walking (SBR after dynamic-range info), pulse
   start bands, scalefactor underflow, stale per-frame ICS reuse,
   protected multi-block position tables, ID3/metadata tails and
-  resync-with-warning.
+  resync-with-warning. The Codes tab is the MP3-style stage view (live
+  Huffman trees/tables, window-group anatomy, section and scalefactor
+  band maps); the Spectrum tab has a per-band scalefactor gain lane and
+  the Audio tab's playhead is a full-height cursor over the waveform.
 
 ## WebP: accepted scope limits
 

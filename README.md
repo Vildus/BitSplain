@@ -186,17 +186,23 @@ doubles as a consistency check.
   a strip showing exactly which byte ranges on the file each frame's
   main data reached back into.
 - **Audio tab (AAC)** — the synthesized waveform (zoom/pan/play) of the
-  current lazy frame segment, with the edit-list priming trim marked when
-  the container carries one. The **Spectrum tab** shows the AAC coefficient
-  buffer itself, not a PCM FFT: the dequantized MDCT lines each spectral
-  Huffman tuple wrote, scalefactor-band shading from the ICS's window
-  sequence and sample-rate table, a channel selector, and the current
-  tuple glowing amber as the timeline walks it. Eight-short windows appear
-  as eight 128-slot rows (960-sample frames use 120 lines per row, the
-  reference's 128-stride layout). **Blocks & Codes** shows the frame's
-  sections, scalefactors, TNS filters, stereo reconstruction and current
-  spectral tuple; ADTS and the MP4/MKV AudioSpecificConfig steps anchor
-  to their real bytes.
+  current lazy frame segment, with a full-height amber playback cursor over
+  the waveform (mapped through zoom/pan, plus a dimmer decode-position
+  marker), and the edit-list priming trim marked when the container carries
+  one. The **Spectrum tab** shows the AAC coefficient buffer itself, not a
+  PCM FFT: as the timeline walks a frame it fills with the dequantized MDCT
+  lines each spectral Huffman tuple wrote, and at the frame's synthesis step
+  it becomes the exact post-PNS/stereo/intensity/pulse/TNS filterbank input.
+  A scalefactor lane draws the per-band gain staircase (noise/intensity bands
+  marked distinctly), with the current band outlined and a toggle that
+  deactivates in place. Eight-short windows appear as eight 128-slot rows
+  (960-sample frames use 120 lines per row, the reference's 128-stride
+  layout). **Blocks & Codes** follows the decode stage by stage: element and
+  window-group anatomy, section band maps, scalefactor and spectral Huffman
+  trees with the current code path/row highlighted, pulse, TNS, stereo and
+  synthesis. Long windows are labelled “long window” instead of a
+  meaningless group 0; short groups name their window ranges. ADTS and the
+  MP4/MKV AudioSpecificConfig steps anchor to their real bytes.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current

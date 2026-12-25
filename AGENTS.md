@@ -792,9 +792,21 @@ decision like these is made, append it here AND tell the user (§1.8).
     coefficient buffer the filterbank reads, with scalefactor-band
     shading, output/coded channel mapping, frame selectors, and the
     eight 128-slot short-window rows (960-sample frames use 120 lines
-    per row — the reference's 128-stride layout). Lazy segments cache the filterbank overlap and
-    PNS generator state per segment index; PCM stays `aac:synthesis`
-    output, replayable like `mp3:synthesis`.
+    per row — the reference's 128-stride layout). A scalefactor lane
+    under the spectrum draws the per-band gain staircase (noise and
+    intensity bands get distinct markers, never a fake dB value), and
+    the audio playhead is a full-height amber cursor OVER the waveform
+    (the old 8-pixel strip was not a cursor), mapped through zoom/pan
+    with a dimmer decode-position marker.
+    The Codes tab is the MP3-style STAGE view, not a static table
+    dump: element, ICS/window groups, section band map, scalefactor
+    Huffman tree/table + gain lane, spectral Huffman tree/table + mini
+    spectrum, pulse, TNS, stereo and synthesis. AAC's spectral and
+    scalefactor codebooks use the shared `HuffmanTree` with the current
+    path and row highlighted (dense codebooks scroll horizontally at
+    natural size). A long window is LABELLED "long window" — its raw
+    group index 0 is never shown as a mysterious column; short groups
+    say `g1 · windows 4–7` (the raw index is not the explanation).
     The generated tables (scalefactor bands, all 11 spectral
     codebooks, TNS maps, pow43, channel layouts/orders) come from
     FFmpeg's source via `scripts/gen-aac-tables.py` and are
