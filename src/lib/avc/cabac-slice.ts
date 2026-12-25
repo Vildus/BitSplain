@@ -62,7 +62,12 @@ import {
   isDirect,
   deriveDirectCandidates,
   applyDirectSub,
+  applyDirect16,
+  applyDirectSub4,
   applyTemporalDirectSub,
+  applyTemporalDirect16,
+  applyTemporalDirectSub4,
+  clearMotionField4,
   type AvcDirectSub,
   type AvcTemporalDirectInputs,
   type AvcMbInter,
@@ -226,7 +231,13 @@ export function walkCabacMbLayer(
    *  from writing the field — their records own their slots (the
    *  cache fills still run: they feed the other subs' ref
    *  contexts). */
-  const directSubsFor = (mbIndex: number, useCache: MotionCache, writeMask?: boolean[]): AvcDirectSub[] => {
+  const directSubsFor = (
+    mbIndex: number,
+    useCache: MotionCache,
+    writeMask?: boolean[],
+    wholeMb = false,
+    force8x8 = false,
+  ): AvcDirectSub[] => {
     const fld = inter!.refField
     const wq = (q: number): boolean => (writeMask ? writeMask[q]! : true)
     if (!inter!.directSpatialMvPred) {
@@ -242,10 +253,45 @@ export function walkCabacMbLayer(
         colocatedPoc: inter!.colocatedPoc,
         numRefsL0: inter!.numRefIdxL0,
       }
+      if (!inter!.direct8x8Inference) {
+        if (wholeMb) return [applyTemporalDirect16(useCache, fld, mbIndex, t)]
+        if (force8x8) {
+          return [0, 1, 2, 3].map((q) => applyTemporalDirectSub(useCache, fld, mbIndex, q, t, wq(q)))
+        }
+        return Array.from({ length: 16 }, (_, g) =>
+          applyTemporalDirectSub4(useCache, fld, mbIndex, g, t, wq(g >> 2)),
+        )
+      }
       return [0, 1, 2, 3].map((q) => applyTemporalDirectSub(useCache, fld, mbIndex, q, t, wq(q)))
     }
     const cand = deriveDirectCandidates(useCache)
+    if (!inter!.direct8x8Inference) {
+      if (wholeMb) return [applyDirect16(useCache, fld, mbIndex, cand, inter!.colocatedField)]
+      if (force8x8) {
+        return [0, 1, 2, 3].map((q) => applyDirectSub(useCache, fld, mbIndex, q, cand, inter!.colocatedField, wq(q)))
+      }
+      return Array.from({ length: 16 }, (_, g) =>
+        applyDirectSub4(useCache, fld, mbIndex, g, cand, inter!.colocatedField, wq(g >> 2)),
+      )
+    }
     return [0, 1, 2, 3].map((q) => applyDirectSub(useCache, fld, mbIndex, q, cand, inter!.colocatedField, wq(q)))
+  }
+
+  /** B_Skip/B_Direct_16x16: the direct partition SHAPE follows the
+   *  colocated MB's type (ffmpeg's pred_*_direct_motion). Only a
+   *  colocated 8×8-or-smaller MB uses the per-4×4 form when
+   *  direct_8x8_inference = 0; a 16×8/8×16 colocated MB uses per-8×8
+   *  representatives, and a 16×16/intra one uses a single whole-MB
+   *  vector. */
+  const directSubsForWhole = (mbIndex: number, useCache: MotionCache): AvcDirectSub[] => {
+    if (inter!.direct8x8Inference) return directSubsFor(mbIndex, useCache)
+    const colType = inter!.colocatedField?.mbType[mbIndex] ?? 0
+    const col16 =
+      (colType & (MB_INTRA4x4 | MB_INTRA16x16 | MB_INTRA_PCM | MB_16x16)) !== 0
+    const colSplit = (colType & (MB_16x8 | MB_8x16)) !== 0
+    if (col16) return directSubsFor(mbIndex, useCache, undefined, true)
+    if (colSplit) return directSubsFor(mbIndex, useCache, undefined, false, true)
+    return directSubsFor(mbIndex, useCache)
   }
 
   /** Close the current syntax element into a code record (the bins as
@@ -346,6 +392,7 @@ export function walkCabacMbLayer(
     if (inter) {
       const field = inter.refField
       field.sliceId[mbIndex] = inter.sliceId
+      clearMotionField4(field, mbIndex)
       const nbType = (mb: number): number =>
         mb >= 0 && field.sliceId[mb] === inter.sliceId ? field.mbType[mb]! : 0
       // ffmpeg's slice_table guard column: the left neighbor exists only
@@ -357,12 +404,6 @@ export function walkCabacMbLayer(
       const skipCtx =
         (leftType !== 0 && !isSkip(leftType) ? 1 : 0) + (topType !== 0 && !isSkip(topType) ? 1 : 0)
       const isB = inter.isBSlice
-      if (isB && !inter.directSpatialMvPred && !inter.direct8x8Inference) {
-        // The one temporal form out of scope: direct_8x8_inference 0
-        // derives per 4×4 (forbidden in High profile, unseen in the
-        // wild) — named, never garbage-parsed.
-        throw new Error('TEMPORAL direct with direct_8x8_inference_flag 0 (per-4×4 colocated reads) is not decoded yet')
-      }
       // The bin's polarity: 1 = SKIPPED (JM's read_skip_flag:
       // value1 = bin != 1, and value1 = 0 means "read no mb_type" —
       // the skipped macroblock; ffmpeg branches the same way).
@@ -381,15 +422,15 @@ export function walkCabacMbLayer(
           //      direct derivation per 8×8 quadrant. ----
           const bcache = inter.cache
           fillMotionCaches(field, bcache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1 | MB_SKIP)
-          const subs = directSubsFor(mbIndex, bcache)
+          const subs = directSubsForWhole(mbIndex, bcache)
           const useL0 = subs.some((s) => s.l0RefIdx >= 0)
           const useL1 = subs.some((s) => s.l1RefIdx >= 0)
           mb.inter = {
             skip: true,
             partition: '16x16',
-            partitions: subs.map((s, q) => ({
-              raster: GROUPED_TO_RASTER[q * 4]!,
-              w4: 2, h4: 2,
+            partitions: subs.map((s) => ({
+              raster: s.raster,
+              w4: s.size4, h4: s.size4,
               // The record's PRIMARY list: list 0 when it is used,
               // list 1 otherwise (the L1 ref rides as the primary —
               // NOT "list 0 with refIdx −1": the deblock flatten
@@ -663,17 +704,11 @@ export function walkCabacMbLayer(
       let subMbTypes: number[] | undefined
       const bType = pRawType
 
-      /** The direct derivation for all four quadrants (shared by
-       *  B_Direct_16x16, B_Skip and B_8x8's direct subs) — spatial
-       *  or temporal, per the slice's direct_spatial_mv_pred_flag. */
-      const runDirect = (writeMask?: boolean[]): AvcDirectSub[] =>
-        directSubsFor(mbIndex, cache, writeMask)
       /** One direct quadrant's partition record. */
-      const directRecord = (quadrant: number, s: AvcDirectSub): AvcMbPartition => {
-        const raster = GROUPED_TO_RASTER[quadrant * 4]!
+      const directRecord = (_quadrant: number, s: AvcDirectSub): AvcMbPartition => {
         const l0On = s.l0RefIdx >= 0
         return {
-          raster, w4: 2, h4: 2,
+          raster: s.raster, w4: s.size4, h4: s.size4,
           list: l0On ? 0 : 1,
           refIdx: l0On ? s.l0RefIdx : s.l1RefIdx,
           mvdX: 0, mvdY: 0,
@@ -692,8 +727,8 @@ export function walkCabacMbLayer(
         //      derivation, then the shared CBP/qp/residual reads. ----
         shape = '16x16'
         fillMotionCaches(field, cache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1)
-        const subs = runDirect()
-        for (let q = 0; q < 4; q++) parts.push(directRecord(q, subs[q]!))
+        const subs = directSubsForWhole(mbIndex, cache)
+        for (const s of subs) parts.push(directRecord(0, s))
         const useL0 = subs.some((s) => s.l0RefIdx >= 0)
         const useL1 = subs.some((s) => s.l1RefIdx >= 0)
         flags = MB_DIRECT2 | (useL0 ? MB_L0 : 0) | (useL1 ? MB_L1 : 0)
@@ -855,9 +890,15 @@ export function walkCabacMbLayer(
             }
           }
         }
-        // The direct subs' partition records (one per direct quadrant).
+        // The direct subs' partition records: one per direct 8×8
+        // quadrant, or four per direct quadrant when
+        // direct_8x8_inference = 0 (each 4×4 carries its own motion).
         for (let i = 0; i < 4; i++) {
-          if (subMbTypes[i] === 0) parts.push(directRecord(i, directSubs[i]!))
+          if (subMbTypes[i] !== 0) continue
+          const quad = new Set([0, 1, 2, 3].map((s) => GROUPED_TO_RASTER[i * 4 + s]!))
+          for (const s of directSubs) {
+            if (quad.has(s.raster)) parts.push(directRecord(i, s))
+          }
         }
         flags = MB_8x8 |
           (parts.some((p) => p.list === 0 || p.l1) ? MB_L0 : 0) |
@@ -986,7 +1027,9 @@ export function walkCabacMbLayer(
             field.mvY[p.list]![b] = p.mvY
             field.mvdAbsX[p.list]![b] = Math.min(70, Math.abs(p.mvdX))
             field.mvdAbsY[p.list]![b] = Math.min(70, Math.abs(p.mvdY))
+            field.refIdx4[p.list]![b] = p.refIdx
             if (p.l1) {
+              field.refIdx4[1]![b] = p.l1.refIdx
               field.mvX[1]![b] = p.l1.mvX
               field.mvY[1]![b] = p.l1.mvY
               field.mvdAbsX[1]![b] = Math.min(70, Math.abs(p.l1.mvdX))
@@ -1248,6 +1291,7 @@ export function walkCabacMbLayer(
             field.mvY[0]![b] = p.mvY
             field.mvdAbsX[0]![b] = Math.min(70, Math.abs(p.mvdX))
             field.mvdAbsY[0]![b] = Math.min(70, Math.abs(p.mvdY))
+            field.refIdx4[0]![b] = p.refIdx
           }
         }
       }

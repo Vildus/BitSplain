@@ -39,7 +39,12 @@ import {
 import { B_MB_TYPES } from './cabac-slice'
 import {
   applyDirectSub,
+  applyDirect16,
+  applyDirectSub4,
   applyTemporalDirectSub,
+  applyTemporalDirect16,
+  applyTemporalDirectSub4,
+  clearMotionField4,
   deriveDirectCandidates,
   fillMotionCaches,
   GROUPED_TO_RASTER,
@@ -134,7 +139,13 @@ export function walkCavlcInterMbLayer(
 
   /** The direct derivation (§8.4.1.2) for all four quadrants — the
    *  shared machinery, verbatim from the CABAC walk. */
-  const directSubsFor = (mbIndex: number, useCache: MotionCache, writeMask?: boolean[]): AvcDirectSub[] => {
+  const directSubsFor = (
+    mbIndex: number,
+    useCache: MotionCache,
+    writeMask?: boolean[],
+    wholeMb = false,
+    force8x8 = false,
+  ): AvcDirectSub[] => {
     const fld = inter.refField
     const wq = (q: number): boolean => (writeMask ? writeMask[q]! : true)
     if (!inter.directSpatialMvPred) {
@@ -150,10 +161,45 @@ export function walkCavlcInterMbLayer(
         colocatedPoc: inter.colocatedPoc,
         numRefsL0: inter.numRefIdxL0,
       }
+      if (!inter.direct8x8Inference) {
+        if (wholeMb) return [applyTemporalDirect16(useCache, fld, mbIndex, t)]
+        if (force8x8) {
+          return [0, 1, 2, 3].map((q) => applyTemporalDirectSub(useCache, fld, mbIndex, q, t, wq(q)))
+        }
+        return Array.from({ length: 16 }, (_, g) =>
+          applyTemporalDirectSub4(useCache, fld, mbIndex, g, t, wq(g >> 2)),
+        )
+      }
       return [0, 1, 2, 3].map((q) => applyTemporalDirectSub(useCache, fld, mbIndex, q, t, wq(q)))
     }
     const cand = deriveDirectCandidates(useCache)
+    if (!inter.direct8x8Inference) {
+      if (wholeMb) return [applyDirect16(useCache, fld, mbIndex, cand, inter.colocatedField)]
+      if (force8x8) {
+        return [0, 1, 2, 3].map((q) => applyDirectSub(useCache, fld, mbIndex, q, cand, inter.colocatedField, wq(q)))
+      }
+      return Array.from({ length: 16 }, (_, g) =>
+        applyDirectSub4(useCache, fld, mbIndex, g, cand, inter.colocatedField, wq(g >> 2)),
+      )
+    }
     return [0, 1, 2, 3].map((q) => applyDirectSub(useCache, fld, mbIndex, q, cand, inter.colocatedField, wq(q)))
+  }
+
+  /** B_Skip/B_Direct_16x16: the direct partition SHAPE follows the
+   *  colocated MB's type (ffmpeg's pred_*_direct_motion). Only a
+   *  colocated 8×8-or-smaller MB uses the per-4×4 form when
+   *  direct_8x8_inference = 0; a 16×8/8×16 colocated MB uses per-8×8
+   *  representatives, and a 16×16/intra one uses a single whole-MB
+   *  vector. */
+  const directSubsForWhole = (mbIndex: number, useCache: MotionCache): AvcDirectSub[] => {
+    if (inter.direct8x8Inference) return directSubsFor(mbIndex, useCache)
+    const colType = inter.colocatedField?.mbType[mbIndex] ?? 0
+    const col16 =
+      (colType & (MB_INTRA4x4 | MB_INTRA16x16 | MB_INTRA_PCM | MB_16x16)) !== 0
+    const colSplit = (colType & (MB_16x8 | MB_8x16)) !== 0
+    if (col16) return directSubsFor(mbIndex, useCache, undefined, true)
+    if (colSplit) return directSubsFor(mbIndex, useCache, undefined, false, true)
+    return directSubsFor(mbIndex, useCache)
   }
 
   /** ref_idx (te(v), §9.1.1): one INVERTED bit with exactly two
@@ -290,6 +336,7 @@ export function walkCavlcInterMbLayer(
     const mbCol = mbIndex % mbW
     const field = inter.refField
     field.sliceId[mbIndex] = inter.sliceId
+    clearMotionField4(field, mbIndex)
     const mb: AvcMb = {
       mbIndex, mbRow, mbCol, mbType: 0, predMode: 0,
       chromaMode: 0, cbpLuma: 0, cbpChroma: 0, qpDelta: 0,
@@ -307,15 +354,15 @@ export function walkCavlcInterMbLayer(
       // per 8×8 quadrant.
       const bcache = inter.cache
       fillMotionCaches(field, bcache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1 | MB_SKIP)
-      const subs = directSubsFor(mbIndex, bcache)
+      const subs = directSubsForWhole(mbIndex, bcache)
       const useL0 = subs.some((s) => s.l0RefIdx >= 0)
       const useL1 = subs.some((s) => s.l1RefIdx >= 0)
       mb.inter = {
         skip: true,
         partition: '16x16',
-        partitions: subs.map((s, q) => ({
-          raster: GROUPED_TO_RASTER[q * 4]!,
-          w4: 2, h4: 2,
+        partitions: subs.map((s) => ({
+          raster: s.raster,
+          w4: s.size4, h4: s.size4,
           list: s.l0RefIdx >= 0 ? 0 as const : 1 as const,
           refIdx: s.l0RefIdx >= 0 ? s.l0RefIdx : s.l1RefIdx,
           mvdX: 0, mvdY: 0,
@@ -386,6 +433,7 @@ export function walkCavlcInterMbLayer(
     const field = inter.refField
     const cache = inter.cache
     field.sliceId[mbIndex] = inter.sliceId
+    clearMotionField4(field, mbIndex)
     const mb: AvcMb = {
       mbIndex, mbRow, mbCol, mbType: 0, predMode: 0,
       chromaMode: 0, cbpLuma: 0, cbpChroma: 0, qpDelta: 0,
@@ -445,12 +493,11 @@ export function walkCavlcInterMbLayer(
           //      derivation, then the shared CBP/qp/residual reads. ----
           shape = '16x16'
           fillMotionCaches(field, cache, mbIndex, MB_DIRECT2 | MB_L0 | MB_L1)
-          const subs = directSubsFor(mbIndex, cache)
-          for (let q = 0; q < 4; q++) {
-            const s = subs[q]!
+          const subs = directSubsForWhole(mbIndex, cache)
+          for (const s of subs) {
             const l0On = s.l0RefIdx >= 0
             parts.push({
-              raster: GROUPED_TO_RASTER[q * 4]!, w4: 2, h4: 2,
+              raster: s.raster, w4: s.size4, h4: s.size4,
               list: l0On ? 0 : 1,
               refIdx: l0On ? s.l0RefIdx : s.l1RefIdx,
               mvdX: 0, mvdY: 0,
@@ -582,13 +629,17 @@ export function walkCavlcInterMbLayer(
               }
             }
           }
-          // The direct subs' partition records (one per direct quadrant).
+          // The direct subs' partition records: one per direct 8×8
+          // quadrant, or four per direct quadrant when
+          // direct_8x8_inference = 0 (each 4×4 carries its own motion).
           for (let i = 0; i < 4; i++) {
-            if (subMbTypes[i] === 0) {
-              const s = directSubs[i]!
+            if (subMbTypes[i] !== 0) continue
+            const quad = new Set([0, 1, 2, 3].map((s) => GROUPED_TO_RASTER[i * 4 + s]!))
+            for (const s of directSubs) {
+              if (!quad.has(s.raster)) continue
               const l0On = s.l0RefIdx >= 0
               parts.push({
-                raster: GROUPED_TO_RASTER[i * 4]!, w4: 2, h4: 2,
+                raster: s.raster, w4: s.size4, h4: s.size4,
                 list: l0On ? 0 : 1,
                 refIdx: l0On ? s.l0RefIdx : s.l1RefIdx,
                 mvdX: 0, mvdY: 0,
@@ -697,7 +748,9 @@ export function walkCavlcInterMbLayer(
               field.mvY[p.list]![b] = p.mvY
               field.mvdAbsX[p.list]![b] = Math.min(70, Math.abs(p.mvdX))
               field.mvdAbsY[p.list]![b] = Math.min(70, Math.abs(p.mvdY))
+              field.refIdx4[p.list]![b] = p.refIdx
               if (p.l1) {
+                field.refIdx4[1]![b] = p.l1.refIdx
                 field.mvX[1]![b] = p.l1.mvX
                 field.mvY[1]![b] = p.l1.mvY
                 field.mvdAbsX[1]![b] = Math.min(70, Math.abs(p.l1.mvdX))
@@ -857,6 +910,7 @@ export function walkCavlcInterMbLayer(
               field.mvY[0]![b] = p.mvY
               field.mvdAbsX[0]![b] = Math.min(70, Math.abs(p.mvdX))
               field.mvdAbsY[0]![b] = Math.min(70, Math.abs(p.mvdY))
+              field.refIdx4[0]![b] = p.refIdx
             }
           }
         }

@@ -56,6 +56,15 @@ export const usesList = (t: number, list: 0 | 1): boolean => (t & (MB_L0 << (2 *
 // picture; the neighbor caches fill from these between macroblocks.
 // ---------------------------------------------------------------------------
 
+/** Reset the per-4×4 reference/direct fields for one macroblock
+ *  before its partitions write them. */
+export function clearMotionField4(field: MotionField, mbIndex: number): void {
+  const base = mbIndex * 16
+  field.refIdx4[0].fill(-1, base, base + 16)
+  field.refIdx4[1].fill(-1, base, base + 16)
+  field.direct4.fill(0, base, base + 16)
+}
+
 /** ref-cache sentinel: the neighbor MB does not exist / other slice. */
 export const PART_NOT_AVAILABLE = -2
 /** ref-cache sentinel: the neighbor MB exists but doesn't use this list. */
@@ -73,6 +82,14 @@ export class MotionField {
    *  2,3,6,7 / 8,9,12,13 / 10,11,14,15 — the quadrant order), −1 =
    *  none. Per list. */
   readonly refIdx: [Int8Array, Int8Array]
+  /** Reference index per 4×4 block (raster within the MB). The 8×8
+   *  `refIdx` above cannot represent direct_8x8_inference_flag = 0
+   *  (each 4×4 direct block may use a different reference), so the
+   *  per-4×4 truth lives here for the direct/colocated paths. */
+  readonly refIdx4: [Int8Array, Int8Array]
+  /** Direct-predicted marker per 4×4 block (the per-4×4 companion of
+   *  `direct`; only meaningful for direct_8x8_inference = 0). */
+  readonly direct4: Uint8Array
   /** The per-4×4-block |mvd| magnitudes (the amvd context of mvd
    *  bins) — the partition's value replicated over its blocks. */
   readonly mvdAbsX: [Uint8Array, Uint8Array]
@@ -95,6 +112,8 @@ export class MotionField {
     this.mvX = [new Int16Array(blocks), new Int16Array(blocks)]
     this.mvY = [new Int16Array(blocks), new Int16Array(blocks)]
     this.refIdx = [new Int8Array(mbs * 4).fill(-1), new Int8Array(mbs * 4).fill(-1)]
+    this.refIdx4 = [new Int8Array(blocks).fill(-1), new Int8Array(blocks).fill(-1)]
+    this.direct4 = new Uint8Array(blocks)
     this.mvdAbsX = [new Uint8Array(blocks), new Uint8Array(blocks)]
     this.mvdAbsY = [new Uint8Array(blocks), new Uint8Array(blocks)]
     this.cbp = new Int16Array(mbs)
@@ -661,6 +680,13 @@ export interface AvcDirectSub {
   mvL1X: number
   mvL1Y: number
   colZero: boolean
+  /** The sub's top-left 4×4 raster position within the MB. For an
+   *  8×8 direct sub this is the quadrant's first raster. */
+  raster: number
+  /** 4 for a whole-MB direct (B_Skip/B_Direct_16x16),
+   *  2 for an 8×8 direct sub, 1 for a 4×4 direct sub (the
+   *  direct_8x8_inference_flag = 0 form). */
+  size4: 1 | 2 | 4
 }
 
 /** Derive one 8×8 direct sub's motion and fill BOTH lists' caches
@@ -746,9 +772,194 @@ export function applyDirectSub(
       field.mvdAbsY[0]![raster] = 0
       field.mvdAbsX[1]![raster] = 0
       field.mvdAbsY[1]![raster] = 0
+      field.refIdx4[0]![raster] = l0RefIdx
+      field.refIdx4[1]![raster] = l1RefIdx
+      field.direct4[raster] = 1
     }
   }
-  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero }
+  return {
+    l0RefIdx,
+    l1RefIdx,
+    mvL0X,
+    mvL0Y,
+    mvL1X,
+    mvL1Y,
+    colZero,
+    raster: GROUPED_TO_RASTER[quadrant * 4]!,
+    size4: 2,
+  }
+}
+
+/** The per-4×4 colZero check (direct_8x8_inference_flag = 0): the
+ *  colocated block's own ref (per 4×4) and motion at the same raster
+ *  position, not the 8×8 RSD representative. */
+export function colocatedColZero4(
+  colocated: MotionField,
+  mbIndex: number,
+  grouped: number,
+): boolean {
+  const rb = mbIndex * 4 + (grouped >> 2)
+  const raster = mbIndex * 16 + GROUPED_TO_RASTER[grouped]!
+  const tiny = (x: number, y: number): boolean => Math.abs(x) <= 1 && Math.abs(y) <= 1
+  // The reference is per 8×8 (ffmpeg's l1ref0[i8]); the motion is
+  // per 4×4 (l1mv0[x8*2+…]).
+  const l0 = colocated.refIdx[0]![rb]!
+  const l1 = colocated.refIdx[1]![rb]!
+  return (
+    (l0 === 0 && tiny(colocated.mvX[0]![raster]!, colocated.mvY[0]![raster]!)) ||
+    (l0 === -1 && l1 === 0 && tiny(colocated.mvX[1]![raster]!, colocated.mvY[1]![raster]!))
+  )
+}
+
+/** One 4×4 direct sub's SPATIAL derivation
+ *  (direct_8x8_inference_flag = 0): the same neighbor candidates as
+ *  the 8×8 form, but the colZero check, cache fill, and field write
+ *  are per 4×4 — every 4×4 block of a direct region can carry its
+ *  own motion. */
+export function applyDirectSub4(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  /** The 4×4's index in 8×8-GROUPED order (0..15). */
+  grouped: number,
+  cand: AvcDirectCandidates,
+  colocated: MotionField | undefined,
+  writeField: boolean = true,
+): AvcDirectSub {
+  const colZero = colocated ? colocatedColZero4(colocated, mbIndex, grouped) : false
+  let l0RefIdx: number
+  let l1RefIdx: number
+  let mvL0X = 0
+  let mvL0Y = 0
+  let mvL1X = 0
+  let mvL1Y = 0
+  if (cand.l0Ref < 0 && cand.l1Ref < 0) {
+    l0RefIdx = 0
+    l1RefIdx = 0
+  } else {
+    const zero0 = colZero && cand.l0Ref === 0
+    const zero1 = colZero && cand.l1Ref === 0
+    l0RefIdx = cand.l0Ref < 0 ? -1 : cand.l0Ref
+    l1RefIdx = cand.l1Ref < 0 ? -1 : cand.l1Ref
+    if (cand.l0Ref >= 0) {
+      mvL0X = zero0 ? 0 : cand.pmvL0X
+      mvL0Y = zero0 ? 0 : cand.pmvL0Y
+    }
+    if (cand.l1Ref >= 0) {
+      mvL1X = zero1 ? 0 : cand.pmvL1X
+      mvL1Y = zero1 ? 0 : cand.pmvL1Y
+    }
+  }
+  const slot = SCAN8[grouped]!
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    cache.ref[list]![slot] = ref
+    cache.mvX[list]![slot] = list === 0 ? mvL0X : mvL1X
+    cache.mvY[list]![slot] = list === 0 ? mvL0Y : mvL1Y
+    cache.mvdAbsX[list]![slot] = 0
+    cache.mvdAbsY[list]![slot] = 0
+    cache.direct[slot] = 1
+  }
+  const raster = GROUPED_TO_RASTER[grouped]!
+  if (writeField) {
+    const fieldRaster = mbIndex * 16 + raster
+    // The per-8×8 ref keeps the top-left 4×4's value (the existing
+    // neighbor-context convention); the per-4×4 truth lives in
+    // refIdx4 for the direct/colocated paths.
+    if (grouped % 4 === 0) {
+      const rb = mbIndex * 4 + (grouped >> 2)
+      field.refIdx[0]![rb] = l0RefIdx
+      field.refIdx[1]![rb] = l1RefIdx
+      field.direct[rb] = 1
+    }
+    field.refIdx4[0]![fieldRaster] = l0RefIdx
+    field.refIdx4[1]![fieldRaster] = l1RefIdx
+    field.direct4[fieldRaster] = 1
+    field.mvX[0]![fieldRaster] = mvL0X
+    field.mvY[0]![fieldRaster] = mvL0Y
+    field.mvX[1]![fieldRaster] = mvL1X
+    field.mvY[1]![fieldRaster] = mvL1Y
+    field.mvdAbsX[0]![fieldRaster] = 0
+    field.mvdAbsY[0]![fieldRaster] = 0
+    field.mvdAbsX[1]![fieldRaster] = 0
+    field.mvdAbsY[1]![fieldRaster] = 0
+  }
+  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero, raster, size4: 1 }
+}
+
+/** B_Skip/B_Direct_16x16 SPATIAL direct: one whole-MB partition.
+ *  ffmpeg's IS_16X16 branch derives the neighbor candidates once and
+ *  fills the whole MB; colZero is the top-left 4×4's (the colocated
+ *  MB's origin block). */
+export function applyDirect16(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  cand: AvcDirectCandidates,
+  colocated: MotionField | undefined,
+  writeField: boolean = true,
+): AvcDirectSub {
+  const colZero = colocated ? colocatedColZero4(colocated, mbIndex, 0) : false
+  let l0RefIdx: number
+  let l1RefIdx: number
+  let mvL0X = 0
+  let mvL0Y = 0
+  let mvL1X = 0
+  let mvL1Y = 0
+  if (cand.l0Ref < 0 && cand.l1Ref < 0) {
+    l0RefIdx = 0
+    l1RefIdx = 0
+  } else {
+    const zero0 = colZero && cand.l0Ref === 0
+    const zero1 = colZero && cand.l1Ref === 0
+    l0RefIdx = cand.l0Ref < 0 ? -1 : cand.l0Ref
+    l1RefIdx = cand.l1Ref < 0 ? -1 : cand.l1Ref
+    if (cand.l0Ref >= 0) {
+      mvL0X = zero0 ? 0 : cand.pmvL0X
+      mvL0Y = zero0 ? 0 : cand.pmvL0Y
+    }
+    if (cand.l1Ref >= 0) {
+      mvL1X = zero1 ? 0 : cand.pmvL1X
+      mvL1Y = zero1 ? 0 : cand.pmvL1Y
+    }
+  }
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    const mx = list === 0 ? mvL0X : mvL1X
+    const my = list === 0 ? mvL0Y : mvL1Y
+    for (let g = 0; g < 16; g++) {
+      const slot = SCAN8[g]!
+      cache.ref[list]![slot] = ref
+      cache.mvX[list]![slot] = mx
+      cache.mvY[list]![slot] = my
+      cache.mvdAbsX[list]![slot] = 0
+      cache.mvdAbsY[list]![slot] = 0
+      cache.direct[slot] = 1
+    }
+  }
+  if (writeField) {
+    for (let q = 0; q < 4; q++) {
+      const rb = mbIndex * 4 + q
+      field.refIdx[0]![rb] = l0RefIdx
+      field.refIdx[1]![rb] = l1RefIdx
+      field.direct[rb] = 1
+    }
+    for (let g = 0; g < 16; g++) {
+      const raster = mbIndex * 16 + GROUPED_TO_RASTER[g]!
+      field.refIdx4[0]![raster] = l0RefIdx
+      field.refIdx4[1]![raster] = l1RefIdx
+      field.direct4[raster] = 1
+      field.mvX[0]![raster] = mvL0X
+      field.mvY[0]![raster] = mvL0Y
+      field.mvX[1]![raster] = mvL1X
+      field.mvY[1]![raster] = mvL1Y
+      field.mvdAbsX[0]![raster] = 0
+      field.mvdAbsY[0]![raster] = 0
+      field.mvdAbsX[1]![raster] = 0
+      field.mvdAbsY[1]![raster] = 0
+    }
+  }
+  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero, raster: 0, size4: 4 }
 }
 
 /** The temporal direct inputs: everything §8.4.1.2.3's derivation
@@ -782,23 +993,28 @@ export interface AvcTemporalDirectInputs {
  *  A colocated block with no reference at all (intra): zero-motion
  *  bipred on both lists' slot 0. Writes the same caches and field
  *  slots as the spatial form. */
-export function applyTemporalDirectSub(
-  cache: MotionCache,
-  field: MotionField,
-  mbIndex: number,
-  quadrant: number,
+/** The temporal direct motion for one colocated block — the shared
+ *  core of the 8×8 and 4×4 forms (§8.4.1.2.3): the colocated block's
+ *  reference re-found in the current list 0, and the POC-distance
+ *  scaled L0/L1 vectors. `raster` is the colocated 4×4 position;
+ *  `rb` is its 8×8 ref slot (for the per-8×8 ref fallback). */
+function temporalDirectAssign(
   t: AvcTemporalDirectInputs,
-  /** Write the derived motion into the picture field? False for a
-   *  B_8x8's NON-direct quadrants (their records own the field). */
-  writeField: boolean = true,
-): AvcDirectSub {
-  const rb = mbIndex * 4 + quadrant
-  // The colocated mv read at the RSD representative 4×4 (JM's
-  // mv_info[RSD(j)][RSD(i)] — rasters {0,3,12,15} per quadrant, not
-  // the quadrant origins: an 8×4/4×8-split colocated block carries
-  // different motion in its halves).
-  const raster = mbIndex * 16 + RSD_RASTER[quadrant]!
-  // Which list the colocated block used: L0 unless it is unused.
+  rb: number,
+  raster: number,
+): {
+  l0RefIdx: number
+  l1RefIdx: number
+  mvL0X: number
+  mvL0Y: number
+  mvL1X: number
+  mvL1Y: number
+} {
+  // Which list the colocated block used: L0 unless it is unused. The
+  // REFERENCE is per 8×8 (ffmpeg's ref_index[4*mb_xy + i8]) even when
+  // direct_8x8_inference = 0 — only the MOTION varies per 4×4. The
+  // per-4×4 refIdx4 array is the direct path's own bookkeeping, but
+  // the list choice must read the 8×8 ref.
   const colRef0 = t.colocated.refIdx[0]![rb]!
   const colRef1 = t.colocated.refIdx[1]![rb]!
   const refList: 0 | 1 = colRef0 === -1 ? 1 : 0
@@ -815,9 +1031,6 @@ export function applyTemporalDirectSub(
     l0RefIdx = 0
     l1RefIdx = 0
   } else {
-    // The colocated block's reference PICTURE, re-found in the
-    // current picture's list 0 (JM's mapped_idx: a POINTER
-    // comparison; POCs identify pictures just as uniquely here).
     const colPoc = (refList === 0 ? t.colocatedList0Poc : t.colocatedList1Poc)[colRefIdx]
     if (colPoc === undefined) {
       throw new Error(`temporal direct: the colocated block's list-${refList} reference ${colRefIdx} is not in the colocated picture's list`)
@@ -831,12 +1044,18 @@ export function applyTemporalDirectSub(
       }
     }
     if (mappedIdx < 0) {
-      throw new Error(`temporal direct: the colocated block's reference (POC ${colPoc}) is not in this picture's list 0 — only the first ${search} entries were searched`)
+      // ffmpeg's fill_colmap memsets its map to 0, so a colocated
+      // reference missing from the current list 0 maps to slot 0
+      // (the spec says the list shall contain it; real encoders
+      // ensure that, but error-concealment streams and the
+      // direct_8x8_inference = 0 fixture can hit this).
+      mappedIdx = 0
     }
-    // The POC-distance scale (JM's mvscale / fill_wp_params form):
-    // iTRb = current − L0[mapped], iTRp = L1[0] − L0[mapped];
-    // prescale with C truncation, then clip((iTRb·prescale + 32) >> 6).
     const l0Poc = t.list0Poc[mappedIdx]!
+    if (l0Poc === undefined) {
+      // No list-0 reference at all: zero-motion bipred on slot 0.
+      return { l0RefIdx: 0, l1RefIdx: 0, mvL0X: 0, mvL0Y: 0, mvL1X: 0, mvL1Y: 0 }
+    }
     const iTRb = clip3n(-128, 127, t.currentPoc - l0Poc)
     const iTRp = clip3n(-128, 127, t.colocatedPoc - l0Poc)
     const colMvX = t.colocated.mvX[refList]![raster]!
@@ -844,8 +1063,6 @@ export function applyTemporalDirectSub(
     l0RefIdx = mappedIdx
     l1RefIdx = 0
     if (iTRp === 0) {
-      // JM's mvscale 9999: no distance — copy the colocated motion,
-      // the L1 prediction is zero.
       mvL0X = colMvX
       mvL0Y = colMvY
     } else {
@@ -857,7 +1074,34 @@ export function applyTemporalDirectSub(
       mvL1Y = toShort(mvL0Y - colMvY)
     }
   }
-  // The same cache/field writes as the spatial form.
+  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y }
+}
+
+/** One 8×8 direct sub's TEMPORAL derivation (§8.4.1.2.3, the
+ *  progressive + direct_8x8_inference = 1 form): the colocated RSD
+ *  representative 4×4's motion, its reference remapped into the
+ *  current list 0, and the POC-distance scaling. Writes the 2×2
+ *  cache/field slots exactly like the spatial form. */
+export function applyTemporalDirectSub(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  quadrant: number,
+  t: AvcTemporalDirectInputs,
+  /** Write the derived motion into the picture field? False for a
+   *  B_8x8's NON-direct quadrants (their records own the field). */
+  writeField: boolean = true,
+): AvcDirectSub {
+  const rb = mbIndex * 4 + quadrant
+  // The RSD representative 4×4 (rasters {0,3,12,15} per quadrant,
+  // not the quadrant origins: an 8×4/4×8-split colocated block
+  // carries different motion in its halves).
+  const colocatedRaster = mbIndex * 16 + RSD_RASTER[quadrant]!
+  const { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y } = temporalDirectAssign(
+    t,
+    rb,
+    colocatedRaster,
+  )
   const base = SCAN8[quadrant * 4]!
   for (const list of [0, 1] as const) {
     const ref = list === 0 ? l0RefIdx : l1RefIdx
@@ -880,18 +1124,159 @@ export function applyTemporalDirectSub(
     field.refIdx[1]![rb] = l1RefIdx
     field.direct[rb] = 1
     for (let s = 0; s < 4; s++) {
-      const raster2 = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
-      field.mvX[0]![raster2] = mvL0X
-      field.mvY[0]![raster2] = mvL0Y
-      field.mvX[1]![raster2] = mvL1X
-      field.mvY[1]![raster2] = mvL1Y
-      field.mvdAbsX[0]![raster2] = 0
-      field.mvdAbsY[0]![raster2] = 0
-      field.mvdAbsX[1]![raster2] = 0
-      field.mvdAbsY[1]![raster2] = 0
+      const raster = mbIndex * 16 + GROUPED_TO_RASTER[quadrant * 4 + s]!
+      field.mvX[0]![raster] = mvL0X
+      field.mvY[0]![raster] = mvL0Y
+      field.mvX[1]![raster] = mvL1X
+      field.mvY[1]![raster] = mvL1Y
+      field.mvdAbsX[0]![raster] = 0
+      field.mvdAbsY[0]![raster] = 0
+      field.mvdAbsX[1]![raster] = 0
+      field.mvdAbsY[1]![raster] = 0
+      field.refIdx4[0]![raster] = l0RefIdx
+      field.refIdx4[1]![raster] = l1RefIdx
+      field.direct4[raster] = 1
     }
   }
-  return { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y, colZero: false }
+  return {
+    l0RefIdx,
+    l1RefIdx,
+    mvL0X,
+    mvL0Y,
+    mvL1X,
+    mvL1Y,
+    colZero: false,
+    raster: GROUPED_TO_RASTER[quadrant * 4]!,
+    size4: 2,
+  }
+}
+
+/** One 4×4 direct sub's TEMPORAL derivation
+ *  (direct_8x8_inference_flag = 0): the colocated block is the 4×4
+ *  at the SAME raster position (not the RSD representative), so each
+ *  4×4 of a direct region can carry different motion and references. */
+export function applyTemporalDirectSub4(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  /** The 4×4's index in 8×8-GROUPED order (0..15). */
+  grouped: number,
+  t: AvcTemporalDirectInputs,
+  writeField: boolean = true,
+): AvcDirectSub {
+  const rb = mbIndex * 4 + (grouped >> 2)
+  const raster = GROUPED_TO_RASTER[grouped]!
+  const colocatedRaster = mbIndex * 16 + raster
+  const { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y } = temporalDirectAssign(
+    t,
+    rb,
+    colocatedRaster,
+  )
+  const slot = SCAN8[grouped]!
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    cache.ref[list]![slot] = ref
+    cache.mvX[list]![slot] = list === 0 ? mvL0X : mvL1X
+    cache.mvY[list]![slot] = list === 0 ? mvL0Y : mvL1Y
+    cache.mvdAbsX[list]![slot] = 0
+    cache.mvdAbsY[list]![slot] = 0
+    cache.direct[slot] = 1
+  }
+  if (writeField) {
+    const fieldRaster = mbIndex * 16 + raster
+    if (grouped % 4 === 0) {
+      field.refIdx[0]![rb] = l0RefIdx
+      field.refIdx[1]![rb] = l1RefIdx
+      field.direct[rb] = 1
+    }
+    field.refIdx4[0]![fieldRaster] = l0RefIdx
+    field.refIdx4[1]![fieldRaster] = l1RefIdx
+    field.direct4[fieldRaster] = 1
+    field.mvX[0]![fieldRaster] = mvL0X
+    field.mvY[0]![fieldRaster] = mvL0Y
+    field.mvX[1]![fieldRaster] = mvL1X
+    field.mvY[1]![fieldRaster] = mvL1Y
+    field.mvdAbsX[0]![fieldRaster] = 0
+    field.mvdAbsY[0]![fieldRaster] = 0
+    field.mvdAbsX[1]![fieldRaster] = 0
+    field.mvdAbsY[1]![fieldRaster] = 0
+  }
+  return {
+    l0RefIdx,
+    l1RefIdx,
+    mvL0X,
+    mvL0Y,
+    mvL1X,
+    mvL1Y,
+    colZero: false,
+    raster,
+    size4: 1,
+  }
+}
+
+/** B_Skip/B_Direct_16x16 TEMPORAL direct: one whole-MB partition.
+ *  ffmpeg's IS_16X16 branch reads the TOP-LEFT colocated 4×4 and
+ *  fills the whole MB with the same motion — direct_8x8_inference
+ *  does not subdivide a 16×16 direct MB. */
+export function applyTemporalDirect16(
+  cache: MotionCache,
+  field: MotionField,
+  mbIndex: number,
+  t: AvcTemporalDirectInputs,
+  writeField: boolean = true,
+): AvcDirectSub {
+  const { l0RefIdx, l1RefIdx, mvL0X, mvL0Y, mvL1X, mvL1Y } = temporalDirectAssign(
+    t,
+    mbIndex * 4,
+    mbIndex * 16,
+  )
+  for (const list of [0, 1] as const) {
+    const ref = list === 0 ? l0RefIdx : l1RefIdx
+    const mx = list === 0 ? mvL0X : mvL1X
+    const my = list === 0 ? mvL0Y : mvL1Y
+    for (let g = 0; g < 16; g++) {
+      const slot = SCAN8[g]!
+      cache.ref[list]![slot] = ref
+      cache.mvX[list]![slot] = mx
+      cache.mvY[list]![slot] = my
+      cache.mvdAbsX[list]![slot] = 0
+      cache.mvdAbsY[list]![slot] = 0
+      cache.direct[slot] = 1
+    }
+  }
+  if (writeField) {
+    for (let q = 0; q < 4; q++) {
+      const rb = mbIndex * 4 + q
+      field.refIdx[0]![rb] = l0RefIdx
+      field.refIdx[1]![rb] = l1RefIdx
+      field.direct[rb] = 1
+    }
+    for (let g = 0; g < 16; g++) {
+      const raster = mbIndex * 16 + GROUPED_TO_RASTER[g]!
+      field.refIdx4[0]![raster] = l0RefIdx
+      field.refIdx4[1]![raster] = l1RefIdx
+      field.direct4[raster] = 1
+      field.mvX[0]![raster] = mvL0X
+      field.mvY[0]![raster] = mvL0Y
+      field.mvX[1]![raster] = mvL1X
+      field.mvY[1]![raster] = mvL1Y
+      field.mvdAbsX[0]![raster] = 0
+      field.mvdAbsY[0]![raster] = 0
+      field.mvdAbsX[1]![raster] = 0
+      field.mvdAbsY[1]![raster] = 0
+    }
+  }
+  return {
+    l0RefIdx,
+    l1RefIdx,
+    mvL0X,
+    mvL0Y,
+    mvL1X,
+    mvL1Y,
+    colZero: false,
+    raster: 0,
+    size4: 4,
+  }
 }
 
 /** JM's int16 wrap (the (short) casts on the scaled motion). */
