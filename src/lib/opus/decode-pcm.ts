@@ -4,10 +4,11 @@
  * (energies, overlap history, postfilter, de-emphasis), and applies
  * the container-level trimming (pre-skip + the last page's granule).
  *
- * SILK packets decode their opening flags (VAD + LBRR) as steps; the
- * full SILK decode (gains, LSF, pitch, excitation, synthesis) arrives
- * with the later SILK stages — until then their audio is silence
- * (kept for sample alignment). Hybrid is still ahead.
+ * SILK packets decode fully (gains, LSF, LTP, excitation, synthesis)
+ * and hybrid shares the range coder with CELT; mode-transition
+ * redundancy decodes in both directions. Multistream (mapping
+ * families 1/2) is rejected by name rather than decoded as
+ * independent channels.
  */
 import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { DecodeStep } from '../steps'

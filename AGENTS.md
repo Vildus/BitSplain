@@ -524,6 +524,32 @@ decision like these is made, append it here AND tell the user (§1.8).
   carries different motion per half), and the per-MB QP
   accumulation wraps MODULO 52 (a +21 delta at QP 50 lands at 19 —
   never clamp).
+- **`direct_8x8_inference_flag = 0` (the per-4×4 direct form):**
+  the flag does NOT mean "split every direct MB into 4×4s". For
+  B_Skip/B_Direct_16x16 the direct partition SHAPE follows the
+  COLOCATED MB's type (ffmpeg's `pred_*_direct_motion`): a
+  16×16/intra colocated MB gives ONE whole-MB vector from its
+  top-left 4×4; a 16×8/8×16 colocated MB gives per-8×8 RSD
+  representatives; only a colocated 8×8-or-smaller MB gives per-4×4
+  motion. B_Direct_8x8's direct subblocks are the per-4×4 case.
+  The reference is per 8×8 (ffmpeg's `ref_index[4*mb_xy + i8]`);
+  only the MOTION varies per 4×4 — the per-4×4 `refIdx4`/`direct4`
+  fields on MotionField exist so the direct/colocated paths can
+  carry that distinction, while the existing neighbor ref context
+  stays per 8×8. A missing colocated reference maps to slot 0
+  (ffmpeg's `fill_colmap` memset default), never a throw. The
+  fixture generator flips the SPS bit in a temporal-direct MP4
+  (x264 always writes 1) and ffmpeg decodes the patched file as
+  the oracle — all frames byte-exact, with real 4×4 direct
+  partitions inside B_8x8 MBs.
+- **The interpolation view derives chroma too:** the luma trace
+  (`lumaInterpolationTrace`, the six-tap/average forms) has a
+  chroma sibling, `chromaInterpolationTrace` (the 2×2 eighth-pel
+  bilinear with real (8−f) weights and (Σ+32)>>6), pinned against
+  `mcChromaBlock` for every phase on both planes; the Motion tab
+  renders Cb and Cr tap grids beside the luma derivation. The
+  old "not unfolded here yet" line is gone.
+
 - **The Motion tab's sub-block selection is a PIN, never a hover
   memory (the mid-read collapse):** the interpolation derivation
   follows the pinned sub-block (rows and chips pin, §4.1; auto
@@ -706,10 +732,41 @@ decision like these is made, append it here AND tell the user (§1.8).
     AudioPanel, the FlacSidebar) reads the SCOPE model + the scope
     bytes. MP4 gets `Mp4Track.flacC` from the dfLa sub-box (version/
     flags skipped); the MP4 sidebar's audio row opens the scope
-    through `openMp4FlacAudioTrack`, and the trail/scope gates treat
-    it like the MKV audio scope. The ORACLE is ffmpeg's raw s16le
+    through `openMp4AudioTrack` (with `openMp4FlacAudioTrack` kept as
+    the FLAC-only entry point), and the trail/scope gates treat it
+    like the MKV audio scope. The ORACLE is ffmpeg's raw s16le
     decode beside the corpus fixture — the scope's concatenated
     segments are byte-exact.
+  - **MP3 and Opus audio in MP4 (the scope adapters):** `mp4a` is a
+    CONTAINER, not a codec — the `esds` descriptor's
+    objectTypeIndication (0x40/0x66–68 AAC, 0x69/0x6B MPEG audio)
+    decides the chip, so MP3-in-MP4 is not labeled AAC (and `mp4v` is
+    MPEG-4 Visual, not MPEG-2; `alac` is ALAC, not PCM). MP3 track
+    frames are concatenated in decode order into a native stream —
+    the frames are independent at the container level but the BIT
+    RESERVOIR reaches backward into earlier frames, so the
+    reconstruction must preserve those bytes; the existing segment
+    decoder then serves the track unchanged (pinned byte-identical
+    to the native source decode). Opus-in-MP4's `dOps` box is the
+    OpusHead fields big-endian without the magic: byte-swap each
+    field (plus the multistream mapping) into a native OpusHead and
+    reuse `opusModelFromTrack` (the MKV CodecPrivate adapter). Opus
+    output gain is APPLIED (Q7.8 dB, rounded/saturated) — it was
+    displayed as applied while ignored — and mapping families 1/2
+    are a NAMED rejection (never decoded as independent channels).
+    The hybrid CELT→SILK redundancy decodes with the PREVIOUS CELT
+    state, then the mode-change reset runs before the main frame
+    (SILK→CELT resets before its redundant frame); a forced-mode
+    libopus fixture exercises both directions.
+  - **Detection must not claim what it cannot decode:** AVIF/HEIF
+    share MP4's `ftyp` but are item-based image formats — the MP4
+    detector excludes the HEIF brand family (major + compatible
+    brands) rather than showing a zero-track movie. The permissive
+    LZMA probe (first byte ≤ 0xE0, byte 13 zero) excludes JP2/J2K,
+    QOI, CAB, tar and ISO 9660 magic so a wrong decoder never opens
+    an unsupported file. New formats add their magic/brand exclusion
+    BEFORE relying on detectFormat.
+
   - **The AVC-in-MKV parity (the user's Kern-file hunt):** the mp4
     playback machinery carried THREE mp4-only guards that silently
     disabled the player on MKV files — `avcPlayGo` (the play timer's

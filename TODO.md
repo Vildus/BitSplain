@@ -136,8 +136,18 @@ timeline walks them. Packets decode with the TRUE threaded state —
 replayed from their segment's snapshot, not a fresh-state
 approximation.
 
+**SILK and hybrid are in too** (the earlier CELT-only status is
+history): the full SILK decode (gains, LSF, LTP, excitation,
+synthesis), hybrid's shared range coder, and both mode-transition
+redundancy directions (CELT→SILK and SILK→CELT) — a forced-mode
+libopus fixture pins the transition PCM to ±1 LSB. OpusHead output
+gain is applied (it was displayed but ignored), and mapping families
+1/2 are rejected with a named multistream error instead of decoding
+as independent channels. Opus-in-MP4 opens through its `dOps` box.
+
 **Where:** `src/lib/ogg/`, `src/lib/opus/`,
-`scripts/make-opus-corpus.py` (ffmpeg/libopus fixtures).
+`scripts/make-opus-corpus.py` (ffmpeg/libopus fixtures),
+`scripts/make-opus-transition-corpus.py` (forced mode transitions).
 
 ## AVC (H.264 in MP4): staged build-out
 
@@ -171,10 +181,16 @@ and the 8×8 intra-mode neighbor indexing (the raster groups
 
 Remaining, in order:
 
-- **Temporal direct B frames** (direct_spatial_mv_pred_flag 0) —
-  the one B form still rejected by name (see the epic below).
+- ~~**Temporal direct B frames**~~ — landed (act IV below), including
+  `direct_8x8_inference_flag = 0` (per-4×4 motion; the corpus
+  generator flips that SPS bit and ffmpeg decodes the patched
+  fixture as the oracle).
 - ~~The S3–S5 UI stages of the inter epic~~ (Motion tab ✓, vectors
-  overlay ✓, **S5 playback ✓** — landed, see the epic's tail).
+  overlay ✓, **S5 playback ✓** — landed, see the epic's tail; the
+  interpolation view now unfolds both luma and chroma).
+- **MMCO 2/3/5/6** (long-term reference marking) and **MBAFF/field
+  pictures** remain named rejections; ordinary progressive streams
+  need neither.
 - **AAC audio** for full MP4 support (the player is video-only and
   says so honestly).
 
@@ -478,8 +494,12 @@ colocated picture's list-0/list-1 POCs at ITS decode time cache on
 the sequence frame (the walk threads them); iTRp = 0 copies the
 motion unscaled. The B walk is BIN-EXACT over the whole 2060-frame
 video (73,329,619 decision bins vs the instrumented JM dump, zero
-divergences). direct_8x8_inference_flag 0 (per-4×4 colocated reads)
-still rejects by name — forbidden in High profile, unseen.
+divergences). `direct_8x8_inference_flag = 0` (per-4×4 motion) is
+now decoded too: B_Skip/B_Direct_16x16 follow the colocated MB's
+shape (16×16/intra → one whole-MB vector; 16×8/8×16 → per-8×8 RSD
+representatives; 8×8-or-smaller → per-4×4), while B_Direct_8x8's
+direct subblocks use per-4×4 motion and the 8×8 reference. A patched-
+SPS corpus fixture decodes byte-exact against ffmpeg.
 
 The act-IV war story (each found by the bin/motion/picture diff
 drill — the walk stayed bin-exact throughout, every bug was pure
@@ -925,7 +945,7 @@ from the Fraunhofer GitLab mirror with `-fcommon` and TRACE=1
 (`ldecod/trace_dec.txt`; headers print one picture early — see
 AGENTS.md §8).
 
-## The container revolution — tracks, codecs, breadcrumbs (PLANNED)
+## The container revolution — tracks, codecs, breadcrumbs (STAGES 1–2 LANDED)
 
 **The vision (user-approved decisions):** decoding a container shows
 ALL its tracks — video and audio — each labeled with its codec and
@@ -1065,12 +1085,17 @@ video track).
 
 ### Stage 3 — the remaining wiring (each verified independently)
 
-- H.264-in-MKV: the avcC reuse is LANDED at the model level
-  (`openAvcSample` serves an MKV track; the corpus's mkv-avc-opus
-  opens sample 0 through the mp4 machinery and decodes 96×64) — the
-  remaining work is the UI end-to-end pass (sidebar sample list on a
-  real MKV-AVC file, the Image/Motion/Playback tabs against an MKV
-  scope) + a frozen sample + e2e.
+- H.264-in-MKV — LANDED end to end: the avcC reuse (`openAvcSample`
+  serves an MKV track), the frozen `sample-mkv-avc.mkv`, and e2e
+  coverage for the Image tab (frame strip, reference views, vectors),
+  the Motion tab (anatomy/interpolation/DPB), the codes tab and the
+  player. The scope is the same AVC decode MP4 uses, not a
+  second-class variant.
+- MP3-in-MP4/MKV and Opus-in-MP4 — LANDED: MP4's `esds` object type
+  distinguishes MP3 from AAC, MP3 frames are concatenated so the bit
+  reservoir survives, and Opus's `dOps` box is byte-swapped into an
+  OpusHead. Both open native MP3/Opus scopes (the MP3 PCM is pinned
+  byte-identical to the native source decode).
 - FLAC-in-MKV and FLAC-in-MP4 — LANDED: the CodecPrivate gold
   (`flacStreamFromTrack`: `'fLaC' + the metadata + frames` into the
   existing decoder; both muxer marker forms, the last-flag forced),

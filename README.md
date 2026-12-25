@@ -14,7 +14,7 @@ timeline of decoder steps.
 How does gzip actually work? What does the zip central directory contain? Why
 does zstd read its bitstream backwards? What does the Burrows–Wheeler
 Transform *look like*? Unzipped answers all of that interactively: it decodes
-15 compressed file formats — lossless ones bit-exact, lossy ones down to the
+19 format families — lossless ones bit-exact, lossy ones down to the
 last rounding — and replays every internal decision of the decoder as a
 step you can inspect, filter and scrub through, like a debugger for
 decompression.
@@ -22,7 +22,7 @@ decompression.
 > **Nothing is ever uploaded.** Every decoder runs locally in your browser —
 > there is no backend. Drop a file, and it never leaves your machine.
 
-## The 16 formats
+## The 19 formats
 
 | Format | Extensions | What you can watch |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ decompression.
 | **PNG** | `.png` | Chunks with per-chunk CRC, zlib stream, scanline filters, Adam7 — image painted scanline by scanline |
 | **LZMA** | `.lzma` | The adaptive probability model as living grids, drifting as it learns |
 | **XZ** | `.xz` | LZMA2, multi-block/multi-stream, CRC32/CRC64/SHA-256, delta + BCJ filters |
-| **FLAC** | `.flac` | Metadata, LPC prediction + Rice residuals, decoded as an audio waveform |
+| **FLAC** | `.flac` | Metadata, LPC prediction + Rice residuals, decoded as an audio waveform; also opens from MP4 `fLaC` and MKV `A_FLAC` tracks |
 | **bzip2** | `.bz2` `.bz` | RLE1 + BWT matrix + move-to-front + RUNA/RUNB + rotating Huffman tables |
 | **GIF** | `.gif` | LZW dictionary filling in, interlacing, animation with transparency + disposal |
 | **7z** | `.7z` | Encoded headers, folder coder chains, substream slicing, Delta/BCJ filters |
@@ -40,10 +40,10 @@ decompression.
 | **Brotli** | `.br` | Context maps, meta-blocks, the static 122 KB dictionary + word transforms |
 | **Ogg Opus** | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags fields, the packet index from the lacing table, and the full CELT decode — EC range coder, band energies, PVQ, stereo, synthesis — with an Audio tab (waveform + band-energy map); verified against libopus to ±1 LSB |
 | **LZ4** | `.lz4` | Frame + block format, token literals/lengths, xxhash32 verification |
-| **MP4 / AVC** | `.mp4` `.m4v` | The ISO-BMFF box tree, sample tables, the avcC record; the full H.264 decode — CAVLC and CABAC, intra and inter prediction, motion compensation, the deblocking filter — with an Image tab (pipeline views, macroblock maps), a Motion tab (vectors, partitions, DPB) and a Playback tab with a thumbnail grid; verified against ffmpeg's decode and the JM reference decoder |
+| **MP4 / AVC** | `.mp4` `.m4v` | The ISO-BMFF box tree, sample tables, the avcC record; the full H.264 decode — CAVLC and CABAC, intra and inter prediction, motion compensation, the deblocking filter — with an Image tab (pipeline views, macroblock maps), a Motion tab (vectors, partitions, DPB, chroma interpolation) and a Playback tab with a thumbnail grid; verified against ffmpeg's decode and the JM reference decoder. FLAC, MP3 and Opus audio tracks open as native scopes; AAC/ALAC are named unsupported |
 | **VP8 video** | `.webm` `.mkv` | Keyframes and INTER frames through the same boolean coder, mode trees, tokens and reconstruction the WebP lossy image uses — the inter frame header/state (last/golden/alt-ref, persistent probabilities), NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel motion compensation, inter loop-filter deltas — with the Image tab (frame strip, AVC-order final/pre-filter/prediction/residual/Y/Cb/Cr views, motion-vector and reference views, async far-frame opens with progress), Macroblocks/DCT/EC tabs, a Motion tab (explanation, reference landing, interpolation trace) and a Playback tab; byte-exact against libvpx and ffmpeg for every frame of the inter corpus, including the hidden alt-ref |
-| **Matroska / WebM** | `.mkv` `.webm` `.mka` | The EBML element tree (variable-length IDs and sizes, unknown-size elements), track tables from the Clusters with the ffprobe packet list as the oracle, codec capability chips per track — an Opus track's CodecPrivate IS an OpusHead and opens as a full Opus scope on the Audio tab |
-| **MP3** | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2 tags, the Xing/Info frame and its LAME gapless fields, side info, scalefactors (scfsi reuse included), every Huffman pair and count1 quad, per-granule MDCT spectra, mid/side + intensity stereo, the IMDCT + polyphase synthesis — with an Audio tab (waveform), a Spectrum tab and a Bit Reservoir ledger; verified against minimp3 and ffmpeg to ±2 LSB |
+| **Matroska / WebM** | `.mkv` `.webm` `.mka` | The EBML element tree (variable-length IDs and sizes, unknown-size elements), track tables from the Clusters with the ffprobe packet list as the oracle, codec capability chips per track; AVC, VP8, Opus, FLAC and MP3 tracks open their native decoders (AVC/VP8 Image/Motion/Playback, Opus/FLAC/MP3 Audio) |
+| **MP3** | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2 tags, the Xing/Info frame and its LAME gapless fields, side info, scalefactors (scfsi reuse included), every Huffman pair and count1 quad, per-granule MDCT spectra, mid/side + intensity stereo, the IMDCT + polyphase synthesis — with an Audio tab (waveform), a Spectrum tab and a Bit Reservoir ledger; verified against minimp3 and ffmpeg to ±2 LSB. MP4/MKV MP3 tracks open the same scope (the frames are concatenated so the bit reservoir survives) |
 | **WebP** | `.webp` | RIFF chunks, the VP8L header, all four transforms (predictor, cross-color, subtract-green, color-indexing with bundled indices), prefix code groups, the color cache, and 2D LZ77 distances — the image painted row by row with the prediction math on hover |
 
 Every decoder is an independent from-scratch implementation, **verified
@@ -344,7 +344,7 @@ src/
 │   ├── model.ts           #   gzip model + block aggregation + output replay
 │   ├── steps.ts           #   the step model (discriminated union of ~30 types)
 │   └── limits.ts          #   size guards (10 MiB hard cap, 1 MiB warning)
-├── formats/              # the plugin registry: all 16 formats, detection + models
+├── formats/              # the plugin registry: detection + per-format models
 ├── stores/               # Pinia: file (model + scopes), timeline (playback),
 │                         #        view (tabs/selection)
 ├── components/           # presentational components + tab panels
@@ -428,24 +428,25 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- JPEG follow-ups: restart-marker desync recovery display beyond the
-  current step.
+- More codec epics: AAC-LC, VP9, APNG, ZIP64, MP2/ALAC, then AV1; the
+  container registry already names their unsupported chips honestly.
+- JPEG follow-ups: arithmetic coding, lossless JPEG (SOF3), 12-bit and
+  RGB/YCCK colorspaces (restart resynchronization already has steps).
 - 7z follow-ups: BCJ2 (the stream-splitting variant needing multi-stream
-  folder plumbing); other chained coders beyond the conversion filters.
-- bzip2 follow-ups: multi-stream input files with mixed levels.
-- GIF follow-ups: zoom/pan + hover inspector on the image canvas (the PNG
-  PixelCanvas treatment), plain-text extensions.
-- WebP follow-ups: lossy VP8 (the intra-frame codec behind `VP8 `),
-  animated WebP (ANMF frames + MUX).
+  folder plumbing), Deflate/BZip2 folders, and other chained coders.
+- GIF follow-ups: plain-text extensions (zoom/pan + hover already use
+  ZoomableCanvas).
 - FLAC follow-ups: whole-file MD5 verification (needs a full decode), Ogg
   FLAC.
 - Per-step documentation cards linking decisions to RFC sections.
 
 ## Limits (v1)
 
-Files are decoded eagerly in memory: the app hard-refuses compressed inputs
-above **10 MiB** and shows a dismissible warning when the output exceeds
-**1 MiB** (the step log grows with it). The step log runs lean: hot
+Formats that decode the whole stream up front are hard-refused above
+**10 MiB** compressed. The lazily-decoded formats (FLAC, GIF, animated WebP,
+JPEG, MP3, MP4, MKV, 7z) have **no size refusal** — only the parts you open
+decode — and show a dismissible note above **64 MiB**. A separate warning
+appears when decoded output exceeds **1 MiB**. The step log runs lean: hot
 per-symbol steps carry no materialized descriptions or code strings (both
 derive on demand — ~105 B/step on a photo PNG, roughly a third of the
 pre-diet cost), so multi-million-step files stay well inside the envelope
