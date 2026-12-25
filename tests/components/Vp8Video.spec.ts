@@ -322,4 +322,27 @@ describe('the VP8 video scope', () => {
     expect(wrapper.find('[data-testid="vp8-ec-panel"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('No packet open')
   })
+
+  it('the EC value table lists inter values and sixteen SPLITMV sub-block rows', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    fileStore.openVp8SampleAt(1)
+    const idx = fileStore.timelineSteps.findIndex(
+      (s) => s.type === 'vp8:mb' && (s as { interMode?: number }).interMode === 9,
+    )
+    expect(idx, 'the inter fixture has a SPLITMV macroblock').toBeGreaterThan(0)
+    timeline.goTo(idx)
+    const wrapper = mount(EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const rows = wrapper.findAll('[data-testid="vp8-ec-value-row"]')
+    expect(rows.some((r) => r.text().includes('reference'))).toBe(true)
+    expect(rows.some((r) => r.text().includes('inter mode'))).toBe(true)
+    expect(rows.some((r) => r.text().includes('split shape'))).toBe(true)
+    const mvRows = rows.filter((r) => r.text().includes('4×4 #') && r.text().includes('MV'))
+    expect(mvRows).toHaveLength(16)
+    // Selecting a sub-block drives the bit decoder to its partition's bools.
+    await mvRows[0]!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-subblock-anatomy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-bits"]').text()).toContain('decision 1 /')
+  })
 })

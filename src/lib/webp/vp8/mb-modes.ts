@@ -13,6 +13,7 @@ import type { DecodeStep, Vp8MbStep, Vp8RowStep, Vp8TokenStep } from '../../step
 import type { Vp8FrameHeader, Vp8HeaderResult } from './frame-header'
 import { decodeVp8FrameHeader } from './frame-header'
 import { Vp8BoolDecoder, withBools, type Vp8BoolSnapshot } from './bool-decoder'
+import { Vp8ValueRecorder } from './values'
 
 /** MB_PREDICTION_MODE SPLITMV (libvpx blockd.h) — an inter-only
  *  mode; it shares the 4×4 token shape with B_PRED (no Y2 block). */
@@ -21,6 +22,7 @@ import { buildBands, parseResiduals, type Vp8MbData, type Vp8NzState } from './t
 import { planesToRgba, Vp8FrameReconstructor, type Vp8Planes } from './reconstruct'
 import {
   AC_QLOOKUP,
+  BMODE_NAMES,
   BMODE_TREE,
   B_DC_PRED,
   B_HE_PRED,
@@ -207,7 +209,9 @@ export function* decodeVp8Keyframe(
   }
   for (let row = 0; row < mbRows; row++) {
     for (let col = 0; col < mbCols; col++) {
+      const values = new Vp8ValueRecorder(decoder)
       // -- the segment id (only when the map updates this frame) --
+      let valueStart = values.start()
       let segmentId = 0
       if (seg.enabled && seg.updateMap) {
         // libvpx read_mb_features: a hand-rolled 2-level tree over
@@ -218,14 +222,42 @@ export function* decodeVp8Keyframe(
           segmentId = decoder.decision(seg.treeProbs[1]!, SEGMENT_CTX[1]!)
         }
       }
+      values.push(
+        'segment',
+        `${segmentId}`,
+        seg.enabled
+          ? seg.updateMap
+            ? 'read from the frame’s segment map tree'
+            : 'inherited: the frame does not update the segment map'
+          : 'segmentation is disabled — segment 0',
+        valueStart,
+      )
 
       // -- the coefficient-skip flag --
+      valueStart = values.start()
       const skip = header.coeffSkipEnabled
         ? decoder.decision(header.coeffSkipFalse, SKIP_CTX) === 1
         : false
+      values.push(
+        'coefficient skip',
+        skip ? 'skip' : 'coded',
+        header.coeffSkipEnabled
+          ? 'the frame’s coeffSkipFalse probability codes this MB’s residual presence'
+          : 'coefficient skipping is disabled — every MB has residuals',
+        valueStart,
+      )
 
       // -- the luma mode: 16×16 (4 modes) or 4×4 (B_PRED + 16 sub-blocks) --
+      valueStart = values.start()
       const ymode = readTree(KF_YMODE_TREE, KF_YMODE_PROBS, LUMA_TREE_CTX)
+      values.push(
+        'luma mode',
+        ymode === B_PRED ? 'B_PRED (4×4)' : (YMODE_NAMES[ymode] ?? `${ymode}`),
+        ymode === B_PRED
+          ? 'the 16×16 tree selected B_PRED; sixteen 4×4 mode trees follow'
+          : 'one 16×16 luma predictor for the whole macroblock',
+        valueStart,
+      )
       const bmodes: number[] = []
       if (ymode === B_PRED) {
         for (let i = 0; i < 16; i++) {
@@ -245,14 +277,27 @@ export function* decodeVp8Keyframe(
                 ? neighborCtx(mbs[row * mbCols + col - 1], i + 3)
                 : B_DC_PRED
               : bmodes[i - 1]!
-          bmodes.push(
-            readTree(BMODE_TREE, KF_BMODE_PROBS[above]![left]!, SUBBLOCK_CTX[i]!),
+          const subStart = values.start()
+          const bmode = readTree(BMODE_TREE, KF_BMODE_PROBS[above]![left]!, SUBBLOCK_CTX[i]!)
+          bmodes.push(bmode)
+          values.push(
+            `4×4 #${i}`,
+            BMODE_NAMES[bmode] ?? `${bmode}`,
+            `sub-block row ${i >> 2}, column ${i & 3}; the tree is selected by the above/left modes (${BMODE_NAMES[above]} / ${BMODE_NAMES[left]})`,
+            subStart,
           )
         }
       }
 
       // -- the chroma mode (one for both U and V) --
+      valueStart = values.start()
       const uvmode = readTree(UV_MODE_TREE, KF_UV_MODE_PROBS, CHROMA_TREE_CTX)
+      values.push(
+        'chroma mode',
+        UV_MODE_NAMES[uvmode] ?? `${uvmode}`,
+        'one predictor for both 8×8 chroma planes',
+        valueStart,
+      )
 
       const dequant = dequantFor(header, segmentId)
       const mb: Vp8Mb = {
@@ -292,6 +337,7 @@ export function* decodeVp8Keyframe(
           ymode,
           uvmode,
           ...(ymode === B_PRED ? { bmodes } : {}),
+          values: values.rows,
         } as Vp8MbStep,
         decoder,
       )

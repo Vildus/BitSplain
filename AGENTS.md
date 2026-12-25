@@ -293,7 +293,7 @@ The rules that were violated and must not be again:
 | A simpler image tab (PNG-like) | `ImagePanel.vue` | residual/alpha toggles in the info line's right group |
 | Channel/plane views (JPEG-like) | `JpegImagePanel.vue` | right-aligned channel buttons in the header row |
 | An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags |
-| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
+| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
@@ -741,6 +741,30 @@ decision like these is made, append it here AND tell the user (§1.8).
     `activeVp8SampleModel` FIRST, the WebP container's image second;
     `vp8ModelFromSteps` (webp-model.ts) is the shared step-index
     builder.
+    - **The EC tab is TWO SUBTIMELINES (the AVC codes-tab model):**
+      the top table walks the semantic values a step decoded — for
+      an MB: segment / skip / reference / mode / MV, one row per
+      B_PRED sub-block mode and one per SPLITMV sub-block MV; for a
+      token step: every token of the macroblock; for a header field:
+      its one field row. The bottom decoder walks ONLY the selected
+      value's bools. The contract is `Vp8ValueRow` on `Vp8MbStep`
+      (`values?`, bool ranges into `bools`): the decoders record the
+      boundaries with `Vp8ValueRecorder` while the decisions happen,
+      never by reverse-engineering context strings. Inferred values
+      (inherited segment, disabled skip, neighbor-derived MV) keep
+      their row with an EMPTY range; the decoder deactivates with
+      the reason instead of disappearing. A SPLITMV partition is
+      ONE coded MV shared by several 4×4 rows, so those rows repeat
+      the same bool range — the invariant is ordered coverage of
+      the whole bool walk, not disjoint ranges. Token bools stay
+      OUT of the step log: the token value table is the MB's
+      existing token steps, and `deriveVp8TokenBools` re-derives
+      the selected token's bools from its row snapshot. The value
+      table, selected-value anatomy (token coefficient grid or 4×4
+      sub-block grid) and bit decoder are FIXED slots — an inferred
+      row or a token/MB switch never moves the controls (the
+      `vp8-ec-values` / `vp8-ec-anatomy` / `vp8-ec-bits` e2e
+      measures them).
     - **Inter state is THREADED, never guessed:** a keyframe creates
       the state (three reference buffers + probabilities + segment
       state); an inter frame decodes against the state walked

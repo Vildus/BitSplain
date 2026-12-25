@@ -204,6 +204,22 @@ test.describe('WebP images', () => {
     })
     await expect(page.getByTestId('vp8-ec-panel')).toContainText('binary decision')
     await expect(page.getByTestId('vp8-ec-strip')).toBeVisible()
+    // The two subtimelines + the anatomy keep their slots as values change.
+    await expect(page.getByTestId('vp8-ec-values')).toBeVisible()
+    await expect(page.getByTestId('vp8-ec-anatomy')).toBeVisible()
+    await expect(page.getByTestId('vp8-ec-bits')).toBeVisible()
+    const ecHeights = async (): Promise<number[]> =>
+      page.evaluate(() =>
+        ['vp8-ec-values', 'vp8-ec-anatomy', 'vp8-ec-bits'].map((id) =>
+          Math.round(document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().height),
+        ),
+      )
+    const mbHeights = await ecHeights()
+    const valueRows = page.getByTestId('vp8-ec-value-row')
+    expect(await valueRows.count()).toBeGreaterThan(1)
+    await valueRows.last().click()
+    await expect(page.getByTestId('vp8-ec-bits')).toContainText('decision 1 /')
+    expect(await ecHeights()).toEqual(mbHeights)
     // The token walk (re-derived on demand).
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
@@ -215,6 +231,8 @@ test.describe('WebP images', () => {
     })
     await expect(page.getByTestId('vp8-ec-panel')).toContainText('binary decision')
     await expect(page.getByTestId('vp8-ec-blockgrid')).toBeVisible()
+    // The same three slots, same heights — no CLS between MB and token steps.
+    expect(await ecHeights()).toEqual(mbHeights)
 
     // The step log tells the VP8 story: macroblocks and their tokens.
     await page.getByTestId('tab-bitstream').click()

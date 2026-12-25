@@ -1268,32 +1268,55 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect(wrapper.text()).not.toBe(before)
   })
 
-  it('builds the macroblock from a vp8:mb walk: chips fill, sub-blocks appear', async () => {
+  it('lists the macroblock values and walks a selected 4×4 sub-block', async () => {
     const { pinia, timeline } = setup('webp-lossy')
     const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
     await nextTick()
-    // Find a B_PRED macroblock step (its sub-block grid is the point).
+    // Find a B_PRED macroblock step (its 16 sub-block values are the point).
     const bpIdx = timeline.steps.findIndex(
       (s) => s.type === 'vp8:mb' && (s as { ymode: number }).ymode === 4,
     )
     expect(bpIdx).toBeGreaterThanOrEqual(0)
     timeline.goTo(bpIdx)
     await nextTick()
-    expect(wrapper.find('[data-testid="vp8-ec-subblocks"]').exists()).toBe(true)
-    // At decision 1 nothing is built yet: the chips are pending.
-    let pending = wrapper.findAll('[data-testid="vp8-ec-subblocks"] .border-dashed').length
-    expect(pending).toBe(16)
-    // Step through the whole walk: everything fills.
-    for (let i = 0; i < 200; i++) {
-      const next = wrapper.find('[data-testid="vp8-ec-next"]')
-      if (next.attributes('disabled') !== undefined) break
-      await next.trigger('click')
-    }
-    await nextTick()
-    pending = wrapper.findAll('[data-testid="vp8-ec-subblocks"] .border-dashed').length
-    expect(pending).toBe(0)
-    // The mode chips show real values.
+    expect(wrapper.find('[data-testid="vp8-ec-values"]').exists()).toBe(true)
+    const rows = wrapper.findAll('[data-testid="vp8-ec-value-row"]')
+    // segment, skip, luma mode, sixteen 4×4 modes, chroma mode.
+    expect(rows).toHaveLength(20)
+    expect(rows.filter((r) => r.text().includes('4×4 #'))).toHaveLength(16)
     expect(wrapper.text()).toContain('4×4 B_PRED')
+    // Select one sub-block: the anatomy grid and the bit decoder follow it.
+    const sub = rows.find((r) => r.text().includes('4×4 #15'))!
+    await sub.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-subblock-anatomy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-strip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-interval"]').exists()).toBe(true)
+    // Its bits are a real tree walk (B_PRED has 10 leaves → at least one decision).
+    expect(wrapper.find('[data-testid="vp8-ec-bits"]').text()).toContain('decision 1 /')
+  })
+
+  it('deactivates the bit decoder for an inferred value, keeping the slots', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(Vp8EcPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    goToType(timeline, 'vp8:mb', 0)
+    await nextTick()
+    const rows = wrapper.findAll('[data-testid="vp8-ec-value-row"]')
+    const inferred = rows.findIndex((r) => r.findAll('td')[3]?.text() === '—')
+    expect(inferred, 'the MB has an inferred (zero-bit) value row').toBeGreaterThanOrEqual(0)
+    await rows[inferred]!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-no-bits"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-strip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-values"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-anatomy"]').exists()).toBe(true)
+    // A coded row brings the interval back in the same slot.
+    const coded = rows.findIndex((r) => r.findAll('td')[3]?.text() !== '—')
+    await rows[coded]!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-interval"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-ec-no-bits"]').exists()).toBe(false)
   })
 
   it('walks a token step via the re-derivation, with the block grid', async () => {
@@ -1308,6 +1331,15 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect(wrapper.text()).toContain('binary decision')
     expect(wrapper.find('[data-testid="vp8-ec-interval"]').exists()).toBe(true)
     // The block grid shows the decoded block's positions.
+    expect(wrapper.find('[data-testid="vp8-ec-blockgrid"]').exists()).toBe(true)
+    // The top table lists every token of the macroblock; selecting one
+    // drives the anatomy and the bit decoder without re-deriving.
+    const tokenRows = wrapper.findAll('[data-testid="vp8-ec-value-row"]')
+    expect(tokenRows.length).toBeGreaterThan(1)
+    const firstAnatomy = wrapper.find('[data-testid="vp8-ec-anatomy"]').text()
+    await tokenRows[tokenRows.length - 1]!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-ec-anatomy"]').text()).not.toBe(firstAnatomy)
     expect(wrapper.find('[data-testid="vp8-ec-blockgrid"]').exists()).toBe(true)
     // A later token of the same macroblock: the ordinal moves without
     // re-deriving (the cache) — the walk still renders.

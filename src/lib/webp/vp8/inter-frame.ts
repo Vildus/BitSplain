@@ -16,7 +16,15 @@ import type { DecodeStep } from '../../steps'
 import { withBools, type Vp8BoolDecoder } from './bool-decoder'
 import { decodeVp8FrameHeader, type Vp8FrameHeader } from './frame-header'
 import { decodeVp8FrameBody, type Vp8Mb } from './mb-modes'
-import { BMODE_PROBS, BMODE_TREE, B_PRED } from './tables'
+import {
+  BMODE_NAMES,
+  BMODE_PROBS,
+  BMODE_TREE,
+  B_PRED,
+  UV_MODE_NAMES,
+  YMODE_NAMES,
+} from './tables'
+import { Vp8ValueRecorder } from './values'
 import {
   VP8_MBSPLIT_FILL_COUNT,
   VP8_MBSPLIT_FILL_OFFSET,
@@ -203,8 +211,14 @@ function neighbor(ctx: MbContext, row: number, col: number): Vp8InterMb | null {
 
 /** SPLITMV: decode the split config + per-subset MVs (libvpx
  *  decode_split_mv). */
-function decodeSplitMv(ctx: MbContext, mb: Vp8InterMb, best: { row: number; col: number }): void {
+function decodeSplitMv(
+  ctx: MbContext,
+  mb: Vp8InterMb,
+  best: { row: number; col: number },
+  values: Vp8ValueRecorder,
+): void {
   const { dec, header } = ctx
+  const splitStart = values.start()
   let s = 3
   let numP = 16
   if (dec.decision(110, 'split: 8x8 or smaller?')) {
@@ -216,7 +230,15 @@ function decodeSplitMv(ctx: MbContext, mb: Vp8InterMb, best: { row: number; col:
     }
   }
   mb.splitConfig = s
+  const splitNames = ['16×8', '8×16', '8×8', '4×4']
+  values.push(
+    'split shape',
+    splitNames[s] ?? `${s}`,
+    `${numP} coded partition${numP === 1 ? '' : 's'}; each is one motion vector shared by its 4×4 blocks`,
+    splitStart,
+  )
   for (let j = 0; j < numP; j++) {
+    const subStart = values.start()
     const k = VP8_MBSPLIT_OFFSET[s]![j]!
     const left = (k & 3) === 0 ? neighbor(ctx, mb.mbRow, mb.mbCol - 1) : ctx.mbs[mb.mbRow * ctx.mbW + mb.mbCol]
     const leftmv =
@@ -253,6 +275,7 @@ function decodeSplitMv(ctx: MbContext, mb: Vp8InterMb, best: { row: number; col:
     } else {
       blockmv = { row: leftmv.row, col: leftmv.col }
     }
+    const subEnd = values.current()
     if (checkMvBounds(blockmv, mb.mbCol, mb.mbRow, ctx.mbW, ctx.mbH)) mb.needClamp = true
     // Fill the subset's blocks — subsequent subsets read these back
     // as their left/above neighbors.
@@ -260,6 +283,13 @@ function decodeSplitMv(ctx: MbContext, mb: Vp8InterMb, best: { row: number; col:
     for (let f = 0; f < fillCount; f++) {
       const idx = VP8_MBSPLIT_FILL_OFFSET[s]![j * fillCount + f]!
       mb.mv4[idx] = { row: blockmv.row, col: blockmv.col }
+      values.push(
+        `4×4 #${idx} MV`,
+        `(${blockmv.row},${blockmv.col})`,
+        `partition ${j} of the ${splitNames[s]} split — one coded MV shared by ${fillCount} sub-block${fillCount === 1 ? '' : 's'}`,
+        subStart,
+        subEnd,
+      )
     }
   }
   mb.mv = mb.mv4[15]!
@@ -267,7 +297,11 @@ function decodeSplitMv(ctx: MbContext, mb: Vp8InterMb, best: { row: number; col:
 
 /** The mode census (libvpx read_mb_modes_mv's inline version): count
  *  the distinct neighbor MVs by weight, then read the mode tree. */
-function readInterModeAndMv(ctx: MbContext, mb: Vp8InterMb): void {
+function readInterModeAndMv(
+  ctx: MbContext,
+  mb: Vp8InterMb,
+  values: Vp8ValueRecorder,
+): void {
   const { dec, header } = ctx
   const above = neighbor(ctx, mb.mbRow - 1, mb.mbCol)
   const left = neighbor(ctx, mb.mbRow, mb.mbCol - 1)
@@ -315,6 +349,10 @@ function readInterModeAndMv(ctx: MbContext, mb: Vp8InterMb): void {
 
   const probCtx = (row: number, which: number) =>
     `MB (${mb.mbRow},${mb.mbCol}) mode context [${row}][${which}]`
+  const modeMeaning =
+    `mode tree over the initial neighbor MV census (intra ${cnt[CNT_INTRA]}, ` +
+    `nearest ${cnt[CNT_NEAREST]}, near ${cnt[CNT_NEAR]})`
+  const modeStart = values.start()
 
   if (dec.decision(VP8_MODE_CONTEXTS[cnt[CNT_INTRA]!]![0]!, probCtx(cnt[CNT_INTRA]!, 0)) !== 0) {
     // Three distinct MVs: fold the above-left into NEAREST, then
@@ -339,15 +377,32 @@ function readInterModeAndMv(ctx: MbContext, mb: Vp8InterMb): void {
         const nearIndex = CNT_INTRA + (cnt[CNT_NEAREST]! >= cnt[CNT_INTRA]! ? 1 : 0)
         const best = clampMvCandidate(nmv[nearIndex]!, mb.mbCol, mb.mbRow, ctx.mbW, ctx.mbH)
         if (dec.decision(VP8_MODE_CONTEXTS[cnt[CNT_SPLITMV]!]![3]!, probCtx(cnt[CNT_SPLITMV]!, 3)) !== 0) {
+          const modeEnd = values.current()
           mb.interMode = SPLITMV
           mb.mv4 = new Array(16).fill(null).map(() => ({ row: 0, col: 0 }))
           mb.needClamp = false
-          decodeSplitMv(ctx, mb, best)
+          values.push(
+            'inter mode',
+            'SPLITMV',
+            `${modeMeaning}; split-neighbor context ${splitCount} — the MB is split into independently-coded 4×4 partitions`,
+            modeStart,
+            modeEnd,
+          )
+          decodeSplitMv(ctx, mb, best, values)
         } else {
+          const modeEnd = values.current()
+          mb.interMode = NEWMV
+          values.push(
+            'inter mode',
+            'NEWMV',
+            `${modeMeaning}; an explicit MV delta follows`,
+            modeStart,
+            modeEnd,
+          )
+          const mvStart = values.start()
           const mv = readMv(dec, header.mvProbs, `MB (${mb.mbRow},${mb.mbCol}) mv`)
           mv.row += best.row
           mv.col += best.col
-          mb.interMode = NEWMV
           mb.mv = mv
           mb.mv4 = new Array(16).fill(null).map(() => ({ row: mv.row, col: mv.col }))
           mb.needClamp = checkMvBounds(
@@ -357,21 +412,72 @@ function readInterModeAndMv(ctx: MbContext, mb: Vp8InterMb): void {
             ctx.mbW,
             ctx.mbH,
           )
+          values.push(
+            'motion vector',
+            `(${mv.row},${mv.col})`,
+            `explicit delta (${mv.row - best.row},${mv.col - best.col}) from the clamped best neighbor (${best.row},${best.col}), in 1/8-pixel units`,
+            mvStart,
+          )
         }
       } else {
+        const modeEnd = values.current()
         mb.interMode = NEARMV
         mb.mv = clampMvCandidate(nmv[CNT_NEAR]!, mb.mbCol, mb.mbRow, ctx.mbW, ctx.mbH)
         mb.mv4 = new Array(16).fill(null).map(() => ({ row: mb.mv.row, col: mb.mv.col }))
+        values.push(
+          'inter mode',
+          'NEARMV',
+          `${modeMeaning}; the second-nearest neighbor MV is used`,
+          modeStart,
+          modeEnd,
+        )
+        const mvStart = values.start()
+        values.push(
+          'motion vector',
+          `(${mb.mv.row},${mb.mv.col})`,
+          'inferred from the near neighbor — no MV bits are read',
+          mvStart,
+        )
       }
     } else {
+      const modeEnd = values.current()
       mb.interMode = NEARESTMV
       mb.mv = clampMvCandidate(nmv[CNT_NEAREST]!, mb.mbCol, mb.mbRow, ctx.mbW, ctx.mbH)
       mb.mv4 = new Array(16).fill(null).map(() => ({ row: mb.mv.row, col: mb.mv.col }))
+      values.push(
+        'inter mode',
+        'NEARESTMV',
+        `${modeMeaning}; the nearest neighbor MV is used`,
+        modeStart,
+        modeEnd,
+      )
+      const mvStart = values.start()
+      values.push(
+        'motion vector',
+        `(${mb.mv.row},${mb.mv.col})`,
+        'inferred from the nearest neighbor — no MV bits are read',
+        mvStart,
+      )
     }
   } else {
+    const modeEnd = values.current()
     mb.interMode = ZEROMV
     mb.mv = { row: 0, col: 0 }
     mb.mv4 = new Array(16).fill(null).map(() => ({ row: 0, col: 0 }))
+    values.push(
+      'inter mode',
+      'ZEROMV',
+      `${modeMeaning}; no motion`,
+      modeStart,
+      modeEnd,
+    )
+    const mvStart = values.start()
+    values.push(
+      'motion vector',
+      '(0,0)',
+      'inferred: ZEROMV always uses a zero vector',
+      mvStart,
+    )
   }
 }
 
@@ -379,8 +485,10 @@ function readInterModeAndMv(ctx: MbContext, mb: Vp8InterMb): void {
  *  the frame grid, which subsequent MBs read as a neighbor. */
 function* readInterMb(ctx: MbContext, mb: Vp8InterMb): Generator<DecodeStep> {
   const { dec, header } = ctx
+  const values = new Vp8ValueRecorder(dec)
   // The segment map: only when the frame updates it; otherwise the
   // inherited id (the state's map; a keyframe starts from 0).
+  let valueStart = values.start()
   if (header.segmentation.enabled && header.segmentation.updateMap) {
     const seg = header.segmentation
     if (dec.decision(seg.treeProbs[0]!, `MB (${mb.mbRow},${mb.mbCol}) segment 0`) === 1) {
@@ -391,35 +499,92 @@ function* readInterMb(ctx: MbContext, mb: Vp8InterMb): Generator<DecodeStep> {
   } else {
     mb.segmentId = ctx.state ? ctx.state.segmentMap[mb.mbRow * ctx.mbW + mb.mbCol]! : 0
   }
+  values.push(
+    'segment',
+    `${mb.segmentId}`,
+    header.segmentation.enabled
+      ? header.segmentation.updateMap
+        ? 'read from the frame’s segment map tree'
+        : 'inherited from the previous frame’s segment map'
+      : 'segmentation is disabled — segment 0',
+    valueStart,
+  )
 
   // The coefficient-skip bit comes BEFORE the mode (libvpx
   // decode_mb_mode_mvs).
+  valueStart = values.start()
   if (header.coeffSkipEnabled) mb.skip = dec.decision(header.coeffSkipFalse, `MB (${mb.mbRow},${mb.mbCol}) skip`) === 1
   else mb.skip = false
+  values.push(
+    'coefficient skip',
+    mb.skip ? 'skip' : 'coded',
+    header.coeffSkipEnabled
+      ? 'the frame’s coeffSkipFalse probability codes this MB’s residual presence'
+      : 'coefficient skipping is disabled — every MB has residuals',
+    valueStart,
+  )
 
   // The reference frame: 0 = intra, 1 = last, 2 = golden, 3 = alt.
+  valueStart = values.start()
   mb.refFrame = dec.decision(header.probIntra, `MB (${mb.mbRow},${mb.mbCol}) intra?`) === 0
     ? INTRA_FRAME
     : dec.decision(header.probLast, `MB (${mb.mbRow},${mb.mbCol}) last?`) === 0
       ? LAST_FRAME
       : 2 + dec.decision(header.probGf, `MB (${mb.mbRow},${mb.mbCol}) golden?`)
+  const refNames = ['intra', 'last', 'golden', 'alt-ref']
+  values.push(
+    'reference',
+    refNames[mb.refFrame] ?? `${mb.refFrame}`,
+    mb.refFrame === INTRA_FRAME
+      ? 'an intra-coded MB inside an inter frame — no motion compensation'
+      : mb.refFrame === LAST_FRAME
+        ? 'the previous frame’s reconstruction'
+        : mb.refFrame === GOLDEN_FRAME
+          ? 'the golden reference buffer'
+          : 'the alternate reference buffer',
+    valueStart,
+  )
 
   if (mb.refFrame === INTRA_FRAME) {
     // Intra MB inside an inter frame: the inter ymode tree (frame
     // probs), the 4x4 modes with the FIXED inter bmode probs (no
     // above/left context in inter frames), then uv.
+    valueStart = values.start()
     const ymode = readTree(dec, VP8_YMODE_TREE, header.yModeProbs, `MB (${mb.mbRow},${mb.mbCol}) y mode`)
     mb.ymode = ymode
     mb.mv = { row: 0, col: 0 }
     mb.mv4 = new Array(16).fill(null).map(() => ({ row: 0, col: 0 }))
+    values.push(
+      'luma mode',
+      ymode === B_PRED ? 'B_PRED (4×4)' : (YMODE_NAMES[ymode] ?? `${ymode}`),
+      ymode === B_PRED
+        ? 'the inter-frame y-mode tree selected B_PRED; sixteen fixed-probability 4×4 trees follow'
+        : 'one 16×16 luma predictor for this intra MB',
+      valueStart,
+    )
     if (ymode === B_PRED) {
       for (let i = 0; i < 16; i++) {
-        mb.bmodes.push(readTree(dec, BMODE_TREE, BMODE_PROBS, `MB (${mb.mbRow},${mb.mbCol}) bmode ${i}`))
+        const subStart = values.start()
+        const bmode = readTree(dec, BMODE_TREE, BMODE_PROBS, `MB (${mb.mbRow},${mb.mbCol}) bmode ${i}`)
+        mb.bmodes.push(bmode)
+        values.push(
+          `4×4 #${i}`,
+          BMODE_NAMES[bmode] ?? `${bmode}`,
+          `sub-block row ${i >> 2}, column ${i & 3}; inter frames use the fixed bmode probabilities (no above/left context)`,
+          subStart,
+        )
       }
     }
+    valueStart = values.start()
     mb.uvmode = readTree(dec, VP8_UV_MODE_TREE, header.uvModeProbs, `MB (${mb.mbRow},${mb.mbCol}) uv mode`)
+    values.push(
+      'chroma mode',
+      UV_MODE_NAMES[mb.uvmode] ?? `${mb.uvmode}`,
+      'one predictor for both 8×8 chroma planes',
+      valueStart,
+    )
   } else {
-    readInterModeAndMv(ctx, mb)
+    readInterModeAndMv(ctx, mb, values)
     if (mb.interMode === SPLITMV) {
       mb.uvMvs = []
       for (let i = 0; i < 4; i++) {
@@ -470,6 +635,7 @@ function* readInterMb(ctx: MbContext, mb: Vp8InterMb): Generator<DecodeStep> {
       ...(mb.mv4 ? { mv4: mb.mv4 } : {}),
       ...(mb.interMode !== undefined ? { interMode: mb.interMode } : {}),
       ...(mb.splitConfig !== undefined ? { splitConfig: mb.splitConfig } : {}),
+      values: values.rows,
       bools: [],
     },
     dec,

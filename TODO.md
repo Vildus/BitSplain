@@ -1046,7 +1046,16 @@ video track).
   click-again/auto pin feedback, the reference landing view and the
   interpolation trace — 6-tap 6×6 / bilinear 2×2, pinned against the
   real predictor), and a Playback tab (a manual decode window,
-  shown-frame thumbnails, real frame durations). Far frame opens
+  shown-frame thumbnails, real frame durations). The EC tab is the
+  AVC-style TWO-SUBTIMELINE view: a semantic value table (per-MB
+  segment/skip/reference/mode/MV, one row per B_PRED sub-block and
+  per SPLITMV sub-block MV; per-token rows for a token step; the
+  field row for a header field) over the selected value's bool
+  decoder. The decoders record `Vp8ValueRow` bool ranges with
+  `Vp8ValueRecorder` (inferred values keep an empty range and
+  deactivate the bit decoder); token bools stay re-derived on demand
+  from the row snapshot. Fixed value/anatomy/bit slots, pinned by an
+  e2e that measures them across MB/token switches. Far frame opens
   walk the state chain ASYNC with a progress banner (VP8 has no
   AVC-style random-access dependency closure). State is threaded
   silently from the keyframe (bounded per-frame cache); the decode

@@ -2478,6 +2478,23 @@ export interface WebpChunkStep extends StepBase {
   padded: boolean
 }
 
+/** One semantic value decoded inside a VP8 step, with the exact
+ *  bool-record range that produced it. The EC tab's value table
+ *  walks these; the bit decoder below it walks only this range. */
+export interface Vp8ValueRow {
+  /** The value's name (segment, skip, luma mode, 4×4 #3, mv, …). */
+  field: string
+  /** The decoded value, display form. */
+  value: string
+  /** What the value means / where it came from. */
+  meaning: string
+  /** Inclusive/exclusive indices into the step's bools array. A
+   *  zero-length range is an INFERRED value (inherited segment, a
+   *  disabled skip bit, a neighbor-derived MV) — no bits were read. */
+  boolStart: number
+  boolEnd: number
+}
+
 /**
  * One boolean decision INSIDE a VP8 symbol step (the LZMA lesson: one
  * step per meaningful symbol, the bools carried as records, walkable
@@ -2865,6 +2882,11 @@ export interface Vp8MbStep extends StepBase {
   /** Inter frames: SPLITMV's partition shape (0 = 16×8, 1 = 8×16,
    *  2 = 8×8, 3 = 4×4). */
   splitConfig?: number
+  /** The semantic values this macroblock decoded, in order, each
+   *  with the bool range that produced it (the EC tab's value
+   *  table). Optional for older callers/tests; the EC tab falls
+   *  back to one row over all bools when absent. */
+  values?: Vp8ValueRow[]
   /** The bool decisions this macroblock consumed, in order. */
   bools: Vp8BoolRecord[]
 }
