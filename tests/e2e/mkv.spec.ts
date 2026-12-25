@@ -416,6 +416,17 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('mkv-sample-0').click()
     await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
 
+    // THE IMAGE TAB: the same AVC picture the MP4 scope serves, with
+    // its frame strip and (for inter samples) reference views.
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+    await expect(page.getByTestId('avc-image-frame-strip')).toBeVisible()
+
+    // THE MOTION TAB: the inter sample's vectors/partitions/DPB — the
+    // MKV scope must not be a second-class AVC scope.
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
+
     // THE ENTROPY CODES TAB: it lives in the Blocks & Codes tab —
     // whose gate once hid it for EVERY mkv scope. It shows for the
     // AVC sample scope and carries the CABAC detail (libx264's
