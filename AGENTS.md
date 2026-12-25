@@ -829,13 +829,13 @@ decision like these is made, append it here AND tell the user (§1.8).
       vector strokes. The tints batch into the same paint closure
       (never baked into the pixel buffer), use a fraction of the
       overlay strength (35% inter / 50% intra), and reveal with the
-      timeline like the arrows. The arrow opacity carries the SKIP
-      meaning: a coefficient-skipped MB has motion but no residual,
-      so its vectors draw at 30% of the slider strength; ordinary
-      vectors draw at the full slider strength. The opacity slider
-      is real (the paint closure is recreated on strength changes
-      so PixelCanvas repaints), and a fixed-height legend slot
-      names the reference colors without moving the controls.
+      timeline like the arrows. Every vector draws at the FULL
+      slider strength — skip is already its own macroblock-map view
+      (the skip bit), so the motion overlay must not hide it behind
+      faint arrows. The opacity slider is real (the paint closure
+      is recreated on strength changes so PixelCanvas repaints),
+      and a fixed-height legend slot names the reference colors
+      without moving the controls.
     - **Inter state is THREADED, never guessed:** a keyframe creates
       the state (three reference buffers + probabilities + segment
       state); an inter frame decodes against the state walked

@@ -259,10 +259,12 @@ describe('the VP8 video scope', () => {
     }
     expect(typeof vm.vectorPainter).toBe('function')
     const seen: { style: string; alpha: number; w: number; h: number }[] = []
+    const strokeAlphas: number[] = []
     let currentAlpha = 1
     let currentFill = ''
     const recordCtx = {
-      save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+      save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      stroke() { strokeAlphas.push(currentAlpha) },
       set globalAlpha(v: number) { currentAlpha = v },
       get globalAlpha(): number { return currentAlpha },
       set fillStyle(v: string) { currentFill = v },
@@ -274,6 +276,10 @@ describe('the VP8 video scope', () => {
       },
     } as unknown as CanvasRenderingContext2D
     vm.vectorPainter(recordCtx, { zoom: 1 })
+    // Every vector is BOLD — skip included. The skip bit has its own
+    // macroblock-map view; it must not hide motion in this overlay.
+    expect(strokeAlphas.length).toBeGreaterThan(0)
+    expect(strokeAlphas.every((a) => Math.abs(a - 0.5) < 1e-6)).toBe(true)
     const refs = new Set(vm.vectorRects.map((r) => r.ref))
     // Only the references this frame actually uses get a tint, but
     // the color language is the chips': last amber, golden sky,

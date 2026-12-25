@@ -351,7 +351,10 @@ const vectorSegments = computed(() => {
       const bx = mb.mbCol * 16 + (split ? (b % 4) * 4 : 0)
       const by = mb.mbRow * 16 + (split ? Math.floor(b / 4) * 4 : 0)
       const size = split ? 4 : 16
-      const key = mb.skip ? -ref : ref
+      // Skip is already its own macroblock-map view (the skip bit); the
+      // vectors themselves stay full-strength — dimming them made
+      // real motion hard to read.
+      const key = ref
       const arr = byRef.get(key) ?? []
       arr.push(bx + size / 2, by + size / 2, bx + size / 2 + mv.col / 8, by + size / 2 + mv.row / 8)
       byRef.set(key, arr)
@@ -413,11 +416,10 @@ function paintVectors(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   ctx.lineWidth = 1.25 / zoom
   const head = 4 / zoom
   for (const [key, segs] of vectorSegments.value) {
-    const dim = key < 0
-    const color = REF_COLORS[Math.abs(key)] ?? [148, 163, 184]
-    // The opacity slider is real: normal vectors at the slider's
-    // strength, skip (coefficient-skipped) vectors at 30% of it.
-    ctx.globalAlpha = t * (dim ? 0.3 : 1)
+    const color = REF_COLORS[key] ?? [148, 163, 184]
+    // Every vector at the slider's strength — skip is already its
+    // own macroblock-map view; it must not hide the motion here.
+    ctx.globalAlpha = t
     ctx.strokeStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
     ctx.beginPath()
     for (let i = 0; i < segs.length; i += 4) {
