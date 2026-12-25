@@ -27,7 +27,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
-import { lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
+import { chromaInterpolationTrace, lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
 import type { AvcMbPartition } from '@/lib/avc/motion'
 import { useFileStore } from '@/stores/file-store'
 import { useViewStore } from '@/stores/view-store'
@@ -459,6 +459,22 @@ const interpTrace = computed(() => {
   const trace = lumaInterpolationTrace(pic, rect.x, rect.y, rect.part.mvX, rect.part.mvY)
   if (!trace) return null
   return { trace, pic, part: rect.part, rect, list: entry.list, poc: entry.frame.poc ?? null }
+})
+
+/** The chroma half of the interpolation view: Cb and Cr are 4:2:0
+ *  half-resolution planes, so the selected partition's top-left chroma
+ *  sample sits at (rect.x/2, rect.y/2) and reads the 2×2 eighth-pel
+ *  bilinear. Computed by the decoder's own motion library (pinned
+ *  against mcChromaBlock), never a separate approximation. */
+const chromaTraces = computed(() => {
+  const t = interpTrace.value
+  if (!t) return null
+  const x = t.rect.x >> 1
+  const y = t.rect.y >> 1
+  return {
+    cb: chromaInterpolationTrace(t.pic, 'cb', x, y, t.part.mvX, t.part.mvY),
+    cr: chromaInterpolationTrace(t.pic, 'cr', x, y, t.part.mvX, t.part.mvY),
+  }
 })
 
 /** Why the interpolation slot shows its deactivated placeholder —
@@ -1136,9 +1152,40 @@ const canvasView = ref<'vector' | 'landing'>('vector')
             <p v-else class="text-slate-300">
               prediction = <span class="text-sky-300">{{ interpTrace.trace.result }}</span>
             </p>
+            <p class="text-slate-300">
+              chroma — the same motion in eighth-pel units, a 2×2 bilinear on each half-resolution plane:
+            </p>
+            <div v-if="chromaTraces" class="grid grid-cols-2 gap-2" data-testid="avc-motion-chroma-interpolation">
+              <div
+                v-for="plane in (['cb', 'cr'] as const)"
+                :key="plane"
+                class="rounded border border-slate-800 bg-slate-900/50 p-2"
+                :data-testid="`avc-motion-chroma-${plane}`"
+              >
+                <p class="text-slate-400">
+                  {{ plane === 'cb' ? 'Cb' : 'Cr' }} — phase
+                  {{ chromaTraces[plane].fx }}/{{ chromaTraces[plane].fy }} ⅛px,
+                  landing ({{ chromaTraces[plane].refX }}, {{ chromaTraces[plane].refY }})
+                </p>
+                <div class="mt-1 grid w-fit grid-cols-2 gap-px font-mono text-[9px]">
+                  <div
+                    v-for="(tap, ti) in chromaTraces[plane].taps"
+                    :key="ti"
+                    class="flex h-8 w-16 flex-col items-center justify-center rounded-[1px] border border-amber-900/60 bg-amber-950/20"
+                    :title="`sample (${tap.x}, ${tap.y}) = ${tap.sample}; weight ${tap.weight}; product ${tap.product}`"
+                  >
+                    <span class="text-amber-200">{{ tap.sample }}</span>
+                    <span class="text-slate-500">× {{ tap.weight }}</span>
+                  </div>
+                </div>
+                <p class="mt-1 text-slate-500">
+                  (Σ {{ chromaTraces[plane].sum }} + 32) &gt;&gt; 6 =
+                  <span class="text-sky-300">{{ chromaTraces[plane].result }}</span>
+                </p>
+              </div>
+            </div>
             <p class="text-slate-600">
-              chroma interpolates at eighth-pel (a 2×2 bilinear) — not unfolded here yet.
-              <template v-if="interpTrace.part.l1"> bipred: the list-1 twin's prediction is averaged on top.</template>
+              <template v-if="interpTrace.part.l1">bipred: the list-1 twin's prediction is averaged on top.</template>
               The residual (the DCT tab) adds to this prediction block.
             </p>
           </div>

@@ -203,6 +203,15 @@ describe('AvcMotionPanel', () => {
     // (×20) tap, always the same relative cell by construction.
     const landing = cells.filter((c) => c.attributes('title')?.includes('the integer landing sample'))
     expect(landing.length).toBe(1)
+    // The chroma half: Cb and Cr each show the real 2×2 eighth-pel
+    // bilinear (four weighted samples + the worked rounding).
+    expect(wrapper.find('[data-testid="avc-motion-chroma-interpolation"]').exists()).toBe(true)
+    for (const plane of ['cb', 'cr']) {
+      const chroma = wrapper.find(`[data-testid="avc-motion-chroma-${plane}"]`)
+      expect(chroma.exists()).toBe(true)
+      expect(chroma.text()).toContain('×')
+      expect(chroma.text()).toContain('>> 6')
+    }
     expect(landing[0]!.classes()).toContain('ring-2')
     // The fractional-landing DOT sits at the CENTRE of the landing
     // sample (grid index 2 + half a cell), sliding fx/4 of a cell

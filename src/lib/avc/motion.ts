@@ -1295,6 +1295,58 @@ export function mcChromaBlock(
   return out
 }
 
+/** One tap of the chroma 2×2 bilinear: the surrounding sample, the
+ *  product of the two (8−f) weights, and the weighted product. */
+export interface AvcChromaTap {
+  x: number
+  y: number
+  sample: number
+  weight: number
+  product: number
+}
+
+/** The full derivation of ONE chroma prediction sample (4:2:0, the
+ *  eighth-pel 2×2 bilinear) — the chroma half of the interpolation
+ *  view. Mirrors mcChromaBlock exactly: xInt/yInt are the luma
+ *  quarter-pel MV read as eighth-pels, so the fractions are 0..7. */
+export function chromaInterpolationTrace(
+  ref: AvcDecodedFrame,
+  plane: 'cb' | 'cr',
+  outX: number,
+  outY: number,
+  mvx: number,
+  mvy: number,
+): { fx: number; fy: number; refX: number; refY: number; taps: AvcChromaTap[]; sum: number; result: number } {
+  const data = plane === 'cb' ? ref.cb : ref.cr
+  const w = ref.mbW * 8
+  const h = ref.mbH * 8
+  const xInt = mvx >> 3
+  const yInt = mvy >> 3
+  const fx = mvx - 8 * xInt
+  const fy = mvy - 8 * yInt
+  const x = outX + xInt
+  const y = outY + yInt
+  const taps: AvcChromaTap[] = []
+  const add = (tx: number, ty: number, weight: number): void => {
+    const sample = sampleOf(data, w, h, tx, ty)
+    taps.push({ x: tx, y: ty, sample, weight, product: weight * sample })
+  }
+  add(x, y, (8 - fx) * (8 - fy))
+  add(x + 1, y, fx * (8 - fy))
+  add(x, y + 1, (8 - fx) * fy)
+  add(x + 1, y + 1, fx * fy)
+  const sum = taps.reduce((a, t) => a + t.product, 0)
+  return {
+    fx,
+    fy,
+    refX: x,
+    refY: y,
+    taps,
+    sum,
+    result: (sum + 32) >> 6,
+  }
+}
+
 /** The explicit weighted prediction (§8.4.2.3): one sample.
  *  pred = clip255(((w * S + (1 << (log2WD − 1))) >> log2WD) + offset) —
  *  the rounding term is HALF the denominator. With the default weight

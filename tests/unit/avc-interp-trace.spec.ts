@@ -9,7 +9,13 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
-import { lumaInterpolationTrace, mcLumaBlock, sampleOfRef } from '@/lib/avc/motion'
+import {
+  chromaInterpolationTrace,
+  lumaInterpolationTrace,
+  mcChromaBlock,
+  mcLumaBlock,
+  sampleOfRef,
+} from '@/lib/avc/motion'
 
 /** A deterministic pseudo-random reference frame. */
 function makeFrame(seed: number): AvcDecodedFrame {
@@ -90,5 +96,42 @@ describe('lumaInterpolationTrace (the interpolation view)', () => {
     expect(trace.terms.length).toBe(2)
     const [a, b] = trace.terms.map((t) => (t.kind === 'sample' || t.kind === 'sixtap' ? t.value : t.value))
     expect(trace.result).toBe((a + b + 1) >> 1)
+  })
+})
+
+describe('chromaInterpolationTrace (the 2×2 eighth-pel view)', () => {
+  it('every eighth-pel phase derives the sample mcChromaBlock produces', () => {
+    const ref = makeFrame(2024)
+    // Give the chroma planes real content.
+    for (let i = 0; i < ref.cb.length; i++) {
+      ref.cb[i] = (i * 7 + 31) & 0xff
+      ref.cr[i] = (i * 11 + 90) & 0xff
+    }
+    const cw = ref.mbW * 8
+    const ch = ref.mbH * 8
+    for (let fx = 0; fx < 8; fx++) {
+      for (let fy = 0; fy < 8; fy++) {
+        for (const [intX, intY] of [[3, 2], [-5, -3], [10, -7]] as const) {
+          const mvx = intX * 8 + fx
+          const mvy = intY * 8 + fy
+          for (const plane of ['cb', 'cr'] as const) {
+            const data = plane === 'cb' ? ref.cb : ref.cr
+            const block = mcChromaBlock(data, cw, ch, 20, 12, 1, 1, mvx, mvy)
+            const trace = chromaInterpolationTrace(ref, plane, 20, 12, mvx, mvy)
+            expect(trace.result, `${plane} phase ${fx}/${fy}`).toBe(block[0])
+            expect(trace.fx).toBe(fx)
+            expect(trace.fy).toBe(fy)
+            expect(trace.taps.map((t) => t.weight)).toEqual([
+              (8 - fx) * (8 - fy),
+              fx * (8 - fy),
+              (8 - fx) * fy,
+              fx * fy,
+            ])
+            expect(trace.taps.reduce((a, t) => a + t.weight, 0)).toBe(64)
+            expect(trace.result).toBe((trace.sum + 32) >> 6)
+          }
+        }
+      }
+    }
   })
 })
