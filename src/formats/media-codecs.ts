@@ -19,12 +19,15 @@ export type MediaCodecFamily =
   | 'vp9'
   | 'vp8'
   | 'mpeg2'
+  | 'mpeg4'
   // Audio
   | 'aac'
   | 'opus'
   | 'flac'
   | 'mp3'
   | 'vorbis'
+  | 'alac'
+  | 'amr'
   | 'pcm'
 
 export type MediaKind = 'video' | 'audio'
@@ -53,11 +56,17 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
     note: 'keyframes and inter frames decode (motion compensation, last/golden/alt-ref, SPLITMV) with Image, Motion and Playback tabs',
   },
   mpeg2: { family: 'mpeg2', label: 'MPEG-2', kind: 'video', supported: false, note: 'not decoded yet' },
+  // MP4's `mp4v` sample entry is MPEG-4 Visual Part 2 (a different
+  // codec from MPEG-2 video — the old label sent users looking for
+  // the wrong decoder).
+  mpeg4: { family: 'mpeg4', label: 'MPEG-4 Visual', kind: 'video', supported: false, note: 'not decoded yet' },
   aac: { family: 'aac', label: 'AAC', kind: 'audio', supported: false, note: 'not decoded yet — the audio decoder is next' },
   opus: { family: 'opus', label: 'Opus', kind: 'audio', supported: true },
   flac: { family: 'flac', label: 'FLAC', kind: 'audio', supported: true },
   mp3: { family: 'mp3', label: 'MP3', kind: 'audio', supported: true },
   vorbis: { family: 'vorbis', label: 'Vorbis', kind: 'audio', supported: false, note: 'not decoded yet' },
+  alac: { family: 'alac', label: 'ALAC', kind: 'audio', supported: false, note: 'not decoded yet' },
+  amr: { family: 'amr', label: 'AMR', kind: 'audio', supported: false, note: 'not decoded yet' },
   pcm: { family: 'pcm', label: 'PCM', kind: 'audio', supported: false, note: 'not decoded yet' },
 }
 
@@ -99,21 +108,32 @@ const MP4_FOURCC: Record<string, MediaCodecFamily> = {
   av01: 'av1',
   hvc1: 'hevc',
   hev1: 'hevc',
-  mp4v: 'mpeg2', // MPEG-4 Visual part 2
+  mp4v: 'mpeg4',
   mp4a: 'aac',
   fLaC: 'flac',
   Opus: 'opus',
   '.mp3': 'mp3',
   'mp3 ': 'mp3',
-  alac: 'pcm',
-  samr: 'pcm', // AMR — narrowband speech; not PCM, but unsupported-audio
-  skeg: 'mpeg2',
+  alac: 'alac',
+  samr: 'amr',
 }
 
 /** MP4: the codec capability of one sample entry's fourcc. A fourcc
  *  the table lacks (vvc1, dvhe, encv, …) falls back to
- *  `unknownCodec(fourcc)` — named honestly, never guessed. */
-export function mp4SampleEntryCodec(fourcc: string): MediaCodec {
+ *  `unknownCodec(fourcc)` — named honestly, never guessed.
+ *
+ *  `mp4a` is a CONTAINER, not a codec: its ES descriptor's
+ *  objectTypeIndication distinguishes AAC (0x40/0x66–0x68) from
+ *  MPEG-1/2 Layer III (0x69/0x6B). Without the descriptor the
+ *  default stays AAC (the common case), but an MP3 object type must
+ *  never be labeled AAC. */
+export function mp4SampleEntryCodec(fourcc: string, objectType?: number): MediaCodec {
+  if (fourcc === 'mp4a' && objectType !== undefined) {
+    if (objectType === 0x69 || objectType === 0x6b) return INFO.mp3
+    if (objectType === 0x40 || objectType === 0x66 || objectType === 0x67 || objectType === 0x68) {
+      return INFO.aac
+    }
+  }
   const family = MP4_FOURCC[fourcc]
   if (family) return INFO[family]
   return unknownCodec(fourcc)

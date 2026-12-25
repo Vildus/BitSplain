@@ -172,6 +172,26 @@ export const lzmaFormat: FormatPlugin = {
     ) {
       return false
     }
+    // Formats with no plugin of their own (yet) must not be CLAIMED
+    // by the permissive LZMA probe: a wrong decoder is worse than an
+    // honest "unsupported". These all have magic bytes that can
+    // satisfy `first byte <= 0xE0 && byte 13 === 0`.
+    const ascii = (at: number, text: string): boolean =>
+      bytes.length >= at + text.length &&
+      [...text].every((ch, i) => bytes[at + i] === ch.charCodeAt(0))
+    // JPEG 2000: the JP2 signature box, or a raw codestream.
+    if (
+      (bytes.length >= 12 &&
+        bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x00 && bytes[3] === 0x0c &&
+        bytes[4] === 0x6a && bytes[5] === 0x50 && bytes[6] === 0x20 && bytes[7] === 0x20 &&
+        bytes[8] === 0x0d && bytes[9] === 0x0a && bytes[10] === 0x87 && bytes[11] === 0x0a) ||
+      (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0x4f && bytes[2] === 0xff && bytes[3] === 0x51)
+    ) {
+      return false
+    }
+    if (ascii(0, 'qoif') || ascii(0, 'MSCF')) return false // QOI / CAB
+    if (ascii(257, 'ustar')) return false // tar
+    if (ascii(0x8001, 'CD001')) return false // ISO 9660
     return bytes.length >= 18 && bytes[0]! <= 0xe0 && bytes[13] === 0
   },
   decode(bytes, fileName) {
@@ -430,14 +450,35 @@ export const mkvFormat: FormatPlugin = {
   },
 }
 
+/** AVIF/HEIF share the ISO-BMFF `ftyp` box with MP4 but are ITEM-based
+ *  image formats, not track-based movies. Claiming them as MP4 shows
+ *  an empty box tree with zero tracks — an honest "unsupported" is
+ *  better until their item model exists. */
+const HEIF_FAMILY_BRANDS = new Set([
+  'avif', 'avis',
+  'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'hevo',
+  'mif1', 'mif2', 'msf1',
+])
+function isHeifFamily(bytes: Uint8Array): boolean {
+  const brandAt = (at: number): string =>
+    String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
+  if (bytes.length >= 12 && HEIF_FAMILY_BRANDS.has(brandAt(8))) return true
+  // The compatible-brand list starts after the minor version.
+  for (let at = 16; at + 4 <= bytes.length; at += 4) {
+    if (HEIF_FAMILY_BRANDS.has(brandAt(at))) return true
+  }
+  return false
+}
+
 export const mp4Format: FormatPlugin = {
   id: 'mp4',
   name: 'MP4 (ISO BMFF / AVC)',
   extensions: ['mp4', 'm4v'],
   detect(bytes) {
     // An MP4 file starts with a box whose type is 'ftyp'. (A size-0 or
-    // 64-bit first box is not ftyp in practice.)
-    return bytes.length >= 8 && fourCCAt(bytes, 4) === 'ftyp'
+    // 64-bit first box is not ftyp in practice.) AVIF/HEIF also start
+    // with ftyp — they are excluded above, not silently claimed.
+    return bytes.length >= 8 && fourCCAt(bytes, 4) === 'ftyp' && !isHeifFamily(bytes)
   },
   decode(bytes, fileName) {
     return decodeMp4(bytes, fileName)
