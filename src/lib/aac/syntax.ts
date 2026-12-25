@@ -396,7 +396,7 @@ function readPulseData(
     pulseStartSfb,
     positions,
     amplitudes,
-    description: `Pulse data: ${count} pulse${count === 1 ? '' : 'es'} from scalefactor band ${pulseStartSfb} — offsets ${positions.join(', ')}, amplitudes ${amplitudes.join(', ')}`,
+    description: `Pulse data: ${count} pulse${count === 1 ? '' : 'es'} from scalefactor band ${pulseStartSfb} — spectral positions ${positions.join(', ')}, amplitudes ${amplitudes.join(', ')}`,
   })
   return { pulseStartSfb, positions, amplitudes }
 }
