@@ -37,6 +37,8 @@ export type StepCategory =
   | 'vp8Header'
   | 'vp8'
   | 'mp3Container'
+  | 'aacContainer'
+  | 'aac'
   | 'structure'
   | 'blockHeader'
   | 'table'
@@ -3331,6 +3333,188 @@ export interface Mp3SegmentStep extends StepBase {
   frameCount: number
 }
 
+// ---------------------------------------------------------------------------
+// AAC steps (ISO/IEC 14496-3 AAC-LC, ADTS and raw data blocks)
+// ---------------------------------------------------------------------------
+
+/** The AudioSpecificConfig that configures an AAC raw_data_block. */
+export interface AacConfigStep extends StepBase {
+  type: 'aac:config'
+  audioObjectType: number
+  sampleRateHz: number
+  sampleRateIndex: number
+  channelConfiguration: number
+  channels: number
+  frameLength: number
+  frameLengthFlag: number
+  /** Explicit SBR/PS signalling (rejected by the LC decoder). */
+  sbr: boolean
+  ps: boolean
+  dependsOnCoreCoder: boolean
+  source: 'asc' | 'adts'
+}
+
+/** One ADTS frame header (the transport's fixed + variable fields). */
+export interface AacAdtsHeaderStep extends StepBase {
+  type: 'aac:adts-header'
+  frameIndex: number
+  mpegId: number
+  profile: number
+  sampleRateIndex: number
+  sampleRateHz: number
+  channelConfiguration: number
+  frameLengthBytes: number
+  protectionAbsent: boolean
+  numRawDataBlocks: number
+  bufferFullness: number
+}
+
+/** One syntactic element of a raw_data_block (SCE/CPE/LFE/DSE/PCE/FIL/END). */
+export interface AacElementStep extends StepBase {
+  type: 'aac:element'
+  frameIndex: number
+  elementIndex: number
+  elementType: number
+  elementId: number
+  channels: number
+  commonWindow: boolean
+}
+
+/** The individual_channel_stream info (window shape/grouping). */
+export interface AacIcsStep extends StepBase {
+  type: 'aac:ics'
+  frameIndex: number
+  elementIndex: number
+  channel: number
+  commonWindow: boolean
+  windowSequence: 0 | 1 | 2 | 3
+  windowShape: number
+  maxSfb: number
+  numWindowGroups: number
+  groupLengths: number[]
+  numWindows: number
+  predictorPresent: boolean
+  globalGain: number
+}
+
+/** One run of scalefactor bands sharing a section codebook. */
+export interface AacSectionStep extends StepBase {
+  type: 'aac:section'
+  frameIndex: number
+  channel: number
+  group: number
+  sfbStart: number
+  sfbEnd: number
+  codebook: number
+}
+
+/** One scalefactor (or intensity/noise position) Huffman decision. */
+export interface AacScalefactorStep extends StepBase {
+  type: 'aac:scalefactor'
+  frameIndex: number
+  channel: number
+  group: number
+  sfb: number
+  codebook: number
+  /** The Huffman symbol (0..120); delta = symbol - 60. */
+  symbol: number
+  delta: number
+  /** The resulting scalefactor / intensity position / noise gain. */
+  value: number
+  /** The raw Huffman code and its length, for the code view. */
+  code: number
+  codeLen: number
+  noisePreamble?: boolean
+}
+
+/** One spectral Huffman tuple (quad or pair) — the hot per-symbol step. */
+export interface AacSpectralStep extends StepBase {
+  type: 'aac:spectral'
+  frameIndex: number
+  channel: number
+  group: number
+  /** Window index within the window group (short blocks). */
+  windowInGroup: number
+  sfb: number
+  codebook: number
+  /** First canonical spectral line this tuple wrote. */
+  lineStart: number
+  /** Number of spectral lines written (2 or 4). */
+  lineCount: number
+  /** Dequantized values written. */
+  values: number[]
+  /** Signed quantized integers (before dequantization). */
+  quantized: number[]
+  /** Raw Huffman code and length; escape flag when codebook 11 escapes. */
+  code: number
+  codeLen: number
+  escape: boolean
+  signBits: number
+}
+
+/** Pulse escape data (a sparse pre-dequantization adjustment). */
+export interface AacPulseStep extends StepBase {
+  type: 'aac:pulse'
+  frameIndex: number
+  channel: number
+  /** The scalefactor band the pulse offsets count from. */
+  pulseStartSfb: number
+  positions: number[]
+  amplitudes: number[]
+}
+
+/** One TNS filter's parsed coefficients. */
+export interface AacTnsStep extends StepBase {
+  type: 'aac:tns'
+  frameIndex: number
+  channel: number
+  window: number
+  filter: number
+  length: number
+  order: number
+  direction: number
+  coefCompress: number
+  coefRes: number
+  /** The length/order field widths depend on the window sequence. */
+  shortWindow: boolean
+  coefficients: number[]
+}
+
+/** A stereo reconstruction decision (M/S or intensity). */
+export interface AacStereoStep extends StepBase {
+  type: 'aac:stereo'
+  frameIndex: number
+  elementIndex: number
+  mode: 'mid/side' | 'intensity'
+  msMaskPresent?: number
+  /** Per-group/sfb mask or intensity-direction flags. */
+  flags: number[]
+}
+
+/** One frame's synthesized PCM (the output stream payload). */
+export interface AacSynthesisStep extends StepBase {
+  type: 'aac:synthesis'
+  frameIndex: number
+  samplesPerChannel: number
+  channels: number
+  /** Interleaved little-endian s16le PCM, one frame. */
+  pcm: Int16Array
+  outputStart: number
+  windowSequences: number[]
+  /** The exact per-coded-channel MDCT coefficient buffers the
+   *  filterbank read for this frame (after PNS, stereo/intensity,
+   *  pulse and TNS) — the Spectrum tab's final view. */
+  spectra: Float64Array[]
+}
+
+/** A lazily decoded run of AAC frames (the timeline scope). */
+export interface AacSegmentStep extends StepBase {
+  type: 'aac:segment'
+  segmentIndex: number
+  frameStart: number
+  frameCount: number
+}
+
 export type DecodeStep =
   | GzipMemberStartStep
   | GzipHeaderFieldStep
@@ -3573,6 +3757,18 @@ export type DecodeStep =
   | Mp3StereoStep
   | Mp3SynthesisStep
   | Mp3SegmentStep
+  | AacConfigStep
+  | AacAdtsHeaderStep
+  | AacElementStep
+  | AacIcsStep
+  | AacSectionStep
+  | AacScalefactorStep
+  | AacSpectralStep
+  | AacPulseStep
+  | AacTnsStep
+  | AacStereoStep
+  | AacSynthesisStep
+  | AacSegmentStep
   | DecodeErrorStep
 
 /** Categories offered as timeline filters, in display order. */
@@ -3610,6 +3806,8 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   vp8Header: 'vp8 header',
   vp8: 'vp8 decode',
   mp3Container: 'mp3 container',
+  aacContainer: 'aac container',
+  aac: 'aac decode',
   structure: 'structure',
   blockHeader: 'block headers',
   table: 'Huffman tables',
@@ -3661,6 +3859,8 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       return [step.outputStart, step.outputEnd]
     case 'mp3:synthesis':
       // Int16 PCM written into the byte-oriented output stream.
+      return [step.outputStart, step.outputStart + step.pcm.byteLength]
+    case 'aac:synthesis':
       return [step.outputStart, step.outputStart + step.pcm.byteLength]
     case 'bz:bwt-row':
     case 'bz:bwt-inverse':

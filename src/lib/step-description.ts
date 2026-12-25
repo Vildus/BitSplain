@@ -164,6 +164,19 @@ export function stepDescription(step: DecodeStep): string {
     }
     case 'mp3:count1':
       return `Count1 quad (table ${step.table ? 'B' : 'A'}): v=${step.v}, w=${step.w}, x=${step.x}, y=${step.y} — ${step.codeLen} bits → four ±1 lines`
+    // ---- AAC (spectral tuples are hot, so their descriptions are
+    // derived here rather than materialized per tuple) ----
+    case 'aac:spectral': {
+      const shape = step.lineCount === 4 ? 'quad' : 'pair'
+      return `Spectral ${shape}: group ${step.group}, window ${step.windowInGroup}, band ${step.sfb}, lines ${step.lineStart}–${step.lineStart + step.lineCount - 1} → [${step.quantized.join(', ')}] (codebook ${step.codebook}${step.escape ? ', escape' : ''})`
+    }
+    case 'aac:scalefactor':
+      return step.codebook === 13
+        ? `Noise scalefactor: group ${step.group}, band ${step.sfb} → ${step.value}${step.noisePreamble ? ' (9-bit preamble)' : ''}`
+        : step.codebook === 14 || step.codebook === 15
+          ? `Intensity position: group ${step.group}, band ${step.sfb} → ${step.value} (symbol ${step.symbol})`
+          : `Scalefactor: group ${step.group}, band ${step.sfb} → ${step.value} (Δ ${step.delta >= 0 ? '+' : ''}${step.delta})`
+
     // ---- LZ4 ----
     case 'lz4:literals':
       return step.length === 0

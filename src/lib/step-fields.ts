@@ -1674,6 +1674,118 @@ export function stepFields(step: DecodeStep): StepField[] {
       }
       break
     }
+
+    case 'aac:config':
+      push('source', step.source === 'adts' ? 'ADTS header' : 'AudioSpecificConfig')
+      push('audio object type', step.audioObjectType)
+      push('sample rate', `${step.sampleRateHz.toLocaleString()} Hz (index ${step.sampleRateIndex})`)
+      push('channel configuration', `${step.channelConfiguration} (${step.channels} channels)`)
+      push('frame length', `${step.frameLength} samples (frameLengthFlag ${step.frameLengthFlag})`)
+      push('SBR', step.sbr ? 'present — rejected' : 'absent')
+      push('Parametric Stereo', step.ps ? 'present — rejected' : 'absent')
+      push('depends on core coder', step.dependsOnCoreCoder ? 'yes — rejected' : 'no')
+      break
+    case 'aac:adts-header':
+      push('frame', step.frameIndex)
+      push('MPEG ID', step.mpegId)
+      push('profile', `${step.profile} (AAC object type ${step.profile + 1})`)
+      push('sample rate', `${step.sampleRateHz.toLocaleString()} Hz (index ${step.sampleRateIndex})`)
+      push('channel configuration', step.channelConfiguration)
+      push('frame length', `${step.frameLengthBytes} bytes`)
+      push('protection', step.protectionAbsent ? 'absent (no CRC)' : 'CRC present')
+      push('raw data blocks', step.numRawDataBlocks)
+      push('buffer fullness', step.bufferFullness)
+      break
+    case 'aac:element':
+      push('frame', step.frameIndex)
+      push('element', `#${step.elementIndex} (type ${step.elementType}, id ${step.elementId})`)
+      push('channels', step.channels)
+      if (step.elementType === 1) push('common window', step.commonWindow ? 'yes' : 'no')
+      break
+    case 'aac:ics':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('window sequence', ['only long', 'long start', 'eight short', 'long stop'][step.windowSequence])
+      push('window shape', step.windowShape ? 'KBD' : 'sine')
+      push('max_sfb', step.maxSfb)
+      push('window groups', `${step.numWindowGroups} (${step.groupLengths.join(', ')})`)
+      push('windows', step.numWindows)
+      push('global gain', step.globalGain)
+      push('predictor data', step.predictorPresent ? 'present — rejected' : 'absent')
+      break
+    case 'aac:section':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('group', step.group)
+      push('scalefactor bands', `${step.sfbStart}–${step.sfbEnd - 1}`)
+      push('codebook', step.codebook === 0 ? '0 (zero)' : step.codebook === 13 ? '13 (noise)' : step.codebook === 14 ? '14 (intensity, out of phase)' : step.codebook === 15 ? '15 (intensity, in phase)' : `${step.codebook}`)
+      break
+    case 'aac:scalefactor':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('group', step.group)
+      push('scalefactor band', step.sfb)
+      push('codebook', step.codebook)
+      push('symbol', step.symbol)
+      push('delta', step.delta)
+      push('value', step.value)
+      push('Huffman code', `${step.codeLen ? step.code.toString(2).padStart(step.codeLen, '0') : '(none)'} (${step.codeLen} bits)`)
+      if (step.noisePreamble !== undefined) push('noise preamble', step.noisePreamble ? 'yes (9-bit)' : 'no')
+      break
+    case 'aac:spectral':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('group', step.group)
+      push('window in group', step.windowInGroup)
+      push('scalefactor band', step.sfb)
+      push('codebook', step.codebook)
+      push('spectral lines', `${step.lineStart}–${step.lineStart + step.lineCount - 1}`)
+      push('quantized', `[${step.quantized.join(', ')}]`)
+      push('dequantized', `[${step.values.map((v) => v.toFixed(3)).join(', ')}]`)
+      push('Huffman code', `${step.codeLen ? step.code.toString(2).padStart(step.codeLen, '0') : '(none)'} (${step.codeLen} bits)`)
+      push('sign bits', step.signBits)
+      push('escape', step.escape ? 'yes' : 'no')
+      break
+    case 'aac:pulse':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('pulse start band', step.pulseStartSfb)
+      push('positions', step.positions.join(', '))
+      push('amplitudes', step.amplitudes.join(', '))
+      break
+    case 'aac:tns':
+      push('frame', step.frameIndex)
+      push('channel', step.channel)
+      push('window', step.window)
+      push('filter', step.filter)
+      push('length', `${step.length} bands`)
+      push('order', step.order)
+      push('direction', step.direction ? 'backward' : 'forward')
+      push('coefficient resolution', step.coefRes)
+      push('coefficient compression', step.coefCompress)
+      push('short-window field widths', step.shortWindow ? 'yes' : 'no')
+      push('coefficients', step.coefficients.map((c) => c.toFixed(4)).join(', '))
+      break
+    case 'aac:stereo':
+      push('frame', step.frameIndex)
+      push('element', `#${step.elementIndex}`)
+      push('mode', step.mode)
+      if (step.msMaskPresent !== undefined) push('ms_mask_present', step.msMaskPresent)
+      push('mask/flags', step.flags.join(' '))
+      break
+    case 'aac:synthesis':
+      push('frame', step.frameIndex)
+      push('samples per channel', step.samplesPerChannel)
+      push('channels', step.channels)
+      push('PCM bytes', `${step.outputStart}–${step.outputStart + step.pcm.byteLength}`)
+      push('window sequences', step.windowSequences.map((s) => ['only long', 'long start', 'eight short', 'long stop'][s]).join(', '))
+      push('spectrum snapshots', `${step.spectra.length} coded channel${step.spectra.length === 1 ? '' : 's'} (exact filterbank input)`)
+      break
+    case 'aac:segment':
+      push('segment', step.segmentIndex)
+      push('frame range', `${step.frameStart}–${step.frameStart + step.frameCount - 1}`)
+      push('frames', step.frameCount)
+      break
   }
   return rows
 }

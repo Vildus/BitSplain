@@ -109,6 +109,7 @@ export type LoadedFileModel =
   | import('./opus/opus-model').OpusFileModel
   | import('./webp/webp-model').WebpFileModel
   | import('./mp3/mp3-model').Mp3FileModel
+  | import('./aac/aac-model').AacFileModel
   | import('./mp4/mp4-model').Mp4FileModel
   | import('./mkv/mkv-model').MkvFileModel
 
@@ -336,7 +337,8 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         len = Math.max(len, step.outputEnd)
         break
       }
-      case 'mp3:synthesis': {
+      case 'mp3:synthesis':
+      case 'aac:synthesis': {
         // The step's Int16 PCM payload, as little-endian bytes (the
         // platform is little-endian; write explicitly to be safe).
         const src = step.pcm

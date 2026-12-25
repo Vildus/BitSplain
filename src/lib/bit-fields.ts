@@ -41,6 +41,96 @@ function field(
  */
 export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
   switch (step.type) {
+    // ---- AAC (MSB-first; syntax fields are explicit, spectral/scalefactor
+    // codes split into the Huffman code + side/escape bits) ----
+    case 'aac:element': {
+      const fields = [field('aac', 'structure', step.bitStart, step.bitStart + 3, `id_syn_ele = ${step.elementType} (${['SCE', 'CPE', 'CCE', 'LFE', 'DSE', 'PCE', 'FIL', 'END'][step.elementType] ?? step.elementType})`)]
+      if (step.elementType !== 7 && step.bitStart + 7 <= step.bitEnd) {
+        fields.push(field('aac', 'argument', step.bitStart + 3, step.bitStart + 7, `element_instance_tag = ${step.elementId}`))
+      }
+      if (step.bitEnd > step.bitStart + (step.elementType === 7 ? 3 : 7)) {
+        fields.push(field('aac', 'structure', step.bitStart + (step.elementType === 7 ? 3 : 7), step.bitEnd, 'element payload / byte alignment'))
+      }
+      return fields
+    }
+    case 'aac:ics': {
+      const gainEnd = Math.min(step.bitEnd, step.bitStart + 8)
+      const fields = [field('aac', 'argument', step.bitStart, gainEnd, `global_gain = ${step.globalGain}`)]
+      if (gainEnd < step.bitEnd) {
+        fields.push(field('aac', 'structure', gainEnd, step.bitEnd, `ics_info: ${['only long', 'long start', 'eight short', 'long stop'][step.windowSequence]}, max_sfb ${step.maxSfb}`))
+      }
+      return fields
+    }
+    case 'aac:section': {
+      const cbEnd = Math.min(step.bitEnd, step.bitStart + 4)
+      const fields = [field('aac', 'code', step.bitStart, cbEnd, `sect_cb = ${step.codebook}`)]
+      if (cbEnd < step.bitEnd) {
+        fields.push(field('aac', 'argument', cbEnd, step.bitEnd, `sect_len run: bands ${step.sfbStart}–${step.sfbEnd - 1}`))
+      }
+      return fields
+    }
+    case 'aac:scalefactor': {
+      if (step.noisePreamble) {
+        return [field('aac', 'argument', step.bitStart, step.bitEnd, `first noise scalefactor (9 bits) = ${step.symbol}`)]
+      }
+      return [field('aac', 'code', step.bitStart, step.bitEnd, `scalefactor Huffman code (${step.codeLen} bits) → symbol ${step.symbol}, Δ ${step.delta}`)]
+    }
+    case 'aac:spectral': {
+      const codeEnd = Math.min(step.bitEnd, step.bitStart + step.codeLen)
+      const fields = [
+        field('aac', 'code', step.bitStart, codeEnd, `spectral Huffman code (${step.codeLen} bits) → [${step.quantized.join(', ')}]`),
+      ]
+      const signedCodebook =
+        (step.codebook >= 3 && step.codebook <= 4) ||
+        (step.codebook >= 7 && step.codebook <= 11)
+      const signCount = signedCodebook ? step.quantized.filter((q) => q !== 0).length : 0
+      const signEnd = Math.min(step.bitEnd, codeEnd + signCount)
+      if (signEnd > codeEnd) {
+        fields.push(field('aac', 'argument', codeEnd, signEnd, `sign bits (${signCount})`))
+      }
+      if (step.bitEnd > signEnd) {
+        fields.push(field('aac', 'argument', signEnd, step.bitEnd, step.escape ? 'escape magnitudes (unary + offset bits)' : 'additional bits'))
+      }
+      return fields
+    }
+    case 'aac:pulse': {
+      const countEnd = Math.min(step.bitEnd, step.bitStart + 2)
+      const sfbEnd = Math.min(step.bitEnd, countEnd + 6)
+      const fields = [
+        field('aac', 'argument', step.bitStart, countEnd, `number_of_pulses − 1 = ${step.positions.length - 1}`),
+        field('aac', 'argument', countEnd, sfbEnd, `pulse_start_sfb = ${step.pulseStartSfb}`),
+      ]
+      let at = sfbEnd
+      for (let i = 0; i < step.positions.length; i++) {
+        const posEnd = Math.min(step.bitEnd, at + 5)
+        const ampEnd = Math.min(step.bitEnd, posEnd + 4)
+        fields.push(field('aac', 'argument', at, posEnd, `pulse ${i}: offset → ${step.positions[i]}`))
+        fields.push(field('aac', 'argument', posEnd, ampEnd, `pulse ${i}: amplitude ${step.amplitudes[i]}`))
+        at = ampEnd
+      }
+      return fields
+    }
+    case 'aac:tns': {
+      const lengthBits = step.shortWindow ? 4 : 6
+      const orderBits = step.shortWindow ? 3 : 5
+      const lengthEnd = Math.min(step.bitEnd, step.bitStart + lengthBits)
+      const orderEnd = Math.min(step.bitEnd, lengthEnd + orderBits)
+      const fields = [
+        field('aac', 'argument', step.bitStart, lengthEnd, `tns_filter_length = ${step.length}`),
+        field('aac', 'argument', lengthEnd, orderEnd, `tns_order = ${step.order}`),
+      ]
+      if (step.order > 0 && orderEnd < step.bitEnd) {
+        const dirEnd = Math.min(step.bitEnd, orderEnd + 1)
+        const compressEnd = Math.min(step.bitEnd, dirEnd + 1)
+        fields.push(field('aac', 'argument', orderEnd, dirEnd, `tns_direction = ${step.direction ? 'backward' : 'forward'}`))
+        fields.push(field('aac', 'argument', dirEnd, compressEnd, `coef_compress = ${step.coefCompress}`))
+        if (compressEnd < step.bitEnd) {
+          fields.push(field('aac', 'argument', compressEnd, step.bitEnd, `TNS coefficients: ${step.coefficients.map((c) => c.toFixed(3)).join(', ')}`))
+        }
+      }
+      return fields
+    }
+
     // ---- DEFLATE (shared with PNG/zlib/zip entries) ----
     case 'deflate:token:literal':
       return [
