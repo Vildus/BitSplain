@@ -9,6 +9,9 @@ const props = defineProps<{
   highlightCode?: string
   /** Optional leaf-label formatter (defaults to the raw symbol). */
   formatSymbol?: (symbol: number) => string
+  /** Render at natural width inside the horizontal scroller instead of
+   *  shrinking the whole tree to the container (dense AAC codebooks). */
+  scrollable?: boolean
 }>()
 
 const SPACING = 14
@@ -119,8 +122,11 @@ const isHighlighted = (code: string): boolean => layout.value.highlightSet.has(c
   >
     <svg
       :viewBox="`0 0 ${layout.width} ${layout.height}`"
-      :style="{ height: `${Math.min(320, Math.max(80, layout.height))}px` }"
-      class="w-full"
+      :style="{
+        height: `${Math.min(320, Math.max(80, layout.height))}px`,
+        width: scrollable ? `${layout.width}px` : undefined,
+      }"
+      :class="scrollable ? 'max-w-none' : 'w-full'"
       preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label="Huffman code tree"

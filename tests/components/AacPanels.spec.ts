@@ -66,6 +66,8 @@ describe('AAC panels', () => {
     expect(canvas.exists()).toBe(true)
     expect(canvas.attributes('data-view-visible')).toBeDefined()
     expect(wrapper.find('[data-testid="audio-play"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="audio-playhead-overlay"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="audio-playhead-time"]').text()).toContain('playhead')
     expect(wrapper.text()).toContain('44,100 Hz')
     expect(wrapper.text()).toContain('2 ch')
   })
@@ -77,8 +79,13 @@ describe('AAC panels', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="spectrum-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="spectrum-canvas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="aac-scalefactor-lane"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('dequantized AAC MDCT coefficients')
+    expect(wrapper.text()).toContain('scalefactor gain per band')
     expect(wrapper.text()).toContain('lines decoded')
+    // The overlay deactivates in place — the lane never disappears.
+    await wrapper.find('[data-testid="aac-scalefactors-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="aac-scalefactor-lane"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="spectrum-channel-1"]').trigger('click')
     expect(wrapper.text()).toContain('channel 1')
@@ -93,9 +100,33 @@ describe('AAC panels', () => {
     const blocks = mount(BlocksPanel, { global: { plugins: [pinia] } })
     await nextTick()
     expect(blocks.find('[data-testid="aac-frame-detail"]').exists()).toBe(true)
-    expect(blocks.text()).toContain('Sections')
-    expect(blocks.text()).toContain('Scalefactors')
-    expect(blocks.text()).toContain('Current spectral tuple')
+    expect(blocks.find('[data-testid="aac-spectral-huffman"]').exists()).toBe(true)
+    expect(blocks.find('[data-testid="aac-mini-spectrum"]').exists()).toBe(true)
+    expect(blocks.text()).toContain('spectral Huffman decode')
+
+    // Section data: the band map with the current section highlighted.
+    goToStep(timeline, 'aac:section')
+    await nextTick()
+    expect(blocks.find('[data-testid="aac-section-band-map"]').exists()).toBe(true)
+    expect(blocks.text()).toContain('section data (band codebooks)')
+    expect(blocks.text()).toContain('long window')
+
+    // Scalefactors: the Huffman tree/table and the gain lane.
+    goToStep(timeline, 'aac:scalefactor')
+    await nextTick()
+    expect(blocks.find('[data-testid="aac-scalefactor-huffman"]').exists()).toBe(true)
+    expect(blocks.find('[data-testid="aac-scalefactor-band-map"]').exists()).toBe(true)
+    expect(blocks.text()).toContain('scalefactor Huffman decode')
+
+    // ICS and synthesis stages render their own anatomy.
+    goToStep(timeline, 'aac:ics')
+    await nextTick()
+    expect(blocks.text()).toContain('window groups')
+    expect(blocks.text()).toContain('long window')
+    goToStep(timeline, 'aac:synthesis')
+    await nextTick()
+    expect(blocks.text()).toContain('IMDCT + window/overlap-add')
+    expect(blocks.text()).toContain('spectrum snapshots')
 
     const overview = mount(OverviewPanel, { global: { plugins: [pinia] } })
     await nextTick()
@@ -120,6 +151,29 @@ describe('AAC panels', () => {
     const audio = mount(AacAudioPanel, { global: { plugins: [pinia] } })
     await nextTick()
     expect(audio.find('[data-testid="audio-error"]').text()).toMatch(/HE-AAC|SBR/)
+  })
+
+
+  it('TNS and stereo stages render their live views', async () => {
+    const dir = ensureCorpus('aac-corpus', () => runScript('make-aac-corpus.py'))
+    for (const [file, type, expected] of [
+      ['chirp-tns.aac', 'aac:tns', 'temporal noise shaping'],
+      ['ms-stereo.aac', 'aac:stereo', 'stereo reconstruction'],
+    ] as const) {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const fileStore = useFileStore()
+      fileStore.loadBytes(new Uint8Array(readFileSync(join(dir, file))), file)
+      fileStore.setAacSegmentSize(1000)
+      fileStore.openAacSegmentAt(0)
+      const timeline = useTimelineStore()
+      goToStep(timeline, type)
+      const wrapper = mount(BlocksPanel, { global: { plugins: [pinia] } })
+      await nextTick()
+      expect(wrapper.text()).toContain(expected)
+      if (type === 'aac:tns') expect(wrapper.text()).toContain('coefficients')
+      else expect(wrapper.text()).toContain('ms_mask_present')
+    }
   })
 
 describe('AAC container scopes', () => {

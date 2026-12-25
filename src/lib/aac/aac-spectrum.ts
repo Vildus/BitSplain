@@ -21,9 +21,9 @@ import {
   AAC_SWB_OFFSET_960,
 } from './tables'
 import type { AacFrameModel, AacSegmentModel } from './aac-model'
+import { aacChannelIcsAt, type AacIcsStep } from './aac-bands'
 
 type AacSpectralStep = Extract<DecodeStep, { type: 'aac:spectral' }>
-type AacIcsStep = Extract<DecodeStep, { type: 'aac:ics' }>
 type AacSynthesisStep = Extract<DecodeStep, { type: 'aac:synthesis' }>
 
 export interface AacSpectrumView {
@@ -88,21 +88,15 @@ export function aacSpectrumAt(
 ): AacSpectrumView {
   const end = Math.min(frame.stepEnd, timelineIndex + 1)
 
-  // First pass: the selected channel's own ICS (its window sequence
-  // decides the slot geometry) and its synthesis step (the final
-  // post-processing coefficient buffer).
-  let channelIcs: AacIcsStep | null = null
-  let fallbackIcs: AacIcsStep | null = null
+  // The selected channel's own ICS (its window sequence decides the
+  // slot geometry) and its synthesis step (the final post-processing
+  // coefficient buffer). A common-window CPE's left ICS may stand in
+  // for the right; a different element's ICS may not.
+  const { channelIcs, fallbackIcs } = aacChannelIcsAt(segment, frame, channel, timelineIndex)
   let synthesis: AacSynthesisStep | null = null
   for (let i = frame.stepStart; i < end; i++) {
     const step = stepAt(segment, i)
-    if (!step) continue
-    if (step.type === 'aac:ics') {
-      if (fallbackIcs === null) fallbackIcs = step
-      if (step.channel === channel && channelIcs === null) channelIcs = step
-    } else if (step.type === 'aac:synthesis') {
-      synthesis = step
-    }
+    if (step?.type === 'aac:synthesis') synthesis = step
   }
 
   const sequence = channelIcs?.windowSequence ?? frame.windowSequences[channel] ?? 0

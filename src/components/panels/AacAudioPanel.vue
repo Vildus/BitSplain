@@ -157,6 +157,13 @@ function zoomFit(): void {
   view.value = fitView(sampleCount.value)
 }
 
+function formatTime(sample: number): string {
+  const seconds = sample / (sampleRate.value || 44100)
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds - minutes * 60
+  return `${minutes}:${rest.toFixed(3).padStart(6, '0')}`
+}
+
 // ---- painting ----
 let paintFrame: number | null = null
 
@@ -507,7 +514,7 @@ function drawPlayhead(): void {
   if (!ctx) return
   const dpr = window.devicePixelRatio || 1
   const cssW = canvas.clientWidth || 600
-  const cssH = canvas.clientHeight || 8
+  const cssH = canvas.clientHeight || 200
   if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
     canvas.width = Math.round(cssW * dpr)
     canvas.height = Math.round(cssH * dpr)
@@ -516,16 +523,30 @@ function drawPlayhead(): void {
   ctx.clearRect(0, 0, cssW, cssH)
   const total = sampleCount.value
   if (total === 0) return
+  const v = clampView(view.value, total)
   const at = playing.value ? currentPlayheadSample() : playheadSample.value
-  const x = pixelOfSample({ start: 0, visible: total }, at, cssW)
-  ctx.fillStyle = '#fbbf24'
-  ctx.fillRect(x - 1, 0, 2, cssH)
-  // The timeline's decode position: a dimmer marker.
+  const x = pixelOfSample(v, at, cssW)
+  if (x >= 0 && x <= cssW) {
+    // The playback cursor: a full-height amber line over the waveform.
+    ctx.strokeStyle = '#fbbf24'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, cssH)
+    ctx.stroke()
+  }
+  // The timeline's decode position: a dimmer marker through the same view.
   const decoded = decodedPerChannel.value
   if (decoded > 0 && decoded < total) {
-    const xd = pixelOfSample({ start: 0, visible: total }, Math.min(decoded, total - 1), cssW)
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.6)'
-    ctx.fillRect(xd - 1, 0, 1.5, cssH)
+    const xd = pixelOfSample(v, Math.min(decoded, total - 1), cssW)
+    if (xd >= 0 && xd <= cssW) {
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(xd, 0)
+      ctx.lineTo(xd, cssH)
+      ctx.stroke()
+    }
   }
 }
 
@@ -595,13 +616,19 @@ watch(playing, (now) => {
         data-testid="waveform-canvas"
         :data-view-start="view.start"
         :data-view-visible="view.visible"
-        class="h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
+        class="absolute inset-0 h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
         @pointerleave="onPointerUp"
         @click="onClick"
+      />
+      <canvas
+        ref="playheadRef"
+        data-testid="audio-playhead-overlay"
+        :data-playhead-sample="Math.floor(playheadSample)"
+        class="pointer-events-none absolute inset-0 h-full w-full"
       />
     </div>
 
@@ -642,13 +669,11 @@ watch(playing, (now) => {
         <input v-model="followAudio" data-testid="follow-audio-checkbox" type="checkbox" class="accent-sky-500" />
         follow playback
       </label>
+      <span class="ml-auto font-mono text-[10px] text-slate-400" data-testid="audio-playhead-time">
+        playhead {{ formatTime(playheadSample) }} / {{ duration.toFixed(2) }} s
+      </span>
     </div>
 
-    <canvas
-      ref="playheadRef"
-      data-testid="audio-playhead"
-      class="h-2 w-full rounded border border-slate-800 bg-slate-950"
-    />
     <canvas
       ref="overviewRef"
       data-testid="audio-overview"

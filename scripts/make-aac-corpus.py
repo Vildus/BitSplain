@@ -50,6 +50,18 @@ def tone(rate: int, seconds: float, freqs: list[float], gain: float = 7000.0) ->
     return out
 
 
+def chirp(rate: int, seconds: float, channels: int) -> list[list[int]]:
+    # A rising chirp that restarts every 100 ms: strong tonal content
+    # with sharp onsets — the shape TNS filters are designed for.
+    n = int(rate * seconds)
+    out: list[list[int]] = []
+    for i in range(n):
+        phase = (i % (rate // 10)) / rate
+        v = 12000 * math.sin(2 * math.pi * (200 + 8000 * phase) * i / rate)
+        out.append([v] * channels)
+    return out
+
+
 def noise(rate: int, seconds: float, channels: int, seed: int = 1) -> list[list[int]]:
     n = int(rate * seconds)
     out: list[list[int]] = []
@@ -100,6 +112,7 @@ def main() -> None:
     surround4 = OUT / "surround-4_0.wav"
     surround5 = OUT / "surround-5_0.wav"
     surround71 = OUT / "surround-7_1.wav"
+    chirp_wav = OUT / "chirp-tns.wav"
     write_wav(mono, 44100, 1, tone(44100, 0.5, [440]))
     write_wav(stereo, 48000, 2, tone(48000, 0.5, [440, 660], 6500))
     write_wav(noisy, 48000, 2, noise(48000, 0.5, 2))
@@ -108,6 +121,7 @@ def main() -> None:
     write_wav(surround4, 48000, 4, tone(48000, 0.35, [220, 330, 440, 550], 5000))
     write_wav(surround5, 48000, 5, tone(48000, 0.35, [220, 330, 440, 550, 660], 5000))
     write_wav(surround71, 48000, 8, tone(48000, 0.35, [220, 330, 440, 110, 550, 660, 770, 880], 4500))
+    write_wav(chirp_wav, 48000, 1, chirp(48000, 0.5, 1))
 
     fixtures: list[tuple[str, Path]] = []
     encode_ffmpeg(mono, OUT / "tone-mono.aac", "96k")
@@ -137,6 +151,8 @@ def main() -> None:
     fixtures.append(("pns-stereo", OUT / "pns-stereo.aac"))
     encode_faac(noisy, OUT / "tns-stereo.aac", ["--joint", "0", "--tns", "--pns", "0", "-b", "96"])
     fixtures.append(("tns-stereo", OUT / "tns-stereo.aac"))
+    encode_faac(chirp_wav, OUT / "chirp-tns.aac", ["--joint", "0", "--tns", "--pns", "0", "-b", "96"])
+    fixtures.append(("chirp-tns", OUT / "chirp-tns.aac"))
     encode_faac(mono, OUT / "he-aac.aac", ["--object-type", "he-aac-v1", "-b", "64"])
     fixtures.append(("he-aac", OUT / "he-aac.aac"))
 

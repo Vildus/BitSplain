@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 
+import AacBandMap from '@/components/AacBandMap.vue'
 import { aacSpectrumAt, type AacSpectrumView } from '@/lib/aac/aac-spectrum'
 import { AAC_OUTPUT_ORDERS } from '@/lib/aac/tables'
 import type { AacFrameModel } from '@/lib/aac/aac-model'
@@ -17,6 +18,7 @@ const model = computed(() => {
 const segment = computed(() => fileStore.activeAacSegment)
 const channels = computed(() => segment.value?.channels ?? model.value?.config.channels ?? 0)
 const channel = ref(0)
+const showScalefactors = ref(true)
 
 watch(channels, (count) => {
   if (channel.value >= count) channel.value = 0
@@ -221,19 +223,31 @@ const windowLabel = computed(() => {
         </template>
         <template v-else>decode a segment to see its spectrum</template>
       </span>
-      <span v-if="hoveredInfo" class="font-mono text-sky-300">
-        slot {{ hoveredInfo.slot }} · {{ hoveredInfo.hz.toFixed(0) }} Hz
-        <template v-if="hoveredInfo.window !== null"> · window {{ hoveredInfo.window }}</template>
-        <template v-if="hoveredInfo.decoded">
-          · {{ hoveredInfo.value.toExponential(2) }}
-          <template v-if="hoveredInfo.reconstructed"> · reconstructed (PNS/stereo/TNS)</template>
-          <template v-else> · sfb {{ hoveredInfo.sfb }} · cb {{ hoveredInfo.codebook }}</template>
-        </template>
-        <template v-else> · not decoded yet</template>
-      </span>
-      <span v-else class="text-slate-500">
-        hover the coefficients to inspect them · the bands are the scalefactor-band table
-      </span>
+      <div class="flex items-center gap-2">
+        <span v-if="hoveredInfo" class="font-mono text-sky-300">
+          slot {{ hoveredInfo.slot }} · {{ hoveredInfo.hz.toFixed(0) }} Hz
+          <template v-if="hoveredInfo.window !== null"> · window {{ hoveredInfo.window }}</template>
+          <template v-if="hoveredInfo.decoded">
+            · {{ hoveredInfo.value.toExponential(2) }}
+            <template v-if="hoveredInfo.reconstructed"> · reconstructed (PNS/stereo/TNS)</template>
+            <template v-else> · sfb {{ hoveredInfo.sfb }} · cb {{ hoveredInfo.codebook }}</template>
+          </template>
+          <template v-else> · not decoded yet</template>
+        </span>
+        <span v-else class="text-slate-500">
+          hover the coefficients to inspect them · the bands are the scalefactor-band table
+        </span>
+        <button
+          type="button"
+          data-testid="aac-scalefactors-toggle"
+          class="shrink-0 rounded px-2 py-0.5"
+          :class="showScalefactors ? 'bg-violet-600/70 text-white' : 'bg-slate-800 text-slate-400'"
+          title="Show the per-band scalefactor gain staircase under the spectrum (the values the scalefactor Huffman codes set). The lane stays in place when hidden."
+          @click="showScalefactors = !showScalefactors"
+        >
+          scalefactors
+        </button>
+      </div>
     </div>
 
     <div v-if="channels > 1" class="flex items-center gap-2 text-[10px] text-slate-500">
@@ -262,6 +276,24 @@ const windowLabel = computed(() => {
       @pointermove="onPointerMove"
       @pointerleave="hoveredLine = null"
     />
+
+    <div class="shrink-0 space-y-1">
+      <div class="flex items-center justify-between text-[10px] text-slate-500">
+        <span>scalefactor gain per band (dB)</span>
+        <span>amber = current band · violet = noise · fuchsia = intensity</span>
+      </div>
+      <AacBandMap
+        v-if="segment && currentFrame"
+        :segment="segment"
+        :frame="currentFrame"
+        :channel="codedChannel"
+        :timeline-index="timeline.current"
+        mode="scalefactors"
+        :enabled="showScalefactors"
+        :height="84"
+        test-id="aac-scalefactor-lane"
+      />
+    </div>
 
     <p class="text-[10px] leading-relaxed text-slate-500">
       While the frame is being read this fills with the dequantized AAC MDCT coefficients the spectral

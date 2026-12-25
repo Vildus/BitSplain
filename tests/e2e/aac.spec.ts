@@ -39,15 +39,43 @@ test.describe('AAC audio', () => {
 
     await page.getByTestId('tab-blocks').click()
     await expect(page.getByTestId('aac-frame-detail')).toBeVisible()
-    await expect(page.getByTestId('aac-frame-detail')).toContainText('Sections')
-    await expect(page.getByTestId('aac-frame-detail')).toContainText('Scalefactors')
-    await expect(page.getByTestId('aac-frame-detail')).toContainText('Current spectral tuple')
+    await expect(page.getByTestId('aac-spectral-huffman')).toBeVisible()
+    await expect(page.getByTestId('aac-mini-spectrum')).toBeVisible()
+    await expect(page.getByTestId('aac-frame-detail')).toContainText('spectral Huffman decode')
+
+    // Section data: a real band map with the current section outlined.
+    await goToStep(page, "s?.type === 'aac:section'")
+    await expect(page.getByTestId('aac-section-band-map')).toBeVisible()
+    await expect(page.getByTestId('aac-frame-detail')).toContainText('section data (band codebooks)')
+    await expect(page.getByTestId('aac-frame-detail')).toContainText('long window')
+
+    // Scalefactors: the Huffman tree/table and the gain lane.
+    await goToStep(page, "s?.type === 'aac:scalefactor'")
+    await expect(page.getByTestId('aac-scalefactor-huffman')).toBeVisible()
+    await expect(page.getByTestId('aac-scalefactor-band-map')).toBeVisible()
+    await expect(page.getByTestId('aac-frame-detail')).toContainText('scalefactor Huffman decode')
 
     await page.getByTestId('tab-spectrum').click()
     await expect(page.getByTestId('spectrum-panel')).toBeVisible()
     await expect(page.getByTestId('spectrum-canvas')).toBeVisible()
+    await expect(page.getByTestId('aac-scalefactor-lane')).toBeVisible()
     await expect(page.getByTestId('spectrum-panel')).toContainText('dequantized AAC MDCT coefficients')
+    await expect(page.getByTestId('spectrum-panel')).toContainText('scalefactor gain per band')
     await expect(page.getByTestId('spectrum-panel')).toContainText('lines decoded')
+    // The toggle deactivates the lane in place (no layout shift).
+    const laneBox = await page.getByTestId('aac-scalefactor-lane').evaluate((el) => ({
+      top: (el as HTMLElement).offsetTop,
+      width: (el as HTMLElement).offsetWidth,
+      height: (el as HTMLElement).offsetHeight,
+    }))
+    await page.getByTestId('aac-scalefactors-toggle').click()
+    await expect(page.getByTestId('aac-scalefactor-lane')).toBeVisible()
+    const laneAfter = await page.getByTestId('aac-scalefactor-lane').evaluate((el) => ({
+      top: (el as HTMLElement).offsetTop,
+      width: (el as HTMLElement).offsetWidth,
+      height: (el as HTMLElement).offsetHeight,
+    }))
+    expect(laneAfter).toEqual(laneBox)
     await page.getByTestId('spectrum-channel-1').click()
     await expect(page.getByTestId('spectrum-panel')).toContainText('channel 1')
 
@@ -57,6 +85,8 @@ test.describe('AAC audio', () => {
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('audio-panel')).toBeVisible()
     await expect(page.getByTestId('waveform-canvas')).toBeVisible()
+    await expect(page.getByTestId('audio-playhead-overlay')).toBeVisible()
+    await expect(page.getByTestId('audio-playhead-time')).toContainText('playhead')
     await page.waitForTimeout(250)
     const painted = await page.evaluate(() => {
       const canvas = document.querySelector('[data-testid="waveform-canvas"]') as HTMLCanvasElement
@@ -67,6 +97,29 @@ test.describe('AAC audio', () => {
       return lit
     })
     expect(painted).toBeGreaterThan(100)
+
+    // The playback cursor is a full-height amber line over the waveform,
+    // not a separate strip: playing advances it, pausing freezes it.
+    const overlay = page.getByTestId('audio-playhead-overlay')
+    await page.getByTestId('audio-play').click()
+    await expect
+      .poll(async () => Number(await overlay.getAttribute('data-playhead-sample')))
+      .toBeGreaterThan(0)
+    await page.getByTestId('audio-play').click()
+    const pausedAt = Number(await overlay.getAttribute('data-playhead-sample'))
+    await page.waitForTimeout(150)
+    expect(Number(await overlay.getAttribute('data-playhead-sample'))).toBe(pausedAt)
+    const cursorPixels = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="audio-playhead-overlay"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let amber = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i]! > 200 && data[i + 1]! > 140 && data[i + 2]! < 100) amber++
+      }
+      return amber
+    })
+    expect(cursorPixels).toBeGreaterThan(10)
 
     await page.getByTestId('tab-overview').click()
     await expect(page.getByTestId('overview-panel')).toContainText('AAC-LC')

@@ -15,6 +15,7 @@ import {
   AAC_TNS_MAX_BANDS_1024,
 } from '@/lib/aac/tables'
 import { AAC_SCALEFACTOR_MAP, AAC_SPECTRAL_MAPS } from '@/lib/aac/huffman'
+import { aacScalefactorSymbolLabel, aacSpectralShape, aacSpectralTuplePreview } from '@/lib/aac/aac-codebook-labels'
 
 const keyOf = (code: number, len: number): number => (len << 20) | code
 
@@ -44,6 +45,16 @@ describe('generated AAC tables', () => {
     expect(AAC_OUTPUT_ORDERS[6]).toEqual([1, 2, 0, 5, 3, 4])
     expect(AAC_CODED_LAYOUTS[7]).toHaveLength(8)
     expect(AAC_OUTPUT_ORDERS[7]).toHaveLength(8)
+  })
+
+  it('labels spectral tuples and scalefactor symbols for the tree/table views', () => {
+    expect(aacSpectralShape(1)).toBe('quad')
+    expect(aacSpectralShape(11)).toBe('pair')
+    expect(aacSpectralTuplePreview(1, 0)).toBe('[-1, -1, -1, -1]')
+    expect(aacSpectralTuplePreview(6, 0)).toBe('[-4, -4]')
+    expect(aacSpectralTuplePreview(11, 1 << 8)).toBe('[esc, 0]')
+    expect(aacScalefactorSymbolLabel(60)).toBe('symbol 60 (Δ +0)')
+    expect(aacScalefactorSymbolLabel(58)).toBe('symbol 58 (Δ -2)')
   })
 
   it('builds complete prefix-free Huffman maps for the scalefactors and all 11 spectral codebooks', () => {

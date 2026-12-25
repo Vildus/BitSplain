@@ -25,6 +25,7 @@ const files = [
   'is-stereo.aac',
   'pns-stereo.aac',
   'tns-stereo.aac',
+  'chirp-tns.aac',
 ] as const
 
 function load(name: string): Uint8Array {
