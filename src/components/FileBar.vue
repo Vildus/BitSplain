@@ -189,6 +189,16 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'aac') {
+    return {
+      compressed: model.fileSize,
+      output: model.totalSamples,
+      members: model.accessUnits.length,
+      membersLabel: `${model.accessUnits.length.toLocaleString()} AAC frame${model.accessUnits.length === 1 ? '' : 's'}`,
+      blocks: fileStore.activeAacSegment ? fileStore.activeAacSegment.frames.length : 0,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   return {
     compressed: model.fileSize,
     output: model.output.length,

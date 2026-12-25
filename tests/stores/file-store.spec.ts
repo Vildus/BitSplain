@@ -132,7 +132,9 @@ describe('fileStore', () => {
                                     ? model.container.audioPackets.length
                                     : model?.kind === 'mp3'
                                       ? model.frames.length
-                                      : model?.kind === 'mp4'
+                                      : model?.kind === 'aac'
+                                        ? model.accessUnits.length
+                                        : model?.kind === 'mp4'
                                         ? model.boxes.length
                                         : model?.kind === 'mkv'
                                           ? model.tracks.length

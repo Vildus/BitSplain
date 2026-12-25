@@ -18,6 +18,8 @@ import { mkvCodecIdCodec, type MediaCodec } from '../../formats/media-codecs'
 import { parseAvcCRecord } from '../mp4/decode-mp4'
 import { opusModelFromTrack, parseOpusHeadInfo } from '../opus/opus-model'
 import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
+import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
+import { parseAudioSpecificConfig } from '../aac/config'
 
 export interface MkvSample {
   index: number
@@ -61,8 +63,10 @@ export interface MkvTrack {
   name?: string
   language?: string
   /** The codec's config record — avcC for AVC, OpusHead for Opus,
-   *  the metadata blocks for FLAC. */
+   *  the metadata blocks for FLAC, AudioSpecificConfig for AAC. */
   codecPrivate?: Uint8Array
+  /** Absolute file offset of codecPrivate (step anchoring). */
+  codecPrivateOffset?: number
   /** Video: the pixel dimensions. */
   width?: number
   height?: number
@@ -387,6 +391,7 @@ interface TrackDraft {
   name?: string
   language?: string
   codecPrivate?: Uint8Array
+  codecPrivateOffset?: number
   width?: number
   height?: number
   sampleRate?: number
@@ -445,7 +450,10 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
           if (f.id === TRACK_NUMBER) draft.trackNumber = readUint(bytes, f.byteStart, Math.min(f.size, 8))
           else if (f.id === TRACK_TYPE) draft.trackType = trackTypeName(readUint(bytes, f.byteStart, Math.min(f.size, 8)))
           else if (f.id === TRACK_CODEC_ID) draft.codecId = new TextDecoder().decode(bytes.subarray(f.byteStart, f.byteStart + f.size))
-          else if (f.id === TRACK_CODEC_PRIVATE) draft.codecPrivate = bytes.slice(f.byteStart, f.byteStart + f.size)
+          else if (f.id === TRACK_CODEC_PRIVATE) {
+            draft.codecPrivate = bytes.slice(f.byteStart, f.byteStart + f.size)
+            draft.codecPrivateOffset = f.byteStart
+          }
           else if (f.id === TRACK_NAME) draft.name = new TextDecoder().decode(bytes.subarray(f.byteStart, f.byteStart + f.size))
           else if (f.id === TRACK_LANGUAGE) draft.language = new TextDecoder().decode(bytes.subarray(f.byteStart, f.byteStart + f.size))
           else if (f.id === TRACK_DEFAULT_DURATION) draft.defaultDurationNs = readUint(bytes, f.byteStart, Math.min(f.size, 8))
@@ -564,6 +572,7 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
       name: draft.name,
       language: draft.language,
       codecPrivate: draft.codecPrivate,
+      codecPrivateOffset: draft.codecPrivateOffset,
       width: draft.width,
       height: draft.height,
       sampleRate: draft.sampleRate,
@@ -755,6 +764,36 @@ function peekMkvAvcSliceKind(
  *  file byte ranges. `openOpusPacket` reads packets by byte range in
  *  the file bytes, so the Ogg page layer is bypassed entirely and the
  *  same decoder serves the track. */
+export function mkvAacModel(
+  mkv: MkvFileModel,
+  track: MkvTrack,
+  bytes: Uint8Array,
+): AacFileModel {
+  const priv = track.codecPrivate
+  if (!priv || priv.length === 0) {
+    throw new Error('the AAC track carries no CodecPrivate (AudioSpecificConfig)')
+  }
+  const at = track.codecPrivateOffset ?? 0
+  const parsed = parseAudioSpecificConfig(bytes, at, at + priv.length)
+  if (parsed.unsupported) throw new Error(parsed.unsupported)
+  const accessUnits: { index: number; byteStart: number; byteEnd: number; config: typeof parsed.config }[] = []
+  let index = 0
+  for (const sample of track.samples) {
+    const frames = sample.frames.length > 0 ? sample.frames : [{ byteStart: sample.byteStart, size: sample.size }]
+    for (const frame of frames) {
+      accessUnits.push({
+        index: index++,
+        byteStart: frame.byteStart,
+        byteEnd: frame.byteStart + frame.size,
+        config: parsed.config,
+      })
+    }
+  }
+  return aacModelFromUnits(mkv.fileName, mkv.fileSize, parsed.config, accessUnits, {
+    steps: [aacConfigStep(parsed.config, parsed.bitFields)],
+  })
+}
+
 export function mkvOpusModel(
   mkv: MkvFileModel,
   track: MkvTrack,

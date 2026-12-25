@@ -18,10 +18,10 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
-import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, mp4OpusModel, openAvcSample } from '@/lib/mp4/mp4-model'
+import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, mp4AacModel, mp4OpusModel, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
-import { flacStreamFromTrack, mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
@@ -29,6 +29,7 @@ import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
 import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
 import { mp3StreamFromTrack, openMp3Segment } from '@/lib/mp3/mp3-model'
+import { openAacSegment, type AacFrameModel, type AacSegmentModel } from '@/lib/aac/aac-model'
 import {
   startOpusStreamDecode,
   decodeOpusSegment,
@@ -138,6 +139,10 @@ export const useFileStore = defineStore('file', () => {
 
   /** MP3 only: the currently decoded segment (null = none yet). */
   const activeMp3Segment = ref<Mp3SegmentModel | null>(null)
+  /** AAC only: the currently decoded lazy segment. */
+  const activeAacSegment = ref<AacSegmentModel | null>(null)
+  /** AAC only: frames per decoded segment. */
+  const aacSegmentSize = ref(8)
 
   /** GIF only: the currently decoded frame (null = none yet). */
   const activeGifFrame = ref<GifFrameModel | null>(null)
@@ -272,6 +277,16 @@ export const useFileStore = defineStore('file', () => {
    *  MP4/MKV audio track opened as its own MP3 scope. */
   const isMp3 = computed(() => model.value?.kind === 'mp3' || scopeModel.value?.kind === 'mp3')
 
+  /** True when the loaded file is AAC — directly, or an MP4/MKV audio
+   *  track opened as its own AAC scope. */
+  const isAac = computed(() => model.value?.kind === 'aac' || scopeModel.value?.kind === 'aac')
+
+  /** The AAC model in scope (direct file or container track). */
+  const aacScopeModel = computed(() => {
+    const scope = scopeModel.value
+    return scope?.kind === 'aac' ? scope : null
+  })
+
   /** True when the loaded file is an Ogg Opus stream. */
   const isOpus = computed(() => model.value?.kind === 'opus' || scopeModel.value?.kind === 'opus')
 
@@ -402,6 +417,9 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'mp3') {
       return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
     }
+    if (m.kind === 'aac') {
+      return activeAacSegment.value ? [...m.steps, ...activeAacSegment.value.steps] : m.steps
+    }
     if (m.kind === 'gif') {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
@@ -414,6 +432,10 @@ export const useFileStore = defineStore('file', () => {
       if (activeFlacAudioTrackIndex.value >= 0) {
         if (activeMediaTrackScope.value?.kind === 'mp3') {
           return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
+        }
+        if (activeMediaTrackScope.value?.kind === 'aac') {
+          const scope = activeMediaTrackScope.value
+          return activeAacSegment.value ? [...scope.steps, ...activeAacSegment.value.steps] : scope.steps
         }
         return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
       }
@@ -432,6 +454,10 @@ export const useFileStore = defineStore('file', () => {
         }
         if (activeMediaTrackScope.value.kind === 'mp3') {
           return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
+        }
+        if (activeMediaTrackScope.value.kind === 'aac') {
+          const scope = activeMediaTrackScope.value
+          return activeAacSegment.value ? [...scope.steps, ...activeAacSegment.value.steps] : scope.steps
         }
         return activeOpusScope.value?.steps ?? m.steps
       }
@@ -464,6 +490,9 @@ export const useFileStore = defineStore('file', () => {
       if (activeMediaTrackScope.value?.kind === 'mp3') {
         return activeMp3Segment.value?.pcm ?? new Uint8Array(0)
       }
+      if (activeMediaTrackScope.value?.kind === 'aac') {
+        return activeAacSegment.value?.pcm ?? new Uint8Array(0)
+      }
       return activeFlacAudioTrackIndex.value >= 0
         ? activeFlacSegment.value?.pcm ?? new Uint8Array(0)
         : new Uint8Array(0)
@@ -478,6 +507,9 @@ export const useFileStore = defineStore('file', () => {
       if (activeMediaTrackScope.value?.kind === 'mp3') {
         return activeMp3Segment.value?.pcm ?? new Uint8Array(0)
       }
+      if (activeMediaTrackScope.value?.kind === 'aac') {
+        return activeAacSegment.value?.pcm ?? new Uint8Array(0)
+      }
       const seg = activeMediaTrackScope.value ? activeOpusSegment.value : null
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
     }
@@ -488,6 +520,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'png') return m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'mp3') return activeMp3Segment.value?.pcm ?? new Uint8Array(0)
+    if (m.kind === 'aac') return activeAacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'gif') return activeGifFrame.value?.indices ?? new Uint8Array(0)
     if (m.kind === '7z') return activeSevenzFolder.value?.output ?? new Uint8Array(0)
     if (m.kind === 'jpeg') return activeJpegScan.value?.serialized ?? new Uint8Array(0)
@@ -502,7 +535,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** Blocks of the current scope (empty for the zip container). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel | Mp3FrameModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel | Mp3FrameModel | AacFrameModel)[]
   >(() => {
     const m = model.value
     if (!m) return []
@@ -514,6 +547,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'lzma') return [] // .lzma has no block structure
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     if (m.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
+    if (m.kind === 'aac') return activeAacSegment.value?.frames ?? []
     if (m.kind === 'bzip2') return m.blocks
     if (m.kind === 'brotli') return m.blocks
     if (m.kind === 'lz4') return m.blocks
@@ -523,6 +557,8 @@ export const useFileStore = defineStore('file', () => {
     // A container-hosted MP3 scope (MP4/MKV): the reconstructed frame
     // stream's own blocks, exactly like a direct MP3 file.
     if (scopeModel.value?.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
+    // A container-hosted AAC scope: the access-unit frames.
+    if (scopeModel.value?.kind === 'aac') return activeAacSegment.value?.frames ?? []
     // Zip: the entry's blocks — the inner codec's own aggregate when the
     // entry uses one (its step ranges line up with the entry scope).
     const inner = activeZipEntry.value?.decoded?.inner
@@ -557,6 +593,7 @@ export const useFileStore = defineStore('file', () => {
     activeMediaTrackBytes.value = null
     activeMkvAudioTrackIndex.value = -1
     activeFlacAudioTrackIndex.value = -1
+    activeAacSegment.value = null
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
     activeVp8SampleIndex.value = -1
@@ -608,6 +645,7 @@ export const useFileStore = defineStore('file', () => {
       format?.id === '7z' ||
       format?.id === 'jpeg' ||
       format?.id === 'mp3' ||
+      format?.id === 'aac' ||
       format?.id === 'mp4' ||
       format?.id === 'mkv' ||
       (format?.id === 'webp' && isAnimatedWebp(input))
@@ -623,7 +661,7 @@ export const useFileStore = defineStore('file', () => {
       error.value =
         `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
         `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
-        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, MP4, MKV, 7z) have no limit.'
+        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, MP4, MKV, 7z) have no limit.'
       return
     }
     if (!format) {
@@ -636,6 +674,9 @@ export const useFileStore = defineStore('file', () => {
     const decoded = format.decode(input, name)
     bytes.value = input
     model.value = decoded
+    if (decoded.kind === 'aac' && decoded.warning) {
+      warning.value = warning.value ? `${warning.value} ${decoded.warning}` : decoded.warning
+    }
 
     // FLAC: eagerly show the first segment (the rest decode on demand).
     if (decoded.kind === 'flac') {
@@ -645,6 +686,11 @@ export const useFileStore = defineStore('file', () => {
     // MP3: eagerly show the first segment (the rest decode on demand).
     if (decoded.kind === 'mp3') {
       activeMp3Segment.value = openMp3Segment(input, decoded, 0, mp3SegmentSize.value)
+    }
+
+    // AAC: eagerly show the first segment (the rest decode on demand).
+    if (decoded.kind === 'aac') {
+      activeAacSegment.value = openAacSegment(input, decoded, 0, aacSegmentSize.value)
     }
 
     // GIF: eagerly decode frame 0 (the rest decode on demand).
@@ -1267,6 +1313,7 @@ export const useFileStore = defineStore('file', () => {
     // scope: the stream decode is bound to ONE container.
     activeFlacSegment.value = null
     activeMp3Segment.value = null
+    activeAacSegment.value = null
     opusDecode.value = null
     activeOpusSegment.value = null
     activeOpusScope.value = null
@@ -1296,6 +1343,12 @@ export const useFileStore = defineStore('file', () => {
         activeMediaTrackBytes.value = built.bytes
         activeMediaTrackScope.value = built.model
         activeMp3Segment.value = openMp3Segment(built.bytes, built.model, 0, mp3SegmentSize.value)
+      } else if (track.codec.family === 'aac') {
+        const aacModel = mkvAacModel(m, track, bytes.value!)
+        activeMediaTrackBytes.value = null
+        activeMediaTrackScope.value = aacModel
+        activeAacSegment.value = openAacSegment(bytes.value!, aacModel, 0, aacSegmentSize.value)
+        if (!activeAacSegment.value) throw new Error(aacModel.error ?? 'the AAC track could not be decoded')
       } else {
         throw new Error(`the ${track.codec.label} audio track cannot be decoded yet (${track.codecId})`)
       }
@@ -1329,6 +1382,7 @@ export const useFileStore = defineStore('file', () => {
     closeVp8Sample()
     activeFlacSegment.value = null
     activeMp3Segment.value = null
+    activeAacSegment.value = null
     opusDecode.value = null
     activeOpusSegment.value = null
     activeOpusScope.value = null
@@ -1357,6 +1411,12 @@ export const useFileStore = defineStore('file', () => {
       } else if (codec.family === 'opus') {
         activeMediaTrackBytes.value = null
         activeMediaTrackScope.value = mp4OpusModel(track, raw, m.fileName, m.fileSize)
+      } else if (codec.family === 'aac') {
+        const aacModel = mp4AacModel(track, raw, m.fileName, m.fileSize, m.timescale)
+        activeMediaTrackBytes.value = null
+        activeMediaTrackScope.value = aacModel
+        activeAacSegment.value = openAacSegment(raw, aacModel, 0, aacSegmentSize.value)
+        if (!activeAacSegment.value) throw new Error(aacModel.error ?? 'the AAC track could not be decoded')
       } else {
         throw new Error(`the ${codec.label} audio track cannot be decoded yet`)
       }
@@ -1389,6 +1449,7 @@ export const useFileStore = defineStore('file', () => {
     activeFlacAudioTrackIndex.value = -1
     activeFlacSegment.value = null
     activeMp3Segment.value = null
+    activeAacSegment.value = null
     opusDecode.value = null
     activeOpusSegment.value = null
     activeOpusScope.value = null
@@ -1850,6 +1911,33 @@ export const useFileStore = defineStore('file', () => {
     activeMp3Segment.value = openMp3Segment(raw, m, frame, size)
   }
 
+  /** AAC only: decode (or fetch from cache) the segment containing the
+   *  given access unit and make it the timeline scope. */
+  function openAacSegmentAt(frameIndex: number): void {
+    const m = aacScopeModel.value
+    const raw = bytes.value
+    if (!m || !raw) return
+    activeAacSegment.value = openAacSegment(raw, m, frameIndex, aacSegmentSize.value)
+    if (!activeAacSegment.value) {
+      // openAacSegment records the named failure on the model; the
+      // model is a shallowRef, so make the error box re-render.
+      triggerRef(model)
+    }
+  }
+
+  /** AAC only: change the segment size — the decode state cache resets. */
+  function setAacSegmentSize(size: number): void {
+    const m = aacScopeModel.value
+    const raw = bytes.value
+    if (!m || !raw) return
+    aacSegmentSize.value = size
+    m.segments.clear()
+    m.endStates.clear()
+    const frame = activeAacSegment.value?.frameStart ?? 0
+    activeAacSegment.value = openAacSegment(raw, m, frame, size)
+    if (!activeAacSegment.value) triggerRef(model)
+  }
+
   function reset(): void {
     status.value = 'idle'
     fileName.value = ''
@@ -1883,6 +1971,7 @@ export const useFileStore = defineStore('file', () => {
     videoKindOverride.value = null
     activeFlacSegment.value = null
     activeMp3Segment.value = null
+    activeAacSegment.value = null
     activeGifFrame.value = null
     activeSevenzFolder.value = null
     activeJpegScan.value = null
@@ -1917,6 +2006,8 @@ export const useFileStore = defineStore('file', () => {
     isFlac,
     isOpus,
     isMp3,
+    isAac,
+    aacScopeModel,
     isBzip2,
     isGif,
     is7z,
@@ -1937,6 +2028,10 @@ export const useFileStore = defineStore('file', () => {
     activeMp3Segment,
     openMp3SegmentAt,
     setMp3SegmentSize,
+    aacSegmentSize,
+    activeAacSegment,
+    openAacSegmentAt,
+    setAacSegmentSize,
     activeGifFrame,
     openWebpFrameAt,
     activeWebpFrameIndex,

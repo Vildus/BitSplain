@@ -65,6 +65,15 @@ export interface Mp4AvcC {
   parsedPps: AvcPps[]
 }
 
+export interface Mp4EditEntry {
+  /** Segment duration in the MOVIE timescale. */
+  segmentDuration: number
+  /** Start in the media's own timescale; -1 = an empty edit. */
+  mediaTime: number
+  /** 16.16 fixed-point rate (1.0 = normal playback). */
+  mediaRate: number
+}
+
 export interface Mp4Track {
   id: number
   /** The hdlr handler type: 'vide', 'soun', … */
@@ -90,6 +99,12 @@ export interface Mp4Track {
   /** The Opus-in-MP4 `dOps` box payload (the OpusHead fields, big-
    *  endian and without the magic). */
   dOps?: Uint8Array
+  /** AAC's DecoderSpecificInfo (AudioSpecificConfig) from esds. */
+  aacConfig?: Uint8Array
+  /** Absolute byte offset of aacConfig in the file. */
+  aacConfigAt?: number
+  /** The track's edit list (media priming/padding), when present. */
+  editList?: Mp4EditEntry[]
   samples: Mp4Sample[]
   /** The PRESENTATION order: sample indices sorted by their
    *  composition timestamp (decode time + the ctts composition
@@ -189,6 +204,9 @@ interface TrackBuilder {
   flacC?: Uint8Array
   audioObjectType?: number
   dOps?: Uint8Array
+  aacConfig?: Uint8Array
+  aacConfigAt?: number
+  editList?: Mp4EditEntry[]
   // Classic sample tables.
   stts: { count: number; delta: number }[]
   stss: number[] // 1-based sample numbers
@@ -322,14 +340,14 @@ function readMp4Descriptor(bytes: Uint8Array, at: number, limit: number): Mp4Des
   return { tag, start: at, end: at + size }
 }
 
-/** The ES_Descriptor's DecoderConfigDescriptor objectTypeIndication
- *  (ISO 14496-1 §7.2.6): the field that says whether an `mp4a` sample
- *  entry carries AAC (0x40/0x66–68) or MPEG audio (0x69/0x6B). */
-function parseEsdsObjectType(
+/** The ES_Descriptor's DecoderConfigDescriptor: the objectTypeIndication
+ *  (which codec an mp4a sample entry carries) and, for AAC, the
+ *  DecoderSpecificInfo payload — the AudioSpecificConfig. */
+function parseEsdsDecoderConfig(
   bytes: Uint8Array,
   at: number,
   limit: number,
-): { objectType: number; at: number } | null {
+): { objectType: number; at: number; asc?: Uint8Array; ascAt?: number } | null {
   // esds is a FullBox: version/flags, then the ES_Descriptor.
   const es = readMp4Descriptor(bytes, at + 4, limit)
   if (!es || es.tag !== 0x03 || es.start + 3 > es.end) return null
@@ -343,7 +361,18 @@ function parseEsdsObjectType(
   if (flags & 0x20) p += 2 // OCR_ES_Id
   const dcd = readMp4Descriptor(bytes, p, es.end)
   if (!dcd || dcd.tag !== 0x04 || dcd.start >= dcd.end) return null
-  return { objectType: bytes[dcd.start]!, at: dcd.start }
+  const result: { objectType: number; at: number; asc?: Uint8Array; ascAt?: number } = {
+    objectType: bytes[dcd.start]!,
+    at: dcd.start,
+  }
+  // DecoderConfigDescriptor: objectType(1) streamType(1) bufferSizeDB(3)
+  // maxBitrate(4) avgBitrate(4), then the DecoderSpecificInfo descriptor.
+  const dsi = readMp4Descriptor(bytes, dcd.start + 13, dcd.end)
+  if (dsi && dsi.tag === 0x05) {
+    result.asc = bytes.slice(dsi.start, dsi.end)
+    result.ascAt = dsi.start
+  }
+  return result
 }
 
 export function* decodeMp4Steps(
@@ -546,9 +575,13 @@ export function* decodeMp4Steps(
             if (subType === 'esds') {
               description = 'The ES descriptor: objectTypeIndication names the codec inside mp4a'
               if (currentTrack) {
-                const parsed = parseEsdsObjectType(bytes, subPayload, subEnd)
+                const parsed = parseEsdsDecoderConfig(bytes, subPayload, subEnd)
                 if (parsed) {
                   currentTrack.audioObjectType = parsed.objectType
+                  if (parsed.asc) {
+                    currentTrack.aacConfig = parsed.asc
+                    currentTrack.aacConfigAt = parsed.ascAt
+                  }
                   yield field(
                     bytes,
                     'esds',
@@ -622,6 +655,37 @@ export function* decodeMp4Steps(
         }
         cursor = entryEnd
       }
+    } else if (type === 'elst') {
+      const version = bytes[cursor]!
+      const entryCount = be32(bytes, cursor + 4)
+      let at = cursor + 8
+      const entries: Mp4EditEntry[] = []
+      for (let i = 0; i < entryCount; i++) {
+        if (version === 1) {
+          if (at + 20 > payloadEnd) break
+          const segmentDuration = be64(bytes, at)
+          const mediaTime = be64(bytes, at + 8)
+          const rate = be32(bytes, at + 16) / 65536
+          entries.push({
+            segmentDuration,
+            mediaTime: mediaTime >= 2 ** 63 ? mediaTime - 2 ** 64 : mediaTime,
+            mediaRate: rate,
+          })
+          yield field(bytes, type, at, 8, 'segment_duration', segmentDuration, `edit ${i}: ${segmentDuration.toLocaleString()} movie-timescale ticks of presentation`)
+          yield field(bytes, type, at + 8, 8, 'media_time', mediaTime, `edit ${i}: media starts at ${mediaTime.toLocaleString()} track-timescale ticks`)
+          at += 20
+        } else {
+          if (at + 12 > payloadEnd) break
+          const segmentDuration = be32(bytes, at)
+          const mediaTime = be32(bytes, at + 4) << 0
+          const rate = be32(bytes, at + 8) / 65536
+          entries.push({ segmentDuration, mediaTime, mediaRate: rate })
+          yield field(bytes, type, at, 4, 'segment_duration', segmentDuration, `edit ${i}: ${segmentDuration.toLocaleString()} movie-timescale ticks of presentation`)
+          yield field(bytes, type, at + 4, 4, 'media_time', mediaTime, `edit ${i}: media starts at ${mediaTime.toLocaleString()} track-timescale ticks${mediaTime < 0 ? ' (an empty edit)' : ''}`)
+          at += 12
+        }
+      }
+      if (currentTrack) currentTrack.editList = entries
     } else if (type === 'stts') {
       cursor += 4
       const count = be32(bytes, cursor)
@@ -950,6 +1014,9 @@ export function* decodeMp4Steps(
         flacC: t.flacC,
         audioObjectType: t.audioObjectType,
         dOps: t.dOps,
+        aacConfig: t.aacConfig,
+        aacConfigAt: t.aacConfigAt,
+        editList: t.editList,
         samples: t.samples,
         presentationOrder: t.presentationOrder,
       })),

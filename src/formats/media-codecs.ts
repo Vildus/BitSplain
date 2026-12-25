@@ -60,7 +60,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
   // codec from MPEG-2 video — the old label sent users looking for
   // the wrong decoder).
   mpeg4: { family: 'mpeg4', label: 'MPEG-4 Visual', kind: 'video', supported: false, note: 'not decoded yet' },
-  aac: { family: 'aac', label: 'AAC', kind: 'audio', supported: false, note: 'not decoded yet — the audio decoder is next' },
+  aac: { family: 'aac', label: 'AAC', kind: 'audio', supported: true, note: 'AAC-LC; HE-AAC/SBR and other object types are rejected by name' },
   opus: { family: 'opus', label: 'Opus', kind: 'audio', supported: true },
   flac: { family: 'flac', label: 'FLAC', kind: 'audio', supported: true },
   mp3: { family: 'mp3', label: 'MP3', kind: 'audio', supported: true },
@@ -163,5 +163,9 @@ const MKV_CODECID: Record<string, MediaCodecFamily> = {
 export function mkvCodecIdCodec(codecId: string): MediaCodec {
   const family = MKV_CODECID[codecId]
   if (family) return INFO[family]
+  // The A_AAC family has profile/version suffixes in the wild
+  // (A_AAC/MPEG-2, A_AAC/MPEG-4, A_AAC/MPEG-4/LC/SBR, …); they are
+  // still AAC access units with an AudioSpecificConfig CodecPrivate.
+  if (codecId === 'A_AAC' || codecId.startsWith('A_AAC/')) return INFO.aac
   return unknownCodec(codecId)
 }

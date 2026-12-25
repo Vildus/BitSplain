@@ -14,6 +14,8 @@ import { reconstructIFrame, type AvcDecodedFrame, type AvcMbModes, type AvcSlice
 import type { AvcSps } from '../avc/param-sets'
 import { MotionField, newMotionCache } from '../avc/motion'
 import { opusModelFromTrack, parseOpusHeadInfo, type OpusFileModel } from '../opus/opus-model'
+import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
+import { parseAudioSpecificConfig } from '../aac/config'
 
 export interface Mp4FileModel {
   kind: 'mp4'
@@ -23,6 +25,8 @@ export interface Mp4FileModel {
   brand: string
   /** Movie duration, in seconds. */
   durationSec: number
+  /** Movie timescale (ticks per second) — edit-list durations use it. */
+  timescale: number
   boxes: Mp4BoxNode[]
   tracks: Mp4Track[]
   /** The first AVC video track (the decode target), if any. */
@@ -88,6 +92,57 @@ export function mp4OpusModel(
     `mp4 track ${track.id}`,
     bytes,
   )
+}
+
+export function mp4AacModel(
+  track: Mp4Track,
+  bytes: Uint8Array,
+  fileName: string,
+  fileSize: number,
+  movieTimescale: number,
+): AacFileModel {
+  if (!track.aacConfig || track.aacConfig.length === 0) {
+    throw new Error('the AAC track carries no AudioSpecificConfig in its esds box')
+  }
+  const at = track.aacConfigAt ?? 0
+  const parsed = parseAudioSpecificConfig(bytes, at, at + track.aacConfig.length)
+  if (parsed.unsupported) throw new Error(parsed.unsupported)
+  const config = parsed.config
+  const accessUnits = track.samples.map((s, index) => ({
+    index,
+    byteStart: s.byteStart,
+    byteEnd: s.byteStart + s.size,
+    config,
+  }))
+  let trimStart = 0
+  let trimEnd = accessUnits.length * config.frameLength
+  const mediaEdits = track.editList?.filter((e) => e.mediaTime >= 0) ?? []
+  if (mediaEdits.length > 1) {
+    throw new Error('MP4 AAC edit lists with multiple media segments are not decoded — the trim would be discontinuous')
+  }
+  const edit = mediaEdits[0]
+  if (edit && edit.mediaRate !== 1) {
+    throw new Error(`MP4 AAC edit rate ${edit.mediaRate} is not decoded (only normal-rate playback)`)
+  }
+  if (edit && track.timescale > 0) {
+    trimStart = Math.max(0, Math.round((edit.mediaTime * config.sampleRateHz) / track.timescale))
+    if (movieTimescale > 0) {
+      const duration = Math.round((edit.segmentDuration * config.sampleRateHz) / movieTimescale)
+      trimEnd = Math.min(trimEnd, trimStart + Math.max(0, duration))
+    }
+  }
+  return aacModelFromUnits(fileName, fileSize, config, accessUnits, {
+    trimStart,
+    trimEnd,
+    steps: [aacConfigStepWithFields(config, parsed.bitFields)],
+  })
+}
+
+function aacConfigStepWithFields(
+  config: import('../aac/config').AacConfig,
+  bitFields: import('../steps').StepBitField[],
+): import('../steps').DecodeStep {
+  return aacConfigStep(config, bitFields)
 }
 
 export function decodeMp4(bytes: Uint8Array, fileName: string): Mp4FileModel {
@@ -158,6 +213,7 @@ export function decodeMp4(bytes: Uint8Array, fileName: string): Mp4FileModel {
     steps,
     brand: container?.brand ?? '',
     durationSec: container && container.timescale > 0 ? container.duration / container.timescale : 0,
+    timescale: container?.timescale ?? 0,
     boxes: container?.boxes ?? [],
     tracks: container?.tracks ?? [],
     videoTrack,

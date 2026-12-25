@@ -109,7 +109,8 @@ function selectTrack(i: number): void {
     if (
       fileStore.scopeKind === 'flac' ||
       fileStore.scopeKind === 'mp3' ||
-      fileStore.scopeKind === 'opus'
+      fileStore.scopeKind === 'opus' ||
+      fileStore.scopeKind === 'aac'
     ) {
       viewStore.setTab('audio')
     }

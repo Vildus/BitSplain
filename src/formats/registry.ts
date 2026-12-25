@@ -26,6 +26,8 @@ import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
 import { decodeWebp } from '@/lib/webp/webp-model'
 import { decodeMp3 } from '@/lib/mp3/mp3-model'
+import { decodeAac } from '@/lib/aac/aac-model'
+import { id3v2PrefixLength, isAdtsTrailingMetadata, probeAdif, probeAdtsHeader, probeLatm } from '@/lib/aac/adts'
 import { hdrValid } from '@/lib/mp3/decode-mp3-container'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
 import { decodeMkv } from '@/lib/mkv/mkv-model'
@@ -414,6 +416,29 @@ export const webpFormat: FormatPlugin = {
   },
 }
 
+export const aacFormat: FormatPlugin = {
+  id: 'aac',
+  name: 'AAC (ADTS / MPEG-4 AAC-LC)',
+  extensions: ['aac', 'adts'],
+  detect(bytes) {
+    const start = id3v2PrefixLength(bytes)
+    if (probeAdif(bytes, start) || probeLatm(bytes, start)) return true
+    const first = probeAdtsHeader(bytes, start)
+    if (!first) return false
+    if (first.byteEnd === bytes.length) return true
+    // A single frame followed by ID3v1/zero padding is still ADTS.
+    if (isAdtsTrailingMetadata(bytes, first.byteEnd)) return true
+    // The first header is structurally valid; a following header at
+    // its boundary is the strongest confirmation, and a valid frame
+    // followed by junk is still an ADTS file the scanner can resync or
+    // report honestly.
+    return probeAdtsHeader(bytes, first.byteEnd) !== null || first.byteEnd < bytes.length
+  },
+  decode(bytes, fileName) {
+    return decodeAac(bytes, fileName)
+  },
+}
+
 export const mp3Format: FormatPlugin = {
   id: 'mp3',
   name: 'MP3 (MPEG-1/2/2.5 Layer III)',
@@ -501,6 +526,7 @@ export const registry: FormatPlugin[] = [
   brotliFormat,
   lz4Format,
   opusFormat,
+  aacFormat,
   mp3Format,
   mp4Format,
   mkvFormat,

@@ -21,6 +21,7 @@ import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import type { Mp3FrameModel } from '@/lib/mp3/mp3-model'
+import type { AacFrameModel } from '@/lib/aac/aac-model'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -100,6 +101,7 @@ export const useViewStore = defineStore('view', () => {
       | Lz4BlockModel
       | WebpGroupModel
       | Mp3FrameModel
+      | AacFrameModel
     )[]
   >(() => fileStore.scopeBlocks)
 
@@ -117,6 +119,7 @@ export const useViewStore = defineStore('view', () => {
     | Lz4BlockModel
     | WebpGroupModel
     | Mp3FrameModel
+    | AacFrameModel
     | null
   >(() => {
     const blocks = scopeBlocks.value
