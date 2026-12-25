@@ -78,15 +78,39 @@ function zoomOut(): void {
   viewport.value = zoomAt(viewport.value, w / 2, h / 2, next)
 }
 
+// The pointer's last CLIENT position, so a viewport change under a
+// stationary cursor (wheel zoom, drag pan, fit/1:1) can re-hit-test
+// the image coordinate. Without it the hover readout/outline keeps
+// the MB from BEFORE the zoom — the "white highlight is stuck"
+// glitch. `pointerInside` gates emission to the canvas.
+let lastPointer: { clientX: number; clientY: number } | null = null
+let pointerInside = false
+
+function emitHoverAt(clientX: number, clientY: number): void {
+  const canvas = canvasRef.value
+  if (!canvas || !pointerInside) return
+  const rect = canvas.getBoundingClientRect()
+  const { x, y } = screenToImage(viewport.value, clientX - rect.left, clientY - rect.top)
+  emit('imageHover', { x: Math.floor(x), y: Math.floor(y) })
+}
+
+function emitHoverFromLastPointer(): void {
+  if (!lastPointer) return
+  emitHoverAt(lastPointer.clientX, lastPointer.clientY)
+}
+
 function onWheel(event: WheelEvent): void {
   event.preventDefault()
   const canvas = canvasRef.value
   if (!canvas) return
+  lastPointer = { clientX: event.clientX, clientY: event.clientY }
+  pointerInside = true
   const rect = canvas.getBoundingClientRect()
   const screenX = event.clientX - rect.left
   const screenY = event.clientY - rect.top
   const next = zoomStep(viewport.value.zoom, event.deltaY < 0 ? 1 : -1)
   viewport.value = zoomAt(viewport.value, screenX, screenY, next)
+  emitHoverAt(event.clientX, event.clientY)
 }
 
 // ---- drag pan ----
@@ -97,6 +121,8 @@ let dragOrigin = { x: 0, y: 0 }
 
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
+  lastPointer = { clientX: event.clientX, clientY: event.clientY }
+  pointerInside = true
   dragging = true
   dragMoved = false
   dragStart = { x: event.clientX, y: event.clientY }
@@ -105,27 +131,30 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  lastPointer = { clientX: event.clientX, clientY: event.clientY }
+  pointerInside = true
   if (!dragging) {
-    // Hover (no drag): report image coordinates.
-    const canvas = canvasRef.value
-    if (canvas) {
-      const rect = canvas.getBoundingClientRect()
-      const { x, y } = screenToImage(
-        viewport.value,
-        event.clientX - rect.left,
-        event.clientY - rect.top,
-      )
-      emit('imageHover', { x: Math.floor(x), y: Math.floor(y) })
-    }
+    emitHoverAt(event.clientX, event.clientY)
     return
   }
   const dx = event.clientX - dragStart.x
   const dy = event.clientY - dragStart.y
   if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true
   viewport.value = { ...viewport.value, offsetX: dragOrigin.x + dx, offsetY: dragOrigin.y + dy }
+  // The viewport watch re-emits the hover; do it here too so the
+  // hover follows the drag even if the watcher's flush is deferred.
+  emitHoverAt(event.clientX, event.clientY)
+}
+
+function onPointerEnter(event: PointerEvent): void {
+  lastPointer = { clientX: event.clientX, clientY: event.clientY }
+  pointerInside = true
+  emitHoverAt(event.clientX, event.clientY)
 }
 
 function onPointerLeave(): void {
+  pointerInside = false
+  lastPointer = null
   emit('imageHover', null)
 }
 
@@ -239,6 +268,10 @@ function requestRepaint(): void {
 }
 
 watch([viewport, () => props.imageWidth, () => props.imageHeight], () => {
+  // The image moved under a stationary cursor (wheel, pan, fit, 1:1):
+  // re-hit-test so hover-driven outlines follow the cursor instead of
+  // keeping the pre-zoom macroblock.
+  emitHoverFromLastPointer()
   // Size the minimap to the image aspect.
   const aspect = props.imageWidth / Math.max(1, props.imageHeight)
   minimapSize.value =
@@ -297,6 +330,7 @@ defineExpose({ applyFit, repaint: requestRepaint })
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointerenter="onPointerEnter"
       @pointerleave="onPointerLeave"
     />
     <!-- Controls. -->

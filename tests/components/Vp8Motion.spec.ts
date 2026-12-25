@@ -64,7 +64,7 @@ describe('the VP8 Motion tab', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="vp8-motion-pin-state"]').text()).toContain('pinned')
     expect(wrapper.find('[data-testid="vp8-motion-explanation"]').text()).toContain('SPLITMV')
-    expect(wrapper.find('[data-testid="vp8-motion-anatomy"]').text()).toContain('no POCs')
+    expect(wrapper.find('[data-testid="vp8-motion-explanation"]').text()).toContain('chroma MV')
 
     await wrapper.find(`[data-testid="vp8-motion-subblock-chip-${sub}"]`).trigger('click')
     await nextTick()

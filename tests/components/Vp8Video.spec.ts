@@ -293,6 +293,9 @@ describe('the VP8 video scope', () => {
     // provenance from the threaded state.
     expect(wrapper.find('[data-testid="vp8-ref-views"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp8-ref-last"]').text()).toMatch(/last · sample \d+/)
+    // The ▸ that opens the reference sample lives INSIDE the chip
+    // (the AVC pattern), not as a separate dot to its right.
+    expect(wrapper.find('[data-testid="vp8-ref-last"] [data-testid="vp8-ref-open-last"]').exists()).toBe(true)
     await wrapper.find('[data-testid="vp8-ref-last"]').trigger('click')
     await nextTick()
     expect(fileStore.vp8RefView).toBe('last')

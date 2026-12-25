@@ -600,6 +600,15 @@ decision like these is made, append it here AND tell the user (§1.8).
   mid-walk, the map drew cropped, and clicks mapped through the
   stale fit onto the WRONG macroblock (an e2e pinned one MB and
   "unpinned" a different one).
+- **ZoomableCanvas re-hit-tests hover after the VIEWPORT moves:**
+  wheel zoom and drag-pan move the image under a stationary cursor,
+  but pointermove fires only when the MOUSE moves — so a hover
+  outline kept the pre-zoom macroblock (the VP8 Motion white-MB
+  glitch). The canvas tracks the last pointer client position and
+  re-emits `imageHover` through the CURRENT viewport after wheel,
+  pan, fit/1:1/zoom buttons, and viewport changes; leaving the
+  canvas clears it. Consumers get correct hover for free — never
+  special-case it per panel.
 - **`putImageData` IGNORES the canvas transform** — it writes
   device pixels at the given (x,y) regardless of zoom/pan, so a
   pannable picture drawn with it is stuck top-left (the reference
@@ -785,7 +794,12 @@ decision like these is made, append it here AND tell the user (§1.8).
       or per 4×4 for SPLITMV), the Motion tab, and the Playback tab
       (manual shown-frame window, hidden dependencies decoded
       silently, thumbnails that open the real step decode) complete
-      the surface.
+      the surface. The VP8 Playback tab is a DELIBERATE variant of
+      the AVC player (the user prefers its layout): it is a
+      self-contained panel because VP8's display/state model differs
+      (shown samples in decode order, hidden alt-ref dependencies,
+      the sequential state cache). Keep that design, but hold it to
+      the same fixed-height/deactivation rules as the AVC player.
     - **A computing view must never hand PixelCanvas a short
       buffer, and a view switch must not flash another stage:**
       `applyScanline` bounds-checks the pixel buffer and leaves the
@@ -813,24 +827,36 @@ decision like these is made, append it here AND tell the user (§1.8).
     - **The Motion tab's VP8 semantics, not AVC's:** the explanation
       card names the mode (NEAREST/NEAR/ZERO/NEW/SPLITMV), the one
       reference, the 1/8-pel MV, the split shape and the derived
-      chroma MV — VP8 has no L0/L1 lists, POCs, bipred or
-      MVP/MVD, and the UI must not invent them. Pinning is a
-      first-class visible state: the pinned MB gets an amber
+      chroma MV — it does NOT lecture about codec differences (that
+      static "no L0/L1, no POCs" paragraph was removed). Pinning is
+      a first-class visible state: the pinned MB gets an amber
       outline, a status line under the map, and click-again/auto
       unpins; auto lives in the anatomy header, not far away in a
       toolbar. SPLITMV sub-block cells pin with the same follow/pin
-      rule. The REFERENCE LANDING view draws the selected MB's
-      source rectangle(s) in the reference it actually reads
-      (origin + mv/8, one 16×16 rect or sixteen 4×4 rects with the
-      selected one highlighted), sticky/dimmed when the selection
-      is intra. The INTERPOLATION card derives the selected luma
-      block's top-left sample exactly: phase 0/0 is a copy;
-      version 0 shows the 6×6 support and clipped horizontal
-      intermediates; versions 1/3 show the 2×2 bilinear support;
-      the trace is pinned against `predictInterBlock` for every
-      corpus version. Both slots keep the tall form's min-height
-      (no CLS), and the vector/landing canvases follow the
-      `v-show`/`v-if` mounting rule.
+      rule, in a grid that is ALWAYS sixteen cells (a non-split MB
+      shows the same frame with deactivated cells and a disabled
+      auto — never a shorter placeholder). The REFERENCE LANDING
+      view draws the selected MB's source rectangle(s) in the
+      reference it actually reads (origin + mv/8, one 16×16 rect or
+      sixteen 4×4 rects with the selected one highlighted),
+      sticky/dimmed when the selection is intra; its caption line
+      is always mounted (empty in the vector view). The
+      INTERPOLATION card derives the selected luma block's top-left
+      sample exactly: phase 0/0 is a copy; version 0 shows the 6×6
+      support and clipped horizontal intermediates; versions 1/3
+      show the 2×2 bilinear support; the trace is pinned against
+      `predictInterBlock` for every corpus version. The slots keep
+      the TALL form's measured min-height (an e2e measures the
+      anatomy/sub-block/interpolation/caption boxes across split,
+      non-split, vector and landing), the vector/landing canvases
+      follow the `v-show`/`v-if` mounting rule, and the reference
+      thumbnails have fixed dimensions so image loads never shift
+      the strip.
+    - **Reference-role chips carry their reference color, and the
+      open-sample ▸ lives INSIDE the chip:** last = amber, golden =
+      sky/blue, alt-ref = violet (active = full fill, idle = colored
+      outline); the ▸ is a `click.stop` span inside the chip (the
+      AVC pattern), never a separate dot to its right.
     - **The ORACLE is ffmpeg's rawvideo I420 dump,
       byte-identical with `vpxdec --i420`, over five fixtures: P
       frames, 4 DCT partitions, hidden alt-ref, bilinear (profile 1),

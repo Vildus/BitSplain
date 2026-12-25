@@ -77,6 +77,19 @@ const refChips = computed(() => {
   ]
 })
 
+// The reference chips' colors: the same last=amber / golden=sky /
+// alt-ref=violet language as the Motion tab and the vector overlay.
+const REF_CHIP_ACTIVE: Record<'last' | 'golden' | 'altref', string> = {
+  last: 'border-amber-500 bg-amber-600 text-white',
+  golden: 'border-sky-500 bg-sky-600 text-white',
+  altref: 'border-violet-500 bg-violet-600 text-white',
+}
+const REF_CHIP_IDLE: Record<'last' | 'golden' | 'altref', string> = {
+  last: 'border-amber-800 text-amber-300 hover:border-amber-600 hover:bg-amber-950/40',
+  golden: 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40',
+  altref: 'border-violet-800 text-violet-300 hover:border-violet-600 hover:bg-violet-950/40',
+}
+
 // Reference pictures are frozen once decoded — compose each once.
 const refPixelsCache = new WeakMap<object, Uint8Array>()
 const referencePixels = computed<Uint8Array | null>(() => {
@@ -634,24 +647,18 @@ const kindSummary = computed(() => {
           :key="chip.id"
           type="button"
           class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
-          :class="refView === chip.id ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :class="refView === chip.id ? REF_CHIP_ACTIVE[chip.id] : REF_CHIP_IDLE[chip.id]"
           :data-testid="`vp8-ref-${chip.id}`"
-          :title="`Show the ${chip.name} reference picture (the open frame's pre-frame buffer)`"
+          :title="`Show the ${chip.name} reference picture (the open frame's pre-frame buffer). The ▸ opens that reference sample's own decode.`"
           @click="fileStore.pinVp8Ref(chip.id)"
         >
-          {{ chip.name }}{{ chip.sample !== null ? ` · sample ${chip.sample + 1}` : '' }}
-        </button>
-        <button
-          v-for="chip in refChips"
-          :key="`${chip.id}-open`"
-          type="button"
-          class="rounded-full border border-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition-colors hover:border-slate-600 hover:text-slate-300 disabled:opacity-30"
-          :disabled="chip.sample === null"
-          :data-testid="`vp8-ref-open-${chip.id}`"
-          :title="chip.sample !== null ? `Open sample ${chip.sample + 1}'s own decode` : 'the reference sample is unknown (no index was threaded)'"
-          @click="openRefSample(chip.sample)"
-        >
-          ▸
+          {{ chip.name }}{{ chip.sample !== null ? ` · sample ${chip.sample + 1}` : '' }}<span
+            class="ml-1.5"
+            :class="chip.sample === null ? 'opacity-30' : 'cursor-pointer text-white/70 hover:text-white'"
+            :data-testid="`vp8-ref-open-${chip.id}`"
+            :title="chip.sample !== null ? `Open sample ${chip.sample + 1}'s own decode` : 'the reference sample is unknown (no index was threaded)'"
+            @click.stop="chip.sample !== null && openRefSample(chip.sample)"
+          >▸</span>
         </button>
       </template>
       <span v-else class="text-[10px] text-slate-600" data-testid="vp8-ref-none">

@@ -338,6 +338,12 @@ const selectedSubIndex = computed<number | null>(() => {
   if (!a?.split) return null
   return pinnedSub.value ?? hoveredSub.value ?? 0
 })
+const subGrid = computed<({ row: number; col: number } | null)[]>(() => {
+  const a = anatomy.value
+  if (!a) return new Array(16).fill(null)
+  return a.split ? a.subMvs : new Array(16).fill(null)
+})
+
 function pinSub(i: number): void {
   pinnedSub.value = pinnedSub.value === i ? null : i
 }
@@ -678,8 +684,8 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
           auto — following {{ anatomy ? `MB (${anatomy.mb.mbRow},${anatomy.mb.mbCol})` : 'the cursor' }}; click a macroblock to pin it
         </template>
       </p>
-      <p v-if="canvasView === 'landing'" class="min-h-[16px] text-[10px] text-slate-500" data-testid="vp8-motion-landing-note">
-        {{ landingNote }}
+      <p class="min-h-[16px] text-[10px] text-slate-500" data-testid="vp8-motion-landing-note">
+        {{ canvasView === 'landing' ? landingNote : '' }}
       </p>
 
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
@@ -732,11 +738,6 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
           <template v-if="explanation?.split">{{ explanation.split }}.</template>
           <template v-if="explanation?.chroma">{{ explanation.chroma }}.</template>
         </p>
-        <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
-          VP8 predicts an inter macroblock from ONE reference picture — there are no list 0/list 1,
-          no POCs and no bipred. The vector is in 1/8-pixel units; the residual (the DCT tab) adds to
-          the motion-compensated prediction, then the loop filter smooths the block edges.
-        </p>
         <p class="mt-1 font-mono text-[11px]">
           MV ({{ anatomy.mv.row }},{{ anatomy.mv.col }}) 1/8 px
           = ({{ (anatomy.mv.col / 8).toFixed(3) }} px, {{ (anatomy.mv.row / 8).toFixed(3) }} px)
@@ -753,39 +754,45 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
               {{ anatomy.split ? 'the sixteen 4×4 sub-block vectors' : 'sub-block vectors' }}
             </p>
             <AutoFollowChip
-              v-if="anatomy.split"
               :active="pinnedSub === null"
               active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
               idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
-              title="Follow the hovered sub-block, else sub-block 0"
+              :class="anatomy.split ? '' : 'pointer-events-none opacity-30'"
+              :disabled="!anatomy.split"
+              :title="anatomy.split ? 'Follow the hovered sub-block, else sub-block 0' : 'one motion vector for the whole macroblock — no sub-block split'"
               @select="pinnedSub = null"
             />
           </div>
-          <div v-if="anatomy.split" class="grid grid-cols-4 gap-1 font-mono text-[10px]" data-testid="vp8-motion-subblocks">
+          <!-- The grid is ALWAYS sixteen cells: a non-split MB shows
+               the same frame with deactivated cells (never a shorter
+               placeholder that changes the card height). -->
+          <div class="grid grid-cols-4 gap-1 font-mono text-[10px]" data-testid="vp8-motion-subblocks">
             <button
-              v-for="(mv, i) in anatomy.subMvs"
+              v-for="(mv, i) in subGrid"
               :key="i"
               type="button"
               class="rounded border px-1 py-0.5 text-left transition-colors"
               :class="
-                pinnedSub === i
-                  ? 'border-sky-500 bg-sky-600 text-white'
-                  : selectedSubIndex === i
-                    ? 'border-sky-500 bg-transparent text-sky-300'
-                    : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:bg-slate-800'
+                !anatomy.split
+                  ? 'cursor-default border-slate-800 bg-slate-950/40 text-slate-700'
+                  : pinnedSub === i
+                    ? 'border-sky-500 bg-sky-600 text-white'
+                    : selectedSubIndex === i
+                      ? 'border-sky-500 bg-transparent text-sky-300'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:bg-slate-800'
               "
+              :disabled="!anatomy.split"
               :data-testid="`vp8-motion-subblock-chip-${i}`"
-              :title="`sub-block ${i}: (${mv.row},${mv.col}) 1/8 px — click to pin it for the landing and interpolation views`"
-              @click="pinSub(i)"
-              @mouseenter="hoveredSub = i"
+              :title="anatomy.split ? `sub-block ${i}: (${mv!.row},${mv!.col}) 1/8 px — click to pin it for the landing and interpolation views` : 'one motion vector for the whole macroblock — no sub-block split'"
+              @click="anatomy.split && pinSub(i)"
+              @mouseenter="anatomy.split && (hoveredSub = i)"
               @mouseleave="hoveredSub = null"
             >
-              <span class="text-slate-600">{{ i }}</span> ({{ mv.row }},{{ mv.col }})
+              <span class="text-slate-600">{{ i }}</span>
+              <template v-if="mv"> ({{ mv.row }},{{ mv.col }})</template>
+              <template v-else> —</template>
             </button>
           </div>
-          <p v-else class="rounded border border-slate-800 bg-slate-950/40 p-2 text-[10px] text-slate-600">
-            one motion vector for the whole macroblock — no sub-block split
-          </p>
         </div>
       </div>
 
@@ -890,8 +897,8 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
           <span class="mb-1 block text-[10px] uppercase tracking-wider" :class="anatomy?.refName === thumb.name ? 'text-sky-300' : 'text-slate-500'">
             {{ thumb.name }} reference{{ thumb.sample !== null ? ` · sample ${thumb.sample + 1}` : '' }}
           </span>
-          <img v-if="thumb.url" :src="thumb.url" :alt="`${thumb.name} reference picture`" class="block max-w-48 rounded" />
-          <span v-else class="flex h-16 w-32 items-center justify-center text-[10px] text-slate-600">no canvas in this environment</span>
+          <img v-if="thumb.url" :src="thumb.url" :alt="`${thumb.name} reference picture`" class="block h-20 w-32 rounded object-cover" />
+          <span v-else class="flex h-20 w-32 items-center justify-center text-[10px] text-slate-600">no canvas</span>
         </button>
       </div>
     </template>

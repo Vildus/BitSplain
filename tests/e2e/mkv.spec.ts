@@ -163,7 +163,7 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
     await expect(page.getByTestId('vp8-ref-views')).toBeVisible()
     await page.getByTestId('vp8-ref-last').click()
-    await expect(page.getByTestId('vp8-ref-last')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('vp8-ref-last')).toHaveClass(/bg-amber-600/)
     await expect(page.getByTestId('vp8-video-panel')).toContainText('reference picture')
     await page.getByTestId('vp8-ref-frame').click()
 
@@ -197,6 +197,85 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('vp8-video-panel')).toContainText('frame 11')
     await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
+  })
+
+  test('the VP8 Motion controls keep their geometry across MBs and views', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await page.getByTestId('mkv-sample-1').click()
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('vp8-motion-panel')).toBeVisible()
+
+    const targets = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const file = app.__vue_app__.config.globalProperties.$pinia._s.get('file')
+      const mbs = file.activeVp8SampleModel.mbs as {
+        mbRow: number
+        mbCol: number
+        interMode?: number
+        refFrame?: number
+        modeStepIndex: number
+      }[]
+      const split = mbs.find((m) => m.interMode === 9)
+      const plain = mbs.find((m) => (m.refFrame ?? 0) !== 0 && m.interMode !== 9)
+      return {
+        split: split ? { step: split.modeStepIndex, row: split.mbRow, col: split.mbCol } : null,
+        plain: plain ? { step: plain.modeStepIndex, row: plain.mbRow, col: plain.mbCol } : null,
+      }
+    })
+    expect(targets.split).not.toBeNull()
+    expect(targets.plain).not.toBeNull()
+
+    const measure = async (): Promise<Record<string, number>> =>
+      page.evaluate(() => {
+        const ids = [
+          'vp8-motion-anatomy',
+          'vp8-motion-subblocks',
+          'vp8-motion-interpolation',
+          'vp8-motion-pin-state',
+          'vp8-motion-landing-note',
+        ]
+        const out: Record<string, number> = {}
+        for (const id of ids) {
+          const el = document.querySelector(`[data-testid="${id}"]`)
+          out[id] = el ? el.getBoundingClientRect().height : -1
+        }
+        return out
+      })
+
+    const goToMb = async (step: number): Promise<void> => {
+      await page.evaluate((stepIndex) => {
+        const app = document.querySelector('#app') as HTMLElement & {
+          __vue_app__: { config: { globalProperties: { $pinia: any } } }
+        }
+        const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+        timeline.goTo(stepIndex)
+      }, step)
+      await page.waitForTimeout(80)
+    }
+
+    await goToMb(targets.split!.step)
+    const splitVector = await measure()
+    await page.getByTestId('vp8-motion-view-landing').click()
+    const splitLanding = await measure()
+    await page.getByTestId('vp8-motion-view-vector').click()
+    await goToMb(targets.plain!.step)
+    const plainVector = await measure()
+    await page.getByTestId('vp8-motion-view-landing').click()
+    const plainLanding = await measure()
+
+    // The fixed slots do not change height: split↔non-split, vector↔
+    // landing. The sub-block grid stays sixteen cells; the landing
+    // caption line stays mounted (empty in the vector view).
+    for (const id of Object.keys(splitVector)) {
+      expect(Math.abs(splitVector[id]! - splitLanding[id]!), `${id} split vector/landing`).toBeLessThan(1)
+      expect(Math.abs(plainVector[id]! - plainLanding[id]!), `${id} plain vector/landing`).toBeLessThan(1)
+      expect(Math.abs(splitVector[id]! - plainVector[id]!), `${id} split/plain`).toBeLessThan(1)
+    }
+    await expect(page.getByTestId('vp8-motion-subblock-chip-15')).toBeVisible()
+    await expect(page.getByTestId('vp8-motion-subblock-chip-15')).toBeDisabled()
   })
 
   test('a computing VP8 pipeline view never flashes black', async ({ page }) => {
