@@ -56,7 +56,7 @@ current when conventions change** (non-negotiable 8).
 ```
 src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
-                  mp4 + avc, ogg + opus, mp3, flac, lzma, xz, bzip2, gif,
+                  mp4 + avc, ogg + opus, mp3, aac, flac, lzma, xz, bzip2, gif,
                   7z, brotli, lz4, zip, deflate [shared], byte-filters …)
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
@@ -296,6 +296,7 @@ The rules that were violated and must not be again:
 | An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
+| A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
@@ -326,10 +327,12 @@ The rules that were violated and must not be again:
    (frozen samples), corpus script, unit + component + e2e tests, the
    step-audit test picks new step types up automatically.
 
-**Oracles (committed vs dev-time):** ffmpeg, node zlib, Python
-zipfile/PIL, the zstd/xz/flac/bzip2/lz4 CLIs, cwebp/anim_dump, minimp3,
-libopus (instrumented clone) are the committed oracles (corpus scripts use
-them). JM 19.0 (reference H.264 decoder) is DEV-TIME for AVC — its traces
+**Oracles (committed vs dev-time):** ffmpeg (including AAC PCM), node
+zlib, Python zipfile/PIL, the zstd/xz/flac/bzip2/lz4 CLIs,
+cwebp/anim_dump, minimp3, FAAC (feature-specific AAC encodes), libopus
+(instrumented clone) are the committed oracles (corpus scripts use
+them). FAAD2 is the secondary AAC oracle. AAC tables are GENERATED from
+FFmpeg's source (`scripts/gen-aac-tables.py`), never transcribed. JM 19.0 (reference H.264 decoder) is DEV-TIME for AVC — its traces
 are regenerated under `.corpus/` or /tmp when needed; the spec markdown
 lives at a path negotiated per session (`h264-spec/`), not in the repo.
 
@@ -758,6 +761,46 @@ decision like these is made, append it here AND tell the user (§1.8).
     state, then the mode-change reset runs before the main frame
     (SILK→CELT resets before its redundant frame); a forced-mode
     libopus fixture exercises both directions.
+  - **AAC-LC transport/config scope (the AAC epic):** AAC-LC is the
+    only decoded audio object type; ADTS, MP4 `mp4a` and Matroska
+    `A_AAC` share ONE `AacFileModel` over access units at their
+    original file byte ranges (no container-only copy of the decoder).
+    AudioSpecificConfig and ADTS config are STEPS with bit fields;
+    the MP4 config comes from esds DecoderSpecificInfo and the MKV one
+    from CodecPrivate, both anchored at their real file offsets. The
+    MKV `A_AAC/...` aliases map to the same family. MP4's `elst` media
+    time/duration becomes the model's presentation trim (encoder
+    priming), so the scope's PCM is what the container presents, not
+    the raw decode including priming; multiple media edit segments are
+    a NAMED rejection (the trim would be discontinuous).
+    ADTS handles ID3v2 prefixes, ID3v1/zero-padding tails, protected
+    single/multi-block frames (position words are relative to the
+    FIRST raw_data_block and sit before the header CRC), and resyncs
+    with a named warning after a damaged frame instead of poisoning the
+    valid prefix. FIL payloads are walked by extension length, so an
+    SBR extension after dynamic-range info is still caught.
+    HE-AAC/SBR, PS, Main/SSR/LTP, core-coder dependency and
+    PCE-defined layouts are NAMED rejections — SBR is caught when FIL
+    extension type 0xD/0xE appears rather than silently decoding an LC
+    core that is not the signaled output. ADIF and LATM/LOAS are
+    detected and named (never mislabeled as ADTS). CCE is rejected by
+    name. AAC has NO MP3-style bit reservoir: ADTS buffer fullness is
+    transport metadata, not `main_data_begin`.
+    The Spectrum tab fills with the dequantized MDCT coefficients each
+    spectral Huffman tuple wrote (not a PCM FFT); at the frame's
+    synthesis step it switches to the exact post-PNS/stereo/pulse/TNS
+    coefficient buffer the filterbank reads, with scalefactor-band
+    shading, output/coded channel mapping, frame selectors, and the
+    eight 128-slot short-window rows (960-sample frames use 120 lines
+    per row — the reference's 128-stride layout). Lazy segments cache the filterbank overlap and
+    PNS generator state per segment index; PCM stays `aac:synthesis`
+    output, replayable like `mp3:synthesis`.
+    The generated tables (scalefactor bands, all 11 spectral
+    codebooks, TNS maps, pow43, channel layouts/orders) come from
+    FFmpeg's source via `scripts/gen-aac-tables.py` and are
+    spot-asserted in tests; the PCM oracle is ffmpeg, with FAAC's
+    forced short/M-S/intensity/PNS/TNS encodes and FAAD2 as secondary
+    references.
   - **Detection must not claim what it cannot decode:** AVIF/HEIF
     share MP4's `ftyp` but are item-based image formats — the MP4
     detector excludes the HEIF brand family (major + compatible
@@ -968,7 +1011,7 @@ decision like these is made, append it here AND tell the user (§1.8).
 
 - **File sizes:** eager-decoding formats refuse > 10 MiB input
   (`MAX_COMPRESSED_BYTES`). LAZILY-decoded formats (FLAC, GIF, animated
-  WebP, JPEG, MP3, MP4, 7z) have NO size refusal — a dismissible note
+  WebP, JPEG, MP3, AAC, MP4, 7z) have NO size refusal — a dismissible note
   above 64 MiB explaining decoding is lazy (7e20dd6).
 - **Output honesty:** decoded output is replayed from the step log itself
   (doubles as a consistency check).

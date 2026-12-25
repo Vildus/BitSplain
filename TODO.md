@@ -63,6 +63,58 @@ map + the borrow/spend ledger) tabs. Deliberate exclusions:
   extended headers and footers — all gated by the corpus's hand-crafted
   tag zoo. Raw UTF-16 without a BOM assumes little-endian.
 
+## AAC-LC: accepted scope limits
+
+**Status:** AAC-LC decodes end to end in the browser, from ADTS `.aac`,
+MP4 `mp4a` (esds DecoderSpecificInfo + the edit list) and Matroska
+`A_AAC` (CodecPrivate = AudioSpecificConfig). The implementation is a
+from-scratch port of the ISO/IEC 14496-3 pipeline, with FFmpeg n9.1's
+tables/source as the generated-table oracle and ffmpeg's PCM as the
+decode oracle: ADTS framing (ID3v2 prefix, protected single/multi-block
+frames, position words relative to the first raw_data_block), the
+AudioSpecificConfig, raw_data_block elements (SCE/CPE/LFE/DSE/PCE/FIL/END),
+ICS window/grouping, section data, scalefactors (including the noise
+preamble and intensity positions), pulse escape, TNS, M/S + intensity
+stereo, PNS, spectral Huffman tuples with escape magnitudes, the folded
+IMDCT (1024/960) and the exact window/overlap state machine. PCM is
+replayed from `aac:synthesis` steps. Lazy segments cache the filterbank
+overlap and PNS generator state per segment index; there is NO MP3-style
+bit reservoir (ADTS buffer fullness is transport metadata, not a
+`main_data_begin`).
+
+Verified against ffmpeg over the generated corpus: mono/stereo/3/4/5-channel
+ADTS, 5.1, forced short blocks, M/S, intensity, PNS, TNS, and 7.1 in MP4;
+±2 LSB with a high bit-exact fraction (98–100% on the fixtures). The UI has
+the scope-aware Overview cards, the AAC sidebar (segment scrubber, segment
+sizes, frame list), Blocks & Codes (sections, scalefactors, TNS, current
+spectral tuple), the Audio waveform and the Spectrum tab (the actual
+dequantized MDCT coefficient buffer with scalefactor-band shading,
+channel/frame selectors and short-window 128-stride rows), plus Bit
+stream/inspector annotations for every decision. Container scopes reuse
+the same model: MP4 trims encoder priming from the `elst` media time and
+segment duration; MKV maps the track's blocks to access units at their
+original file offsets.
+
+Deliberate exclusions (named rejections, never a silent LC-core decode):
+
+- **HE-AAC (SBR), HE-AAC v2 (Parametric Stereo), AAC Main, SSR, LTP, and
+  core-coder-dependent scalable AAC** — the AudioSpecificConfig check
+  names the object type; ADTS SBR is caught when FIL extension type
+  0xD/0xE appears (the LC core would be a false picture of the output).
+- **CCE** and **PCE-defined channel layouts (channelConfiguration 0)**
+  — CCE throws by name; PCE is parsed for framing but does not define
+  the output layout.
+- **ADIF and LATM/LOAS** — detected and named; ADTS is the only raw
+  `.aac` transport this build decodes.
+- **Bit-exact PCM** — out of reach by construction (float64 here vs the
+  references' float32); the gate is ffmpeg's ±2 LSB, like MP3. AAC has
+  no MP3-style bit reservoir view because AAC has no backward reservoir.
+  Transport hardening covers the explicit-SBR sync scan (one-bit
+  steps), FIL extension walking (SBR after dynamic-range info), pulse
+  start bands, scalefactor underflow, stale per-frame ICS reuse,
+  protected multi-block position tables, ID3/metadata tails and
+  resync-with-warning.
+
 ## WebP: accepted scope limits
 
 **Status:** all three WebP families decode, pixel-exact and fully
@@ -191,8 +243,9 @@ Remaining, in order:
 - **MMCO 2/3/5/6** (long-term reference marking) and **MBAFF/field
   pictures** remain named rejections; ordinary progressive streams
   need neither.
-- **AAC audio** for full MP4 support (the player is video-only and
-  says so honestly).
+- ~~**AAC audio**~~ — landed: AAC-LC in ADTS/MP4/MKV with native
+  Audio/Spectrum/Blocks scopes (the player remains video-only and says so
+  honestly).
 
 **Where:** `src/lib/avc/`, `src/lib/mp4/`, `scripts/make-mp4-corpus.py`.
 
@@ -1105,5 +1158,6 @@ video track).
   AudioPanel and FlacSidebar scope-aware), both sidebars' audio
   rows open it, frozen samples + e2e for both containers; the PCM
   oracle is ffmpeg's raw s16le (byte-exact).
-- AAC becomes clickable the moment the AAC epic lands — the
-  registry flip.
+- AAC audio — LANDED: `A_AAC`/`mp4a` are supported registry entries;
+  the same AAC scope serves ADTS, MP4 (esds AudioSpecificConfig + edit
+  list) and MKV (CodecPrivate), with PCM pinned to ffmpeg's decode.

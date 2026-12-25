@@ -14,7 +14,7 @@ timeline of decoder steps.
 How does gzip actually work? What does the zip central directory contain? Why
 does zstd read its bitstream backwards? What does the Burrows–Wheeler
 Transform *look like*? Unzipped answers all of that interactively: it decodes
-19 format families — lossless ones bit-exact, lossy ones down to the
+20 format families — lossless ones bit-exact, lossy ones down to the
 last rounding — and replays every internal decision of the decoder as a
 step you can inspect, filter and scrub through, like a debugger for
 decompression.
@@ -22,7 +22,7 @@ decompression.
 > **Nothing is ever uploaded.** Every decoder runs locally in your browser —
 > there is no backend. Drop a file, and it never leaves your machine.
 
-## The 19 formats
+## The 20 formats
 
 | Format | Extensions | What you can watch |
 | --- | --- | --- |
@@ -40,16 +40,17 @@ decompression.
 | **Brotli** | `.br` | Context maps, meta-blocks, the static 122 KB dictionary + word transforms |
 | **Ogg Opus** | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags fields, the packet index from the lacing table, and the full CELT decode — EC range coder, band energies, PVQ, stereo, synthesis — with an Audio tab (waveform + band-energy map); verified against libopus to ±1 LSB |
 | **LZ4** | `.lz4` | Frame + block format, token literals/lengths, xxhash32 verification |
-| **MP4 / AVC** | `.mp4` `.m4v` | The ISO-BMFF box tree, sample tables, the avcC record; the full H.264 decode — CAVLC and CABAC, intra and inter prediction, motion compensation, the deblocking filter — with an Image tab (pipeline views, macroblock maps), a Motion tab (vectors, partitions, DPB, chroma interpolation) and a Playback tab with a thumbnail grid; verified against ffmpeg's decode and the JM reference decoder. FLAC, MP3 and Opus audio tracks open as native scopes; AAC/ALAC are named unsupported |
+| **MP4 / AVC** | `.mp4` `.m4v` | The ISO-BMFF box tree, sample tables, the avcC record; the full H.264 decode — CAVLC and CABAC, intra and inter prediction, motion compensation, the deblocking filter — with an Image tab (pipeline views, macroblock maps), a Motion tab (vectors, partitions, DPB, chroma interpolation) and a Playback tab with a thumbnail grid; verified against ffmpeg's decode and the JM reference decoder. FLAC, MP3, AAC and Opus audio tracks open as native scopes; ALAC is named unsupported |
 | **VP8 video** | `.webm` `.mkv` | Keyframes and INTER frames through the same boolean coder, mode trees, tokens and reconstruction the WebP lossy image uses — the inter frame header/state (last/golden/alt-ref, persistent probabilities), NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel motion compensation, inter loop-filter deltas — with the Image tab (frame strip, AVC-order final/pre-filter/prediction/residual/Y/Cb/Cr views, reference-tinted motion-vector and reference views, async far-frame opens with progress), Macroblocks/DCT/EC tabs, a Motion tab (explanation, reference landing, interpolation trace) and a Playback tab; byte-exact against libvpx and ffmpeg for every frame of the inter corpus, including the hidden alt-ref |
-| **Matroska / WebM** | `.mkv` `.webm` `.mka` | The EBML element tree (variable-length IDs and sizes, unknown-size elements), track tables from the Clusters with the ffprobe packet list as the oracle, codec capability chips per track; AVC, VP8, Opus, FLAC and MP3 tracks open their native decoders (AVC/VP8 Image/Motion/Playback, Opus/FLAC/MP3 Audio) |
+| **Matroska / WebM** | `.mkv` `.webm` `.mka` | The EBML element tree (variable-length IDs and sizes, unknown-size elements), track tables from the Clusters with the ffprobe packet list as the oracle, codec capability chips per track; AVC, VP8, Opus, FLAC, MP3 and AAC tracks open their native decoders (AVC/VP8 Image/Motion/Playback, Opus/FLAC/MP3/AAC Audio) |
 | **MP3** | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2 tags, the Xing/Info frame and its LAME gapless fields, side info, scalefactors (scfsi reuse included), every Huffman pair and count1 quad, per-granule MDCT spectra, mid/side + intensity stereo, the IMDCT + polyphase synthesis — with an Audio tab (waveform), a Spectrum tab and a Bit Reservoir ledger; verified against minimp3 and ffmpeg to ±2 LSB. MP4/MKV MP3 tracks open the same scope (the frames are concatenated so the bit reservoir survives) |
+| **AAC-LC** | `.aac` `.adts` | ADTS framing + raw_data_block syntax: AudioSpecificConfig, ICS/window/grouping, sections, scalefactors, pulse, TNS, M/S + intensity stereo, PNS, every spectral Huffman tuple, and the IMDCT/window-overlap filterbank — with an Audio tab (waveform), a Spectrum tab (the actual dequantized MDCT coefficients, scalefactor bands and short-window rows), and Blocks & Codes (sections, scalefactors, TNS, the current tuple). ADTS, MP4 `mp4a` (esds + edit-list trimming) and MKV `A_AAC` (CodecPrivate) scopes; verified against ffmpeg to ±2 LSB. HE-AAC/SBR, PS, Main/SSR/LTP, CCE, PCE-defined layouts, ADIF and LATM are named rejections |
 | **WebP** | `.webp` | RIFF chunks, the VP8L header, all four transforms (predictor, cross-color, subtract-green, color-indexing with bundled indices), prefix code groups, the color cache, and 2D LZ77 distances — the image painted row by row with the prediction math on hover |
 
 Every decoder is an independent from-scratch implementation, **verified
 byte-exact against a reference** (node's zlib, Python's `zipfile`/PIL, the
 `zstd`/`xz`/`flac`/`bzip2`/`lz4` CLIs, libjpeg-turbo's decoder ported for
-JPEG, cwebp/PIL for WebP lossless, minimp3 + ffmpeg for MP3 to ±2 LSB).
+JPEG, cwebp/PIL for WebP lossless, minimp3 + ffmpeg for MP3/AAC to ±2 LSB).
 No third-party decompression library ships to production.
 
 ## Quick start
@@ -184,6 +185,18 @@ doubles as a consistency check.
   per frame with main_data_begin, bytes taken from earlier frames, and
   a strip showing exactly which byte ranges on the file each frame's
   main data reached back into.
+- **Audio tab (AAC)** — the synthesized waveform (zoom/pan/play) of the
+  current lazy frame segment, with the edit-list priming trim marked when
+  the container carries one. The **Spectrum tab** shows the AAC coefficient
+  buffer itself, not a PCM FFT: the dequantized MDCT lines each spectral
+  Huffman tuple wrote, scalefactor-band shading from the ICS's window
+  sequence and sample-rate table, a channel selector, and the current
+  tuple glowing amber as the timeline walks it. Eight-short windows appear
+  as eight 128-slot rows (960-sample frames use 120 lines per row, the
+  reference's 128-stride layout). **Blocks & Codes** shows the frame's
+  sections, scalefactors, TNS filters, stereo reconstruction and current
+  spectral tuple; ADTS and the MP4/MKV AudioSpecificConfig steps anchor
+  to their real bytes.
 - **Image tab (GIF)** — the composited logical screen, painted
   progressively: undecoded pixels stay dimmed while the LZW codes decode
   (interlaced frames visibly fill in their four row passes), the current
@@ -330,6 +343,13 @@ src/
 │   │   ├── decode-mp3-segment.ts   #   the segment driver: reservoir + filter state
 │   │   ├── tables.ts                #   verbatim minimp3 tables (sfb bands, Huffman)
 │   │   └── mp3-model.ts             #   Mp3FileModel: LRU segments + state anchors
+│   ├── aac/               # AAC-LC: ADTS framing + raw access units,
+│   │   ├── config.ts                #   AudioSpecificConfig / ADTS config + named rejections
+│   │   ├── syntax.ts                #   elements, ICS, sections, scalefactors, PNS/TNS/stereo
+│   │   ├── huffman.ts               #   generated scalefactor + 11 spectral codebooks
+│   │   ├── filterbank.ts            #   folded IMDCT, KBD/sine windows, overlap state
+│   │   ├── aac-model.ts             #   AacFileModel: lazy segments + state snapshots
+│   │   └── aac-spectrum.ts          #   the Spectrum tab's coefficient-buffer view
 │   │   ├── decode-vp8l.ts #   the RIFF walk + image-stream decoder (step generator)
 │   │   ├── prefix codes   #   via the shared Huffman machinery + simple/
 │   │   │                  #     normal code reading, single-leaf zero-bit codes
@@ -355,9 +375,10 @@ Key design decisions:
 
 - **The decoders are generators.** Every decode is a lazy step generator —
   zip entry decoding, 7z folders, FLAC segments, GIF frames, JPEG scans,
-  Brotli meta-blocks and MP3 segments all decode on demand, cached LRU
-  (MP3 segments chain through the bit reservoir and the per-channel filter
-  state, snapshotted per segment index). Every step is anchored
+  Brotli meta-blocks, MP3 segments and AAC segments all decode on demand,
+  cached LRU (MP3 segments chain through the bit reservoir and the
+  per-channel filter state; AAC segments chain the filterbank overlap and
+  PNS generator state, snapshotted per segment index). Every step is anchored
   to absolute bit positions in the input.
 - **The step log is the single source of truth.** Decoded output is
   *replayed* from the steps themselves (`replayOutput`), which doubles as a
@@ -428,7 +449,7 @@ The suite covers:
 
 - Streaming decode + virtualized step log for very large files (the decoder
   API is already shaped for it).
-- More codec epics: AAC-LC, VP9, APNG, ZIP64, MP2/ALAC, then AV1; the
+- More codec epics: VP9, APNG, ZIP64, MP2/ALAC, then AV1; the
   container registry already names their unsupported chips honestly.
 - JPEG follow-ups: arithmetic coding, lossless JPEG (SOF3), 12-bit and
   RGB/YCCK colorspaces (restart resynchronization already has steps).
@@ -444,7 +465,7 @@ The suite covers:
 
 Formats that decode the whole stream up front are hard-refused above
 **10 MiB** compressed. The lazily-decoded formats (FLAC, GIF, animated WebP,
-JPEG, MP3, MP4, MKV, 7z) have **no size refusal** — only the parts you open
+JPEG, MP3, AAC, MP4, MKV, 7z) have **no size refusal** — only the parts you open
 decode — and show a dismissible note above **64 MiB**. A separate warning
 appears when decoded output exceeds **1 MiB**. The step log runs lean: hot
 per-symbol steps carry no materialized descriptions or code strings (both
