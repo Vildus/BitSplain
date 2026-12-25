@@ -299,6 +299,174 @@ export function predictInterMb(
   predictChroma(yuvB, vOff, cacheStride, mbX, mbY, info, refs, version, fullPixel, 'v')
 }
 
+export interface Vp8TraceTap {
+  /** Reference-plane sample coordinates (clamped at the edges). */
+  x: number
+  y: number
+  /** The raw reference sample value. */
+  value: number
+  /** The filter coefficient applied to it. */
+  weight: number
+}
+
+export interface Vp8TraceRow {
+  taps: Vp8TraceTap[]
+  /** The horizontal weighted sum including the +64 rounding bias. */
+  weighted: number
+  /** weighted >> 7, clipped to 0..255 (the value the vertical pass
+   *  reads; libvpx clips the 6-tap's first pass). */
+  value: number
+}
+
+export interface Vp8PredictionTrace {
+  kind: 'copy' | 'bilinear' | 'sixtap'
+  refFrame: number
+  /** The luma block's raster index (0–15). */
+  block: number
+  mbX: number
+  mbY: number
+  mv: { row: number; col: number }
+  /** 1/8-pel phase (0–7). */
+  fx: number
+  fy: number
+  /** The integer sample the block's top-left lands on. */
+  refX: number
+  refY: number
+  /** Whole-sample copy: the reference sample; otherwise the final
+   *  filtered prediction (the value predictInterBlock returns). */
+  result: number
+  /** Horizontal pass rows: 2 for bilinear, 6 for the 6-tap. */
+  rows: Vp8TraceRow[]
+  /** Vertical taps: the row `value`s (bilinear) or the clipped row
+   *  intermediates (6-tap), with the vertical filter weights. */
+  vertical: Vp8TraceTap[]
+  /** Vertical weighted sum including +64, before the final shift. */
+  verticalWeighted: number
+}
+
+/** The exact derivation of one luma block's TOP-LEFT prediction
+ *  sample — the Motion tab's interpolation view. It runs the SAME
+ *  filter tables, rounding, clipping and edge clamping as
+ *  predictBlock, and a unit test pins every trace's result against
+ *  predictInterBlock for versions 0/1/3, SPLITMV sub-blocks and
+ *  edge-clamped samples. Luma only (chroma's derived-MV view is the
+ *  Motion tab's documented scope, as AVC's is). */
+export function traceInterLumaSample(
+  info: Vp8InterMbInfo,
+  refs: Record<number, Vp8RefFrame>,
+  mbX: number,
+  mbY: number,
+  block: number,
+  version: number,
+): Vp8PredictionTrace {
+  const refFrame = refs[info.refFrame]
+  if (!refFrame) throw new Error(`VP8 interpolation references missing frame ${info.refFrame}`)
+  const ref = lumaPlane(refFrame)
+  const mv = info.mvs.length === 16 ? info.mvs[block]! : info.mvs[0]!
+  const blockX = mbX * 16 + (block % 4) * 4
+  const blockY = mbY * 16 + Math.floor(block / 4) * 4
+  const x0 = blockX + (mv.col >> 3)
+  const y0 = blockY + (mv.row >> 3)
+  const fx = mv.col & 7
+  const fy = mv.row & 7
+  if (fx === 0 && fy === 0) {
+    return {
+      kind: 'copy',
+      refFrame: info.refFrame,
+      block,
+      mbX,
+      mbY,
+      mv: { row: mv.row, col: mv.col },
+      fx,
+      fy,
+      refX: x0,
+      refY: y0,
+      result: sample(ref.data, ref.stride, ref.width, ref.height, x0, y0),
+      rows: [],
+      vertical: [],
+      verticalWeighted: 0,
+    }
+  }
+  if ((version & 1) === 1) {
+    const hf = VP8_BILINEAR_FILTERS[fx]!
+    const vf = VP8_BILINEAR_FILTERS[fy]!
+    const rows: Vp8TraceRow[] = []
+    for (let r = 0; r <= 1; r++) {
+      const taps: Vp8TraceTap[] = [
+        { x: x0, y: y0 + r, value: sample(ref.data, ref.stride, ref.width, ref.height, x0, y0 + r), weight: hf[0]! },
+        { x: x0 + 1, y: y0 + r, value: sample(ref.data, ref.stride, ref.width, ref.height, x0 + 1, y0 + r), weight: hf[1]! },
+      ]
+      const weighted = taps[0]!.value * hf[0]! + taps[1]!.value * hf[1]! + 64
+      rows.push({ taps, weighted, value: weighted >> 7 })
+    }
+    const vertical: Vp8TraceTap[] = [
+      { x: x0, y: y0, value: rows[0]!.value, weight: vf[0]! },
+      { x: x0, y: y0 + 1, value: rows[1]!.value, weight: vf[1]! },
+    ]
+    const verticalWeighted = rows[0]!.value * vf[0]! + rows[1]!.value * vf[1]! + 64
+    return {
+      kind: 'bilinear',
+      refFrame: info.refFrame,
+      block,
+      mbX,
+      mbY,
+      mv: { row: mv.row, col: mv.col },
+      fx,
+      fy,
+      refX: x0,
+      refY: y0,
+      result: verticalWeighted >> 7,
+      rows,
+      vertical,
+      verticalWeighted,
+    }
+  }
+  const hf = VP8_SUB_PEL_FILTERS[fx]!
+  const vf = VP8_SUB_PEL_FILTERS[fy]!
+  const rows: Vp8TraceRow[] = []
+  for (let r = -2; r <= 3; r++) {
+    const taps: Vp8TraceTap[] = []
+    let weighted = 64
+    for (let k = 0; k < 6; k++) {
+      const x = x0 + k - 2
+      const y = y0 + r
+      const value = sample(ref.data, ref.stride, ref.width, ref.height, x, y)
+      taps.push({ x, y, value, weight: hf[k]! })
+      weighted += value * hf[k]!
+    }
+    let v = weighted >> 7
+    if (v < 0) v = 0
+    else if (v > 255) v = 255
+    rows.push({ taps, weighted, value: v })
+  }
+  const vertical: Vp8TraceTap[] = []
+  let verticalWeighted = 64
+  for (let k = 0; k < 6; k++) {
+    const row = rows[k]!
+    vertical.push({ x: x0, y: y0 - 2 + k, value: row.value, weight: vf[k]! })
+    verticalWeighted += row.value * vf[k]!
+  }
+  let result = verticalWeighted >> 7
+  if (result < 0) result = 0
+  else if (result > 255) result = 255
+  return {
+    kind: 'sixtap',
+    refFrame: info.refFrame,
+    block,
+    mbX,
+    mbY,
+    mv: { row: mv.row, col: mv.col },
+    fx,
+    fy,
+    refX: x0,
+    refY: y0,
+    result,
+    rows,
+    vertical,
+    verticalWeighted,
+  }
+}
+
 /** One 4×4 block's inter prediction (the DCT tab's block pipeline):
  *  the same predictBlock the reconstructor runs, for the block's own
  *  luma sub-MV or chroma MV. `plane` 0 = Y, 1 = U, 2 = V; `block` is

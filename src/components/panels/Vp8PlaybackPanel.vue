@@ -217,11 +217,11 @@ function scrubTo(pos: number): void {
 
 /** A thumbnail's click: open that frame's decode and jump to the
  *  Image tab where the row-by-row walk lives. */
-function openFromThumbnail(sampleIndex: number): void {
+async function openFromThumbnail(sampleIndex: number): Promise<void> {
   stopPlayback()
   timeline.pause()
-  fileStore.openVp8SampleAt(sampleIndex, trackIndex.value)
-  if (fileStore.activeVp8SampleIndex >= 0) {
+  const ok = await fileStore.openVp8SampleAtAsync(sampleIndex, trackIndex.value)
+  if (ok) {
     timeline.goTo(0)
     viewStore.setTab('image')
   }

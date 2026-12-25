@@ -88,6 +88,75 @@ describe('the VP8 video scope', () => {
     expect(wrapper.find('[data-testid="mkv-open-error"]').exists()).toBe(false)
   })
 
+  it('the pipeline buttons follow the AVC order and include the raw planes', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const ids = wrapper
+      .findAll('button[data-testid^="vp8-view-"]')
+      .map((b) => b.attributes('data-testid'))
+    expect(ids).toEqual([
+      'vp8-view-final',
+      'vp8-view-prefilter',
+      'vp8-view-prediction',
+      'vp8-view-residual',
+      'vp8-view-y',
+      'vp8-view-cb',
+      'vp8-view-cr',
+    ])
+    expect(wrapper.text()).not.toContain('iDCT')
+
+    // Y and Cb/Cr are the raw PRE-FILTER samples, grayscale. The
+    // canvas buffer is full-size (never a short pending buffer).
+    const frame = fileStore.activeVp8SampleModel!
+    await wrapper.find('[data-testid="vp8-view-y"]').trigger('click')
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const yPixels = canvas.props('pixels') as Uint8Array
+    expect(yPixels.length).toBe(frame.width * frame.height * 4)
+    const x = 5
+    const y = 7
+    const yv = frame.preFilter.y[y * frame.preFilter.yStride + x]!
+    const o = (y * frame.width + x) * 4
+    expect([yPixels[o], yPixels[o + 1], yPixels[o + 2], yPixels[o + 3]]).toEqual([yv, yv, yv, 255])
+
+    await wrapper.find('[data-testid="vp8-view-cb"]').trigger('click')
+    await nextTick()
+    const cbPixels = canvas.props('pixels') as Uint8Array
+    const cbv = frame.preFilter.u[(y >> 1) * frame.preFilter.uvStride + (x >> 1)]!
+    expect([cbPixels[o], cbPixels[o + 1], cbPixels[o + 2], cbPixels[o + 3]]).toEqual([
+      cbv,
+      cbv,
+      cbv,
+      255,
+    ])
+  })
+
+  it('a computing pipeline view keeps a full pixel buffer (no black pending frame)', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const frame = fileStore.activeVp8SampleModel!
+    await wrapper.find('[data-testid="vp8-view-prediction"]').trigger('click')
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    // The pipeline computes in a setTimeout — before it lands, the
+    // canvas must still hold a FULL image, not the empty buffer that
+    // PixelCanvas used to paint opaque black.
+    expect((canvas.props('pixels') as Uint8Array).length).toBe(frame.width * frame.height * 4)
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+    const computed = canvas.props('pixels') as Uint8Array
+    expect(computed.length).toBe(frame.width * frame.height * 4)
+    let nonzero = 0
+    for (let i = 0; i < computed.length; i += 4) if (computed[i] !== 0) nonzero++
+    expect(nonzero).toBeGreaterThan(0)
+  })
+
   it('the Image panel renders the strip, the views, and switches the pipeline', async () => {
     const { pinia, fileStore } = setup()
     fileStore.openVp8SampleAt(0)

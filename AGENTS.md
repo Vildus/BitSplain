@@ -770,19 +770,66 @@ decision like these is made, append it here AND tell the user (§1.8).
       rounding is libvpx's biased integer division, and SPLITMV's
       four chroma MVs come from the 2×2 luma groups
       (`yoffset = (i>>1)*8 + (i&1)*2`).
-    - **The UI surfaces:** inter pipeline views (prediction /
-      residual / iDCT, computed from the SAME `predictInterMbPlanes`
-      the reconstructor used), reference-role chips (last/golden/
-      alt-ref with sample provenance; a keyframe keeps the row and
-      says it references nothing), the motion-vector overlay
-      (vectors, never baked arrows; one per MB or per 4×4 for
-      SPLITMV), the Motion tab (reference-colored map, anatomy, the
-      reference strip), and the Playback tab (manual shown-frame
-      window, hidden dependencies decoded silently, thumbnails that
-      open the real step decode). The ORACLE is ffmpeg's rawvideo
-      I420 dump, byte-identical with `vpxdec --i420`, over five
-      fixtures: P frames, 4 DCT partitions, hidden alt-ref, bilinear
-      (profile 1), full-pel (profile 3).
+    - **The UI surfaces:** the VP8 Image tab uses AVC's view order —
+      final, pre-filter, prediction, residual, Y, Cb, Cr — in BOTH the
+      video scope and lossy WebP (`VP8_PIPELINE_VIEWS` is the one
+      shared order, so they cannot drift). Pre-filter is the
+      reconstruction before deblocking; Y/Cb/Cr are the raw
+      pre-filter samples (Cb/Cr at their real half resolution,
+      nearest-upsampled for display), never display RGB. The inter
+      pipeline views are computed from the SAME
+      `predictInterMbPlanes` the reconstructor used. Reference-role
+      chips (last/golden/alt-ref with sample provenance; a keyframe
+      keeps the row and says it references nothing), the
+      motion-vector overlay (vectors, never baked arrows; one per MB
+      or per 4×4 for SPLITMV), the Motion tab, and the Playback tab
+      (manual shown-frame window, hidden dependencies decoded
+      silently, thumbnails that open the real step decode) complete
+      the surface.
+    - **A computing view must never hand PixelCanvas a short
+      buffer:** `applyScanline` bounds-checks the pixel buffer and
+      leaves the not-yet-decoded checker instead of reading past it
+      (undefined channels became NaN → opaque black). VP8's lazy
+      pipeline views also keep a FULL fallback (the final frame)
+      while the first compute runs; the shared guard protects every
+      other format with a pending/empty view. The e2e delays the
+      compute timer and samples the canvas: no black frame.
+    - **VP8 async opens are a CHUNKED FORWARD WALK, not AVC's
+      closure:** AVC simulates headers and decodes only a frame's
+      dependency closure; VP8 inter frames depend on the whole
+      sequential state chain, so a far click walks every frame from
+      the keyframe (or nearest cached state) to the target. Opens
+      with more than two uncached predecessors run async with
+      `vp8DecodeProgress` (done/total/sampleIndex/token) and a
+      global banner; near/cached opens stay synchronous. Newer opens
+      supersede via the token; close/reset/track-switch cancel. The
+      strip's pending chip carries the outline until the open lands.
+      The state cache stays bounded (8) — a miss re-walks.
+    - **The Motion tab's VP8 semantics, not AVC's:** the explanation
+      card names the mode (NEAREST/NEAR/ZERO/NEW/SPLITMV), the one
+      reference, the 1/8-pel MV, the split shape and the derived
+      chroma MV — VP8 has no L0/L1 lists, POCs, bipred or
+      MVP/MVD, and the UI must not invent them. Pinning is a
+      first-class visible state: the pinned MB gets an amber
+      outline, a status line under the map, and click-again/auto
+      unpins; auto lives in the anatomy header, not far away in a
+      toolbar. SPLITMV sub-block cells pin with the same follow/pin
+      rule. The REFERENCE LANDING view draws the selected MB's
+      source rectangle(s) in the reference it actually reads
+      (origin + mv/8, one 16×16 rect or sixteen 4×4 rects with the
+      selected one highlighted), sticky/dimmed when the selection
+      is intra. The INTERPOLATION card derives the selected luma
+      block's top-left sample exactly: phase 0/0 is a copy;
+      version 0 shows the 6×6 support and clipped horizontal
+      intermediates; versions 1/3 show the 2×2 bilinear support;
+      the trace is pinned against `predictInterBlock` for every
+      corpus version. Both slots keep the tall form's min-height
+      (no CLS), and the vector/landing canvases follow the
+      `v-show`/`v-if` mounting rule.
+    - **The ORACLE is ffmpeg's rawvideo I420 dump,
+      byte-identical with `vpxdec --i420`, over five fixtures: P
+      frames, 4 DCT partitions, hidden alt-ref, bilinear (profile 1),
+      full-pel (profile 3).
 
 ---
 

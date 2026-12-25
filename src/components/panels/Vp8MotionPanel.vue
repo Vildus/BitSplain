@@ -19,6 +19,13 @@ import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import { INTER_MB_COLOR, REF_COLORS, rgbCss } from '@/lib/webp/vp8/colors'
 import { planesToRgba } from '@/lib/webp/vp8/reconstruct'
+import {
+  interChromaMv,
+  traceInterLumaSample,
+  type Vp8InterMbInfo,
+  type Vp8PredictionTrace,
+} from '@/lib/webp/vp8/inter-predict'
+import { vp8ReferenceFrames } from '@/lib/webp/vp8/video-frame'
 import { vp8MbAtCursor, type WebpVp8MbModel } from '@/lib/webp/webp-model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -224,11 +231,13 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
     if (any) ctx.stroke()
   }
 
-  // The selected MB's outline (pinned or auto-followed).
+  // The selected MB's outline: AMBER when pinned (and it stays put),
+  // white when auto-following the cursor/hover.
   const sel = selectedMb.value
   if (sel) {
-    ctx.strokeStyle = '#f8fafc'
-    ctx.lineWidth = 1.5 / zoom
+    const isPinned = pinnedMb.value !== null
+    ctx.strokeStyle = isPinned ? '#fbbf24' : '#f8fafc'
+    ctx.lineWidth = (isPinned ? 2 : 1.5) / zoom
     ctx.strokeRect(sel.mbCol * 16 + 0.5 / zoom, sel.mbRow * 16 + 0.5 / zoom, 16 - 1 / zoom, 16 - 1 / zoom)
   }
 }
@@ -280,6 +289,12 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
   if (row < 0 || row >= m.mbH || col < 0 || col >= m.mbW) return
   const idx = row * m.mbW + col
   const mb = m.mbs[idx]!
+  // Click the pinned MB again to unpin (the feedback the user asked
+  // for: the amber outline and the status line both clear).
+  if (pinnedMb.value === idx) {
+    pinnedMb.value = null
+    return
+  }
   pinnedMb.value = idx
   timeline.pause()
   timeline.goTo(mb.modeStepIndex)
@@ -300,6 +315,239 @@ const anatomy = computed(() => {
     splitName: split ? (['16×8', '8×16', '8×8', '4×4'][mb.splitConfig ?? 3] ?? 'split') : null,
     subMvs: split ? mb.mv4! : [],
     pinned: pinnedMb.value !== null,
+  }
+})
+
+// ---- Sub-block selection (SPLITMV): auto follows the hovered
+//      4×4 cell, a click pins it; the landing/interpolation views
+//      follow the pin. The pin is tied to the MB it was made on. ----
+const pinnedSub = ref<number | null>(null)
+const hoveredSub = ref<number | null>(null)
+watch(model, () => {
+  pinnedSub.value = null
+  hoveredSub.value = null
+})
+watch(selectedMb, (mb, prev) => {
+  if (mb !== prev) {
+    pinnedSub.value = null
+    hoveredSub.value = null
+  }
+})
+const selectedSubIndex = computed<number | null>(() => {
+  const a = anatomy.value
+  if (!a?.split) return null
+  return pinnedSub.value ?? hoveredSub.value ?? 0
+})
+function pinSub(i: number): void {
+  pinnedSub.value = pinnedSub.value === i ? null : i
+}
+
+/** The MB's inter-prediction inputs (the trace and landing views). */
+function interInfoOf(mb: WebpVp8MbModel): Vp8InterMbInfo {
+  const refFrame = mb.refFrame ?? 0
+  const mv = mb.mv ?? { row: 0, col: 0 }
+  const mvs =
+    mb.interMode === 9 && mb.mv4?.length === 16
+      ? mb.mv4
+      : new Array(16).fill(null).map(() => ({ row: mv.row, col: mv.col }))
+  const uvMvs = mb.uvMvs?.length ? mb.uvMvs : [interChromaMv(mv)]
+  return { isInter: true, refFrame, mvs, uvMvs, needClamp: mb.needClamp ?? false }
+}
+
+// ---- The interpolation trace: the selected luma block's top-left
+//      sample, derived exactly as the reconstructor derived it. ----
+const interpolation = computed<Vp8PredictionTrace | null>(() => {
+  const m = model.value
+  const mb = selectedMb.value
+  if (!m || !mb || (mb.refFrame ?? 0) === 0) return null
+  const refs = vp8ReferenceFrames(m)
+  if (!refs) return null
+  const split = mb.interMode === 9 && mb.mv4?.length === 16
+  const block = split ? (selectedSubIndex.value ?? 0) : 0
+  return traceInterLumaSample(interInfoOf(mb), refs, mb.mbCol, mb.mbRow, block, m.header.version)
+})
+
+// ---- Reference landing: the selected MB's source rectangle(s) in
+//      the reference picture it actually reads. Sticky: when the
+//      selection is intra/absent, the last landing stays, dimmed. ----
+interface Vp8LandingRect {
+  x: number
+  y: number
+  w: number
+  h: number
+  sub: number
+}
+interface Vp8Landing {
+  refFrame: number
+  refName: string
+  sample: number | null
+  mbIndex: number
+  rects: Vp8LandingRect[]
+  selectedSub: number
+  split: boolean
+}
+const canvasView = ref<'vector' | 'landing'>('vector')
+function landingFor(mb: WebpVp8MbModel, sub: number): Vp8Landing | null {
+  const refFrame = mb.refFrame ?? 0
+  if (refFrame === 0) return null
+  const split = mb.interMode === 9 && mb.mv4?.length === 16
+  const rects: Vp8LandingRect[] = []
+  if (split) {
+    for (let i = 0; i < 16; i++) {
+      const mv = mb.mv4![i]!
+      rects.push({
+        x: mb.mbCol * 16 + (i % 4) * 4 + mv.col / 8,
+        y: mb.mbRow * 16 + Math.floor(i / 4) * 4 + mv.row / 8,
+        w: 4,
+        h: 4,
+        sub: i,
+      })
+    }
+  } else {
+    const mv = mb.mv ?? { row: 0, col: 0 }
+    rects.push({
+      x: mb.mbCol * 16 + mv.col / 8,
+      y: mb.mbRow * 16 + mv.row / 8,
+      w: 16,
+      h: 16,
+      sub: 0,
+    })
+  }
+  const samples = model.value?.referenceSamples
+  const sample =
+    refFrame === 1 ? (samples?.last ?? null) : refFrame === 2 ? (samples?.golden ?? null) : (samples?.altref ?? null)
+  return {
+    refFrame,
+    refName: REF_NAMES[refFrame] ?? `reference ${refFrame}`,
+    sample,
+    mbIndex: mb.mbRow * (model.value?.mbW ?? 0) + mb.mbCol,
+    rects,
+    selectedSub: split ? sub : 0,
+    split,
+  }
+}
+const liveLanding = computed<Vp8Landing | null>(() => {
+  const mb = selectedMb.value
+  if (!mb) return null
+  return landingFor(mb, selectedSubIndex.value ?? 0)
+})
+const lastLanding = ref<Vp8Landing | null>(null)
+watch(model, () => {
+  lastLanding.value = null
+})
+watch(liveLanding, (l) => {
+  if (l) lastLanding.value = l
+})
+const firstLanding = computed<Vp8Landing | null>(() => {
+  const mb = interMbs.value[0]
+  return mb ? landingFor(mb, 0) : null
+})
+const shownLanding = computed<Vp8Landing | null>(
+  () => liveLanding.value ?? lastLanding.value ?? firstLanding.value,
+)
+const landingActive = computed(() => liveLanding.value !== null)
+const landingNote = computed(() => {
+  if (canvasView.value !== 'landing') return ''
+  const l = shownLanding.value
+  if (!l) return 'no reference picture for this frame'
+  if (!landingActive.value) {
+    const mb = selectedMb.value
+    return mb
+      ? 'this macroblock is intra-coded — it references nothing; the last landing stays, dimmed'
+      : 'the cursor is between macroblocks — the last landing stays, dimmed'
+  }
+  return `the selected macroblock's source rectangle${l.split ? 's' : ''} in the ${l.refName} reference${l.sample !== null ? ` (sample ${l.sample + 1})` : ''} — origin + mv/8, 1/8-pel exact${l.split ? '; the highlighted cell is the selected sub-block' : ''}`
+})
+
+const landingZoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
+const landingCanvasCache = new WeakMap<object, HTMLCanvasElement>()
+const landingCanvas = computed<HTMLCanvasElement | null>(() => {
+  const m = model.value
+  const l = shownLanding.value
+  if (!m?.referencePlanes || !l) return null
+  const planes =
+    l.refFrame === 1
+      ? m.referencePlanes.last
+      : l.refFrame === 2
+        ? m.referencePlanes.golden
+        : m.referencePlanes.altref
+  const cached = landingCanvasCache.get(planes)
+  if (cached) return cached
+  const rgba = planesToRgba(planes, m.width, m.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = m.width
+  canvas.height = m.height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), m.width, m.height), 0, 0)
+  landingCanvasCache.set(planes, canvas)
+  return canvas
+})
+watch([shownLanding, landingCanvas, canvasView], () => landingZoomable.value?.repaint())
+
+function paintLanding(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
+  const m = model.value
+  const l = shownLanding.value
+  const picture = landingCanvas.value
+  if (!m || !l || !picture) return
+  const zoom = vp.zoom || 1
+  ctx.save()
+  if (!landingActive.value) ctx.globalAlpha = 0.35
+  ctx.drawImage(picture, 0, 0)
+  ctx.restore()
+  // Source rectangles: constant SCREEN width, dashed for the
+  // unselected SPLITMV sub-blocks, solid for the selected one.
+  ctx.save()
+  if (!landingActive.value) ctx.globalAlpha = 0.35
+  for (const rect of l.rects) {
+    const selected = rect.sub === l.selectedSub
+    ctx.strokeStyle = selected ? '#fbbf24' : 'rgba(148,163,184,0.65)'
+    ctx.lineWidth = (selected ? 2 : 1) / zoom
+    ctx.setLineDash(selected ? [] : [4 / zoom, 3 / zoom])
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
+  }
+  ctx.restore()
+  ctx.setLineDash([])
+}
+
+function paintLandingMinimap(ctx: CanvasRenderingContext2D): void {
+  const picture = landingCanvas.value
+  if (picture) ctx.drawImage(picture, 0, 0)
+}
+
+// ---- The explanation: VP8 semantics, not AVC's list/POC/bipred. ----
+const MODE_HELP: Record<number, string> = {
+  5: 'NEARESTMV — the nearest spatial neighbor’s motion vector (the census’s closest candidate, clamped to the legal range)',
+  6: 'NEARMV — the second census candidate (the near neighbor’s vector, clamped)',
+  7: 'ZEROMV — zero motion: the reference block at the same position',
+  8: 'NEWMV — the best census candidate plus a freshly coded delta',
+  9: 'SPLITMV — sixteen independent 4×4 sub-block vectors, grouped by the split shape',
+}
+const REF_HELP: Record<number, string> = {
+  1: 'last — the previous reconstructed frame',
+  2: 'golden — an older reference kept for long-term prediction',
+  3: 'alt-ref — the alternate reference (often a hidden filtered frame)',
+}
+const explanation = computed(() => {
+  const a = anatomy.value
+  if (!a) return null
+  if (a.ref === 0) {
+    return {
+      mode: 'intra-coded — predicted from already-decoded neighbors; it references no other picture',
+      ref: null,
+      chroma: null,
+      split: null,
+    }
+  }
+  return {
+    mode: MODE_HELP[a.mb.interMode ?? -1] ?? 'inter prediction',
+    ref: REF_HELP[a.ref] ?? `reference ${a.ref}`,
+    chroma: a.split
+      ? 'chroma MV: the mean of each 2×2 luma sub-block group (libvpx’s biased /8 rounding)'
+      : 'chroma MV: the luma MV ÷ 2 with libvpx’s biased rounding',
+    split: a.split
+      ? `split shape ${a.splitName}: ${a.subMvs.length} independent 4×4 vectors`
+      : 'one motion vector for the whole 16×16 macroblock',
   }
 })
 
@@ -368,31 +616,71 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
             {{ interMbs.filter((mb) => mb.interMode === 9).length }} SPLITMV
           </span>
         </h3>
+        <!-- The view switch: the vector map or the reference landing.
+             Right-aligned, like the Image tab's switcher. -->
         <div class="flex items-center gap-1">
-          <AutoFollowChip
-            :active="pinnedMb === null"
-            active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
-            idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
-            title="Follow the hovered macroblock, else the one at the timeline cursor"
-            @select="pinnedMb = null"
-          />
-          <span class="text-[10px] text-slate-500">
-            {{ anatomy?.pinned ? `pinned MB (${anatomy.mb.mbRow},${anatomy.mb.mbCol})` : 'following the cursor' }}
-          </span>
+          <button
+            v-for="v in (['vector', 'landing'] as const)"
+            :key="v"
+            type="button"
+            class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+            :class="canvasView === v ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+            :data-testid="`vp8-motion-view-${v}`"
+            :title="v === 'vector' ? 'The frame with its motion vectors' : 'The selected macroblock’s source rectangle in the reference picture it reads'"
+            @click="canvasView = v"
+          >
+            {{ v === 'vector' ? 'vector map' : 'reference landing' }}
+          </button>
         </div>
       </div>
 
+      <!-- ONE fixed-height canvas wrapper: the vector canvas stays
+           mounted under v-show (its fit survives), the landing canvas
+           mounts only when visible (a canvas that mounts hidden
+           measures a zero-size container and fits wrong). -->
       <div class="flex h-[45vh] min-h-[240px]" data-testid="vp8-motion-map">
-        <ZoomableCanvas
-          ref="zoomable"
-          :image-width="mapW"
-          :image-height="mapH"
-          :paint="paintContent"
-          :paint-minimap="paintMinimapContent"
-          @image-click="onImageClick"
-          @image-hover="hoverPos = $event"
-        />
+        <div v-show="canvasView === 'vector'" class="flex min-h-0 min-w-0 flex-1">
+          <ZoomableCanvas
+            ref="zoomable"
+            :image-width="mapW"
+            :image-height="mapH"
+            :paint="paintContent"
+            :paint-minimap="paintMinimapContent"
+            @image-click="onImageClick"
+            @image-hover="hoverPos = $event"
+          />
+        </div>
+        <div v-if="canvasView === 'landing'" class="flex min-h-0 min-w-0 flex-1">
+          <ZoomableCanvas
+            v-if="shownLanding"
+            ref="landingZoomable"
+            :image-width="mapW"
+            :image-height="mapH"
+            :paint="paintLanding"
+            :paint-minimap="paintLandingMinimap"
+          />
+          <div v-else class="flex flex-1 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-xs text-slate-500">
+            no reference picture for this frame
+          </div>
+        </div>
       </div>
+
+      <!-- The pin status line: ALWAYS rendered (an empty/auto line
+           keeps the layout), directly under the map — the feedback
+           the pin needs, not a chip far away at the top. -->
+      <p class="min-h-[16px] text-[10px] text-slate-500" data-testid="vp8-motion-pin-state">
+        <template v-if="pinnedMb !== null && anatomy">
+          <span class="text-amber-300">MB ({{ anatomy.mb.mbRow }},{{ anatomy.mb.mbCol }}) pinned</span>
+          — click it again on the map, or
+          <button type="button" class="underline decoration-slate-600 underline-offset-2 hover:text-slate-300" @click="pinnedMb = null">return to auto</button>.
+        </template>
+        <template v-else>
+          auto — following {{ anatomy ? `MB (${anatomy.mb.mbRow},${anatomy.mb.mbCol})` : 'the cursor' }}; click a macroblock to pin it
+        </template>
+      </p>
+      <p v-if="canvasView === 'landing'" class="min-h-[16px] text-[10px] text-slate-500" data-testid="vp8-motion-landing-note">
+        {{ landingNote }}
+      </p>
 
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
         <span class="flex items-center gap-1">
@@ -415,30 +703,175 @@ function openReference(id: 'last' | 'golden' | 'altref', sample: number | null):
       </div>
 
       <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400" data-testid="vp8-motion-anatomy">
-        <p>
-          MB ({{ anatomy.mb.mbRow }},{{ anatomy.mb.mbCol }})
-          <span class="font-bold text-sky-300">{{ anatomy.modeName }}</span>
-          <template v-if="anatomy.splitName"> ({{ anatomy.splitName }})</template>
-          · reference <span class="text-slate-200">{{ anatomy.refName }}</span>
-          · segment {{ anatomy.mb.segmentId }}
-          · {{ anatomy.mb.skip ? 'no coefficients' : 'has coefficients' }}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-[12px] font-semibold text-slate-300">
+            MB ({{ anatomy.mb.mbRow }},{{ anatomy.mb.mbCol }})
+            <span class="text-sky-300">{{ anatomy.modeName }}</span>
+            <template v-if="anatomy.splitName"> ({{ anatomy.splitName }})</template>
+            <span class="font-normal text-slate-500">
+              · reference {{ anatomy.refName }} · segment {{ anatomy.mb.segmentId }}
+              · {{ anatomy.mb.skip ? 'no coefficients' : 'has coefficients' }}
+            </span>
+            <span v-if="anatomy.pinned" class="ml-1 text-[10px] font-normal text-amber-400">(pinned)</span>
+          </h4>
+          <AutoFollowChip
+            :active="pinnedMb === null"
+            active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+            idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
+            title="Follow the hovered macroblock, else the one at the timeline cursor"
+            @select="pinnedMb = null"
+          />
+        </div>
+
+        <!-- The VP8 explanation: one reference, no L0/L1, no POC,
+             no bipred — the mode/reference/chroma facts AVC's
+             anatomy table cannot show. -->
+        <p class="mt-2 text-[11px] text-slate-300" data-testid="vp8-motion-explanation">
+          {{ explanation?.mode }}.
+          <template v-if="explanation?.ref">{{ explanation.ref }}.</template>
+          <template v-if="explanation?.split">{{ explanation.split }}.</template>
+          <template v-if="explanation?.chroma">{{ explanation.chroma }}.</template>
         </p>
-        <p class="mt-1 font-mono">
+        <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
+          VP8 predicts an inter macroblock from ONE reference picture — there are no list 0/list 1,
+          no POCs and no bipred. The vector is in 1/8-pixel units; the residual (the DCT tab) adds to
+          the motion-compensated prediction, then the loop filter smooths the block edges.
+        </p>
+        <p class="mt-1 font-mono text-[11px]">
           MV ({{ anatomy.mv.row }},{{ anatomy.mv.col }}) 1/8 px
           = ({{ (anatomy.mv.col / 8).toFixed(3) }} px, {{ (anatomy.mv.row / 8).toFixed(3) }} px)
         </p>
-        <div v-if="anatomy.split" class="mt-2">
-          <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">the sixteen 4×4 sub-block vectors</p>
-          <div class="grid grid-cols-4 gap-1 font-mono text-[10px]">
-            <div
+
+        <!-- The sub-block vectors: concrete cells pin (auto is the
+             only way back), auto-followed cells carry the outline.
+             The slot keeps the split grid's height when a non-split
+             MB is selected (a deactivated note, not a collapsed
+             card). -->
+        <div class="mt-2 min-h-[92px]">
+          <div class="mb-1 flex items-center justify-between gap-2">
+            <p class="text-[10px] uppercase tracking-wider text-slate-500">
+              {{ anatomy.split ? 'the sixteen 4×4 sub-block vectors' : 'sub-block vectors' }}
+            </p>
+            <AutoFollowChip
+              v-if="anatomy.split"
+              :active="pinnedSub === null"
+              active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+              idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
+              title="Follow the hovered sub-block, else sub-block 0"
+              @select="pinnedSub = null"
+            />
+          </div>
+          <div v-if="anatomy.split" class="grid grid-cols-4 gap-1 font-mono text-[10px]" data-testid="vp8-motion-subblocks">
+            <button
               v-for="(mv, i) in anatomy.subMvs"
               :key="i"
-              class="rounded border border-slate-800 bg-slate-950/60 px-1 py-0.5"
-              :title="`sub-block ${i}: (${mv.row},${mv.col}) 1/8 px`"
+              type="button"
+              class="rounded border px-1 py-0.5 text-left transition-colors"
+              :class="
+                pinnedSub === i
+                  ? 'border-sky-500 bg-sky-600 text-white'
+                  : selectedSubIndex === i
+                    ? 'border-sky-500 bg-transparent text-sky-300'
+                    : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:bg-slate-800'
+              "
+              :data-testid="`vp8-motion-subblock-chip-${i}`"
+              :title="`sub-block ${i}: (${mv.row},${mv.col}) 1/8 px — click to pin it for the landing and interpolation views`"
+              @click="pinSub(i)"
+              @mouseenter="hoveredSub = i"
+              @mouseleave="hoveredSub = null"
             >
               <span class="text-slate-600">{{ i }}</span> ({{ mv.row }},{{ mv.col }})
-            </div>
+            </button>
           </div>
+          <p v-else class="rounded border border-slate-800 bg-slate-950/40 p-2 text-[10px] text-slate-600">
+            one motion vector for the whole macroblock — no sub-block split
+          </p>
+        </div>
+      </div>
+
+      <!-- The interpolation view: the selected luma block's top-left
+           prediction sample, derived exactly as the reconstructor
+           derived it. ONE fixed-height frame: a phase-0 copy is a
+           short form, a 2D six-tap the full 6×6 grid and its
+           derivation; the slot keeps the tall form's min-height so
+           switching sub-blocks never moves what sits below. -->
+      <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3" data-testid="vp8-motion-interpolation">
+        <h4 class="mb-2 text-xs font-bold text-slate-300">
+          interpolation
+          <span v-if="interpolation" class="font-normal text-slate-500">
+            — MB ({{ anatomy.mb.mbRow }},{{ anatomy.mb.mbCol }})
+            <template v-if="anatomy.split"> · sub-block {{ selectedSubIndex }}</template>
+            · {{ interpolation.kind === 'sixtap' ? '6-tap bicubic' : interpolation.kind === 'bilinear' ? 'bilinear' : 'whole-sample copy' }}
+            · phase {{ interpolation.fx }}/8, {{ interpolation.fy }}/8
+          </span>
+          <span v-else class="font-normal text-slate-600">— no motion-compensated sample for this macroblock</span>
+        </h4>
+        <div class="min-h-[27rem]">
+          <template v-if="interpolation">
+            <p v-if="interpolation.kind === 'copy'" class="text-[11px] text-slate-400" data-testid="vp8-motion-interp-result">
+              phase 0/0 — the prediction sample IS the reference sample
+              ({{ interpolation.refX }}, {{ interpolation.refY }}) =
+              <span class="font-mono text-sky-300">{{ interpolation.result }}</span>. No filter runs.
+            </p>
+            <div v-else class="flex flex-wrap items-start gap-4">
+              <div>
+                <div
+                  class="grid gap-px"
+                  :style="{
+                    gridTemplateColumns:
+                      interpolation.kind === 'sixtap'
+                        ? 'repeat(6, 2.1rem)'
+                        : 'repeat(2, 2.1rem)',
+                  }"
+                  data-testid="vp8-motion-interp-grid"
+                >
+                  <template v-for="(row, ri) in interpolation.rows" :key="ri">
+                    <div
+                      v-for="(tap, ti) in row.taps"
+                      :key="`${ri}-${ti}`"
+                      class="flex h-[2.1rem] items-center justify-center border font-mono text-[10px]"
+                      :class="
+                        tap.x === interpolation.refX && tap.y === interpolation.refY
+                          ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-1 ring-amber-300/70'
+                          : 'border-amber-900 bg-amber-950/30 text-amber-300'
+                      "
+                      :title="`reference sample (${tap.x}, ${tap.y}) = ${tap.value} · weight ${tap.weight}`"
+                    >
+                      {{ tap.value }}
+                    </div>
+                  </template>
+                </div>
+                <p class="mt-2 max-w-[15rem] text-[10px] leading-relaxed text-slate-500">
+                  the ringed cell is the integer landing sample ({{ interpolation.refX }}, {{ interpolation.refY }});
+                  {{ interpolation.kind === 'sixtap' ? 'the 6×6 amber cross is the bicubic support' : 'the 2×2 cells are the bilinear support' }}.
+                  Weights are shown on hover.
+                </p>
+              </div>
+              <div class="min-w-0 flex-1 font-mono text-[10px] leading-relaxed text-slate-400">
+                <p
+                  v-for="(row, ri) in interpolation.rows"
+                  :key="ri"
+                  class="mb-0.5"
+                >
+                  row {{ ri }}: Σ(w·sample) + 64 = {{ row.weighted }} →
+                  <span class="text-slate-200">{{ row.value }}</span>
+                  <span v-if="interpolation.kind === 'sixtap'" class="text-slate-600"> (clipped)</span>
+                </p>
+                <p class="mt-2">
+                  vertical: Σ(w·row) + 64 = {{ interpolation.verticalWeighted }} →
+                  <span class="text-sky-300" data-testid="vp8-motion-interp-result">{{ interpolation.result }}</span>
+                </p>
+                <p class="mt-2 text-slate-500">
+                  prediction = <span class="text-sky-300">{{ interpolation.result }}</span>.
+                  The residual (the DCT tab) adds to this prediction block.
+                </p>
+              </div>
+            </div>
+          </template>
+          <p v-else class="text-[11px] text-slate-500">
+            this macroblock is intra-coded — it has no motion-compensated prediction, so there is no
+            interpolation to derive. Pick an inter macroblock on the map (or step the timeline onto one).
+          </p>
         </div>
       </div>
 

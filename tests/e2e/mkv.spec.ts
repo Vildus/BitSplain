@@ -119,9 +119,19 @@ test.describe('WebM / MKV files', () => {
     // AVC strip's language).
     await expect(page.getByTestId('vp8-frame-0')).toHaveClass(/bg-sky-600/)
 
-    // The pipeline views switch.
+    // The pipeline views switch: AVC order, pre-filter (not iDCT),
+    // and the raw Y/Cb/Cr planes.
+    await expect(page.getByTestId('vp8-view-prefilter')).toBeVisible()
+    await expect(page.getByTestId('vp8-view-y')).toBeVisible()
+    await expect(page.getByTestId('vp8-view-cb')).toBeVisible()
+    await expect(page.getByTestId('vp8-view-cr')).toBeVisible()
+    await expect(page.getByTestId('vp8-video-panel')).not.toContainText('iDCT')
+    await page.getByTestId('vp8-view-prefilter').click()
     await page.getByTestId('vp8-view-prediction').click()
     await expect(page.getByTestId('vp8-video-panel')).toContainText('prediction')
+    await page.getByTestId('vp8-view-y').click()
+    await page.getByTestId('vp8-view-cb').click()
+    await page.getByTestId('vp8-view-cr').click()
     await page.getByTestId('vp8-view-final').click()
 
     // The irrelevant tabs are GONE for the mkv scopes: no Blocks &
@@ -160,6 +170,89 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('vp8-motion-panel')).toBeVisible()
     await expect(page.getByTestId('vp8-motion-anatomy')).toBeVisible()
+    await expect(page.getByTestId('vp8-motion-explanation')).toBeVisible()
+    await expect(page.getByTestId('vp8-motion-interpolation')).toBeVisible()
+    await page.getByTestId('vp8-motion-view-landing').click()
+    await expect(page.getByTestId('vp8-motion-landing-note')).toBeVisible()
+    await expect(page.getByTestId('vp8-motion-landing-note')).toContainText('reference')
+  })
+
+  test('a far VP8 frame opens with a progress banner, never a silent freeze', async ({ page }) => {
+    // Delay timers so the chunked walk is observable (the decoder
+    // yields to the UI between frames).
+    await page.addInitScript(() => {
+      const orig = window.setTimeout
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: any[]) =>
+        orig(fn, (ms ?? 0) + 40, ...args)) as typeof window.setTimeout
+    })
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+
+    await page.getByTestId('mkv-sample-10').click()
+    await expect(page.getByTestId('vp8-decode-progress')).toBeVisible()
+    await expect(page.getByTestId('vp8-decode-progress')).toContainText('sample 11')
+    await expect(page.getByTestId('vp8-decode-progress')).toHaveCount(0, { timeout: 15000 })
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('frame 11')
+    await expect(page.getByTestId('vp8-video-panel')).toContainText('inter frame')
+  })
+
+  test('a computing VP8 pipeline view never flashes black', async ({ page }) => {
+    // Hold the pipeline's setTimeout open long enough to inspect the
+    // pending frame. The old code handed PixelCanvas a zero-length
+    // buffer here, which composited as opaque black.
+    await page.addInitScript(() => {
+      const orig = window.setTimeout
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: any[]) =>
+        orig(fn, (ms ?? 0) + 150, ...args)) as typeof window.setTimeout
+    })
+    await page.goto('/')
+    await page.getByTestId('sample-webm-vp8-opus').click()
+    await page.getByTestId('mkv-sample-1').click()
+    await page.getByTestId('tab-image').click()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      const rows = timeline.steps
+        .map((s: { type: string }, i: number) => (s.type === 'vp8:row' ? i : -1))
+        .filter((i: number) => i >= 0)
+      timeline.goTo(rows[rows.length - 1])
+    })
+    const dims = await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const file = app.__vue_app__.config.globalProperties.$pinia._s.get('file')
+      return { w: file.activeVp8SampleModel.width, h: file.activeVp8SampleModel.height }
+    })
+    const imageAverage = async (): Promise<number> =>
+      page.getByTestId('image-canvas').evaluate((c, dims) => {
+        const canvas = c as HTMLCanvasElement
+        const ctx = canvas.getContext('2d')!
+        const parent = canvas.parentElement!
+        const zoom = Number(parent.getAttribute('data-zoom'))
+        const ox = Number(parent.getAttribute('data-offset-x'))
+        const oy = Number(parent.getAttribute('data-offset-y'))
+        const x0 = Math.max(0, Math.floor(ox))
+        const y0 = Math.max(0, Math.floor(oy))
+        const x1 = Math.min(canvas.width, Math.ceil(ox + dims.w * zoom))
+        const y1 = Math.min(canvas.height, Math.ceil(oy + dims.h * zoom))
+        const data = ctx.getImageData(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)).data
+        let sum = 0
+        for (let i = 0; i < data.length; i += 4) sum += data[i]
+        return sum / (data.length / 4)
+      }, dims)
+
+    await page.getByTestId('vp8-view-prediction').click()
+    await page.waitForTimeout(50)
+    expect(await imageAverage()).toBeGreaterThan(20)
+    await expect(page.getByTestId('vp8-views-computing')).toHaveCount(0, { timeout: 5000 })
+    expect(await imageAverage()).toBeGreaterThan(20)
   })
 
   test('the VP8 Playback tab decodes a window with no sample open, and a thumbnail opens its frame', async ({ page }) => {

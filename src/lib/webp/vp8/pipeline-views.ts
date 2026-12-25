@@ -53,6 +53,92 @@ export interface Vp8PipelineViews {
   residualRgba: Uint8Array
 }
 
+/** The Image tab's view ids, in the AVC order the VP8 surfaces share:
+ *  final → pre-filter → prediction → residual → Y → Cb → Cr. */
+export type Vp8PipelineView = 'final' | 'prefilter' | 'prediction' | 'residual' | 'y' | 'cb' | 'cr'
+
+export const VP8_PIPELINE_VIEWS: readonly Vp8PipelineView[] = [
+  'final',
+  'prefilter',
+  'prediction',
+  'residual',
+  'y',
+  'cb',
+  'cr',
+]
+
+export const VP8_PIPELINE_VIEW_LABELS: Record<Vp8PipelineView, string> = {
+  final: 'final',
+  prefilter: 'pre-filter',
+  prediction: 'prediction',
+  residual: 'residual',
+  y: 'Y',
+  cb: 'Cb',
+  cr: 'Cr',
+}
+
+export const VP8_PIPELINE_VIEW_TITLES: Record<Vp8PipelineView, string> = {
+  final: 'The final picture — after the deblocking filter (what a decoder outputs)',
+  prefilter:
+    'The reconstructed samples before the deblocking filter — prediction + inverse-transform residuals',
+  prediction:
+    'What the macroblocks predict with zero residuals — intra neighbors, or the motion-compensated reference for inter MBs',
+  residual:
+    'How wrong the predictions were — the luma delta (amber +/sky −), or the raw delta bytes',
+  y: 'The luma plane as grayscale (the real Y sample values, pre-filter)',
+  cb: 'The Cb plane as grayscale, upsampled for display (the real half-resolution samples)',
+  cr: 'The Cr plane as grayscale, upsampled for display (the real half-resolution samples)',
+}
+
+export interface Vp8PlaneViews {
+  y: Uint8Array
+  cb: Uint8Array
+  cr: Uint8Array
+}
+
+const planeCache = new WeakMap<Vp8Planes, Vp8PlaneViews>()
+
+/** The raw Y/Cb/Cr planes as grayscale RGBA. Chroma is shown at its
+ *  REAL half resolution (nearest-upsampled for display): the values
+ *  are the samples, not a color conversion. Cached per planes object
+ *  — a frame/reference's planes never change. */
+export function computeVp8PlaneViews(
+  planes: Vp8Planes,
+  width: number,
+  height: number,
+): Vp8PlaneViews {
+  const cached = planeCache.get(planes)
+  if (cached) return cached
+  const y = new Uint8Array(width * height * 4)
+  const cb = new Uint8Array(width * height * 4)
+  const cr = new Uint8Array(width * height * 4)
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const o = (row * width + col) * 4
+      const yv = planes.y[row * planes.yStride + col]!
+      const uvRow = row >> 1
+      const uvCol = col >> 1
+      const cbv = planes.u[uvRow * planes.uvStride + uvCol]!
+      const crv = planes.v[uvRow * planes.uvStride + uvCol]!
+      y[o] = yv
+      y[o + 1] = yv
+      y[o + 2] = yv
+      y[o + 3] = 255
+      cb[o] = cbv
+      cb[o + 1] = cbv
+      cb[o + 2] = cbv
+      cb[o + 3] = 255
+      cr[o] = crv
+      cr[o + 1] = crv
+      cr[o + 2] = crv
+      cr[o + 3] = 255
+    }
+  }
+  const out = { y, cb, cr }
+  planeCache.set(planes, out)
+  return out
+}
+
 const B_PRED = 4
 
 export function computeVp8PipelineViews(

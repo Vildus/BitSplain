@@ -118,17 +118,21 @@ function selectTrack(i: number): void {
   timeline.goTo(0)
 }
 
-function openSample(index: number): void {
+async function openSample(index: number): Promise<void> {
   timeline.pause()
   // The open dispatches on the active kind (the AVC machinery vs the
-  // VP8 one — different decoders, the same scope shape).
-  if (fileStore.activeVideoKind === 'vp8') fileStore.openVp8SampleAt(index)
-  else fileStore.openAvcSampleAt(index)
+  // VP8 one — different decoders, the same scope shape). VP8's far
+  // frames walk the state chain asynchronously; the banner names the
+  // progress, then the frame's first step lands.
+  if (fileStore.activeVideoKind === 'vp8') {
+    const ok = await fileStore.openVp8SampleAtAsync(index)
+    if (ok) timeline.goTo(0)
+    return
+  }
+  fileStore.openAvcSampleAt(index)
   // Jump to the sample's first step — only if the open succeeded
   // (a failure keeps the timeline where it is; the error banner says why).
-  if (fileStore.activeVideoKind === 'vp8'
-    ? fileStore.activeVp8SampleIndex >= 0
-    : fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
+  if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
 }
 
 // The active video track's samples, of the ACTIVE kind (the AVC list

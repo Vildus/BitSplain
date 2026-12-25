@@ -2,8 +2,9 @@
 /**
  * The VP8 VIDEO Image panel (the container revolution, stage A): the
  * frame strip (the track's samples, I/P letters from the frame tag),
- * the pipeline views (final / prediction / residual / iDCT — the same
- * `computeVp8PipelineViews` the WebP lossy panel uses), the hover
+ * the pipeline views (final / pre-filter / prediction / residual /
+ * Y / Cb / Cr — the same `computeVp8PipelineViews` the WebP lossy
+ * panel uses), the hover
  * readout (raw Y samples + the prediction math), and the pixel
  * click-jump to the macroblock's own mode step.
  *
@@ -20,7 +21,15 @@ import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YM
 import { blendVp8MbOverlay, REF_COLORS, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import { planesToRgba } from '@/lib/webp/vp8/reconstruct'
-import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
+import {
+  computeVp8PipelineViews,
+  computeVp8PlaneViews,
+  VP8_PIPELINE_VIEWS,
+  VP8_PIPELINE_VIEW_LABELS,
+  VP8_PIPELINE_VIEW_TITLES,
+  type Vp8PipelineView,
+  type Vp8PipelineViews,
+} from '@/lib/webp/vp8/pipeline-views'
 import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -33,6 +42,8 @@ const frame = computed(() => fileStore.activeVp8SampleModel)
 /** The track's samples (the frame strip). */
 const samples = computed(() => fileStore.activeVp8VideoTrack?.track.samples ?? [])
 const activeSampleIndex = computed(() => fileStore.activeVp8SampleIndex)
+/** A chunked async open in flight (the strip's pending chip). */
+const pendingSampleIndex = computed(() => fileStore.vp8DecodeProgress?.sampleIndex ?? -1)
 
 /** The track has inter frames — the reference-role row exists from
  *  this TRACK-level truth, never from the open frame (a keyframe
@@ -40,11 +51,12 @@ const activeSampleIndex = computed(() => fileStore.activeVp8SampleIndex)
 const trackHasInter = computed(() => samples.value.some((s) => !s.idr))
 const refView = computed(() => fileStore.vp8RefView)
 
-function openSample(index: number): void {
+async function openSample(index: number): Promise<void> {
   timeline.pause()
-  fileStore.openVp8SampleAt(index)
-  // Jump to the frame's first step only when the open succeeded.
-  if (fileStore.activeVp8SampleIndex >= 0) timeline.goTo(0)
+  // A near/cached frame opens synchronously; a far one walks its
+  // state chain with the progress banner, then lands on step 0.
+  const ok = await fileStore.openVp8SampleAtAsync(index)
+  if (ok) timeline.goTo(0)
 }
 
 function openRefSample(index: number | null): void {
@@ -106,7 +118,7 @@ watch(
 )
 
 // ---- The pipeline views (lazy, like the WebP panel) ----
-type LossyView = 'final' | 'prediction' | 'residual' | 'idct'
+type LossyView = Vp8PipelineView
 const view = ref<LossyView>('final')
 const lossyViews = ref<Vp8PipelineViews | null>(null)
 const lossyViewsLoading = ref(false)
@@ -117,10 +129,12 @@ watch(
   ([f, v]) => {
     if (!f) return
     // Inter frames need the prediction planes for the hover readout
-    // too (and for every pipeline view), so compute them once even on
-    // the final view. Keyframes keep the old lazy behavior.
+    // on the final view too. The plane views (Y/Cb/Cr) are direct
+    // samples and need no pipeline pass.
     const isInter = f.referencePlanes !== undefined
-    if (v === 'final' && !isInter) return
+    const needsPipeline = v === 'prefilter' || v === 'prediction' || v === 'residual'
+    const needsHoverPrediction = isInter && v === 'final'
+    if (!needsPipeline && !needsHoverPrediction) return
     if (lossyViewsFrame.value === f && lossyViews.value) return
     lossyViewsFrame.value = f
     lossyViews.value = null
@@ -155,18 +169,8 @@ watch(
   { immediate: true },
 )
 
-const VIEW_LABELS: Record<LossyView, string> = {
-  final: 'final',
-  prediction: 'prediction',
-  residual: 'residual',
-  idct: 'iDCT output',
-}
-const VIEW_TOOLTIPS: Record<LossyView, string> = {
-  final: 'the deblocked frame — what a decoder outputs (keyframe or inter)',
-  prediction: 'the prediction alone — intra neighbors, or the motion-compensated reference for inter MBs (the image if every residual were zero)',
-  residual: 'the prediction error: an auto-gained error tint, or the raw delta bytes',
-  idct: 'the reconstruction before the loop filter (the prediction inputs)',
-}
+const VIEW_LABELS = VP8_PIPELINE_VIEW_LABELS
+const VIEW_TOOLTIPS = VP8_PIPELINE_VIEW_TITLES
 
 // ---- The residual gain: the CANONICAL control, copied from the
 //      PNG/WebP panels — the shared auto-gain math, the thumb parked
@@ -208,6 +212,22 @@ const info = computed(() => ({
   interlaced: false,
 }))
 
+// The raw plane views (Y/Cb/Cr) — computed lazily on first use and
+// cached on the planes object (a frame's planes never change).
+const planeViews = computed(() => {
+  const f = frame.value
+  if (!f) return null
+  return computeVp8PlaneViews(f.preFilter, f.width, f.height)
+})
+
+/** The pipeline views, or null while the first compute is pending.
+ *  The caller falls back to the FINAL frame for that window — an
+ *  empty/short pixel buffer makes PixelCanvas paint opaque black
+ *  (the pending-view bug). */
+function lossyViewsOrFallback(): Vp8PipelineViews | null {
+  return lossyViews.value
+}
+
 const canvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
@@ -215,12 +235,18 @@ const canvasPixels = computed<Uint8Array>(() => {
   if (view.value === 'final') {
     return blendVp8MbOverlay(f.pixels, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
   }
-  const views = lossyViews.value
-  if (!views) return new Uint8Array(0)
+  if (view.value === 'y' || view.value === 'cb' || view.value === 'cr') {
+    // The plane views are direct samples — no pipeline pass, and no
+    // empty buffer while anything computes.
+    const planes = planeViews.value
+    return planes ? planes[view.value] : f.pixels
+  }
+  const views = lossyViewsOrFallback()
+  if (!views) return f.pixels
   if (view.value === 'prediction') {
     return blendVp8MbOverlay(views.predictionRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
   }
-  if (view.value === 'idct') {
+  if (view.value === 'prefilter') {
     return blendVp8MbOverlay(views.idctRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
   }
   // The residual: the raw delta bytes, or the error tint (no overlay
@@ -420,13 +446,33 @@ const hover = computed(() => {
     const u = planes.u[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
     const v = planes.v[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
     const i = (h.y * f.width + h.x) * 4
+    const refRgba = referencePixels.value
     return {
       isRef: true as const,
+      isPlane: false as const,
       refName: referenceLabel.value,
       y,
       u,
       v,
-      rgba: [f.pixels[i]!, f.pixels[i + 1]!, f.pixels[i + 2]!, 255] as [number, number, number, number],
+      rgba: refRgba
+        ? ([refRgba[i]!, refRgba[i + 1]!, refRgba[i + 2]!, 255] as [number, number, number, number])
+        : ([0, 0, 0, 255] as [number, number, number, number]),
+    }
+  }
+  if (view.value === 'y' || view.value === 'cb' || view.value === 'cr') {
+    const planes = f.preFilter
+    const value =
+      view.value === 'y'
+        ? planes.y[h.y * planes.yStride + h.x]!
+        : view.value === 'cb'
+          ? planes.u[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
+          : planes.v[(h.y >> 1) * planes.uvStride + (h.x >> 1)]!
+    return {
+      isRef: false as const,
+      isPlane: true as const,
+      planeName: view.value === 'y' ? 'Y' : view.value === 'cb' ? 'Cb' : 'Cr',
+      value,
+      rgba: [value, value, value, 255] as [number, number, number, number],
     }
   }
   const row = scanlines.value[h.y]
@@ -470,6 +516,7 @@ const hover = computed(() => {
   const rgba: [number, number, number, number] = [f.pixels[i]!, f.pixels[i + 1]!, f.pixels[i + 2]!, 255]
   return {
     isRef: false as const,
+    isPlane: false as const,
     mbRow,
     mbCol,
     sub,
@@ -525,9 +572,11 @@ const kindSummary = computed(() => {
           :class="[
             s.index === activeSampleIndex
               ? 'border-sky-400 bg-sky-600 text-white'
-              : s.idr
-                ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
-                : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
+              : s.index === pendingSampleIndex
+                ? 'border-sky-400 bg-sky-950/40 text-sky-200'
+                : s.idr
+                  ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
+                  : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
           ]"
           :data-chip="s.index"
           :data-testid="`vp8-frame-${s.index}`"
@@ -647,15 +696,15 @@ const kindSummary = computed(() => {
           computing the pipeline views…
         </span>
         <button
-          v-for="(label, id) in VIEW_LABELS"
+          v-for="id in VP8_PIPELINE_VIEWS"
           :key="id"
           type="button"
           class="rounded border px-2 py-0.5 text-[11px] transition-colors"
           :class="view === id ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
           :data-testid="`vp8-view-${id}`"
           :title="VIEW_TOOLTIPS[id]"
-          @click="view = id as LossyView"
-        >{{ label }}</button>
+          @click="view = id"
+        >{{ VIEW_LABELS[id] }}</button>
       </div>
     </div>
 
@@ -729,7 +778,13 @@ const kindSummary = computed(() => {
     <!-- The caption: always rendered (an empty span keeps the
          layout, §4.2) -->
     <p class="min-h-[16px] text-[11px] text-slate-500">
-      <template v-if="refView && frame">
+      <template v-if="frame && view === 'y'">
+        frame {{ activeSampleIndex + 1 }} — the luma plane (grayscale, the real Y samples, pre-filter), {{ frame.width }}×{{ frame.height }}
+      </template>
+      <template v-else-if="frame && (view === 'cb' || view === 'cr')">
+        frame {{ activeSampleIndex + 1 }} — the {{ view === 'cb' ? 'Cb' : 'Cr' }} plane (grayscale, the real half-resolution chroma samples, upsampled for display), pre-filter
+      </template>
+      <template v-else-if="refView && frame">
         {{ referenceLabel }} — a reference picture of frame {{ activeSampleIndex + 1 }},
         {{ frame.width }}×{{ frame.height }} · the open frame's pre-frame buffer
       </template>
@@ -752,6 +807,13 @@ const kindSummary = computed(() => {
         </p>
         <p class="mt-1 font-mono">
           Y {{ hover.y }} · U {{ hover.u }} · V {{ hover.v }}
+        </p>
+      </template>
+      <template v-else-if="hover.isPlane">
+        <p>
+          <span class="font-bold text-sky-300">{{ hover.planeName }}</span>
+          raw sample {{ hover.value }} (pre-filter)
+          <span v-if="hover.planeName !== 'Y'" class="text-slate-500">— the real half-resolution chroma sample, upsampled for display</span>
         </p>
       </template>
       <template v-else>

@@ -1501,3 +1501,50 @@ describe('Vp8EcPanel (the bool-decoder walk)', () => {
     expect(wrapper.text()).toContain('no bool-decoder decisions')
   })
 })
+
+describe('lossy WebP view controls', () => {
+  it('follows the AVC order and serves the raw Y/Cb/Cr planes', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    const ids = wrapper
+      .findAll('button[data-testid^="vp8-pipeline-"]')
+      .map((b) => b.attributes('data-testid'))
+    expect(ids).toEqual([
+      'vp8-pipeline-final',
+      'vp8-pipeline-prefilter',
+      'vp8-pipeline-prediction',
+      'vp8-pipeline-residual',
+      'vp8-pipeline-y',
+      'vp8-pipeline-cb',
+      'vp8-pipeline-cr',
+    ])
+    expect(wrapper.text()).not.toContain('iDCT output')
+
+    await wrapper.find('[data-testid="vp8-pipeline-y"]').trigger('click')
+    await nextTick()
+    const m = useFileStore().model
+    if (m?.kind !== 'webp' || !m.vp8) throw new Error('expected a lossy WebP')
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels = canvas.props('pixels') as Uint8Array
+    expect(pixels.length).toBe(m.width * m.height * 4)
+    const x = 3
+    const y = 4
+    const v = m.vp8.preFilter.y[y * m.vp8.preFilter.yStride + x]!
+    const o = (y * m.width + x) * 4
+    expect([pixels[o], pixels[o + 1], pixels[o + 2], pixels[o + 3]]).toEqual([v, v, v, 255])
+
+    await wrapper.find('[data-testid="vp8-pipeline-cr"]').trigger('click')
+    await nextTick()
+    const crPixels = canvas.props('pixels') as Uint8Array
+    const cv = m.vp8.preFilter.v[(y >> 1) * m.vp8.preFilter.uvStride + (x >> 1)]!
+    expect([crPixels[o], crPixels[o + 1], crPixels[o + 2], crPixels[o + 3]]).toEqual([
+      cv,
+      cv,
+      cv,
+      255,
+    ])
+  })
+})

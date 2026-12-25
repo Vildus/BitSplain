@@ -44,6 +44,49 @@ describe('the VP8 Motion tab', () => {
     expect(wrapper.find('[data-testid="vp8-motion-anatomy"]').text()).toContain('4×4 sub-block vectors')
   })
 
+  it('pins with visible feedback, explains the VP8 semantics, and shows the interpolation', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8MotionPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const model = fileStore.activeVp8SampleModel!
+    // Find a SPLITMV sub-block with a fractional (non-copy) phase so
+    // the interpolation trace takes the real filter path.
+    const mb = model.mbs.find(
+      (m) => m.interMode === 9 && m.mv4?.some((mv) => (mv.row & 7) !== 0 || (mv.col & 7) !== 0),
+    )!
+    expect(mb).toBeDefined()
+    const sub = mb.mv4!.findIndex((mv) => (mv.row & 7) !== 0 || (mv.col & 7) !== 0)
+
+    const map = wrapper.findComponent({ name: 'ZoomableCanvas' })
+    map.vm.$emit('imageClick', { x: mb.mbCol * 16 + 1, y: mb.mbRow * 16 + 1 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-motion-pin-state"]').text()).toContain('pinned')
+    expect(wrapper.find('[data-testid="vp8-motion-explanation"]').text()).toContain('SPLITMV')
+    expect(wrapper.find('[data-testid="vp8-motion-anatomy"]').text()).toContain('no POCs')
+
+    await wrapper.find(`[data-testid="vp8-motion-subblock-chip-${sub}"]`).trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-motion-subblock-chip-' + sub + '"]').classes()).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="vp8-motion-interpolation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-motion-interp-grid"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp8-motion-interp-result"]').text().length).toBeGreaterThan(0)
+
+    // The landing view: the same reference picture, with the source
+    // rectangles (the selected sub-block highlighted).
+    await wrapper.find('[data-testid="vp8-motion-view-landing"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-motion-landing-note"]').text()).toContain('reference')
+    expect(wrapper.find('[data-testid="vp8-motion-landing-note"]').text()).toContain('sub-block')
+
+    // Click the same MB again: the pin releases (feedback + auto).
+    const maps = wrapper.findAllComponents({ name: 'ZoomableCanvas' })
+    maps[0]!.vm.$emit('imageClick', { x: mb.mbCol * 16 + 1, y: mb.mbRow * 16 + 1 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-motion-pin-state"]').text()).toContain('auto')
+  })
+
   it('a keyframe has nothing to show (it references nothing)', async () => {
     const { pinia, fileStore } = setup()
     fileStore.openVp8SampleAt(0)

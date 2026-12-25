@@ -200,6 +200,16 @@ export const useFileStore = defineStore('file', () => {
     }
   }
   const activeVp8SampleIndex = ref(-1)
+  /** An in-flight async VP8 open: the forward state walk from the
+   *  keyframe/cached state to the target frame. VP8 has no AVC-style
+   *  random-access dependency closure — inter frames depend on the
+   *  whole chain — so a far click walks frames in chunks with this
+   *  progress state (never a silent freeze). `token` identifies the
+   *  owning open; a newer open supersedes an older one. */
+  const vp8DecodeProgress = ref<
+    { done: number; total: number; sampleIndex: number; token: number } | null
+  >(null)
+  let vp8DecodeToken = 0
   /** The Image tab's pinned VP8 reference view (last/golden/alt-ref
    *  instead of the open frame). Null = the frame itself. Cleared by
    *  every open/close/load/track switch — a pin on a frame it does
@@ -536,6 +546,8 @@ export const useFileStore = defineStore('file', () => {
     activeVp8SampleIndex.value = -1
     activeVp8TrackIndex.value = 0
     vp8StateCache.clear()
+    vp8DecodeToken++
+    vp8DecodeProgress.value = null
     vp8RefView.value = null
     videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
@@ -1196,6 +1208,8 @@ export const useFileStore = defineStore('file', () => {
       activeVp8SampleIndex.value = -1
       vp8RefView.value = null
       vp8StateCache.clear()
+      vp8DecodeToken++
+      vp8DecodeProgress.value = null
       activeVp8TrackIndex.value = pos
     }
   }
@@ -1313,20 +1327,21 @@ export const useFileStore = defineStore('file', () => {
    *  intermediate frames silently, then the target decodes with
    *  steps. The states cache per frame, so a forward walk is paid
    *  once per scope. */
-  /** Resolve the decoder state a frame decodes against: a keyframe
-   *  needs none; an inter frame walks silently from its keyframe (or
-   *  the nearest cached state). Shared by the interactive open and
-   *  the Playback tab's silent decode. */
-  function vp8StateBefore(
+  /** Where a frame's state walk starts: the keyframe, or the nearest
+   *  cached state before the target (a keyframe needs none). */
+  function vp8WalkStart(
     sampleIndex: number,
     trackIndex: number,
-  ): import('@/lib/webp/vp8/state').Vp8DecoderState | undefined {
+  ): {
+    start: number
+    state: import('@/lib/webp/vp8/state').Vp8DecoderState | undefined
+  } {
     const raw = bytes.value
     const entry = vp8VideoTracks.value[trackIndex]
-    if (!entry || !raw) return undefined
+    if (!entry || !raw) return { start: sampleIndex, state: undefined }
     const track = entry.track
     const sample = track.samples[sampleIndex]
-    if (!sample || sample.idr) return undefined
+    if (!sample || sample.idr) return { start: sampleIndex, state: undefined }
     let key = sampleIndex - 1
     while (key >= 0 && !track.samples[key]!.idr) key--
     if (key < 0) throw new Error('no keyframe before this inter frame (VP8 streams start with one)')
@@ -1340,13 +1355,27 @@ export const useFileStore = defineStore('file', () => {
         break
       }
     }
-    if (start <= sampleIndex - 1) {
-      for (let i = start; i < sampleIndex; i++) {
-        const s = track.samples[i]!
-        const walked = decodeVp8VideoFrame(raw, s.byteStart, s.byteStart + s.size, state, i)
-        state = walked.state
-        rememberVp8State(i, state)
-      }
+    return { start, state }
+  }
+
+  /** Resolve the decoder state a frame decodes against: a keyframe
+   *  needs none; an inter frame walks silently from its keyframe (or
+   *  the nearest cached state). Shared by the interactive open and
+   *  the Playback tab's silent decode. */
+  function vp8StateBefore(
+    sampleIndex: number,
+    trackIndex: number,
+  ): import('@/lib/webp/vp8/state').Vp8DecoderState | undefined {
+    const raw = bytes.value
+    const entry = vp8VideoTracks.value[trackIndex]
+    if (!entry || !raw) return undefined
+    const { start, state: initialState } = vp8WalkStart(sampleIndex, trackIndex)
+    let state = initialState
+    for (let i = start; i < sampleIndex; i++) {
+      const s = entry.track.samples[i]!
+      const walked = decodeVp8VideoFrame(raw, s.byteStart, s.byteStart + s.size, state, i)
+      state = walked.state
+      rememberVp8State(i, state)
     }
     return state
   }
@@ -1386,19 +1415,36 @@ export const useFileStore = defineStore('file', () => {
     vp8RefView.value = null
   }
 
+  /** A track switch drops the old scope first (the AVC behavior). */
+  function prepareVp8Open(trackIndex: number): void {
+    if (trackIndex === activeVp8TrackIndex.value) return
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    vp8StateCache.clear()
+    vp8DecodeToken++
+    vp8DecodeProgress.value = null
+    activeVp8TrackIndex.value = trackIndex
+  }
+
+  function reportVp8OpenError(error: unknown): void {
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    vp8RefView.value = null
+    vp8DecodeProgress.value = null
+    avcOpenError.value = error instanceof Error ? error.message : String(error)
+  }
+
   function openVp8SampleAt(sampleIndex: number, trackIndex = activeVp8TrackIndex.value): void {
     const raw = bytes.value
     const entry = vp8VideoTracks.value[trackIndex]
     if (!entry || !raw) return
+    // A direct open supersedes any in-flight async walk.
+    vp8DecodeToken++
+    vp8DecodeProgress.value = null
     vp8RefView.value = null
-    // A track switch drops the old scope first (the AVC behavior).
-    if (trackIndex !== activeVp8TrackIndex.value) {
-      activeVp8Sample.value = null
-      activeVp8SampleModel.value = null
-      activeVp8SampleIndex.value = -1
-      vp8StateCache.clear()
-      activeVp8TrackIndex.value = trackIndex
-    }
+    prepareVp8Open(trackIndex)
     const sample = entry.track.samples[sampleIndex]
     if (!sample) return
     try {
@@ -1413,16 +1459,70 @@ export const useFileStore = defineStore('file', () => {
       closeMkvAudioTrack()
       avcOpenError.value = null
     } catch (error) {
-      activeVp8Sample.value = null
-      activeVp8SampleModel.value = null
-      activeVp8SampleIndex.value = -1
-      vp8RefView.value = null
-      avcOpenError.value = error instanceof Error ? error.message : String(error)
+      reportVp8OpenError(error)
+    }
+  }
+
+  /** Open a frame without freezing the UI on the state walk. VP8
+   *  inter frames depend on the whole chain from the keyframe, so a
+   *  far first click walks every predecessor — in chunks, with a
+   *  progress state (the AVC banner's VP8 sibling), never a silent
+   *  freeze. Near/cached opens (<= 2 frames) stay synchronous. */
+  async function openVp8SampleAtAsync(
+    sampleIndex: number,
+    trackIndex = activeVp8TrackIndex.value,
+  ): Promise<boolean> {
+    const raw = bytes.value
+    const entry = vp8VideoTracks.value[trackIndex]
+    if (!entry || !raw) return false
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return false
+    // A track switch drops the old scope and its cache BEFORE the
+    // walk plan reads that cache.
+    prepareVp8Open(trackIndex)
+    // A keyframe (or a cached state right before the target) needs no
+    // walk; only a real chain is worth the progress UI.
+    let plan: ReturnType<typeof vp8WalkStart>
+    try {
+      plan = sample.idr ? { start: sampleIndex, state: undefined } : vp8WalkStart(sampleIndex, trackIndex)
+    } catch (error) {
+      reportVp8OpenError(error)
+      return false
+    }
+    const total = sampleIndex - plan.start
+    if (total <= 2) {
+      openVp8SampleAt(sampleIndex, trackIndex)
+      return activeVp8SampleIndex.value === sampleIndex
+    }
+    const token = ++vp8DecodeToken
+    vp8DecodeProgress.value = { done: 0, total, sampleIndex, token }
+    avcOpenError.value = null
+    try {
+      let state = plan.state
+      for (let i = plan.start; i < sampleIndex; i++) {
+        if (token !== vp8DecodeToken) return false
+        const s = entry.track.samples[i]!
+        const walked = decodeVp8VideoFrame(raw, s.byteStart, s.byteStart + s.size, state, i)
+        state = walked.state
+        rememberVp8State(i, state)
+        vp8DecodeProgress.value = { done: i - plan.start + 1, total, sampleIndex, token }
+        // Yield: the banner and the pending chip must paint.
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      if (token !== vp8DecodeToken) return false
+      vp8DecodeProgress.value = null
+      openVp8SampleAt(sampleIndex, trackIndex)
+      return activeVp8SampleIndex.value === sampleIndex
+    } catch (error) {
+      if (token === vp8DecodeToken) reportVp8OpenError(error)
+      return false
     }
   }
 
   /** MKV/VP8 only: close the open frame — back to the container. */
   function closeVp8Sample(): void {
+    vp8DecodeToken++
+    vp8DecodeProgress.value = null
     vp8RefView.value = null
     if (activeVp8SampleIndex.value < 0) return
     activeVp8Sample.value = null
@@ -1697,6 +1797,8 @@ export const useFileStore = defineStore('file', () => {
     activeVp8SampleIndex.value = -1
     activeVp8TrackIndex.value = 0
     vp8StateCache.clear()
+    vp8DecodeToken++
+    vp8DecodeProgress.value = null
     vp8RefView.value = null
     videoKindOverride.value = null
     activeFlacSegment.value = null
@@ -1778,6 +1880,8 @@ export const useFileStore = defineStore('file', () => {
     openMp4FlacAudioTrack,
     closeMkvAudioTrack,
     openVp8SampleAt,
+    openVp8SampleAtAsync,
+    vp8DecodeProgress,
     decodeVp8FrameAt,
     closeVp8Sample,
     activeMediaTrackScope,

@@ -309,7 +309,7 @@ export const SAMPLES: SampleInfo[] = [
     fileName: 'sample-vp8.webm',
     title: 'WebM: VP8 video + Opus audio',
     description:
-      'A Matroska/WebM file with a decodable VP8 video track: keyframes and inter frames decode through the same frame decoder the WebP lossy image uses — the Image tab shows the frame strip, inter pipeline views (prediction, residual, iDCT output), reference-role views and the motion-vector overlay; the Macroblocks/DCT/EC tabs walk the boolean coder and the tokens, the Motion tab shows 1/8-pel vectors and reference anatomy, and the Playback tab decodes a window with shown-frame thumbnails.',
+      'A Matroska/WebM file with a decodable VP8 video track: keyframes and inter frames decode through the same frame decoder the WebP lossy image uses — the Image tab shows the frame strip, AVC-order pipeline views (final, pre-filter, prediction, residual, Y/Cb/Cr), reference-role views and the motion-vector overlay; the Macroblocks/DCT/EC tabs walk the boolean coder and the tokens, the Motion tab shows 1/8-pel vectors and reference anatomy, and the Playback tab decodes a window with shown-frame thumbnails.',
     tags: ['webm', 'mkv', 'vp8', 'opus', 'container'],
   },
   {

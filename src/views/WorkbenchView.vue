@@ -248,6 +248,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </span>
     </div>
 
+    <!-- VP8's far-frame open: the state walk from the keyframe (or
+         the nearest cached state) to the target. VP8 has no AVC-style
+         random-access dependency closure — every inter frame depends
+         on the chain — so the walk decodes frames in chunks with
+         visible progress instead of freezing. -->
+    <div
+      v-if="fileStore.vp8DecodeProgress"
+      data-testid="vp8-decode-progress"
+      class="flex items-center gap-3 border-b border-slate-700/60 bg-sky-950/40 px-4 py-2 text-xs text-sky-200"
+    >
+      <span class="inline-block size-3 animate-pulse rounded-full bg-sky-400" />
+      <span>
+        decoding VP8 sample {{ fileStore.vp8DecodeProgress.sampleIndex + 1 }} —
+        frame {{ fileStore.vp8DecodeProgress.done }} of {{ fileStore.vp8DecodeProgress.total }}
+        of the state chain since the last keyframe (cached states are skipped)
+      </span>
+    </div>
+
     <!-- Timeline scope (zip: container vs. entry) — shown above the controls. -->
     <ScopeBreadcrumb />
 

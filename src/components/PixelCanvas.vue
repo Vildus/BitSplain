@@ -223,6 +223,13 @@ function applyScanline(scanline: (typeof props.scanlines)[number]): void {
   const pixels = props.pixels
   const xStart = geometry ? geometry.xStart : 0
   const xStep = geometry ? geometry.xStep : 1
+  // A view whose data is still computing (or a format that has no
+  // pixels for this stage) must not read PAST its buffer: undefined
+  // channels become NaN, clamp to 0, and paint opaque black over a
+  // perfectly good image. Leave the not-yet-decoded checker instead;
+  // the pixels watcher recomposes when the real buffer arrives.
+  const rowEnd = (y * width + width) * 4
+  if (pixels.length < rowEnd) return
   for (let x = xStart; x < width; x += xStep) {
     const o = (y * width + x) * 4
     // Alpha is composited over the undecoded checkerboard cell beneath:

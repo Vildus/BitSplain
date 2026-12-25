@@ -22,7 +22,15 @@ import PixelCanvas from '@/components/PixelCanvas.vue'
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
 import { argbToRgba, predictedImage } from '@/lib/webp/transforms'
-import { computeVp8PipelineViews, type Vp8PipelineViews } from '@/lib/webp/vp8/pipeline-views'
+import {
+  computeVp8PipelineViews,
+  computeVp8PlaneViews,
+  VP8_PIPELINE_VIEWS,
+  VP8_PIPELINE_VIEW_LABELS,
+  VP8_PIPELINE_VIEW_TITLES,
+  type Vp8PipelineView,
+  type Vp8PipelineViews,
+} from '@/lib/webp/vp8/pipeline-views'
 import { BMODE_COLORS, mbColor } from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import {
@@ -341,10 +349,10 @@ watch(
 )
 // ---- the lossy pipeline views (the Image tab's column for VP8) ----
 
-/** The active pipeline stage for a lossy file: the final image, the
- *  prediction, the luma residual (the error tint), or the iDCT
- *  output (the pre-filter reconstruction). */
-type LossyView = 'final' | 'prediction' | 'residual' | 'idct'
+/** The active pipeline stage for a lossy file: the final image,
+ *  the pre-filter reconstruction, the prediction, the luma residual,
+ *  or a raw Y/Cb/Cr plane. */
+type LossyView = Vp8PipelineView
 const lossyView = ref<LossyView>('final')
 
 /** The lazily-computed full-frame pipeline buffers (a ~1 s pass on
@@ -354,7 +362,10 @@ const lossyViewsLoading = ref(false)
 watch(
   lossyView,
   (view) => {
-    if (view === 'final' || lossyViews.value || lossyViewsLoading.value) return
+    // Only the reconstruction-stage views need the pipeline pass;
+    // Y/Cb/Cr are direct samples.
+    const needsPipeline = view === 'prefilter' || view === 'prediction' || view === 'residual'
+    if (!needsPipeline || lossyViews.value || lossyViewsLoading.value) return
     const m = model.value
     const v = m?.vp8
     if (!m || !v) return
@@ -383,12 +394,15 @@ const LOSSY_OVERLAY_LABELS: Record<LossyOverlay, string> = {
   skip: 'skip bit',
 }
 
-const LOSSY_VIEW_LABELS: Record<LossyView, string> = {
-  final: 'final',
-  prediction: 'prediction',
-  residual: 'residual',
-  idct: 'iDCT output',
-}
+const LOSSY_VIEW_LABELS = VP8_PIPELINE_VIEW_LABELS
+const LOSSY_VIEW_TITLES = VP8_PIPELINE_VIEW_TITLES
+
+/** The raw Y/Cb/Cr plane views (pre-filter), cached on the planes. */
+const lossyPlaneViews = computed(() => {
+  const m = model.value
+  if (!m?.vp8) return null
+  return computeVp8PlaneViews(m.vp8.preFilter, m.width, m.height)
+})
 /** A role chip's classes: the full fill when manually selected, the
  *  role-colored OUTLINE when auto follows it (what auto picked, no
  *  fill), idle otherwise. */
@@ -519,7 +533,7 @@ function roleColor(role: WebpSubImageView['role'], px: number): readonly [number
 /** The main image's display bytes: final or residual, alpha or RGB,
  *  with the map overlay blended in when one is active. For a lossy
  *  file the PIPELINE view picks the base (final / prediction / the
- *  residual's tint / the iDCT output) and the macroblock map can
+ *  residual's tint / the pre-filter reconstruction) and the macroblock map can
  *  overlay the non-residual views. */
 /** Blend a map view's cell colors over a base image (shared by the
  *  lossless main view and the alpha view — the block sizes account
@@ -616,6 +630,10 @@ const mainPixels = computed<Uint8Array>(() => {
       if (!view) return out
       return blendMapOverlay(out, view, m.width, m.height)
     }
+    if (lossyView.value === 'y' || lossyView.value === 'cb' || lossyView.value === 'cr') {
+      // Direct samples — no async pipeline pass, never a short buffer.
+      return lossyPlaneViews.value?.[lossyView.value] ?? m.pixels
+    }
     if (lossyView.value === 'residual') {
       const base = views?.residualRgba ?? m.pixels
       if (base === m.pixels && !views) return base
@@ -642,7 +660,7 @@ const mainPixels = computed<Uint8Array>(() => {
     const base =
       lossyView.value === 'prediction'
         ? (views?.predictionRgba ?? m.pixels)
-        : lossyView.value === 'idct'
+        : lossyView.value === 'prefilter'
           ? (views?.idctRgba ?? m.pixels)
           : m.pixels
     if (lossyOverlay.value === 'off') return base
@@ -1056,6 +1074,7 @@ const hoverSub = computed(() => {
  *  views), the actual, and the residual delta. */
 const lossyHover = computed<
   | {
+      plane: false
       mbRow: number
       mbCol: number
       sub: number
@@ -1071,6 +1090,12 @@ const lossyHover = computed<
       top: number | null
       topLeft: number | null
     }
+  | {
+      plane: true
+      planeName: 'Y' | 'Cb' | 'Cr'
+      value: number
+      rgba: [number, number, number, number]
+    }
   | null
 >(() => {
   const m = model.value
@@ -1079,6 +1104,21 @@ const lossyHover = computed<
   if (activeSubImage.value || activeRole.value === 'alpha' || activeRole.value === 'canvas') return null
   if (h.x >= m.width || h.y >= m.height) return null
   const v = m.vp8!
+  if (lossyView.value === 'y' || lossyView.value === 'cb' || lossyView.value === 'cr') {
+    const pre = v.preFilter
+    const value =
+      lossyView.value === 'y'
+        ? pre.y[h.y * pre.yStride + h.x]!
+        : lossyView.value === 'cb'
+          ? pre.u[(h.y >> 1) * pre.uvStride + (h.x >> 1)]!
+          : pre.v[(h.y >> 1) * pre.uvStride + (h.x >> 1)]!
+    return {
+      plane: true as const,
+      planeName: lossyView.value === 'y' ? 'Y' : lossyView.value === 'cb' ? 'Cb' : 'Cr',
+      value,
+      rgba: [value, value, value, 255] as [number, number, number, number],
+    }
+  }
   const mbRow = Math.floor(h.y / 16)
   const mbCol = Math.floor(h.x / 16)
   const mb = v.mbs[mbRow * v.mbW + mbCol]
@@ -1105,6 +1145,7 @@ const lossyHover = computed<
   const at = (x: number, y: number): number | null =>
     x >= 0 && y >= 0 && x < pre.yStride ? (pre.y[y * pre.yStride + x] ?? null) : null
   return {
+    plane: false as const,
     mbRow,
     mbCol,
     sub,
@@ -1614,7 +1655,7 @@ function roleOutlineCss(role: ViewRole): string {
           computing the pipeline views…
         </span>
         <button
-          v-for="(label, view) in LOSSY_VIEW_LABELS"
+          v-for="view in VP8_PIPELINE_VIEWS"
           :key="view"
           type="button"
           class="rounded border px-2 py-0.5 text-[11px] transition-colors"
@@ -1624,10 +1665,10 @@ function roleOutlineCss(role: ViewRole): string {
               : 'border-slate-700 text-slate-400 hover:bg-slate-800'
           "
           :data-testid="`vp8-pipeline-${view}`"
-          :title="`The image at this stage of the pipeline — ${label}${view === 'final' ? ' (post deblocking)' : view === 'prediction' ? ' — what the modes predict, zero residuals' : view === 'residual' ? ' — how wrong the predictions were (the luma delta, amber +/sky −)' : ' — prediction + residuals, before the deblocking filter'}${view !== 'final' && !lossyViews && !lossyViewsLoading ? ' (computes on first use)' : ''}`"
+          :title="`${LOSSY_VIEW_TITLES[view]}${view === 'prefilter' || view === 'prediction' || view === 'residual' ? (lossyViews || lossyViewsLoading ? '' : ' (computes on first use)') : ''}`"
           @click="lossyView = view"
         >
-          {{ label }}
+          {{ LOSSY_VIEW_LABELS[view] }}
         </button>
       </div>
 
@@ -1779,9 +1820,11 @@ function roleOutlineCss(role: ViewRole): string {
                   ? 'residual (pre-transform)'
                   : showAlpha
                     ? 'alpha channel (ALPH)'
-                    : isLossy && lossyView !== 'final'
-                      ? `${LOSSY_VIEW_LABELS[lossyView]} stage`
-                      : 'final image'
+                    : isLossy && (lossyView === 'cb' || lossyView === 'cr')
+                      ? `${LOSSY_VIEW_LABELS[lossyView]} plane (the real half-resolution chroma samples, upsampled for display)`
+                      : isLossy && lossyView !== 'final'
+                        ? `${LOSSY_VIEW_LABELS[lossyView]} stage`
+                        : 'final image'
               }} ·
               {{ transformSummary }}
             </template>
@@ -2003,6 +2046,17 @@ function roleOutlineCss(role: ViewRole): string {
 
       <!-- Main image (lossy): the block, its mode, the prediction math -->
       <template v-else-if="lossyHover">
+        <template v-if="lossyHover.plane">
+          <p class="mb-1 text-slate-300">
+            pixel ({{ hovered!.x }}, {{ hovered!.y }}) —
+            <span class="font-bold text-sky-300">{{ lossyHover.planeName }}</span>
+            raw sample {{ lossyHover.value }} (pre-filter)
+            <span v-if="lossyHover.planeName !== 'Y'" class="text-slate-500">
+              — the real half-resolution chroma sample, upsampled for display
+            </span>
+          </p>
+        </template>
+        <template v-else>
         <p class="mb-1 text-slate-300">
           pixel ({{ hovered!.x }}, {{ hovered!.y }}) — macroblock
           ({{ lossyHover.mbRow }},{{ lossyHover.mbCol }}){{
@@ -2045,6 +2099,7 @@ function roleOutlineCss(role: ViewRole): string {
           = pre-filter luma {{ lossyHover.actualLuma }} — the deblocking filter may have
           nudged the final pixel
         </p>
+        </template>
       </template>
 
       <!-- Main image: RGBA + prediction math -->
