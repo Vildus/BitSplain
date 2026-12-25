@@ -18,7 +18,13 @@ import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
-import { blendVp8MbOverlay, REF_COLORS, type Vp8OverlayView } from '@/lib/webp/vp8/colors'
+import {
+  blendVp8MbOverlay,
+  INTER_MB_COLOR,
+  REF_COLORS,
+  rgbCss,
+  type Vp8OverlayView,
+} from '@/lib/webp/vp8/colors'
 import { predictLuma4, predictSquare } from '@/lib/webp/vp8/predict-view'
 import { planesToRgba } from '@/lib/webp/vp8/reconstruct'
 import {
@@ -354,17 +360,65 @@ const vectorSegments = computed(() => {
   return byRef
 })
 
+/** One MB (or SPLITMV 4×4 sub-block) rectangle for the vectors
+ *  overlay's block tint. The color is the REFERENCE language: last
+ *  amber, golden sky, alt-ref violet, intra slate. */
+const vectorRects = computed(() => {
+  const f = frame.value
+  if (!f) return []
+  const rects: { x: number; y: number; size: number; ref: number; step: number }[] = []
+  for (const mb of f.mbs) {
+    const split = mb.interMode === 9 && mb.mv4?.length === 16
+    const count = split ? 16 : 1
+    for (let b = 0; b < count; b++) {
+      rects.push({
+        x: mb.mbCol * 16 + (split ? (b % 4) * 4 : 0),
+        y: mb.mbRow * 16 + (split ? Math.floor(b / 4) * 4 : 0),
+        size: split ? 4 : 16,
+        ref: mb.refFrame ?? 0,
+        step: mb.modeStepIndex,
+      })
+    }
+  }
+  return rects
+})
+
+/** The vector legend — the same reference language as the chips and
+ *  the Motion tab. */
+const VECTOR_LEGEND = [
+  { color: REF_COLORS[1]!, label: 'last' },
+  { color: REF_COLORS[2]!, label: 'golden' },
+  { color: REF_COLORS[3]!, label: 'alt-ref' },
+  { color: INTER_MB_COLOR, label: 'intra' },
+] as const
+
 function paintVectors(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const f = frame.value
   if (!f) return
   const zoom = vp.zoom || 1
   const cur = timeline.current
+  const t = overlayOpacity.value
+  ctx.save()
+  // The block tint first (the AVC treatment): one translucent fill
+  // per MB/sub-block, reference-colored, at a fraction of the
+  // overlay strength. Intra blocks are a fainter slate. The arrows
+  // stay vector strokes on top — never baked into the bitmap.
+  for (const r of vectorRects.value) {
+    if (r.step > cur) continue
+    const color = r.ref === 0 ? INTER_MB_COLOR : (REF_COLORS[r.ref] ?? INTER_MB_COLOR)
+    ctx.globalAlpha = t * (r.ref === 0 ? 0.5 : 0.35)
+    ctx.fillStyle = rgbCss(color)
+    ctx.fillRect(r.x, r.y, r.size, r.size)
+  }
   ctx.lineWidth = 1.25 / zoom
   const head = 4 / zoom
   for (const [key, segs] of vectorSegments.value) {
     const dim = key < 0
     const color = REF_COLORS[Math.abs(key)] ?? [148, 163, 184]
-    ctx.strokeStyle = `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${dim ? 0.3 : 0.95})`
+    // The opacity slider is real: normal vectors at the slider's
+    // strength, skip (coefficient-skipped) vectors at 30% of it.
+    ctx.globalAlpha = t * (dim ? 0.3 : 1)
+    ctx.strokeStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
     ctx.beginPath()
     for (let i = 0; i < segs.length; i += 4) {
       const x0 = segs[i]!
@@ -391,12 +445,17 @@ function paintVectors(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
     }
     ctx.stroke()
   }
+  ctx.restore()
 }
 
 // A fresh paint closure per timeline position so PixelCanvas's
 // overlay watcher repaints the arrows as their MBs decode.
 const vectorPainter = computed(() => {
   void timeline.current
+  // The opacity slider must repaint too (the paint reads the strength
+  // at draw time): a fresh closure per strength is PixelCanvas's
+  // repaint trigger.
+  void overlayOpacity.value
   return (ctx: CanvasRenderingContext2D, vp: { zoom: number }): void => paintVectors(ctx, vp)
 })
 
@@ -792,6 +851,26 @@ const kindSummary = computed(() => {
           >
             {{ label }}
           </button>
+        </div>
+        <!-- The vector legend slot: fixed height so the opacity
+             slider never moves between overlay modes (§4.2). -->
+        <div class="min-h-[4.5rem] text-[9px] text-slate-500" data-testid="vp8-vector-legend">
+          <template v-if="overlay === 'vectors'">
+            <p class="mb-1 uppercase tracking-wider">reference tint</p>
+            <div class="flex flex-wrap gap-x-2 gap-y-1">
+              <span
+                v-for="entry in VECTOR_LEGEND"
+                :key="entry.label"
+                class="flex items-center gap-1"
+              >
+                <span
+                  class="size-2.5 rounded-[1px] border border-black/30"
+                  :style="{ backgroundColor: rgbCss(entry.color) }"
+                />
+                {{ entry.label }}
+              </span>
+            </div>
+          </template>
         </div>
         <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
           opacity {{ overlayOpacityPct }}%

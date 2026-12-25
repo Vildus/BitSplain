@@ -238,6 +238,63 @@ describe('the VP8 video scope', () => {
     expect(wrapper.find('[data-testid="vp8-overlay-panel"]').classes()).toContain('opacity-30')
   })
 
+  it('the vectors overlay tints blocks by reference and strokes vectors on top', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-overlay-vectors"]').trigger('click')
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    // The legend slot is populated with the reference language.
+    expect(wrapper.find('[data-testid="vp8-vector-legend"]').text()).toContain('last')
+    expect(wrapper.find('[data-testid="vp8-vector-legend"]').text()).toContain('golden')
+    expect(wrapper.find('[data-testid="vp8-vector-legend"]').text()).toContain('alt-ref')
+    // Drive the actual paint closure with a recording context.
+    const vm = wrapper.vm as unknown as {
+      vectorPainter: (ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void
+      vectorRects: { ref: number }[]
+    }
+    expect(typeof vm.vectorPainter).toBe('function')
+    const seen: { style: string; alpha: number; w: number; h: number }[] = []
+    let currentAlpha = 1
+    let currentFill = ''
+    const recordCtx = {
+      save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+      set globalAlpha(v: number) { currentAlpha = v },
+      get globalAlpha(): number { return currentAlpha },
+      set fillStyle(v: string) { currentFill = v },
+      get fillStyle(): string { return currentFill },
+      strokeStyle: '',
+      lineWidth: 1,
+      fillRect(_x: number, _y: number, w: number, h: number) {
+        seen.push({ style: currentFill, alpha: currentAlpha, w, h })
+      },
+    } as unknown as CanvasRenderingContext2D
+    vm.vectorPainter(recordCtx, { zoom: 1 })
+    const refs = new Set(vm.vectorRects.map((r) => r.ref))
+    // Only the references this frame actually uses get a tint, but
+    // the color language is the chips': last amber, golden sky,
+    // alt-ref violet, intra slate.
+    if (refs.has(1)) expect(seen.some((s) => s.style === 'rgb(217, 119, 6)')).toBe(true)
+    if (refs.has(2)) expect(seen.some((s) => s.style === 'rgb(2, 132, 199)')).toBe(true)
+    if (refs.has(3)) expect(seen.some((s) => s.style === 'rgb(124, 58, 237)')).toBe(true)
+    expect(seen.some((s) => Math.abs(s.alpha - 0.175) < 1e-6)).toBe(true)
+    // Intra blocks are a fainter slate tint.
+    if (refs.has(0)) {
+      expect(seen.some((s) => s.style === 'rgb(71, 85, 105)' && Math.abs(s.alpha - 0.25) < 1e-6)).toBe(true)
+    }
+    // The opacity slider is real: changing it produces a NEW paint
+    // closure (PixelCanvas's repaint trigger), not a dead control.
+    const painterBefore = vm.vectorPainter
+    const slider = wrapper.find('[data-testid="vp8-overlay-opacity"]')
+    await slider.setValue(100)
+    await nextTick()
+    expect(vm.vectorPainter).not.toBe(painterBefore)
+  })
+
   it('the residual controls are the canonical set (the PNG/WebP copy)', async () => {
     const { pinia, fileStore } = setup()
     fileStore.openVp8SampleAt(0)

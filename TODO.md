@@ -1061,7 +1061,8 @@ video track).
   the AVC-order pipeline views (final/pre-filter/prediction/residual/
   Y/Cb/Cr, shared with lossy WebP), reference-role chips
   (last/golden/alt-ref with sample provenance), the motion-vector
-  overlay, a Motion tab (reference-colored map, 1/8-pel arrows,
+  overlay (reference-colored block tints + arrows; skip vectors
+  dimmed), a Motion tab (reference-colored map, 1/8-pel arrows,
   SPLITMV anatomy, reference strip, a VP8 explanation card,
   click-again/auto pin feedback, the reference landing view and the
   interpolation trace — 6-tap 6×6 / bilinear 2×2, pinned against the

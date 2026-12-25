@@ -167,6 +167,30 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('vp8-video-panel')).toContainText('reference picture')
     await page.getByTestId('vp8-ref-frame').click()
 
+    // The vectors overlay paints the reference-colored block tints
+    // AND the arrows: the canvas really changes (not just vectors).
+    // Walk to the end so every MB is decoded (the overlay reveals
+    // with the timeline, like the vectors themselves).
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const timeline = app.__vue_app__.config.globalProperties.$pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.length - 1)
+    })
+    await page.waitForTimeout(50)
+    await page.getByTestId('vp8-overlay-off').click()
+    await page.waitForTimeout(100)
+    const beforeVectors = await page.getByTestId('image-canvas').evaluate(
+      (c) => (c as HTMLCanvasElement).toDataURL(),
+    )
+    await page.getByTestId('vp8-overlay-vectors').click()
+    await page.waitForTimeout(100)
+    const afterVectors = await page.getByTestId('image-canvas').evaluate(
+      (c) => (c as HTMLCanvasElement).toDataURL(),
+    )
+    expect(afterVectors).not.toBe(beforeVectors)
+
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('vp8-motion-panel')).toBeVisible()
     await expect(page.getByTestId('vp8-motion-anatomy')).toBeVisible()
