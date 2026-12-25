@@ -270,31 +270,37 @@ function jumpTo(step: number): void {
           value {{ currentStep.value }}
           <template v-if="currentStep.noisePreamble"> · 9-bit noise preamble</template>
         </div>
-        <div class="grid gap-3 xl:grid-cols-2">
-          <AacScalefactorHuffmanView :step="currentStep" />
-          <AacBandMap
-            v-if="segment"
-            :segment="segment"
-            :frame="frame"
-            :channel="currentStep.channel"
-            :timeline-index="timeline.current"
-            mode="scalefactors"
-            :height="120"
-            test-id="aac-scalefactor-band-map"
-          />
+        <div data-testid="aac-scalefactor-huffman" class="grid gap-3 xl:grid-cols-2">
+          <AacScalefactorHuffmanView :step="currentStep" part="table" />
+          <div class="space-y-2">
+            <AacBandMap
+              v-if="segment"
+              :segment="segment"
+              :frame="frame"
+              :channel="currentStep.channel"
+              :timeline-index="timeline.current"
+              mode="scalefactors"
+              :height="120"
+              test-id="aac-scalefactor-band-map"
+            />
+            <p class="text-[10px] leading-relaxed text-slate-500">
+              A scalefactor is the band's volume knob. The Huffman symbol is a delta from the
+              previous band; the accumulated value sets the multiplier applied to every spectral
+              line in the band (ordinary bands: about 1.505 dB per unit). Noise bands use a
+              separate noise-gain accumulator, and intensity bands store a position rather than a
+              gain.
+            </p>
+          </div>
+          <div class="xl:col-span-2">
+            <AacScalefactorHuffmanView :step="currentStep" part="tree" />
+          </div>
         </div>
-        <p class="text-[10px] leading-relaxed text-slate-500">
-          A scalefactor is the band's volume knob. The Huffman symbol is a delta from the previous
-          band; the accumulated value sets the multiplier applied to every spectral line in the
-          band (ordinary bands: about 1.505 dB per unit). Noise bands use a separate noise-gain
-          accumulator, and intensity bands store a position rather than a gain.
-        </p>
       </template>
 
       <!-- Spectral tuple -->
       <template v-else-if="stage === 'spectral' && currentStep?.type === 'aac:spectral'">
-        <div class="grid gap-3 xl:grid-cols-2">
-          <AacSpectralHuffmanView :step="currentStep" />
+        <div data-testid="aac-spectral-huffman" class="grid gap-3 xl:grid-cols-2">
+          <AacSpectralHuffmanView :step="currentStep" part="table" />
           <div class="space-y-2">
             <div class="rounded-lg border border-slate-800 bg-slate-950/60 p-2 font-mono text-[10px] text-slate-300">
               {{ aacChannelLabel(currentStep.channel, frame.config) }} ·
@@ -311,6 +317,9 @@ function jumpTo(step: number): void {
               :channel="currentStep.channel"
               :height="96"
             />
+          </div>
+          <div class="xl:col-span-2">
+            <AacSpectralHuffmanView :step="currentStep" part="tree" />
           </div>
         </div>
       </template>

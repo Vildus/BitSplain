@@ -807,6 +807,10 @@ decision like these is made, append it here AND tell the user (§1.8).
     natural size). A long window is LABELLED "long window" — its raw
     group index 0 is never shown as a mysterious column; short groups
     say `g1 · windows 4–7` (the raw index is not the explanation).
+    The Codes stage is a two-column grid: row 1 holds the code table
+    beside the spectrum/band map, and row 2 holds the Huffman tree
+    spanning both columns — the table is never squeezed under the
+    tree, and the tree gets the full width.
     The generated tables (scalefactor bands, all 11 spectral
     codebooks, TNS maps, pow43, channel layouts/orders) come from
     FFmpeg's source via `scripts/gen-aac-tables.py` and are

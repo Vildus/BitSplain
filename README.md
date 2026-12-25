@@ -200,7 +200,9 @@ doubles as a consistency check.
   layout). **Blocks & Codes** follows the decode stage by stage: element and
   window-group anatomy, section band maps, scalefactor and spectral Huffman
   trees with the current code path/row highlighted, pulse, TNS, stereo and
-  synthesis. Long windows are labelled “long window” instead of a
+  synthesis. The Codes stage is a two-column grid: the code table beside
+  the spectrum/band map on row 1, and the Huffman tree spanning both
+  columns below. Long windows are labelled “long window” instead of a
   meaningless group 0; short groups name their window ranges. ADTS and the
   MP4/MKV AudioSpecificConfig steps anchor to their real bytes.
 - **Image tab (GIF)** — the composited logical screen, painted

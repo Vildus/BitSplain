@@ -42,6 +42,11 @@ test.describe('AAC audio', () => {
     await expect(page.getByTestId('aac-spectral-huffman')).toBeVisible()
     await expect(page.getByTestId('aac-mini-spectrum')).toBeVisible()
     await expect(page.getByTestId('aac-frame-detail')).toContainText('spectral Huffman decode')
+    // Grid: row 1 = code table | spectrum; row 2 = the tree, full width.
+    const spectralTable = await page.getByTestId('aac-spectral-huffman-table').boundingBox()
+    const spectralTree = await page.getByTestId('aac-spectral-huffman-tree').boundingBox()
+    expect(spectralTree!.y).toBeGreaterThan(spectralTable!.y + spectralTable!.height - 2)
+    expect(spectralTree!.width).toBeGreaterThan(spectralTable!.width * 1.5)
 
     // Section data: a real band map with the current section outlined.
     await goToStep(page, "s?.type === 'aac:section'")
@@ -54,6 +59,10 @@ test.describe('AAC audio', () => {
     await expect(page.getByTestId('aac-scalefactor-huffman')).toBeVisible()
     await expect(page.getByTestId('aac-scalefactor-band-map')).toBeVisible()
     await expect(page.getByTestId('aac-frame-detail')).toContainText('scalefactor Huffman decode')
+    const scalefactorTable = await page.getByTestId('aac-scalefactor-huffman-table').boundingBox()
+    const scalefactorTree = await page.getByTestId('aac-scalefactor-huffman-tree').boundingBox()
+    expect(scalefactorTree!.y).toBeGreaterThan(scalefactorTable!.y + scalefactorTable!.height - 2)
+    expect(scalefactorTree!.width).toBeGreaterThan(scalefactorTable!.width * 1.5)
 
     await page.getByTestId('tab-spectrum').click()
     await expect(page.getByTestId('spectrum-panel')).toBeVisible()

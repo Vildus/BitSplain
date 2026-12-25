@@ -7,7 +7,10 @@ import { aacScalefactorSymbolLabel } from '@/lib/aac/aac-codebook-labels'
 import type { DecodeStep } from '@/lib/steps'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 
-const props = defineProps<{ step: Extract<DecodeStep, { type: 'aac:scalefactor' }> }>()
+const props = withDefaults(
+  defineProps<{ step: Extract<DecodeStep, { type: 'aac:scalefactor' }>; part?: 'all' | 'table' | 'tree' }>(),
+  { part: 'all' },
+)
 const root = ref<HTMLElement | null>(null)
 
 const rows = computed(() =>
@@ -53,8 +56,12 @@ watch(
 </script>
 
 <template>
-  <div ref="root" data-testid="aac-scalefactor-huffman" class="space-y-2">
-    <div class="flex flex-wrap items-baseline justify-between gap-2">
+  <div
+    ref="root"
+    :data-testid="part === 'all' ? 'aac-scalefactor-huffman' : `aac-scalefactor-huffman-${part}`"
+    class="space-y-2"
+  >
+    <div v-if="part !== 'tree'" class="flex flex-wrap items-baseline justify-between gap-2">
       <p class="text-[11px] font-semibold text-slate-300">scalefactor Huffman codebook · 121 symbols</p>
       <p class="font-mono text-[10px] text-sky-300">
         <template v-if="isNoisePreamble">9-bit noise preamble → {{ step.symbol }}</template>
@@ -64,7 +71,7 @@ watch(
         </template>
       </p>
     </div>
-    <p class="text-[10px] leading-relaxed text-slate-500">
+    <p v-if="part !== 'tree'" class="text-[10px] leading-relaxed text-slate-500">
       <template v-if="isNoisePreamble">
         The first noise scalefactor is a raw 9-bit value, not a Huffman code. Later noise bands use
         the same scalefactor codebook as ordinary bands.
@@ -74,13 +81,21 @@ watch(
         scalefactor (symbol 60 means Δ 0). The highlighted path is the code just read.
       </template>
     </p>
+    <div v-if="part === 'tree'" class="flex flex-wrap items-baseline justify-between gap-2">
+      <p class="text-[11px] font-semibold text-slate-300">Huffman tree · scalefactor codebook</p>
+      <p class="font-mono text-[10px] text-slate-500">
+        path <span class="text-sky-300">{{ highlightCode || '(none)' }}</span>
+        → {{ aacScalefactorSymbolLabel(step.symbol) }}
+      </p>
+    </div>
     <HuffmanTree
+      v-if="part !== 'table'"
       :table="tableInfo"
       :highlight-code="isNoisePreamble ? '' : highlightCode"
       scrollable
       :format-symbol="(symbol: number) => `${symbol}`"
     />
-    <div class="max-h-40 overflow-y-auto rounded-lg border border-slate-800">
+    <div v-if="part !== 'tree'" class="max-h-40 overflow-y-auto rounded-lg border border-slate-800">
       <table class="w-full text-left font-mono text-[10px]">
         <thead class="sticky top-0 bg-slate-950 text-[9px] uppercase tracking-wider text-slate-500">
           <tr>

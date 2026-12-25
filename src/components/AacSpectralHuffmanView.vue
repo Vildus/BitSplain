@@ -11,7 +11,10 @@ import { aacSpectralShape, aacSpectralTupleCompact, aacSpectralTuplePreview } fr
 import type { DecodeStep } from '@/lib/steps'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 
-const props = defineProps<{ step: Extract<DecodeStep, { type: 'aac:spectral' }> }>()
+const props = withDefaults(
+  defineProps<{ step: Extract<DecodeStep, { type: 'aac:spectral' }>; part?: 'all' | 'table' | 'tree' }>(),
+  { part: 'all' },
+)
 const root = ref<HTMLElement | null>(null)
 
 const rows = computed(() => {
@@ -68,8 +71,12 @@ watch(
 </script>
 
 <template>
-  <div ref="root" data-testid="aac-spectral-huffman" class="space-y-2">
-    <div class="flex flex-wrap items-baseline justify-between gap-2">
+  <div
+    ref="root"
+    :data-testid="part === 'all' ? 'aac-spectral-huffman' : `aac-spectral-huffman-${part}`"
+    class="space-y-2"
+  >
+    <div v-if="part !== 'tree'" class="flex flex-wrap items-baseline justify-between gap-2">
       <p class="text-[11px] font-semibold text-slate-300">
         spectral codebook {{ step.codebook }} · {{ shape }} · {{ rows.length }} codes
       </p>
@@ -78,23 +85,32 @@ watch(
         → [{{ step.quantized.join(', ') }}]
       </p>
     </div>
-    <p class="text-[10px] leading-relaxed text-slate-500">
+    <p v-if="part !== 'tree'" class="text-[10px] leading-relaxed text-slate-500">
       The decoder walks the packed tree: 0 = left, 1 = right, until a leaf gives the
       {{ shape }}'s magnitudes. {{ signNote }}. The current code's path is sky-blue; the table row
       below is the same decision. Wide codebooks scroll horizontally.
     </p>
+    <div v-if="part === 'tree'" class="flex flex-wrap items-baseline justify-between gap-2">
+      <p class="text-[11px] font-semibold text-slate-300">
+        Huffman tree · spectral codebook {{ step.codebook }} · {{ shape }}
+      </p>
+      <p class="font-mono text-[10px] text-slate-500">
+        path <span class="text-sky-300">{{ highlightCode || '(none)' }}</span> → [{{ step.quantized.join(', ') }}]
+      </p>
+    </div>
     <HuffmanTree
+      v-if="part !== 'table'"
       :table="tableInfo"
       :highlight-code="highlightCode"
       scrollable
       :format-symbol="(symbol: number) => aacSpectralTupleCompact(step.codebook, rows[symbol]?.vectorCode ?? 0)"
     />
-    <p class="font-mono text-[10px] text-slate-500">
+    <p v-if="part !== 'tree'" class="font-mono text-[10px] text-slate-500">
       dequantized: [{{ step.values.map((v) => v.toFixed(3)).join(', ') }}]
       <template v-if="step.escape"> · escape magnitude present</template>
       <template v-if="currentRow"> · vector {{ currentRow.vectorCode }}</template>
     </p>
-    <div class="max-h-44 overflow-y-auto rounded-lg border border-slate-800">
+    <div v-if="part !== 'tree'" class="max-h-44 overflow-y-auto rounded-lg border border-slate-800">
       <table class="w-full text-left font-mono text-[10px]">
         <thead class="sticky top-0 bg-slate-950 text-[9px] uppercase tracking-wider text-slate-500">
           <tr>

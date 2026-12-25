@@ -115,8 +115,10 @@ Deliberate exclusions (named rejections, never a silent LC-core decode):
   protected multi-block position tables, ID3/metadata tails and
   resync-with-warning. The Codes tab is the MP3-style stage view (live
   Huffman trees/tables, window-group anatomy, section and scalefactor
-  band maps); the Spectrum tab has a per-band scalefactor gain lane and
-  the Audio tab's playhead is a full-height cursor over the waveform.
+  band maps, with the code table beside the spectrum/band map and the
+  Huffman tree spanning both columns below); the Spectrum tab has a
+  per-band scalefactor gain lane and the Audio tab's playhead is a
+  full-height cursor over the waveform.
 
 ## WebP: accepted scope limits
 
