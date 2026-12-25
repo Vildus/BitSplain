@@ -26,6 +26,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
+import AvcChromaInterpolation from './AvcChromaInterpolation.vue'
 import type { AvcMbModes } from '@/lib/avc/reconstruct'
 import { chromaInterpolationTrace, lumaInterpolationTrace, sampleOfRef } from '@/lib/avc/motion'
 import type { AvcMbPartition } from '@/lib/avc/motion'
@@ -1066,13 +1067,18 @@ const canvasView = ref<'vector' | 'landing'>('vector')
           </span>
           <span v-else class="font-normal text-slate-600">— no derivation for this sub-block</span>
         </h4>
-        <div class="min-h-[27rem]">
+        <div class="min-h-[35rem]">
         <template v-if="interpTrace && interpGrid">
         <p v-if="interpTrace.trace.kind === 'copy'" class="text-[11px] text-slate-400">
           phase 0/0 — whole-sample motion in both axes: the prediction sample IS the reference sample
           at ({{ interpTrace.trace.refX }}, {{ interpTrace.trace.refY }}) = {{ interpTrace.trace.result }}.
           No filter runs.
         </p>
+        <AvcChromaInterpolation
+          v-if="interpTrace.trace.kind === 'copy' && chromaTraces"
+          :traces="chromaTraces"
+          class="mt-2"
+        />
         <div v-else class="flex flex-wrap items-start gap-4">
           <!-- The reference samples around the landing: 7×7 cells
                (the six-tap reads two samples each side of the phase;
@@ -1155,35 +1161,7 @@ const canvasView = ref<'vector' | 'landing'>('vector')
             <p class="text-slate-300">
               chroma — the same motion in eighth-pel units, a 2×2 bilinear on each half-resolution plane:
             </p>
-            <div v-if="chromaTraces" class="grid grid-cols-2 gap-2" data-testid="avc-motion-chroma-interpolation">
-              <div
-                v-for="plane in (['cb', 'cr'] as const)"
-                :key="plane"
-                class="rounded border border-slate-800 bg-slate-900/50 p-2"
-                :data-testid="`avc-motion-chroma-${plane}`"
-              >
-                <p class="text-slate-400">
-                  {{ plane === 'cb' ? 'Cb' : 'Cr' }} — phase
-                  {{ chromaTraces[plane].fx }}/{{ chromaTraces[plane].fy }} ⅛px,
-                  landing ({{ chromaTraces[plane].refX }}, {{ chromaTraces[plane].refY }})
-                </p>
-                <div class="mt-1 grid w-fit grid-cols-2 gap-px font-mono text-[9px]">
-                  <div
-                    v-for="(tap, ti) in chromaTraces[plane].taps"
-                    :key="ti"
-                    class="flex h-8 w-16 flex-col items-center justify-center rounded-[1px] border border-amber-900/60 bg-amber-950/20"
-                    :title="`sample (${tap.x}, ${tap.y}) = ${tap.sample}; weight ${tap.weight}; product ${tap.product}`"
-                  >
-                    <span class="text-amber-200">{{ tap.sample }}</span>
-                    <span class="text-slate-500">× {{ tap.weight }}</span>
-                  </div>
-                </div>
-                <p class="mt-1 text-slate-500">
-                  (Σ {{ chromaTraces[plane].sum }} + 32) &gt;&gt; 6 =
-                  <span class="text-sky-300">{{ chromaTraces[plane].result }}</span>
-                </p>
-              </div>
-            </div>
+            <AvcChromaInterpolation v-if="chromaTraces" :traces="chromaTraces" />
             <p class="text-slate-600">
               <template v-if="interpTrace.part.l1">bipred: the list-1 twin's prediction is averaged on top.</template>
               The residual (the DCT tab) adds to this prediction block.
@@ -1212,7 +1190,7 @@ const canvasView = ref<'vector' | 'landing'>('vector')
            minimum + the interpolation slot's tall-form minimum). -->
       <div
         v-else
-        class="flex min-h-[47.25rem] items-center justify-center rounded-lg border border-slate-800 bg-slate-900/30 p-3 text-center"
+        class="flex min-h-[55.25rem] items-center justify-center rounded-lg border border-slate-800 bg-slate-900/30 p-3 text-center"
         data-testid="avc-motion-anatomy-intra"
       >
         <p class="max-w-[36rem] text-[11px] leading-relaxed text-slate-500">

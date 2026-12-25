@@ -422,8 +422,10 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
     await expect(page.getByTestId('avc-image-frame-strip')).toBeVisible()
 
-    // THE MOTION TAB: the inter sample's vectors/partitions/DPB — the
-    // MKV scope must not be a second-class AVC scope.
+    // THE MOTION TAB: open an INTER sample (sample 0 is the IDR — the
+    // Motion tab is inter-only) and walk its vectors/partitions/DPB.
+    await page.getByTestId('mkv-sample-1').click()
+    await expect(page.getByTestId('tab-motion')).toBeVisible()
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('avc-motion-panel')).toBeVisible()
 

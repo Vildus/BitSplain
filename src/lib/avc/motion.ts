@@ -1694,6 +1694,16 @@ export interface AvcChromaTap {
  *  eighth-pel 2×2 bilinear) — the chroma half of the interpolation
  *  view. Mirrors mcChromaBlock exactly: xInt/yInt are the luma
  *  quarter-pel MV read as eighth-pels, so the fractions are 0..7. */
+export interface AvcChromaInterpTrace {
+  fx: number
+  fy: number
+  refX: number
+  refY: number
+  taps: AvcChromaTap[]
+  sum: number
+  result: number
+}
+
 export function chromaInterpolationTrace(
   ref: AvcDecodedFrame,
   plane: 'cb' | 'cr',
@@ -1701,7 +1711,7 @@ export function chromaInterpolationTrace(
   outY: number,
   mvx: number,
   mvy: number,
-): { fx: number; fy: number; refX: number; refY: number; taps: AvcChromaTap[]; sum: number; result: number } {
+): AvcChromaInterpTrace {
   const data = plane === 'cb' ? ref.cb : ref.cr
   const w = ref.mbW * 8
   const h = ref.mbH * 8
