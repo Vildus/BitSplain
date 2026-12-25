@@ -40,7 +40,7 @@ import {
   UV_MODE_NAMES,
   YMODE_NAMES,
 } from '@/lib/webp/vp8/tables'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { PngImageInfo } from '@/lib/png/pixels'
 import {
   PREDICTOR_COLORS,
@@ -355,27 +355,38 @@ watch(
 type LossyView = Vp8PipelineView
 const lossyView = ref<LossyView>('final')
 
-/** The lazily-computed full-frame pipeline buffers (a ~1 s pass on
- *  big files — only paid when a non-final view is first chosen). */
-const lossyViews = ref<Vp8PipelineViews | null>(null)
-const lossyViewsLoading = ref(false)
+/** The lazily-computed full-frame pipeline buffers — one set per
+ *  decoded frame (a WeakMap keyed on the frame's VP8 model, so an
+ *  animation's frames and the still image each keep their own). */
+const lossyPipelineCache = new WeakMap<object, Vp8PipelineViews>()
+const lossyPipelineVersion = ref(0)
+const lossyPipelineLoading = shallowRef<object | null>(null)
+const lossyViewsLoading = computed(() => lossyPipelineLoading.value === model.value?.vp8)
+const currentLossyViews = computed<Vp8PipelineViews | null>(() => {
+  void lossyPipelineVersion.value
+  const v = model.value?.vp8
+  return v ? (lossyPipelineCache.get(v) ?? null) : null
+})
+
 watch(
-  lossyView,
-  (view) => {
+  [model, lossyView],
+  ([m, view]) => {
     // Only the reconstruction-stage views need the pipeline pass;
     // Y/Cb/Cr are direct samples.
     const needsPipeline = view === 'prefilter' || view === 'prediction' || view === 'residual'
-    if (!needsPipeline || lossyViews.value || lossyViewsLoading.value) return
-    const m = model.value
     const v = m?.vp8
-    if (!m || !v) return
-    lossyViewsLoading.value = true
+    if (!needsPipeline || !m || !v) return
+    if (lossyPipelineCache.has(v) || lossyPipelineLoading.value === v) return
+    lossyPipelineLoading.value = v
     // Compute in a microtask so the "computing…" hint can paint.
     setTimeout(() => {
       try {
-        lossyViews.value = computeVp8PipelineViews(v.preFilter, v.mbs, v.mbW, m.width, m.height)
+        const views = computeVp8PipelineViews(v.preFilter, v.mbs, v.mbW, m.width, m.height)
+        lossyPipelineCache.set(v, views)
+        lossyPipelineVersion.value++
       } finally {
-        lossyViewsLoading.value = false
+        const loading = lossyPipelineLoading.value as object | null
+        if (loading === v) lossyPipelineLoading.value = null
       }
     }, 0)
   },
@@ -451,7 +462,7 @@ const residualGainAuto = computed(() => {
     return residualAutoGain(argb.length, (i) => signedDelta((argb[i]! >>> 8) & 0xff))
   }
   // A lossy file's residual is the pipeline view's luma delta.
-  const res = m.lossy ? (lossyViews.value?.residualRgba ?? m.residual) : m.residual
+  const res = m.lossy ? (currentLossyViews.value?.residualRgba ?? m.residual) : m.residual
   return residualAutoGain(res.length / 4, (i) =>
     showAlpha.value
       ? signedDelta(res[i * 4 + 3]!)
@@ -563,6 +574,17 @@ function blendMapOverlay(
   return out
 }
 
+/** The last buffer actually shown for the current lossy frame —
+ *  switching sub-images keeps it on screen until the requested one
+ *  is ready (no final-image flash). Keyed by the frame's VP8 model. */
+let lastLossyPixels: Uint8Array | null = null
+let lastLossyKey: object | null = null
+function holdLossy(key: object, pixels: Uint8Array): Uint8Array {
+  lastLossyKey = key
+  lastLossyPixels = pixels
+  return pixels
+}
+
 const mainPixels = computed<Uint8Array>(() => {
   const m = model.value
   if (!m) return new Uint8Array(0)
@@ -583,7 +605,7 @@ const mainPixels = computed<Uint8Array>(() => {
   // The lossy pipeline views.
   if (m.lossy) {
     const v = m.vp8!
-    const views = lossyViews.value
+    const views = currentLossyViews.value
     if (alphaViewActive.value) {
       // The residual view: the alpha stream's PRE-transform
       // residuals — what the entropy coder produced.
@@ -632,18 +654,22 @@ const mainPixels = computed<Uint8Array>(() => {
     }
     if (lossyView.value === 'y' || lossyView.value === 'cb' || lossyView.value === 'cr') {
       // Direct samples — no async pipeline pass, never a short buffer.
-      return lossyPlaneViews.value?.[lossyView.value] ?? m.pixels
+      return holdLossy(v, lossyPlaneViews.value?.[lossyView.value] ?? m.pixels)
     }
     if (lossyView.value === 'residual') {
-      const base = views?.residualRgba ?? m.pixels
-      if (base === m.pixels && !views) return base
+      const base = views?.residualRgba
+      if (!base) {
+        // The requested view is still computing: keep the CURRENT
+        // sub-image on screen (never flash the final one).
+        return lastLossyKey === v && lastLossyPixels ? lastLossyPixels : m.pixels
+      }
       // The raw mode: the delta bytes as-is (academic view — what is
       // actually stored; alpha forced opaque like VP8L's raw mode).
       if (residualMode.value === 'raw') {
         const out = new Uint8Array(base.length)
         out.set(base)
         for (let i = 3; i < out.length; i += 4) out[i] = 255
-        return out
+        return holdLossy(v, out)
       }
       // The error tint over the luma delta bytes.
       const out = new Uint8Array(base.length)
@@ -655,15 +681,19 @@ const mainPixels = computed<Uint8Array>(() => {
         out[i + 2] = b
         out[i + 3] = 255
       }
-      return out
+      return holdLossy(v, out)
+    }
+    const wantsPipeline = lossyView.value === 'prediction' || lossyView.value === 'prefilter'
+    if (wantsPipeline && !views) {
+      return lastLossyKey === v && lastLossyPixels ? lastLossyPixels : m.pixels
     }
     const base =
       lossyView.value === 'prediction'
-        ? (views?.predictionRgba ?? m.pixels)
+        ? views!.predictionRgba
         : lossyView.value === 'prefilter'
-          ? (views?.idctRgba ?? m.pixels)
+          ? views!.idctRgba
           : m.pixels
-    if (lossyOverlay.value === 'off') return base
+    if (lossyOverlay.value === 'off') return holdLossy(v, base)
     // Blend the macroblock map over the image — at the same
     // resolution the Macroblocks tab shows: B_PRED macroblocks
     // color each 4×4 sub-block by its own mode (the map IS sub-block
@@ -698,7 +728,7 @@ const mainPixels = computed<Uint8Array>(() => {
         blend(mbColor(mb, lossyOverlay.value), x0, y0, 16, 16)
       }
     }
-    return out
+    return holdLossy(v, out)
   }
   const base = showPrediction.value && vp8lPrediction.value
     ? vp8lPrediction.value
@@ -1607,7 +1637,7 @@ function roleOutlineCss(role: ViewRole): string {
         >
           over canvas
         </button>
-        <template v-if="lossyView === 'residual' && lossyViews">
+        <template v-if="lossyView === 'residual' && currentLossyViews">
           <template v-if="residualMode === 'error'">
             <input
               v-model.number="gainSlider"
@@ -1665,7 +1695,7 @@ function roleOutlineCss(role: ViewRole): string {
               : 'border-slate-700 text-slate-400 hover:bg-slate-800'
           "
           :data-testid="`vp8-pipeline-${view}`"
-          :title="`${LOSSY_VIEW_TITLES[view]}${view === 'prefilter' || view === 'prediction' || view === 'residual' ? (lossyViews || lossyViewsLoading ? '' : ' (computes on first use)') : ''}`"
+          :title="`${LOSSY_VIEW_TITLES[view]}${view === 'prefilter' || view === 'prediction' || view === 'residual' ? (currentLossyViews || lossyViewsLoading ? '' : ' (computes on first use)') : ''}`"
           @click="lossyView = view"
         >
           {{ LOSSY_VIEW_LABELS[view] }}

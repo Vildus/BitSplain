@@ -13,7 +13,7 @@
  * and the same panel shows their reference-role views, inter
  * pipeline views and motion-vector overlay.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
@@ -120,9 +120,30 @@ watch(
 // ---- The pipeline views (lazy, like the WebP panel) ----
 type LossyView = Vp8PipelineView
 const view = ref<LossyView>('final')
-const lossyViews = ref<Vp8PipelineViews | null>(null)
-const lossyViewsLoading = ref(false)
-const lossyViewsFrame = ref<object | null>(null)
+// Per-frame pipeline cache: switching prediction → pre-filter →
+// prediction must not recompute (or flash the final image) after the
+// first pass. WeakMap keyed on the decoded frame object, so a frame's
+// views live exactly as long as the frame does.
+const pipelineCache = new WeakMap<object, Vp8PipelineViews>()
+const pipelineVersion = ref(0)
+const pipelineLoadingFrame = shallowRef<object | null>(null)
+const lossyViewsLoading = computed(() => pipelineLoadingFrame.value === frame.value)
+const currentPipelineViews = computed<Vp8PipelineViews | null>(() => {
+  void pipelineVersion.value
+  const f = frame.value
+  return f ? (pipelineCache.get(f) ?? null) : null
+})
+
+/** The last buffer actually shown for the current frame. A view
+ *  switch keeps it on screen until the requested view is ready —
+ *  never the final image, never an empty/black buffer. */
+let lastPixels: Uint8Array | null = null
+let lastPixelsFrame: object | null = null
+function holdPixels(f: object, pixels: Uint8Array): Uint8Array {
+  lastPixelsFrame = f
+  lastPixels = pixels
+  return pixels
+}
 
 watch(
   [frame, view],
@@ -135,10 +156,8 @@ watch(
     const needsPipeline = v === 'prefilter' || v === 'prediction' || v === 'residual'
     const needsHoverPrediction = isInter && v === 'final'
     if (!needsPipeline && !needsHoverPrediction) return
-    if (lossyViewsFrame.value === f && lossyViews.value) return
-    lossyViewsFrame.value = f
-    lossyViews.value = null
-    lossyViewsLoading.value = true
+    if (pipelineCache.has(f) || pipelineLoadingFrame.value === f) return
+    pipelineLoadingFrame.value = f
     const refs = f.referencePlanes
       ? {
           refs: {
@@ -152,17 +171,19 @@ watch(
       : undefined
     setTimeout(() => {
       try {
-        if (!frame.value) return
-        lossyViews.value = computeVp8PipelineViews(
-          frame.value.preFilter,
-          frame.value.mbs,
-          frame.value.mbW,
-          frame.value.width,
-          frame.value.height,
+        const views = computeVp8PipelineViews(
+          f.preFilter,
+          f.mbs,
+          f.mbW,
+          f.width,
+          f.height,
           refs,
         )
+        pipelineCache.set(f, views)
+        pipelineVersion.value++
       } finally {
-        lossyViewsLoading.value = false
+        const loading = pipelineLoadingFrame.value as object | null
+        if (loading === f) pipelineLoadingFrame.value = null
       }
     }, 0)
   },
@@ -180,7 +201,7 @@ const VIEW_TOOLTIPS = VP8_PIPELINE_VIEW_TITLES
 const gainIsAuto = ref(true)
 const gainSlider = ref(50)
 const residualGainAuto = computed(() => {
-  const res = lossyViews.value?.residualRgba
+  const res = currentPipelineViews.value?.residualRgba
   if (!res) return 1
   return residualAutoGain(res.length / 4, (i) =>
     lumaDelta(res[i * 4]!, res[i * 4 + 1]!, res[i * 4 + 2]!),
@@ -220,34 +241,40 @@ const planeViews = computed(() => {
   return computeVp8PlaneViews(f.preFilter, f.width, f.height)
 })
 
-/** The pipeline views, or null while the first compute is pending.
- *  The caller falls back to the FINAL frame for that window — an
- *  empty/short pixel buffer makes PixelCanvas paint opaque black
- *  (the pending-view bug). */
-function lossyViewsOrFallback(): Vp8PipelineViews | null {
-  return lossyViews.value
-}
-
 const canvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
-  if (referencePixels.value) return referencePixels.value
+  if (referencePixels.value) return holdPixels(f, referencePixels.value)
   if (view.value === 'final') {
-    return blendVp8MbOverlay(f.pixels, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+    return holdPixels(
+      f,
+      blendVp8MbOverlay(f.pixels, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height),
+    )
   }
   if (view.value === 'y' || view.value === 'cb' || view.value === 'cr') {
     // The plane views are direct samples — no pipeline pass, and no
     // empty buffer while anything computes.
     const planes = planeViews.value
-    return planes ? planes[view.value] : f.pixels
+    return holdPixels(f, planes ? planes[view.value] : f.pixels)
   }
-  const views = lossyViewsOrFallback()
-  if (!views) return f.pixels
+  const views = currentPipelineViews.value
+  if (!views) {
+    // Keep the CURRENT sub-image on screen until the requested one is
+    // ready. Only a frame with no prior view falls back to its final
+    // pixels (the first view opened in this frame).
+    return lastPixelsFrame === f && lastPixels ? lastPixels : f.pixels
+  }
   if (view.value === 'prediction') {
-    return blendVp8MbOverlay(views.predictionRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+    return holdPixels(
+      f,
+      blendVp8MbOverlay(views.predictionRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height),
+    )
   }
   if (view.value === 'prefilter') {
-    return blendVp8MbOverlay(views.idctRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height)
+    return holdPixels(
+      f,
+      blendVp8MbOverlay(views.idctRgba, f.mbs, overlay.value, overlayOpacity.value, f.width, f.height),
+    )
   }
   // The residual: the raw delta bytes, or the error tint (no overlay
   // — the delta bytes' geometry is not the macroblock map's).
@@ -256,7 +283,7 @@ const canvasPixels = computed<Uint8Array>(() => {
     const out = new Uint8Array(base.length)
     out.set(base)
     for (let i = 3; i < out.length; i += 4) out[i] = 255
-    return out
+    return holdPixels(f, out)
   }
   const out = new Uint8Array(base.length)
   const gain = residualGain.value
@@ -267,7 +294,7 @@ const canvasPixels = computed<Uint8Array>(() => {
     out[i + 2] = b
     out[i + 3] = 255
   }
-  return out
+  return holdPixels(f, out)
 })
 
 const residualMode = ref<'error' | 'raw'>('error')
@@ -491,7 +518,7 @@ const hover = computed(() => {
     // The inter prediction the reconstructor used: the reference's
     // motion-compensated sample. The pipeline computes the same
     // prediction planes lazily for the hover.
-    const pred = lossyViews.value?.predictionPlanes
+    const pred = currentPipelineViews.value?.predictionPlanes
     predLuma = pred ? pred.y[h.y * pred.yStride + h.x]! : null
     modeName = INTER_MODE_NAMES[mb.interMode ?? -1] ?? 'inter'
     const refName = REF_NAMES[refFrame] ?? `reference ${refFrame}`
@@ -643,7 +670,7 @@ const kindSummary = computed(() => {
         :class="refView ? 'pointer-events-none opacity-30' : ''"
         :title="refView ? 'the reference view is a finished picture — the open frame\'s pipeline stages do not apply' : undefined"
       >
-        <template v-if="view === 'residual' && lossyViews && !refView">
+        <template v-if="view === 'residual' && currentPipelineViews && !refView">
           <template v-if="residualMode === 'error'">
             <input
               v-model.number="gainSlider"

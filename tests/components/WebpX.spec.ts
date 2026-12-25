@@ -1547,4 +1547,28 @@ describe('lossy WebP view controls', () => {
       255,
     ])
   })
+
+  it('caches the pipeline per frame: switching back does not recompute', async () => {
+    const { pinia, timeline } = setup('webp-lossy')
+    const wrapper = mount(WebpImagePanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-pipeline-prediction"]').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const prediction = (canvas.props('pixels') as Uint8Array).slice()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="vp8-pipeline-final"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-pipeline-prefilter"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="vp8-pipeline-prediction"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+    expect(canvas.props('pixels')).toEqual(prediction)
+  })
 })

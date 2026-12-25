@@ -787,13 +787,18 @@ decision like these is made, append it here AND tell the user (§1.8).
       silently, thumbnails that open the real step decode) complete
       the surface.
     - **A computing view must never hand PixelCanvas a short
-      buffer:** `applyScanline` bounds-checks the pixel buffer and
-      leaves the not-yet-decoded checker instead of reading past it
-      (undefined channels became NaN → opaque black). VP8's lazy
-      pipeline views also keep a FULL fallback (the final frame)
-      while the first compute runs; the shared guard protects every
-      other format with a pending/empty view. The e2e delays the
-      compute timer and samples the canvas: no black frame.
+      buffer, and a view switch must not flash another stage:**
+      `applyScanline` bounds-checks the pixel buffer and leaves the
+      not-yet-decoded checker instead of reading past it (undefined
+      channels became NaN → opaque black). VP8's lazy pipeline views
+      keep the CURRENTLY DISPLAYED sub-image on screen until the
+      requested one is ready (only the first view of a frame falls
+      back to its final), and the whole pipeline is computed once per
+      frame into a WeakMap — switching prediction ↔ pre-filter ↔
+      residual after that is instant, never a recompute and never a
+      final-image flash. The e2e delays the compute timer and samples
+      the canvas: no black frame; component tests pin the per-frame
+      cache (no computing hint on the way back).
     - **VP8 async opens are a CHUNKED FORWARD WALK, not AVC's
       closure:** AVC simulates headers and decodes only a frame's
       dependency closure; VP8 inter frames depend on the whole

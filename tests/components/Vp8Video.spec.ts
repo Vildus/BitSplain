@@ -134,6 +134,39 @@ describe('the VP8 video scope', () => {
     ])
   })
 
+  it('caches the pipeline views per frame: switching back is instant and never shows final', async () => {
+    const { pinia, fileStore } = setup()
+    fileStore.openVp8SampleAt(1)
+    await nextTick()
+    const wrapper = mount(Vp8VideoPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const frame = fileStore.activeVp8SampleModel!
+
+    // First prediction computes (all pipeline views share one pass).
+    await wrapper.find('[data-testid="vp8-view-prediction"]').trigger('click')
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+    const prediction = (canvas.props('pixels') as Uint8Array).slice()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+
+    // Final, then pre-filter: the pre-filter is already cached, so it
+    // appears immediately — no computing hint, no final flash.
+    await wrapper.find('[data-testid="vp8-view-final"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="vp8-view-prefilter"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+    const prefilter = canvas.props('pixels') as Uint8Array
+    expect(prefilter.length).toBe(frame.width * frame.height * 4)
+
+    // Back to prediction: same cached buffer, no recompute.
+    await wrapper.find('[data-testid="vp8-view-prediction"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="vp8-views-computing"]').exists()).toBe(false)
+    expect(canvas.props('pixels')).toEqual(prediction)
+  })
+
   it('a computing pipeline view keeps a full pixel buffer (no black pending frame)', async () => {
     const { pinia, fileStore } = setup()
     fileStore.openVp8SampleAt(1)
