@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
+import { AAC_SPECTRAL_VECTOR_CODES } from '@/lib/aac/tables'
+import { aacSpectralTuplePreview } from '@/lib/aac/aac-codebook-labels'
 import { DIST_BASE, DIST_EXTRA, LENGTH_BASE, LENGTH_EXTRA } from '@/lib/deflate/constants'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 import { literalMeaning } from '@/utils/format'
@@ -20,18 +22,27 @@ const props = defineProps<{
     | 'avc-token'
     | 'avc-total-zeros'
     | 'avc-run-before'
+    | 'aac-spectral'
+    | 'aac-scalefactor'
+  /** AAC spectral codebook number (1–11) for the vector/tuple meaning. */
+  codebook?: number
   highlightSymbol?: number
 }>()
 
 const filter = ref('')
-/** Row order: canonical (by code length, then symbol) or by symbol. */
+/** Row order: by code (length, then code value) or by symbol. */
 const sort = ref<'canonical' | 'symbol'>('canonical')
 
 const entries = computed(() => {
   const query = filter.value.trim()
-  let list = props.table.entries
+  let list = [...props.table.entries]
   if (sort.value === 'symbol') {
-    list = [...list].sort((a, b) => a.symbol - b.symbol)
+    list.sort((a, b) => a.symbol - b.symbol)
+  } else {
+    // Canonical order is code order: shorter codes first, then the
+    // numeric code value. Same-length codes are equal-width binary
+    // strings, so lexical order is numeric order.
+    list.sort((a, b) => a.codeLength - b.codeLength || (a.codeBinary < b.codeBinary ? -1 : a.codeBinary > b.codeBinary ? 1 : 0))
   }
   if (!query) return list
   return list.filter((e) => String(e.symbol).includes(query))
@@ -114,6 +125,17 @@ function meaning(symbol: number): string {
   if (props.alphabet === 'avc-run-before') {
     return `${symbol} zero${symbol === 1 ? '' : 's'} before the next coefficient in scan order`
   }
+  if (props.alphabet === 'aac-spectral') {
+    // The codeword decodes to a codebook index; that index maps to a
+    // vector code, which unpacks into the quantized tuple.
+    const cb = props.codebook ?? 1
+    const vector = AAC_SPECTRAL_VECTOR_CODES[cb - 1]?.[symbol] ?? 0
+    return `vector ${vector} → ${aacSpectralTuplePreview(cb, vector)}`
+  }
+  if (props.alphabet === 'aac-scalefactor') {
+    const delta = symbol - 60
+    return `scalefactor Δ ${delta >= 0 ? '+' : ''}${delta}`
+  }
   if (symbol < 16) return `write code length ${symbol}`
   if (symbol === 16) return 'copy previous length ×3–6'
   if (symbol === 17) return 'repeat zero ×3–10'
@@ -144,7 +166,7 @@ function meaning(symbol: number): string {
           class="rounded px-1.5 py-0.5 text-[10px]"
           :class="sort === 'canonical' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'"
           data-testid="huffman-sort-canonical"
-          title="Rows in canonical order: by code length, then symbol"
+          title="Rows in code order: by code length, then code value"
           @click="sort = 'canonical'"
         >
           by code
@@ -177,6 +199,7 @@ function meaning(symbol: number): string {
             v-for="entry in entries"
             :key="entry.symbol"
             :data-testid="`huffman-row-${entry.symbol}`"
+            :data-current-code="entry.symbol === highlightSymbol ? 'true' : undefined"
             class="border-t border-slate-800/60"
             :class="entry.symbol === highlightSymbol ? 'bg-sky-900/60' : 'hover:bg-slate-900'"
           >

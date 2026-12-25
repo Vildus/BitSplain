@@ -137,6 +137,41 @@ describe('AAC panels', () => {
 })
 
 
+  it('AAC code tables use the shared table: code order by default, symbol order on demand', async () => {
+    const { pinia, timeline } = setup()
+    goToStep(timeline, 'aac:spectral')
+    const blocks = mount(BlocksPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+
+    const spectral = blocks.find('[data-testid="aac-spectral-huffman-table"]')
+    expect(spectral.find('[data-testid="huffman-table"]').exists()).toBe(true)
+    const spectralRows = () => spectral.findAll('tbody tr')
+    const spectralLengths = () => spectralRows().map((r) => Number(r.findAll('td')[2]!.text()))
+    const spectralSymbols = () => spectralRows().map((r) => Number(r.findAll('td')[0]!.text()))
+    expect(spectralRows().length).toBeGreaterThan(1)
+    // Default: by code (length, then code value).
+    expect(spectralLengths()).toEqual([...spectralLengths()].sort((a, b) => a - b))
+    // The row for the code the timeline is on is marked and highlighted.
+    expect(spectral.find('[data-current-code="true"]').exists()).toBe(true)
+    expect(spectral.find('[data-current-code="true"]').classes()).toContain('bg-sky-900/60')
+    // Switch: by symbol.
+    await spectral.find('[data-testid="huffman-sort-symbol"]').trigger('click')
+    expect(spectralSymbols()).toEqual([...spectralSymbols()].sort((a, b) => a - b))
+
+    goToStep(timeline, 'aac:scalefactor')
+    await nextTick()
+    const scalefactor = blocks.find('[data-testid="aac-scalefactor-huffman-table"]')
+    expect(scalefactor.find('[data-testid="huffman-table"]').exists()).toBe(true)
+    const scalefactorRows = () => scalefactor.findAll('tbody tr')
+    const scalefactorLengths = () => scalefactorRows().map((r) => Number(r.findAll('td')[2]!.text()))
+    const scalefactorSymbols = () => scalefactorRows().map((r) => Number(r.findAll('td')[0]!.text()))
+    expect(scalefactorRows().length).toBeGreaterThan(1)
+    expect(scalefactorLengths()).toEqual([...scalefactorLengths()].sort((a, b) => a - b))
+    expect(scalefactor.find('[data-current-code="true"]').exists()).toBe(true)
+    await scalefactor.find('[data-testid="huffman-sort-symbol"]').trigger('click')
+    expect(scalefactorSymbols()).toEqual([...scalefactorSymbols()].sort((a, b) => a - b))
+  })
+
   it('a HE-AAC file fails visibly in the sidebar and Audio tab', async () => {
     const dir = ensureCorpus('aac-corpus', () => runScript('make-aac-corpus.py'))
     const bytes = new Uint8Array(readFileSync(join(dir, 'he-aac.aac')))

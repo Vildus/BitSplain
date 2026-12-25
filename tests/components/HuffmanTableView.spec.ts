@@ -26,6 +26,87 @@ describe('HuffmanTableView', () => {
     expect(wrapper.find('[data-testid="huffman-row-2"]').text()).toContain('11')
   })
 
+  it('defaults to code order and switches to symbol order', async () => {
+    // Entries arrive in symbol order; the default must still be code
+    // order (length, then code value), and the toggle must re-sort.
+    const unsorted: HuffmanTableInfo = {
+      entries: [
+        { symbol: 0, codeBinary: '10', codeLength: 2 },
+        { symbol: 1, codeBinary: '111', codeLength: 3 },
+        { symbol: 2, codeBinary: '0', codeLength: 1 },
+        { symbol: 3, codeBinary: '110', codeLength: 3 },
+      ],
+      symbolCount: 4,
+      complete: true,
+      empty: false,
+      alphabet: 'test',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: unsorted, alphabet: 'litlen' },
+    })
+    const order = () => wrapper.findAll('tbody tr').map((tr) => tr.attributes('data-testid'))
+    expect(order()).toEqual([
+      'huffman-row-2', // 0
+      'huffman-row-0', // 10
+      'huffman-row-3', // 110
+      'huffman-row-1', // 111
+    ])
+    await wrapper.find('[data-testid="huffman-sort-symbol"]').trigger('click')
+    expect(order()).toEqual([
+      'huffman-row-0',
+      'huffman-row-1',
+      'huffman-row-2',
+      'huffman-row-3',
+    ])
+    await wrapper.find('[data-testid="huffman-sort-canonical"]').trigger('click')
+    expect(order()).toEqual([
+      'huffman-row-2',
+      'huffman-row-0',
+      'huffman-row-3',
+      'huffman-row-1',
+    ])
+  })
+
+  it('renders AAC spectral vector/tuple meanings', () => {
+    const aacTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 0, codeBinary: '0', codeLength: 1 },
+        { symbol: 1, codeBinary: '111110001', codeLength: 9 },
+      ],
+      symbolCount: 2,
+      complete: true,
+      empty: false,
+      alphabet: 'AAC spectral codebook 1',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: aacTable, alphabet: 'aac-spectral', codebook: 1 },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('vector 0')
+    expect(wrapper.find('[data-testid="huffman-row-0"]').text()).toContain('[-1, -1, -1, -1]')
+    expect(wrapper.find('[data-testid="huffman-row-1"]').text()).toContain('vector 33088')
+    expect(wrapper.find('[data-testid="huffman-row-1"]').text()).toContain('[-1, -1, -1, 0]')
+  })
+
+  it('renders AAC scalefactor deltas', () => {
+    const aacTable: HuffmanTableInfo = {
+      entries: [
+        { symbol: 59, codeBinary: '0', codeLength: 1 },
+        { symbol: 60, codeBinary: '10', codeLength: 2 },
+        { symbol: 61, codeBinary: '11', codeLength: 2 },
+      ],
+      symbolCount: 3,
+      complete: true,
+      empty: false,
+      alphabet: 'AAC scalefactor',
+    }
+    const wrapper = mount(HuffmanTableView, {
+      props: { table: aacTable, alphabet: 'aac-scalefactor' },
+    })
+    expect(wrapper.find('[data-testid="huffman-row-59"]').text()).toContain('scalefactor Δ -1')
+    expect(wrapper.find('[data-testid="huffman-row-60"]').text()).toContain('scalefactor Δ +0')
+    expect(wrapper.find('[data-testid="huffman-row-61"]').text()).toContain('scalefactor Δ +1')
+  })
+
   it('renders literal/length meanings', () => {
     const litlenTable: HuffmanTableInfo = {
       entries: [

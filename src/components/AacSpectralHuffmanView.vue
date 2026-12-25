@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
+import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import {
   AAC_SPECTRAL_BITS,
   AAC_SPECTRAL_CODES,
   AAC_SPECTRAL_VECTOR_CODES,
 } from '@/lib/aac/tables'
-import { aacSpectralShape, aacSpectralTupleCompact, aacSpectralTuplePreview } from '@/lib/aac/aac-codebook-labels'
+import { aacSpectralShape, aacSpectralTupleCompact } from '@/lib/aac/aac-codebook-labels'
 import type { DecodeStep } from '@/lib/steps'
 import type { HuffmanTableInfo } from '@/lib/huffman'
 
@@ -27,7 +28,6 @@ const rows = computed(() => {
     code,
     codeLen: bits[symbol] ?? 0,
     vectorCode: vectors[symbol] ?? 0,
-    preview: aacSpectralTuplePreview(cb, vectors[symbol] ?? 0),
   }))
 })
 
@@ -54,10 +54,6 @@ const signNote = computed(() => {
   if (cb === 11) return 'nonzero components have sign bits; escape magnitudes follow when marked'
   return 'nonzero components have one sign bit each in the stream'
 })
-
-function isCurrent(row: { code: number; codeLen: number }): boolean {
-  return row.code === props.step.code && row.codeLen === props.step.codeLen
-}
 
 watch(
   () => [props.step.code, props.step.codeLen, props.step.codebook],
@@ -110,31 +106,12 @@ watch(
       <template v-if="step.escape"> · escape magnitude present</template>
       <template v-if="currentRow"> · vector {{ currentRow.vectorCode }}</template>
     </p>
-    <div v-if="part !== 'tree'" class="max-h-44 overflow-y-auto rounded-lg border border-slate-800">
-      <table class="w-full text-left font-mono text-[10px]">
-        <thead class="sticky top-0 bg-slate-950 text-[9px] uppercase tracking-wider text-slate-500">
-          <tr>
-            <th class="px-2 py-1">code</th>
-            <th class="px-2 py-1">len</th>
-            <th class="px-2 py-1">vector</th>
-            <th class="px-2 py-1">tuple</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="row in rows"
-            :key="row.symbol"
-            class="border-t border-slate-900"
-            :class="isCurrent(row) ? 'bg-sky-950 text-sky-200' : 'text-slate-400'"
-            :data-current-code="isCurrent(row) ? 'true' : undefined"
-          >
-            <td class="px-2 py-0.5">{{ row.code.toString(2).padStart(row.codeLen, '0') }}</td>
-            <td class="px-2 py-0.5">{{ row.codeLen }}</td>
-            <td class="px-2 py-0.5">{{ row.vectorCode }}</td>
-            <td class="px-2 py-0.5">{{ row.preview }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <HuffmanTableView
+      v-if="part !== 'tree'"
+      :table="tableInfo"
+      alphabet="aac-spectral"
+      :codebook="step.codebook"
+      :highlight-symbol="currentRow?.symbol"
+    />
   </div>
 </template>

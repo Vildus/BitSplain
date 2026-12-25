@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
+import HuffmanTableView from '@/components/HuffmanTableView.vue'
 import HuffmanTree from '@/components/HuffmanTree.vue'
 import { AAC_SCALEFACTOR_BITS, AAC_SCALEFACTOR_CODES } from '@/lib/aac/tables'
 import { aacScalefactorSymbolLabel } from '@/lib/aac/aac-codebook-labels'
@@ -18,7 +19,6 @@ const rows = computed(() =>
     symbol,
     code,
     codeLen: AAC_SCALEFACTOR_BITS[symbol] ?? 0,
-    delta: symbol - 60,
   })),
 )
 
@@ -39,10 +39,8 @@ const highlightCode = computed(() =>
 )
 const isNoisePreamble = computed(() => props.step.noisePreamble === true)
 
-function isCurrent(row: { code: number; codeLen: number }): boolean {
-  if (isNoisePreamble.value) return false
-  return row.code === props.step.code && row.codeLen === props.step.codeLen
-}
+/** The symbol the table should highlight (the 9-bit noise preamble has none). */
+const currentSymbol = computed(() => (isNoisePreamble.value ? undefined : props.step.symbol))
 
 watch(
   () => [props.step.code, props.step.codeLen, props.step.symbol],
@@ -78,7 +76,7 @@ watch(
       </template>
       <template v-else>
         The decoder walks the packed tree to a symbol; the symbol is a delta from the previous
-        scalefactor (symbol 60 means Δ 0). The highlighted path is the code just read.
+        scalefactor (symbol 60 means Δ 0). The highlighted path and table row are the code just read.
       </template>
     </p>
     <div v-if="part === 'tree'" class="flex flex-wrap items-baseline justify-between gap-2">
@@ -95,31 +93,11 @@ watch(
       scrollable
       :format-symbol="(symbol: number) => `${symbol}`"
     />
-    <div v-if="part !== 'tree'" class="max-h-40 overflow-y-auto rounded-lg border border-slate-800">
-      <table class="w-full text-left font-mono text-[10px]">
-        <thead class="sticky top-0 bg-slate-950 text-[9px] uppercase tracking-wider text-slate-500">
-          <tr>
-            <th class="px-2 py-1">code</th>
-            <th class="px-2 py-1">len</th>
-            <th class="px-2 py-1">symbol</th>
-            <th class="px-2 py-1">delta</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="row in rows"
-            :key="row.symbol"
-            class="border-t border-slate-900"
-            :class="isCurrent(row) ? 'bg-sky-950 text-sky-200' : 'text-slate-400'"
-            :data-current-code="isCurrent(row) ? 'true' : undefined"
-          >
-            <td class="px-2 py-0.5">{{ row.code.toString(2).padStart(row.codeLen, '0') }}</td>
-            <td class="px-2 py-0.5">{{ row.codeLen }}</td>
-            <td class="px-2 py-0.5">{{ row.symbol }}</td>
-            <td class="px-2 py-0.5">{{ row.delta >= 0 ? '+' : '' }}{{ row.delta }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <HuffmanTableView
+      v-if="part !== 'tree'"
+      :table="tableInfo"
+      alphabet="aac-scalefactor"
+      :highlight-symbol="currentSymbol"
+    />
   </div>
 </template>

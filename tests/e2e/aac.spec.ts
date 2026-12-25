@@ -47,6 +47,15 @@ test.describe('AAC audio', () => {
     const spectralTree = await page.getByTestId('aac-spectral-huffman-tree').boundingBox()
     expect(spectralTree!.y).toBeGreaterThan(spectralTable!.y + spectralTable!.height - 2)
     expect(spectralTree!.width).toBeGreaterThan(spectralTable!.width * 1.5)
+    // The standard shared table: code order by default, symbol order on demand.
+    const spectralTableView = page.getByTestId('aac-spectral-huffman-table')
+    await expect(spectralTableView.getByTestId('huffman-table')).toBeVisible()
+    await expect(spectralTableView.getByTestId('huffman-sort-canonical')).toHaveClass(/bg-sky-600/)
+    const spectralLengths = (await spectralTableView.locator('tbody tr td:nth-child(3)').allTextContents()).map(Number)
+    expect(spectralLengths).toEqual([...spectralLengths].sort((a, b) => a - b))
+    await spectralTableView.getByTestId('huffman-sort-symbol').click()
+    const spectralSymbols = (await spectralTableView.locator('tbody tr td:first-child').allTextContents()).map(Number)
+    expect(spectralSymbols).toEqual([...spectralSymbols].sort((a, b) => a - b))
 
     // Section data: a real band map with the current section outlined.
     await goToStep(page, "s?.type === 'aac:section'")
@@ -63,6 +72,14 @@ test.describe('AAC audio', () => {
     const scalefactorTree = await page.getByTestId('aac-scalefactor-huffman-tree').boundingBox()
     expect(scalefactorTree!.y).toBeGreaterThan(scalefactorTable!.y + scalefactorTable!.height - 2)
     expect(scalefactorTree!.width).toBeGreaterThan(scalefactorTable!.width * 1.5)
+    const scalefactorTableView = page.getByTestId('aac-scalefactor-huffman-table')
+    await expect(scalefactorTableView.getByTestId('huffman-table')).toBeVisible()
+    await expect(scalefactorTableView.getByTestId('huffman-sort-canonical')).toHaveClass(/bg-sky-600/)
+    const scalefactorLengths = (await scalefactorTableView.locator('tbody tr td:nth-child(3)').allTextContents()).map(Number)
+    expect(scalefactorLengths).toEqual([...scalefactorLengths].sort((a, b) => a - b))
+    await scalefactorTableView.getByTestId('huffman-sort-symbol').click()
+    const scalefactorSymbols = (await scalefactorTableView.locator('tbody tr td:first-child').allTextContents()).map(Number)
+    expect(scalefactorSymbols).toEqual([...scalefactorSymbols].sort((a, b) => a - b))
 
     await page.getByTestId('tab-spectrum').click()
     await expect(page.getByTestId('spectrum-panel')).toBeVisible()

@@ -295,6 +295,7 @@ The rules that were violated and must not be again:
 | An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags |
 | An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
+| A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
@@ -804,7 +805,10 @@ decision like these is made, append it here AND tell the user (§1.8).
     spectrum, pulse, TNS, stereo and synthesis. AAC's spectral and
     scalefactor codebooks use the shared `HuffmanTree` with the current
     path and row highlighted (dense codebooks scroll horizontally at
-    natural size). A long window is LABELLED "long window" — its raw
+    natural size), and the shared `HuffmanTableView` for the code table:
+    default by code, switchable to symbol order, with the AAC meaning
+    column mapping the codebook index to its vector/tuple (spectral) or
+    scalefactor delta. A long window is LABELLED "long window" — its raw
     group index 0 is never shown as a mysterious column; short groups
     say `g1 · windows 4–7` (the raw index is not the explanation).
     The Codes stage is a two-column grid: row 1 holds the code table
