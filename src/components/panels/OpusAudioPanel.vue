@@ -3,9 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { OVERLAP } from '@/lib/opus/celt/mdct'
+import type { CeltOverlapTrace } from '@/lib/opus/celt/frame'
+import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
+import MdctOverlapInspector from './MdctOverlapInspector.vue'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
 import { opusConfig } from '@/lib/opus/decode-packet'
-import { opusScopeCursorPacket } from '@/lib/opus/decode-pcm'
+import { decodeOpusPacketSteps, opusScopeCursorPacket, type OpusSegmentScope } from '@/lib/opus/decode-pcm'
 import {
   clampView,
   fitView,
@@ -199,8 +203,93 @@ const openPacketPosition = computed<number | null>(() => {
   return position
 })
 
+/** The overlap inspector's switch. The traces are computed on demand
+ *  for the open packet (replaying its segment from the entry snapshot),
+ *  never stored in the step log. */
+const showOverlap = ref(false)
+const overlapCache = new Map<number, CeltOverlapTrace[]>()
+watch(segment, () => overlapCache.clear())
+const openOverlaps = computed<CeltOverlapTrace[]>(() => {
+  const position = openPacketPosition.value
+  const seg = segment.value
+  const m = model.value
+  const d = decode.value
+  const bytes = fileStore.bytes
+  if (position == null || !seg || !m || !d || !bytes) return []
+  const cached = overlapCache.get(position)
+  if (cached) return cached
+  try {
+    const traces = decodeOpusPacketSteps(bytes, m.container, d, position).overlaps
+    overlapCache.set(position, traces)
+    return traces
+  } catch {
+    return []
+  }
+})
+const overlapLanes = computed<OverlapLaneTrace[]>(() =>
+  openOverlaps.value.map((trace) => ({
+    label: `ch ${trace.channel} · block ${trace.block}`,
+    previous: trace.previousContribution,
+    current: trace.currentContribution,
+    mixed: trace.mixed,
+    sampleRate: 48000,
+    leftContextStart: 0,
+    leftContextEnd: trace.mixed.length,
+    overlapStart: 0,
+    overlapEnd: trace.mixed.length,
+    note: 'The previous tail and the current folded head are windowed into the 120-sample overlap region (2.5 ms at 48 kHz). The next frame reuses this frame’s tail the same way — no future audio is mixed in.',
+  })),
+)
+const overlapFreshNote = computed(() => {
+  const seg = segment.value
+  const position = openPacketPosition.value
+  if (!seg || position == null || position !== seg.packetStart) return ''
+  if (seg.index === 0) return 'stream start — no previous frame'
+  if (seg.approximate) return 'fresh seek state — no left overlap (the previous tail is zero)'
+  return ''
+})
+
+interface FrameSpan {
+  mode: 'celt' | 'silk' | 'hybrid'
+  start: number
+  length: number
+}
+/** Per-frame sample spans within the active segment (for the overlap
+ *  shading and the boundary lines). */
+const frameSpans = computed<FrameSpan[]>(() => {
+  const seg = segment.value
+  if (!seg) return []
+  const cc = channels.value
+  const spans: FrameSpan[] = []
+  for (let pi = seg.packetStart; pi < seg.packetEnd; pi++) {
+    const entry = seg.perPacket[pi - seg.packetStart]
+    if (!entry) continue
+    let at = entry.sampleOffset - seg.sampleOffset
+    for (const frame of entry.frames) {
+      const length = frame.pcm.length / cc
+      spans.push({ mode: entry.mode, start: at, length })
+      at += length
+    }
+  }
+  return spans
+})
+
+/** How many CELT/hybrid frames of the cursor packet have reached their
+ *  final PCM synthesis step. CELT packets can carry several frames, so
+ *  the waveform fills frame by frame rather than packet by packet. */
+function celtPcmFramesDone(scope: OpusSegmentScope, localIndex: number, cursor: number): number {
+  const from = scope.packetStepIndex[localIndex] ?? 0
+  const to = Math.min(cursor, (scope.packetStepIndex[localIndex + 1] ?? scope.steps.length) - 1)
+  let frames = 0
+  for (let i = from; i <= to; i++) {
+    const step = scope.steps[i]
+    if (step?.type === 'celt:synthesis' && step.stage === 'pcm' && step.channel === 0) frames++
+  }
+  return frames
+}
+
 /** How many interchannel samples are "decoded" at the timeline cursor:
- *  when the timeline walks THIS segment's scope, only the packets up to
+ *  when the timeline walks THIS segment's scope, only the frames up to
  *  the cursor exist — the waveform fills in as the decode progresses. */
 const paintedSamples = computed(() => {
   const seg = segment.value
@@ -209,14 +298,25 @@ const paintedSamples = computed(() => {
   if (!scope || scope.segment !== seg) return Math.floor(seg.pcm.length / channels.value)
   const cursor = Math.min(timeline.current, scope.steps.length - 1)
   const packet = opusScopeCursorPacket(scope, cursor)
+  if (!packet) return 0
+  const entry = seg.perPacket[packet.localIndex]
+  if (!entry) return 0
   // The packet under the cursor is still being decoded — its audio is
   // NOT painted yet. It counts as decoded only once the timeline reaches
   // its last step (the PCM synthesis is the final act).
-  const finished = packet ? cursor >= scope.steps.length - 1 || cursor >= (scope.packetStepIndex[packet.localIndex + 1] ?? scope.steps.length) - 1 : false
-  const through = packet ? packet.localIndex + (finished ? 1 : 0) : 0
+  const finished =
+    cursor >= scope.steps.length - 1 ||
+    cursor >= (scope.packetStepIndex[packet.localIndex + 1] ?? scope.steps.length) - 1
   let samples = 0
-  for (let i = 0; i < through && i < seg.perPacket.length; i++) {
+  for (let i = 0; i < packet.localIndex && i < seg.perPacket.length; i++) {
     for (const frame of seg.perPacket[i]!.frames) samples += frame.pcm.length
+  }
+  if (finished || entry.mode === 'silk') {
+    for (const frame of entry.frames) samples += frame.pcm.length
+  } else {
+    // CELT/hybrid: paint each frame as its own PCM synthesis lands.
+    const done = Math.min(entry.frames.length, celtPcmFramesDone(scope, packet.localIndex, cursor))
+    for (let f = 0; f < done; f++) samples += entry.frames[f]!.pcm.length
   }
   return Math.floor(samples / channels.value)
 })
@@ -313,6 +413,30 @@ function drawWave(): void {
       }
     }
   }
+  // The MDCT overlap regions: the first OVERLAP samples of every
+  // CELT/hybrid frame mix the previous frame's tail with this frame's
+  // head. Shade them (clipped to what is actually decoded) so the
+  // left-context is visible instead of mysterious.
+  if (showOverlap.value) {
+    const paintedNow = paintedSamples.value
+    for (const span of frameSpans.value) {
+      if (span.mode === 'silk') continue
+      const start = Math.max(0, span.start)
+      const end = Math.min(span.start + span.length, span.start + OVERLAP, paintedNow)
+      if (end <= start) continue
+      const x0 = pixelOfSample(v, start, w)
+      const x1 = pixelOfSample(v, end, w)
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)'
+      ctx.fillRect(x0, 0, Math.max(1, x1 - x0), h)
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(x0 + 0.5, 0)
+      ctx.lineTo(x0 + 0.5, h)
+      ctx.stroke()
+    }
+  }
+
   // The undecoded remainder: a dim hatch (the decode will fill it in).
   const painted = paintedSamples.value
   if (painted < count) {
@@ -557,12 +681,11 @@ onBeforeUnmount(() => {
 
 // Static layers react to data/selection/view changes — NOT to timeline
 // steps (the playhead overlay handles those, cheaply).
-watch([decode, segment, view], redrawStatic)
+watch([decode, segment, view, showOverlap], redrawStatic)
 watch([currentPacket, paintedSamples, frameSpan], () => {
   drawWave()
   drawPlayhead()
 })
-
 // ---- hover ----
 
 function waveHover(event: PointerEvent): void {
@@ -854,6 +977,16 @@ function drawPlayheadFrame(): void {
       >
         {{ playing ? '❚❚ pause' : '▶ play segment' }}
       </button>
+      <button
+        type="button"
+        data-testid="opus-overlap-toggle"
+        class="rounded-lg border px-3 py-1 text-xs font-semibold transition-colors"
+        :class="showOverlap ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+        title="Shade the MDCT overlap regions and show the previous-tail + current-head decomposition"
+        @click="showOverlap = !showOverlap"
+      >
+        overlap
+      </button>
     </header>
 
     <div class="relative min-h-[160px] flex-1">
@@ -957,5 +1090,15 @@ function drawPlayheadFrame(): void {
         </div>
       </div>
     </section>
+
+    <MdctOverlapInspector
+      v-if="showOverlap"
+      :traces="overlapLanes"
+      :note="overlapFreshNote"
+      testid="opus-overlap-inspector"
+      :empty-text="openFrames?.mode === 'silk'
+        ? 'SILK has no MDCT overlap — its continuity comes from LPC/LTP prediction and the resampler history.'
+        : 'No MDCT overlap trace for this packet.'"
+    />
   </div>
 </template>

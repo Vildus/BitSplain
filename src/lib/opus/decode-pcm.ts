@@ -13,7 +13,7 @@
 import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
 import type { DecodeStep } from '../steps'
 import { opusMappingSupportError, type OpusContainer, type OpusPacketInfo } from './decode-opus'
-import { decodeCeltFrame, CeltStreamState, type CeltFrameResult } from './celt/frame'
+import { decodeCeltFrame, CeltStreamState, type CeltFrameResult, type CeltOverlapTrace } from './celt/frame'
 import { decodeSilkPayload, type SilkFrameResult } from './silk/frame'
 import { decodeHybridPayload } from './silk/hybrid'
 import { SilkStreamState } from './silk/state'
@@ -385,6 +385,9 @@ export interface OpusPacketDecode {
   steps: DecodeStep[]
   /** The frame results (PCM, energies, norms, collapse masks). */
   frames: CeltFrameResult[]
+  /** The target packet's MDCT overlap decomposition (the Audio tab's
+   *  three-lane inspector): previous tail, current head, mixed output. */
+  overlaps: CeltOverlapTrace[]
 }
 
 /** A segment as the timeline scope: every packet's steps, in order. */
@@ -555,6 +558,7 @@ export function decodeOpusPacketSteps(
   const silkState = segment.silkEntryState.clone()
   const steps: DecodeStep[] = []
   const frames: CeltFrameResult[] = []
+  const overlaps: CeltOverlapTrace[] = []
   const packets = container.audioPackets
   let prevMode: 'silk' | 'hybrid' | 'celt' | null = null
   let prevRedundancy = false
@@ -580,6 +584,7 @@ export function decodeOpusPacketSteps(
       const gen = decodeHybridPayload(
         bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
         toc.bandwidth, packet.index - 2, silkState, state, priorMode, priorRedundancy, resetForMode,
+        p === position ? overlaps : undefined,
       )
       let next = gen.next()
       while (!next.done) {
@@ -623,7 +628,10 @@ export function decodeOpusPacketSteps(
     const lm = lmOf(toc.frameDurationMs)
     for (const frame of toc.frames) {
       if (lm < 0 || !frame.present || frame.end <= frame.start) continue
-      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
+      const gen = decodeCeltFrame(
+        bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2,
+        { overlapTrace: p === position ? overlaps : undefined },
+      )
       let next = gen.next()
       while (!next.done) {
         if (p === position) steps.push(next.value)
@@ -632,7 +640,7 @@ export function decodeOpusPacketSteps(
       if (p === position) frames.push(next.value)
     }
   }
-  return { steps, frames }
+  return { steps, frames, overlaps }
 }
 
 /**

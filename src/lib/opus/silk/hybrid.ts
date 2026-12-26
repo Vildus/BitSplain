@@ -16,6 +16,7 @@ import { EcDecoder } from '../ec'
 import {
   decodeCeltFrame,
   type CeltFrameResult,
+  type CeltOverlapTrace,
   type CeltStreamState,
 } from '../celt/frame'
 import { decodeSilkPayload, type SilkFrameResult } from './frame'
@@ -63,6 +64,9 @@ export function* decodeHybridPayload(
    *  redundant frame must decode with the OLD CELT state, so the
    *  reset happens here, after it and before the main frame. */
   resetForMode = false,
+  /** Collect the CELT MDCT overlap decomposition (the Audio tab's
+   *  overlap inspector) for the frames decoded here. */
+  overlapTrace?: CeltOverlapTrace[],
 ): Generator<DecodeStep, HybridPayloadResult> {
   // One range coder for the whole payload — SILK first.
   const dec = new EcDecoder(bytes, start, end, packetIndex, 'silk')
@@ -125,6 +129,7 @@ export function* decodeHybridPayload(
   if (redundancy === 1 && celtToSilk === 1 && lm >= 0) {
     const redGen = decodeCeltFrame(
       bytes, end - redundancyBytes, end, 1, channels, celtEnd, celtState, packetIndex,
+      { overlapTrace },
     )
     let red = redGen.next()
     while (!red.done) {
@@ -141,7 +146,7 @@ export function* decodeHybridPayload(
   if (lm >= 0) {
     const gen = decodeCeltFrame(
       bytes, start, end - redundancyBytes, lm, channels, celtEnd, celtState, packetIndex,
-      { dec, start: 17, accumulate: silkAudio },
+      { dec, start: 17, accumulate: silkAudio, overlapTrace },
     )
     let next = gen.next()
     while (!next.done) {
@@ -162,6 +167,7 @@ export function* decodeHybridPayload(
     celtState.reset()
     const redGen = decodeCeltFrame(
       bytes, end - redundancyBytes, end, 1, channels, celtEnd, celtState, packetIndex,
+      { overlapTrace },
     )
     let red = redGen.next()
     while (!red.done) {

@@ -134,4 +134,35 @@ test.describe('Ogg Opus audio', () => {
     expect(after.packets).toBeGreaterThan(20)
     expect(after.approximate).toBe(true)
   })
+
+  test('the overlap inspector shows the CELT previous tail, current head and mix', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-opus-tone').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+    await expect(page.getByTestId('opus-audio-panel')).toBeVisible()
+
+    // Open a CELT packet's decode from the energy map.
+    await page.getByTestId('opus-energy-map').click({ position: { x: 40, y: 100 } })
+    await expect(page.getByTestId('step-description')).toContainText('TOC')
+    await page.getByTestId('opus-overlap-toggle').click()
+    const inspector = page.getByTestId('opus-overlap-inspector')
+    await expect(inspector).toBeVisible()
+    await expect(inspector).toContainText('previous tail (A)')
+    await expect(inspector).toContainText('mixed (A+B)')
+    await expect(inspector).toContainText('no future audio is mixed in')
+    await page.waitForTimeout(200)
+    const ink = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="opus-overlap-inspector-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        if (r > 40 || g > 60 || b > 80) lit++
+      }
+      return lit
+    })
+    expect(ink).toBeGreaterThan(50)
+  })
 })

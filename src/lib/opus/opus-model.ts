@@ -6,7 +6,7 @@
 import type { DecodeStep } from '../steps'
 import { opusMappingSupportError, type OpusHeadInfo, parseOpusContainer, type OpusContainer } from './decode-opus'
 import { opusConfig, parseOpusPacket, type OpusPacketToc } from './decode-packet'
-import type { CeltFrameResult } from './celt/frame'
+import type { CeltFrameResult, CeltOverlapTrace } from './celt/frame'
 
 export interface OpusFileModel {
   kind: 'opus'
@@ -27,6 +27,8 @@ export interface OpusPacketModel {
   toc: OpusPacketToc | null
   /** The threaded CELT frame results, when decoded (PCM, energies, norms). */
   frames: CeltFrameResult[]
+  /** The target packet's MDCT overlap decomposition, when decoded. */
+  overlaps?: CeltOverlapTrace[]
   error?: string
 }
 
@@ -218,7 +220,7 @@ export function openOpusPacket(
   bytes: Uint8Array,
   model: OpusFileModel,
   packetIndex: number,
-  decoded?: { steps: DecodeStep[]; frames: CeltFrameResult[] },
+  decoded?: { steps: DecodeStep[]; frames: CeltFrameResult[]; overlaps?: CeltOverlapTrace[] },
 ): OpusPacketModel | null {
   const packets = model.container.audioPackets
   if (packets.length === 0) return null
@@ -265,6 +267,7 @@ export function openOpusPacket(
     steps,
     toc: result.toc,
     frames: decoded?.frames ?? [],
+    overlaps: decoded?.overlaps,
     error,
   }
   let map = packetCache.get(model)

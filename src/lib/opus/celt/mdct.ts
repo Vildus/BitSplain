@@ -96,11 +96,28 @@ function fftInPlace(re: number[], im: number[]): void {
   }
 }
 
+/** The overlap-add decomposition of one MDCT block, for the UI's
+ *  three-lane inspector. `previous` and `current` are the 60-sample
+ *  inputs as the TDAC uses them (the current head is in the folded
+ *  order the butterfly produces); `mixed` is the 120-sample result. */
+export interface MdctOverlapTrace {
+  previous: Float64Array
+  current: Float64Array
+  mixed: Float64Array
+  /** The windowed contribution of each input to `mixed` — the
+   *  inspector's A and B lanes (previous + current = mixed). */
+  previousContribution: Float64Array
+  currentContribution: Float64Array
+}
+
 /**
  * clt_mdct_backward: `in` holds N2 (the frame's MDCT coefficients,
  * stride-spaced when transient), `out` receives overlap/2 + N2
  * samples (the first `overlap` overlapped with the previous frame's
  * tail that must already be in out[0..overlap/2)).
+ *
+ * When `trace` is supplied, the TDAC's two inputs and its mixed
+ * output are copied into it — the overlap inspector's A, B and A+B.
  */
 export function cltMdctBackward(
   input: number[],
@@ -108,6 +125,7 @@ export function cltMdctBackward(
   out: Float64Array,
   shift: number,
   stride: number,
+  trace?: MdctOverlapTrace,
 ): void {
   let n = MDCT_N
   let trig = trigOffset(shift)
@@ -177,12 +195,33 @@ export function cltMdctBackward(
   }
 
   // ---- TDAC mirror + windowing + overlap-add ----
+  if (trace) {
+    // The two inputs as the butterfly sees them: the previous
+    // frame/block's tail (out[0..59]) and the current head in the
+    // folded order the loop reads (out[119..60]).
+    trace.previous = new Float64Array(out.subarray(0, OVERLAP / 2))
+    trace.current = new Float64Array(OVERLAP / 2)
+    for (let i = 0; i < OVERLAP / 2; i++) trace.current[i] = out[OVERLAP - 1 - i]!
+  }
   {
     for (let i = 0; i < OVERLAP / 2; i++) {
       const x1 = out[OVERLAP - 1 - i]!
       const x2 = out[i]!
       out[i] = x2 * window120[OVERLAP - 1 - i]! - x1 * window120[i]!
       out[OVERLAP - 1 - i] = x2 * window120[i]! + x1 * window120[OVERLAP - 1 - i]!
+    }
+  }
+  if (trace) {
+    trace.mixed = new Float64Array(out.subarray(0, OVERLAP))
+    trace.previousContribution = new Float64Array(OVERLAP)
+    trace.currentContribution = new Float64Array(OVERLAP)
+    for (let i = 0; i < OVERLAP / 2; i++) {
+      const a = trace.previous[i]!
+      const b = trace.current[i]!
+      trace.previousContribution[i] = a * window120[OVERLAP - 1 - i]!
+      trace.previousContribution[OVERLAP - 1 - i] = a * window120[i]!
+      trace.currentContribution[i] = -b * window120[i]!
+      trace.currentContribution[OVERLAP - 1 - i] = b * window120[OVERLAP - 1 - i]!
     }
   }
 }

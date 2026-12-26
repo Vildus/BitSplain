@@ -13,12 +13,19 @@ import { NB_EBANDS, window120 } from './tables'
 import { decodeCeltOpening, type CeltEnergyState } from './opening'
 import { antiCollapse, denormaliseBands, quantAllBands } from './bands'
 import { BITRES } from './rate'
-import { OVERLAP, SHORT_MDCT_SIZE, cltMdctBackward } from './mdct'
+import { OVERLAP, SHORT_MDCT_SIZE, cltMdctBackward, type MdctOverlapTrace } from './mdct'
 
 const DECODE_BUFFER_SIZE = 2048
 const COMBFILTER_MINPERIOD = 15
 /** The 48 kHz mode's de-emphasis coefficient (static_modes_float.h). */
 const PREEMPH = 0.8500061
+
+/** One MDCT block's overlap decomposition, tagged with its channel and
+ *  block index (transient frames have several blocks). */
+export interface CeltOverlapTrace extends MdctOverlapTrace {
+  channel: number
+  block: number
+}
 
 /** The gains table for the three postfilter tapsets (celt.c). */
 const PF_GAINS = [
@@ -208,6 +215,34 @@ export interface CeltFrameOptions {
   start?: number
   /** Existing interleaved PCM to add into (hybrid accumulation). */
   accumulate?: number[]
+  /** Collect the TDAC overlap decomposition per channel/block (the
+   *  Audio tab's overlap inspector). Omitted on the audio-decode path. */
+  overlapTrace?: CeltOverlapTrace[]
+}
+
+/** One MDCT block, optionally recording its overlap decomposition. */
+function mdctBlock(
+  freq: number[],
+  blk: number,
+  out: Float64Array,
+  shift: number,
+  b: number,
+  channel: number,
+  options: CeltFrameOptions,
+): void {
+  if (!options.overlapTrace) {
+    cltMdctBackward(freq, blk, out, shift, b)
+    return
+  }
+  const trace: MdctOverlapTrace = {
+    previous: new Float64Array(),
+    current: new Float64Array(),
+    mixed: new Float64Array(),
+    previousContribution: new Float64Array(),
+    currentContribution: new Float64Array(),
+  }
+  cltMdctBackward(freq, blk, out, shift, b, trace)
+  options.overlapTrace.push({ channel, block: blk, ...trace })
 }
 
 export function* decodeCeltFrame(
@@ -351,7 +386,7 @@ export function* decodeCeltFrame(
     yield emitSyn('denormalise', 0, freq)
     for (let ch = 0; ch < cc; ch++) {
       for (let blk = 0; blk < b; blk++) {
-        cltMdctBackward(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b)
+        mdctBlock(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b, ch, options)
       }
       yield emitSyn('imdct', ch, Array.from(outSyn[ch]!.subarray(0, n)))
     }
@@ -363,7 +398,7 @@ export function* decodeCeltFrame(
     for (let i = 0; i < n; i++) freq[i] = (freq[i]! + freq2[i]!) / 2
     yield emitSyn('denormalise', 0, freq)
     for (let blk = 0; blk < b; blk++) {
-      cltMdctBackward(freq, blk, outSyn[0]!.subarray(nb * blk), shift, b)
+      mdctBlock(freq, blk, outSyn[0]!.subarray(nb * blk), shift, b, 0, options)
     }
     yield emitSyn('imdct', 0, Array.from(outSyn[0]!.subarray(0, n)))
   } else {
@@ -373,7 +408,7 @@ export function* decodeCeltFrame(
       )
       yield emitSyn('denormalise', ch, freq)
       for (let blk = 0; blk < b; blk++) {
-        cltMdctBackward(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b)
+        mdctBlock(freq, blk, outSyn[ch]!.subarray(nb * blk), shift, b, ch, options)
       }
       yield emitSyn('imdct', ch, Array.from(outSyn[ch]!.subarray(0, n)))
     }
