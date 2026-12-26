@@ -194,7 +194,13 @@ export function decodeOpusSegment(
   const end = Math.min(start + size, packets.length)
 
   const adjacent = index === decode.lastSegment + 1
-  const entryState = index === 0 ? new CeltStreamState(decode.channels) : decode.state.clone()
+  // A non-adjacent segment is a SEEK: it must start from a fresh
+  // state, not from whatever segment happened to decode last (that
+  // leaked an unrelated overlap tail and energy history into the
+  // first packet). SILK already did this; CELT now matches. Adjacent
+  // segments still thread the previous segment's exit state exactly.
+  const entryState =
+    index === 0 || !adjacent ? new CeltStreamState(decode.channels) : decode.state.clone()
   const silkEntryState =
     index === 0 || !adjacent
       ? new SilkStreamState(decode.channels)
