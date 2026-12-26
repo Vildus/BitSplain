@@ -335,7 +335,7 @@ The rules that were violated and must not be again:
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
-| An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 lanes are the exact subband-domain IMDCT with the QMF history named separately, never a fake PCM-domain split |
+| An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3 outline previous/current frames instead of tinting the scope |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
@@ -608,14 +608,20 @@ decision like these is made, append it here AND tell the user (§1.8).
   - AAC runs a second, saved-tail-free synthesis through the linear
     filterbank and subtracts it (previous = actual − current), so the
     decomposition is exact for long, short and transition windows.
-    Only the small per-frame region metadata (`overlapRegions` on
-    `AacFrameModel`, derived from the previous/current window-sequence
-    pair) lives on the segment model, for the waveform overlay.
-  - MP3 runs the same current-only subtraction around the IMDCT with a
-    zero overlap state, in the SUBBAND domain (32 × 18 samples per
-    granule-channel; short blocks pack three 6-sample IMDCTs). The
-    polyphase QMF filterbank has its own history, so the lanes and the
-    overlay explicitly say they are not a PCM-domain A+B split.
+    The waveform overlay OUTLINES the previous frame (amber) and the
+    current frame (sky) — it never tints the scope (a long-to-long
+    overlap spans the whole frame, and a fill would paint everything).
+    A frame with no previous energy (the stream start) has no region
+    bands in the inspector either.
+  - MP3 has TWO explicit views. The PCM view runs the current-only
+    IMDCT through the SAME polyphase QMF history and subtracts the
+    integer PCM (previous + current = mixed exactly, and mixed IS the
+    waveform). The IMDCT view shows ONE 18-sample subband at a time
+    (32 × 18 per granule-channel; short blocks pack three 6-sample
+    IMDCTs), auto-picking the first subband with energy — never 32
+    subbands concatenated as if they were a time signal, which made
+    both lanes look tail-masked and mostly flat. The QMF history is
+    named in both views, never implied to be absent.
   - Opus CELT traces the 120-sample TDAC at 48 kHz and records the
     windowed contributions alongside the raw tail/head. Its waveform
     paints PER FRAME (CELT packets can carry several frames), matching
@@ -1203,3 +1209,19 @@ decision like these is made, append it here AND tell the user (§1.8).
   one) — map trace sections to frames accordingly, and never trust a
   comparison probe without re-checking its own oracle offsets (an
   offset bug once manufactured a whole phantom Cr mismatch).
+- **A flattened decoded-packet index is not a global packet position
+  after a sparse seek.** The Opus panel looked up the open packet by
+  indexing the flattened decoded-segment packets; once segments 0 and
+  5 were decoded, every packet in segment 5 (100–119) resolved to 39
+  and the overlap inspector was always empty. Resolve packet positions
+  from the OPEN SCOPE's `packetStepIndex` (plus `segment.packetStart`)
+  or a binary search over the container's sorted packet table; a flat
+  index is only valid for the contiguous prefix. The same mapping
+  feeds the energy-map marker and hover — one helper, not three
+  copies.
+- **Never spread a tag/comment buffer into `String.fromCharCode`.** A
+  real Opus file carried a 2.88 MB `METADATA_BLOCK_PICTURE` comment;
+  the spread threw "too many function arguments" and the whole file
+  failed to open. Convert in bounded chunks (and remember other
+  tag/comment paths have the same shape). The corpus fixture
+  `tags-large-comment.opus` pins it.

@@ -118,12 +118,17 @@ region. The traces are computed on demand for the open frame/packet by
 replaying its decode, so the step log carries no extra per-frame arrays.
 
 - AAC derives the previous share with a second, saved-tail-free synthesis
-  (the filterbank is linear), and the segment model keeps only the small
-  per-frame region metadata for the waveform overlay.
-- MP3 shows the exact IMDCT decomposition in the **subband domain** (32
-  subbands × 18 samples, short blocks packing three 6-sample IMDCTs). The
-  polyphase QMF filterbank has its own history, so the lanes deliberately do
-  not claim to be a PCM-domain A+B split.
+  (the filterbank is linear). The waveform outlines the previous frame
+  (amber) and the current frame (sky) instead of tinting the scope — a
+  long-to-long overlap spans the whole frame, so a fill would paint
+  everything.
+- MP3 has two explicit views. **PCM** runs the current-only IMDCT through
+  the same polyphase QMF history and subtracts the integer PCM, so A + B is
+  the mixed waveform exactly. **IMDCT subband** shows one 18-sample subband
+  at a time (32 × 18 per granule-channel; short blocks pack three 6-sample
+  IMDCTs), auto-picking the first subband with energy. The QMF history is
+  named in both views; 32 subbands are never drawn as if they were one
+  time-domain signal.
 - Opus CELT shows the 120-sample TDAC region at 48 kHz. Adjacent packets
   thread the previous CELT state exactly; a non-adjacent segment seek starts
   from a fresh state, so its first packet's previous-tail lane is honestly
