@@ -1,11 +1,16 @@
 /**
  * Generates the built-in sample files into `public/samples/` — real
- * files with real extensions, served as static assets and fetched
- * over HTTP when a sample is selected.
+ * files with real extensions for every supported format family,
+ * served as static assets and fetched over HTTP when a sample is
+ * selected. The generators are the reference tools themselves: node
+ * zlib, Python zipfile/PIL, the zstd/xz/bzip2/lz4/flac/7z CLIs,
+ * cwebp/anim_dump, ffmpeg/libopus/libmp3lame, and hand-crafted
+ * containers where the shape matters (streamed ZIP, full gzip header).
  *
- * gzip samples are produced with node's zlib; the mixed zip sample with
- * Python's zipfile (an independent implementation); the streamed zip
- * (data-descriptor entry) is hand-crafted per the PKWARE APPNOTE.
+ * `src/samples.ts` is the registry: id → file name plus the picker
+ * metadata (group, title, description, tags). This script cross-checks
+ * both sides — every generated id must be registered and every
+ * registered id must be generated.
  *
  * Freeze policy: the committed bytes are CANONICAL. This script only
  * ever creates MISSING files (a new sample id, a fresh clone) — it

@@ -6,6 +6,16 @@ active tab fills the remaining space.
 
 [← Back to README](../README.md)
 
+## The sample picker
+
+The loader's sample picker is a single-select category filter. `all` is
+leftmost and selected by default; the other chips are the five broad
+groups — gzip & DEFLATE, archives, images, audio and video. Exactly one
+chip is highlighted at a time, and clicking the selected chip does
+nothing (there is no auto mode and no toggle-unpin). Sample cards keep
+their format/variant titles, short descriptions and tags; the IDs and
+file names are stable because tests reference them.
+
 ## The timeline
 
 Every decoder decision is a step. The timeline shows the steps for the

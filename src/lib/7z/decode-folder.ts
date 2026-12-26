@@ -4,9 +4,10 @@
  * pack stream's real file bytes). Then verify the folder CRC and each
  * file substream's CRC.
  *
- * Scope: single-coder folders with LZMA (0x030101), LZMA2 (0x21) or
- * Copy (0x00). Multi-coder chains and other methods are rejected with
- * the method ID named.
+ * Scope: one decompressor coder — LZMA (0x030101), LZMA2 (0x21) or
+ * Copy (0x00) — optionally followed by conversion filters (Delta and
+ * the BCJ family). Arbitrary coder chains (BCJ2, PPMd, Deflate,
+ * BZip2, AES, …) are rejected with the method ID named.
  */
 import type { DecodeStep } from '../steps'
 import { Crc32 } from '../crc32'

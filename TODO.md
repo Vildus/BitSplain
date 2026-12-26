@@ -396,11 +396,12 @@ clear error naming the filter ID.
   opening frame N walks back to the nearest cached frame and re-decodes
   the gap via the lightweight indices-only path (no step logs), so the
   LRU holds only frames you actually opened plus frame 0.
-- **7z multi-coder folders are rejected** (BCJ+LZMA chains, BCJ2,
-  PPMd, Deflate/BZip2-in-7z, AES) with the method ID named — the
-  single-coder LZMA/LZMA2/Copy scope covers the CLI's default and
-  explicit `-m0=lzma/lzma2` archives. Folder output is whole-folder:
-  the Output tab shows the folder's bytes, not per-file scopes.
+- **7z conversion-filter chains are supported** — one decompressor
+  (LZMA, LZMA2 or Copy) followed by Delta/BCJ filters, as in the
+  `7z-bcj` sample. Arbitrary multi-coder folders (BCJ2, PPMd,
+  Deflate/BZip2-in-7z, AES) are rejected with the method ID named.
+  Folder output is whole-folder: the Output tab shows the folder's
+  bytes, not per-file scopes.
 - **7z decoded-header steps anchor to the pack stream** — fields parsed
   out of the encoded end header have no literal bytes in the file, so
   their bit ranges point at the compressed bytes that produced them.

@@ -176,6 +176,16 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   macroblock index): when the subject moves elsewhere the pin
   releases, and a new scope (sample, file) clears it outright — a pin
   on an object it no longer belongs to would be a lie.
+- **Sample-picker chips:** the loader's sample picker is a
+  single-select category filter, not a follow/pin selector: `all` is
+  leftmost and selected by default, then the five broad groups (gzip &
+  DEFLATE, archives, images, audio, video). Only the selected chip is
+  highlighted (full sky fill); idle chips keep a slate outline; clicking
+  the selected chip does nothing (no toggle-unpin, no auto mode). Chips
+  are `rounded-full` with permanent borders. Sample ids and file names
+  are stable (tests reference them); metadata lives in `src/samples.ts`
+  with a group, a short description and tags, and the picker shows one
+  group or all of them.
 - **Colors:** active toggle = `bg-sky-600 text-white`; pipeline-view chips =
   `border-sky-500 bg-sky-950/40 text-sky-200` on
   `rounded border px-2 py-0.5 text-[11px]`; idle =

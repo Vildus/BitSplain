@@ -95,9 +95,10 @@ object type named. The important boundaries:
   Truncated files zero-fill and are flagged in the UI.
 - **xz:** IA-64 BCJ (filter `0x06`) is not implemented; the other delta/BCJ
   filters are.
-- **7z:** multi-coder folders (BCJ+LZMA chains, BCJ2, PPMd,
-  Deflate/BZip2-in-7z, AES) are rejected with the method ID named. Folder
-  output is shown whole, not as per-file scopes.
+- **7z:** one decompressor (LZMA, LZMA2 or Copy) may be followed by
+  Delta/BCJ conversion filters; arbitrary coder chains (BCJ2, PPMd,
+  Deflate/BZip2-in-7z, AES) are rejected with the method ID named.
+  Folder output is shown whole, not as per-file scopes.
 - **ZIP:** PPMd (method 98), Deflate64 (9) and encrypted entries are
   rejected. Multi-frame zstd entries decode but have no oracle fixture.
 - **AVC:** MMCO 2/3/5/6 long-term reference marking and MBAFF/field pictures
