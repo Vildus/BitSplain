@@ -109,6 +109,27 @@ The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
 `main_data_begin`, and strips showing exactly which earlier bytes each frame
 borrowed.
 
+The **overlap inspector** (the Audio tab's `overlap` toggle on AAC, MP3 and
+Opus) opens the MDCT overlap-add that every one of those codecs performs
+between adjacent frames. Three lanes show the previous frame's windowed
+contribution (A), the current frame's contribution (B), and the mixed output
+(A+B), with bands for the left-context region and the genuine windowed-overlap
+region. The traces are computed on demand for the open frame/packet by
+replaying its decode, so the step log carries no extra per-frame arrays.
+
+- AAC derives the previous share with a second, saved-tail-free synthesis
+  (the filterbank is linear), and the segment model keeps only the small
+  per-frame region metadata for the waveform overlay.
+- MP3 shows the exact IMDCT decomposition in the **subband domain** (32
+  subbands × 18 samples, short blocks packing three 6-sample IMDCTs). The
+  polyphase QMF filterbank has its own history, so the lanes deliberately do
+  not claim to be a PCM-domain A+B split.
+- Opus CELT shows the 120-sample TDAC region at 48 kHz. Adjacent packets
+  thread the previous CELT state exactly; a non-adjacent segment seek starts
+  from a fresh state, so its first packet's previous-tail lane is honestly
+  zero (and the inspector says so). CELT packets paint the waveform frame by
+  frame as each frame's PCM synthesis lands.
+
 ## Video views
 
 Video containers are track-first. Opening a sample decodes that picture with

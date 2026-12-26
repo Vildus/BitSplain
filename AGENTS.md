@@ -335,6 +335,7 @@ The rules that were violated and must not be again:
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
+| An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 lanes are the exact subband-domain IMDCT with the QMF history named separately, never a fake PCM-domain split |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
@@ -593,6 +594,40 @@ decision like these is made, append it here AND tell the user (§1.8).
   `mcChromaBlock` for every phase on both planes; the Motion tab
   renders Cb and Cr tap grids beside the luma derivation. The
   old "not unfolded here yet" line is gone.
+
+- **The MDCT overlap inspector is shared, on-demand, and honest about
+  its domain:** AAC, MP3 and Opus all mix the previous frame/packet's
+  tail into the current output, and the Audio tab's `overlap` toggle
+  opens the same `MdctOverlapInspector` for all three — previous tail
+  (A), current head (B), and the mixed output (A+B), with bands for the
+  left-context region and the genuine windowed-overlap region. The
+  lanes are CONTRIBUTIONS (windowed A + windowed B = mixed exactly),
+  not redrawings of raw waveform. Traces are computed on demand for
+  the open frame/packet by replaying its decode — never stored as
+  per-step arrays (the step-log diet):
+  - AAC runs a second, saved-tail-free synthesis through the linear
+    filterbank and subtracts it (previous = actual − current), so the
+    decomposition is exact for long, short and transition windows.
+    Only the small per-frame region metadata (`overlapRegions` on
+    `AacFrameModel`, derived from the previous/current window-sequence
+    pair) lives on the segment model, for the waveform overlay.
+  - MP3 runs the same current-only subtraction around the IMDCT with a
+    zero overlap state, in the SUBBAND domain (32 × 18 samples per
+    granule-channel; short blocks pack three 6-sample IMDCTs). The
+    polyphase QMF filterbank has its own history, so the lanes and the
+    overlay explicitly say they are not a PCM-domain A+B split.
+  - Opus CELT traces the 120-sample TDAC at 48 kHz and records the
+    windowed contributions alongside the raw tail/head. Its waveform
+    paints PER FRAME (CELT packets can carry several frames), matching
+    AAC/MP3's per-synthesis-step progressive fill.
+  Non-adjacent Opus segment seeks start from a FRESH `CeltStreamState`
+  (the old clone leaked the last decoded segment's overlap tail into
+  the first packet, contradicting the `approximate` badge); adjacent
+  segments still thread the previous exit state exactly, and the
+  inspector shows the zero previous-tail lane on a fresh seek. AAC/MP3
+  segment opens reconstruct their state silently, so their left overlap
+  is exact — the inspector notes that instead of showing a false fresh
+  badge.
 
 - **The Motion tab's sub-block selection is a PIN, never a hover
   memory (the mid-read collapse):** the interpolation derivation
