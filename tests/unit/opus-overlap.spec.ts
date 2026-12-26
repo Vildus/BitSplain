@@ -13,6 +13,9 @@ import { decodeOpus, openOpusPacket } from '@/lib/opus/opus-model'
 import {
   decodeOpusPacketSteps,
   decodeOpusSegment,
+  decodeOpusSegmentSteps,
+  opusPacketPositionAtByte,
+  opusScopePacketPosition,
   startOpusStreamDecode,
 } from '@/lib/opus/decode-pcm'
 import { window120 } from '@/lib/opus/celt/tables'
@@ -27,6 +30,28 @@ function openThreaded(bytes: Uint8Array, model: ReturnType<typeof decodeOpus>, p
 }
 
 describe('CELT overlap decomposition', () => {
+  it('resolves global packet positions after sparse segment seeks', () => {
+    const bytes = new Uint8Array(readFileSync(join(corpusDir, 'long-mono.opus')))
+    const model = decodeOpus(bytes, 'tone.opus')
+    const decode = startOpusStreamDecode(model.container)
+    decodeOpusSegment(decode, bytes, model.container, 0, 20)
+    decodeOpusSegment(decode, bytes, model.container, 5, 20)
+
+    // The flattened decoded-packet index is NOT a global position:
+    // segment 5 starts at packet 100, not 20.
+    const scope = decodeOpusSegmentSteps(decode, bytes, model.container, 5)!
+    expect(scope.segment.packetStart).toBe(100)
+    expect(opusScopePacketPosition(scope, scope.packetStepIndex[1]!)).toBe(101)
+    expect(
+      opusPacketPositionAtByte(model.container, model.container.audioPackets[105]!.start),
+    ).toBe(105)
+
+    // The traces for that later packet are real, not the empty list the
+    // panel used to show.
+    const packet = decodeOpusPacketSteps(bytes, model.container, decode, 105)
+    expect(packet.overlaps.length).toBeGreaterThan(0)
+  })
+
   it('a fresh first packet has no previous-tail contribution', () => {
     const bytes = new Uint8Array(readFileSync(join(corpusDir, 'tone-mono.opus')))
     const model = decodeOpus(bytes, 'tone.opus')

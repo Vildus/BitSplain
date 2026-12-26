@@ -9,7 +9,13 @@ import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
 import MdctOverlapInspector from './MdctOverlapInspector.vue'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
 import { opusConfig } from '@/lib/opus/decode-packet'
-import { decodeOpusPacketSteps, opusScopeCursorPacket, type OpusSegmentScope } from '@/lib/opus/decode-pcm'
+import {
+  decodeOpusPacketSteps,
+  opusPacketPositionAtByte,
+  opusScopeCursorPacket,
+  opusScopePacketPosition,
+  type OpusSegmentScope,
+} from '@/lib/opus/decode-pcm'
 import {
   clampView,
   fitView,
@@ -76,17 +82,20 @@ const currentByte = computed<number | null>(() => {
   return step.bitStart / 8
 })
 
-/** The audio-packet POSITION the timeline currently sits in, if decoded. */
+/** The audio-packet POSITION the timeline currently sits in, if decoded.
+ *  With a segment scope open, the scope's own packet ranges are the
+ *  truth; the flat decoded-segment list is only a coverage view (its
+ *  index is NOT a global position after a sparse seek). */
 const currentPacket = computed<number | null>(() => {
   const m = model.value
-  const d = decode.value
-  const byte = currentByte.value
-  if (!m || !d || byte === null) return null
-  const packets = m.container.audioPackets
-  for (let i = Math.min(decodedPackets.value.length, packets.length) - 1; i >= 0; i--) {
-    if (byte >= packets[i]!.start) return i
+  if (!m || timeline.current < 0) return null
+  const scope = fileStore.activeOpusScope
+  if (scope && scope.segment === segment.value) {
+    return opusScopePacketPosition(scope, timeline.current)
   }
-  return null
+  const byte = currentByte.value
+  if (byte === null) return null
+  return opusPacketPositionAtByte(m.container, byte)
 })
 
 // ---- the current SILK frame's span (the frame band under the cursor) ----
@@ -207,8 +216,12 @@ const openPacketPosition = computed<number | null>(() => {
  *  for the open packet (replaying its segment from the entry snapshot),
  *  never stored in the step log. */
 const showOverlap = ref(false)
+const overlapError = ref('')
 const overlapCache = new Map<number, CeltOverlapTrace[]>()
-watch(segment, () => overlapCache.clear())
+watch(segment, () => {
+  overlapCache.clear()
+  overlapError.value = ''
+})
 const openOverlaps = computed<CeltOverlapTrace[]>(() => {
   const position = openPacketPosition.value
   const seg = segment.value
@@ -220,9 +233,11 @@ const openOverlaps = computed<CeltOverlapTrace[]>(() => {
   if (cached) return cached
   try {
     const traces = decodeOpusPacketSteps(bytes, m.container, d, position).overlaps
+    overlapError.value = ''
     overlapCache.set(position, traces)
     return traces
-  } catch {
+  } catch (error) {
+    overlapError.value = error instanceof Error ? error.message : String(error)
     return []
   }
 })
@@ -601,14 +616,17 @@ function drawMap(): void {
     ctx.strokeRect(x0 + 0.5, 0.5, Math.max(2, x1 - x0) - 1, h - 1)
   }
   const openPos = openPacketPosition.value
-  if (openPos != null && decodedPackets.value[openPos]) {
-    const x = (decodedPackets.value[openPos]!.sampleOffset / total) * w
-    ctx.strokeStyle = '#f59e0b'
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(x + 0.5, 0)
-    ctx.lineTo(x + 0.5, h)
-    ctx.stroke()
+  if (openPos != null && seg) {
+    const entry = seg.perPacket[openPos - seg.packetStart]
+    if (entry) {
+      const x = (entry.sampleOffset / total) * w
+      ctx.strokeStyle = '#f59e0b'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(x + 0.5, 0)
+      ctx.lineTo(x + 0.5, h)
+      ctx.stroke()
+    }
   }
 }
 
@@ -730,9 +748,10 @@ function onMapHover(event: PointerEvent): void {
   }
   const entry = decodedPackets.value[found]!
   const frame = entry.frames[entry.frames.length - 1]
+  const packet = decodedPacketsToPosition(entry)
   mapHover.value = frame
-    ? { packet: found, band, energy: frame.energies[band] ?? -28 }
-    : { packet: found, band, energy: -28 }
+    ? { packet, band, energy: frame.energies[band] ?? -28 }
+    : { packet, band, energy: -28 }
 }
 
 // ---- clicks ----
@@ -1095,6 +1114,8 @@ function drawPlayheadFrame(): void {
       v-if="showOverlap"
       :traces="overlapLanes"
       :note="overlapFreshNote"
+      :error="overlapError"
+      :show-midpoint="true"
       testid="opus-overlap-inspector"
       :empty-text="openFrames?.mode === 'silk'
         ? 'SILK has no MDCT overlap — its continuity comes from LPC/LTP prediction and the resampler history.'

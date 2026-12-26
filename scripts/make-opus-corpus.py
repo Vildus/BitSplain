@@ -139,6 +139,12 @@ def main():
     with open(os.path.join(CORPUS, 'truncated.opus'), 'wb') as f:
         f.write(good[: int(len(good) * 0.7)])
 
+    # A valid stream whose OpusTags carries a large comment (a
+    # METADATA_BLOCK_PICTURE-sized payload). Decoding the tags must not
+    # spread the whole comment into String.fromCharCode.
+    with open(os.path.join(CORPUS, 'tags-large-comment.opus'), 'wb') as f:
+        f.write(wrap_ogg([b'\x00'], 1, 312, 48000, comment_bytes=300000))
+
     print(f'wrote fixtures to {CORPUS}')
 
 
@@ -240,10 +246,22 @@ def opus_frame_duration(config):
     return [2.5, 5, 10, 20][config % 4]
 
 
-def wrap_ogg(packets, channels, preskip, rate):
+def wrap_ogg(packets, channels, preskip, rate, comment_bytes=0):
     """opus_demo's raw stream (4-byte len + 4-byte final range + packet)
-    → Ogg Opus bytes. One page per packet keeps the granules trivial."""
+    → Ogg Opus bytes. One page per packet keeps the granules trivial.
+    `comment_bytes` adds one large OpusTags comment (the cover-art
+    argument-spread regression fixture)."""
     import struct
+
+    def packet_segments(payload):
+        segs = []
+        off = 0
+        while off < len(payload):
+            segs.append(payload[off:off + 255])
+            off += 255
+        if not segs or len(segs[-1]) == 255:
+            segs.append(b'')
+        return segs
 
     def page(segments, granule, header_type, pageno):
         body = b''.join(segments)
@@ -258,6 +276,18 @@ def wrap_ogg(packets, channels, preskip, rate):
         crc = ogg_crc(zeroed + body)
         return hdr[:22] + struct.pack('<I', crc) + hdr[22:] + body
 
+    def packet_pages(payload, granule, pageno):
+        # One Ogg page holds at most 255 lacing values; a large comment
+        # spans several pages, with the continuation flag on all but the
+        # first.
+        segs = packet_segments(payload)
+        out = b''
+        for i in range(0, len(segs), 255):
+            chunk = segs[i:i + 255]
+            out += page(chunk, granule, 0 if i == 0 else 1, pageno)
+            pageno += 1
+        return out, pageno
+
     def ogg_crc(data):
         table = []
         for i in range(256):
@@ -271,10 +301,15 @@ def wrap_ogg(packets, channels, preskip, rate):
         return crc
 
     head = b'OpusHead' + bytes([1, channels]) + struct.pack('<HIhB', preskip, rate, 0, 0)
-    tags = b'OpusTags' + struct.pack('<I', 0) + struct.pack('<I', 0)
-    out = page([head], 0, 2, 0) + page([tags], 0, 0, 1)
+    tags = b'OpusTags' + struct.pack('<I', 0)
+    if comment_bytes:
+        tags += struct.pack('<I', 1) + struct.pack('<I', comment_bytes) + b'A' * comment_bytes
+    else:
+        tags += struct.pack('<I', 0)
+    out = page(packet_segments(head), 0, 2, 0)
+    tags_pages, pageno = packet_pages(tags, 0, 1)
+    out += tags_pages
     granule = preskip
-    pageno = 2
     for p in packets:
         toc = p[0]
         code = toc & 3

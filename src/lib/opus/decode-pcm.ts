@@ -427,6 +427,47 @@ export function opusScopeCursorPacket(
   return { localIndex: local, steps: steps.slice(from, to), entry }
 }
 
+/** The global audio-packet position whose byte range contains `byte`
+ *  (the packet start is the TOC byte). Binary search over the sorted
+ *  packet table — a flat index into the DECODED segments is not a global
+ *  position once a seek makes the decoded set sparse. */
+export function opusPacketPositionAtByte(
+  container: OpusContainer,
+  byte: number,
+): number | null {
+  const packets = container.audioPackets
+  let lo = 0
+  let hi = packets.length - 1
+  let found = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (packets[mid]!.start <= byte) {
+      found = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return found >= 0 ? found : null
+}
+
+/** The global audio-packet position a timeline step belongs to within
+ *  an open segment scope. The scope's packetStepIndex is segment-local,
+ *  so this adds the segment's packetStart — the mapping that broke when
+ *  the panel used the flattened decoded-segment index instead. */
+export function opusScopePacketPosition(
+  scope: OpusSegmentScope,
+  stepIndex: number,
+): number | null {
+  if (scope.steps.length === 0) return null
+  const cursor = opusScopeCursorPacket(
+    scope,
+    Math.max(0, Math.min(stepIndex, scope.steps.length - 1)),
+  )
+  if (!cursor) return null
+  return scope.segment.packetStart + cursor.localIndex
+}
+
 /**
  * Generate a segment's timeline steps — the TOC + full decode of every
  * packet, replayed from the segment's entry snapshot (the same state the

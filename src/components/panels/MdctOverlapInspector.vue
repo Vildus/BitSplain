@@ -16,12 +16,18 @@ const props = withDefaults(
     title?: string
     emptyText?: string
     note?: string
+    error?: string
+    /** Draw the half-way marker. Only meaningful for Opus's 60/120
+     *  TDAC split — for other codecs it is an arbitrary cut line. */
+    showMidpoint?: boolean
     testid?: string
   }>(),
   {
     title: 'Overlap inspector — previous tail (A) + current head (B) → mixed (A+B)',
     emptyText: 'No MDCT overlap trace for this frame.',
     note: '',
+    error: '',
+    showMidpoint: false,
     testid: 'overlap-inspector',
   },
 )
@@ -144,7 +150,8 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
     <h4 class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
       {{ title }}
     </h4>
-    <p v-if="note" class="mb-2 text-[10px] text-amber-300">{{ note }}</p>
+    <p v-if="error" class="mb-2 text-[10px] text-rose-300">{{ error }}</p>
+    <p v-else-if="note" class="mb-2 text-[10px] text-amber-300">{{ note }}</p>
     <template v-if="traces.length && current">
       <div
         v-if="traces.length > 1"
@@ -171,11 +178,15 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
         class="h-40 w-full rounded-lg border border-slate-800"
       />
       <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
-        {{ durationLabel(current) }}. Amber band: the previous tail is copied in;
-        blue band: the previous tail and this frame are windowed together.
+        {{ durationLabel(current) }}.
+        <span v-if="(current.leftContextEnd ?? 0) > 0 || (current.overlapEnd ?? 0) > 0">
+          Amber band: the previous tail is copied in; blue band: the previous
+          tail and this frame are windowed together.
+        </span>
         <span v-if="current.note">{{ current.note }}</span>
       </p>
     </template>
+    <p v-else-if="error" class="text-[10px] leading-relaxed text-rose-300">{{ error }}</p>
     <p v-else class="text-[10px] leading-relaxed text-slate-500">{{ emptyText }}</p>
   </section>
 </template>

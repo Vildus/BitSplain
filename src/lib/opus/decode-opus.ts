@@ -87,7 +87,16 @@ function readGranulepos(b: Uint8Array, offset: number): number {
 }
 
 function ascii(bytes: Uint8Array, start: number, length: number): string {
-  return String.fromCharCode(...bytes.subarray(start, start + length))
+  // A comment can be a multi-megabyte cover-art payload
+  // (METADATA_BLOCK_PICTURE). Spreading it into String.fromCharCode
+  // exceeds the engine's argument limit — convert in bounded chunks.
+  const part = bytes.subarray(start, start + length)
+  const chunks: string[] = []
+  const CHUNK = 0x8000
+  for (let i = 0; i < part.length; i += CHUNK) {
+    chunks.push(String.fromCharCode(...part.subarray(i, i + CHUNK)))
+  }
+  return chunks.join('')
 }
 
 /** Walk every Ogg page, yielding a step per page and collecting packets. */

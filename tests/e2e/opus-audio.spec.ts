@@ -165,4 +165,55 @@ test.describe('Ogg Opus audio', () => {
     })
     expect(ink).toBeGreaterThan(50)
   })
+
+  test('the overlap inspector follows packets in a later seeked segment', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-opus-tone').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('tab-audio').click()
+    await expect(page.getByTestId('opus-audio-panel')).toBeVisible()
+
+    // Seek the audio view to a later segment (a fresh-state decode).
+    const box = await page.getByTestId('opus-overview').boundingBox()
+    await page.getByTestId('opus-overview').click({
+      position: { x: Math.floor((box?.width ?? 400) * 0.6), y: 18 },
+    })
+    await page.waitForTimeout(400)
+
+    // Open a packet in that segment and walk to its steps. The old
+    // flattened-index lookup resolved this to a packet from segment 0
+    // (or null), so the inspector stayed empty.
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const file = pinia._s.get('file')
+      const timeline = pinia._s.get('timeline')
+      const segment = file.activeOpusSegment
+      const position = segment.packetStart + 1
+      file.openOpusPacketAt(position)
+      const scope = file.activeOpusScope
+      timeline.goTo(scope.packetStepIndex[position - scope.segment.packetStart] ?? 0)
+    })
+    await page.getByTestId('opus-overlap-toggle').click()
+    const inspector = page.getByTestId('opus-overlap-inspector')
+    await expect(inspector).toBeVisible()
+    await expect(inspector).toContainText('previous tail (A)')
+    await expect(inspector).toContainText('mixed (A+B)')
+    await expect(inspector).not.toContainText('No MDCT overlap trace')
+    await page.waitForTimeout(200)
+    const ink = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="opus-overlap-inspector-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        if (r > 40 || g > 60 || b > 80) lit++
+      }
+      return lit
+    })
+    expect(ink).toBeGreaterThan(50)
+  })
 })
