@@ -33,14 +33,23 @@ const hovered = ref<{ sample: number; channel: number; value: number } | null>(n
 
 // ---- MDCT overlap inspector ----
 const showOverlap = ref(false)
+const overlapError = ref('')
 const overlapCache = new Map<number, OverlapLaneTrace[]>()
-watch(segment, () => overlapCache.clear())
+watch(segment, () => {
+  overlapCache.clear()
+  overlapError.value = ''
+})
 
-/** The frame the timeline is currently inside (the last synthesis step
- *  at or before the cursor). */
+/** The frame the timeline is currently inside. Frame step ranges cover
+ *  the whole decode (config, spectral, scalefactors, synthesis), so the
+ *  inspector follows the frame being decoded, not just its final PCM. */
 const openFrameIndex = computed<number | null>(() => {
   const seg = segment.value
   if (!seg) return null
+  const inFrame = seg.frames.find(
+    (frame) => timeline.current >= frame.stepStart && timeline.current < frame.stepEnd,
+  )
+  if (inFrame) return inFrame.index
   let stepIndex = Math.min(timeline.current, timeline.steps.length - 1)
   while (stepIndex >= 0) {
     const step = timeline.steps[stepIndex]
@@ -49,6 +58,13 @@ const openFrameIndex = computed<number | null>(() => {
     stepIndex--
   }
   return null
+})
+
+const previousFrameIndex = computed<number | null>(() => {
+  const seg = segment.value
+  const frameIndex = openFrameIndex.value
+  if (!seg || frameIndex === null) return null
+  return seg.frames.some((frame) => frame.index === frameIndex - 1) ? frameIndex - 1 : null
 })
 
 const WINDOW_SEQUENCE_NAMES = ['only-long', 'long-start', 'eight-short', 'long-stop']
@@ -77,9 +93,11 @@ const overlapTraces = computed<OverlapLaneTrace[]>(() => {
         WINDOW_SEQUENCE_NAMES[trace.previousWindowSequence] ?? trace.previousWindowSequence
       }. A is the windowed saved-tail contribution; B is this frame's own contribution.`,
     }))
+    overlapError.value = ''
     overlapCache.set(frameIndex, lanes)
     return lanes
-  } catch {
+  } catch (error) {
+    overlapError.value = error instanceof Error ? error.message : String(error)
     return []
   }
 })
@@ -230,14 +248,13 @@ function formatTime(sample: number): string {
 // ---- painting ----
 let paintFrame: number | null = null
 
-/** Shade where each decoded frame's previous-tail context enters its
- *  output. The exact per-channel region is measured during the segment
- *  decode; the overlay takes the union across coded channels. */
-function drawOverlapOverlay(
+/** Outline the previous and current frames. AAC's long-to-long overlap
+ *  spans the whole frame, so a fill would tint the entire scope; the
+ *  frame outlines show the relationship without hiding the waveform. */
+function drawFrameOutlines(
   ctx: CanvasRenderingContext2D,
   v: WaveView,
   cssW: number,
-  done: number,
   laneTop: (c: number) => number,
   laneHeight: number,
 ): void {
@@ -245,27 +262,26 @@ function drawOverlapOverlay(
   const seg = segment.value
   const ch = channels.value
   if (!seg || ch === 0) return
-  for (const frame of seg.frames) {
-    const regions = frame.overlapRegions
-    if (!regions || regions.length === 0) continue
-    const frameStart = frame.outputStart / (2 * ch)
-    const frameEnd = frame.outputEnd / (2 * ch)
-    if (frameEnd <= frameStart) continue
-    const leftEnd = frameStart + Math.max(...regions.map((r) => r.leftContextEnd))
-    const overlapStart = frameStart + Math.min(...regions.map((r) => r.overlapStart))
-    const overlapEnd = frameStart + Math.max(...regions.map((r) => r.overlapEnd))
-    const paintRegion = (from: number, to: number, fill: string) => {
-      const end = Math.min(to, done)
-      if (end <= from) return
-      const x0 = pixelOfSample(v, from, cssW)
-      const x1 = pixelOfSample(v, end, cssW)
-      if (x1 <= x0) return
-      ctx.fillStyle = fill
-      for (let c = 0; c < ch; c++) ctx.fillRect(x0, laneTop(c), x1 - x0, laneHeight)
-    }
-    paintRegion(frameStart, leftEnd, 'rgba(245, 158, 11, 0.10)')
-    paintRegion(overlapStart, overlapEnd, 'rgba(56, 189, 248, 0.12)')
+  const outline = (frameIndex: number | null, color: string, label: string) => {
+    if (frameIndex === null) return
+    const frame = seg.frames.find((f) => f.index === frameIndex)
+    if (!frame) return
+    const from = frame.outputStart / (2 * ch)
+    const to = frame.outputEnd / (2 * ch)
+    if (to <= from) return
+    const x0 = pixelOfSample(v, from, cssW)
+    const x1 = pixelOfSample(v, to, cssW)
+    if (x1 < 0 || x0 > cssW) return
+    ctx.strokeStyle = color
+    ctx.fillStyle = color
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([])
+    ctx.strokeRect(x0 + 0.5, laneTop(0) + 0.5, Math.max(2, x1 - x0) - 1, laneHeight * ch - 1)
+    ctx.font = '9px ui-monospace, monospace'
+    ctx.fillText(label, x0 + 4, laneTop(0) + 11)
   }
+  outline(previousFrameIndex.value, 'rgba(245, 158, 11, 0.9)', 'previous')
+  outline(openFrameIndex.value, 'rgba(56, 189, 248, 0.95)', 'current')
 }
 
 function paint(): void {
@@ -327,7 +343,7 @@ function paint(): void {
     }
   }
 
-  drawOverlapOverlay(ctx, v, cssW, done, laneTop, laneHeight)
+  drawFrameOutlines(ctx, v, cssW, laneTop, laneHeight)
 
   paintOverview()
   drawPlayhead()
@@ -719,6 +735,8 @@ watch(playing, (now) => {
         data-testid="waveform-canvas"
         :data-view-start="view.start"
         :data-view-visible="view.visible"
+        :data-overlap-current="openFrameIndex"
+        :data-overlap-previous="previousFrameIndex"
         class="absolute inset-0 h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
@@ -802,6 +820,7 @@ watch(playing, (now) => {
       v-if="showOverlap"
       :traces="overlapTraces"
       :note="overlapNote"
+      :error="overlapError"
       testid="aac-overlap-inspector"
       empty-text="No MDCT overlap trace for this frame."
     />

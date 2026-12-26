@@ -80,8 +80,6 @@ export interface AacRawBlockResult {
   /** Deinterleaved PCM in the container's native output channel order. */
   outputChannels: Float64Array[]
   windowSequences: number[]
-  /** Each coded channel's previous-window sequence before this frame. */
-  previousWindowSequences: number[]
   /** Populated only when the caller supplied an overlap collector. */
   overlaps?: AacOverlapTrace[]
 }
@@ -1058,7 +1056,6 @@ export function decodeRawDataBlock(
   // the filterbank (the reference's spectral_to_sample order).
   for (const ch of coded) applyTns(ch)
 
-  const previousWindowSequences = coded.map((ch) => ch.window.prevWindowSequence)
   const synthesized = coded.map((ch, index) => {
     if (!overlapTrace) return synthesizeFrame(ch.coeffs, ch.ics!, config.frameLength, ch.window)
     const trace: AacOverlapTrace = {
@@ -1090,7 +1087,6 @@ export function decodeRawDataBlock(
     codedChannels: coded,
     outputChannels,
     windowSequences: coded.map((ch) => ch.ics!.windowSequence),
-    previousWindowSequences,
     ...(overlapTrace ? { overlaps: overlapTrace } : {}),
   }
 }

@@ -29,12 +29,20 @@ export interface Mp3Spectrum {
   values: Float32Array
 }
 
-/** One granule-channel's IMDCT overlap decomposition in the subband
- *  domain (32 subbands × 18 samples). `previous` is the share added by
- *  the saved IMDCT tail, `current` the share the current granule would
- *  produce with no tail, and `mixed` the actual IMDCT output (after the
- *  MP3 sign convention). The QMF polyphase filterbank is a separate
- *  stage with its own history — these lanes are NOT a PCM-domain split. */
+/** The same overlap decomposition after the polyphase QMF, in PCM
+ *  samples. The current-only path runs through the SAME QMF history, so
+ *  `previous` is the exact difference the saved IMDCT tail makes to the
+ *  output: previous + current = mixed, and mixed is the waveform. */
+export interface Mp3PcmOverlap {
+  previous: Float64Array
+  current: Float64Array
+  mixed: Float64Array
+}
+
+/** One granule-channel's overlap decomposition. `previous`/`current`/
+ *  `mixed` are the exact IMDCT-domain lanes (32 subbands × 18 samples,
+ *  before DCT-II/QMF); `pcm` is the same overlap after the QMF, in the
+ *  PCM samples the Audio tab paints. */
 export interface Mp3OverlapTrace {
   frameIndex: number
   granule: number
@@ -45,6 +53,7 @@ export interface Mp3OverlapTrace {
   previous: Float64Array
   current: Float64Array
   mixed: Float64Array
+  pcm: Mp3PcmOverlap
 }
 
 export interface Mp3OverlapRequest {
@@ -432,12 +441,13 @@ export function decodeMp3Segment(
           changeSign(frameScratch, ch * 576)
         }
         const mixedImdct = collectOverlap ? new Float32Array(frameScratch) : null
+        const qmfBefore = collectOverlap ? new Float32Array(state.qmfState) : null
         // Synthesis → PCM.
         synthGranule(state.qmfState, frameScratch, 18, nch, pcm, pcmOff, lins)
-        if (collectOverlap && preImdct && preOverlaps && mixedImdct) {
+        if (collectOverlap && preImdct && preOverlaps && mixedImdct && qmfBefore) {
           // The current-only IMDCT: same spectra, no saved tail. The
           // difference is exactly the previous granule's overlap share
-          // in the subband domain (QMF is deliberately not involved).
+          // in the subband domain.
           const current = new Float32Array(preImdct)
           const zeroOverlaps = preOverlaps.map(() => new Float32Array(9 * 32))
           for (let ch = 0; ch < nch; ch++) {
@@ -451,11 +461,31 @@ export function decodeMp3Segment(
             )
             changeSign(current, ch * 576)
           }
+          const currentImdct = new Float32Array(current)
+          // The same current-only path through the SAME QMF history.
+          // The integer PCM difference is the previous tail's exact
+          // contribution to the samples the Audio tab paints.
+          const currentPcm = new Int16Array(576 * nch)
+          synthGranule(
+            new Float32Array(qmfBefore),
+            current,
+            18,
+            nch,
+            currentPcm,
+            0,
+            new Float32Array(33 * 64),
+          )
           for (let ch = 0; ch < nch; ch++) {
             const previous = new Float64Array(576)
+            const pcmPrevious = new Float64Array(576)
+            const pcmCurrent = new Float64Array(576)
+            const pcmMixed = new Float64Array(576)
             for (let i = 0; i < 576; i++) {
-              const value = mixedImdct[ch * 576 + i]! - current[ch * 576 + i]!
+              const value = mixedImdct[ch * 576 + i]! - currentImdct[ch * 576 + i]!
               previous[i] = Math.abs(value) < 1e-12 ? 0 : value
+              pcmMixed[i] = pcm[pcmOff + i * nch + ch]!
+              pcmCurrent[i] = currentPcm[i * nch + ch]!
+              pcmPrevious[i] = pcmMixed[i]! - pcmCurrent[i]!
             }
             overlapRequest!.traces.push({
               frameIndex: entry.index,
@@ -465,8 +495,13 @@ export function decodeMp3Segment(
               subbandSize: 18,
               subbandCount: 32,
               previous,
-              current: new Float64Array(current.subarray(ch * 576, ch * 576 + 576)),
+              current: new Float64Array(currentImdct.subarray(ch * 576, ch * 576 + 576)),
               mixed: new Float64Array(mixedImdct.subarray(ch * 576, ch * 576 + 576)),
+              pcm: {
+                previous: pcmPrevious,
+                current: pcmCurrent,
+                mixed: pcmMixed,
+              },
             })
           }
         }

@@ -183,7 +183,7 @@ export interface AacOverlapTrace {
   mixed: Float64Array
 }
 
-export interface AacOverlapRegion {
+interface AacOverlapRegion {
   leftContextStart: number
   leftContextEnd: number
   overlapStart: number
@@ -192,7 +192,7 @@ export interface AacOverlapRegion {
 
 /** Where the previous frame's saved tail enters this frame's output,
  *  for any previous/current window-sequence pair. */
-export function aacOverlapRegion(
+function aacOverlapRegion(
   previousSequence: 0 | 1 | 2 | 3,
   sequence: 0 | 1 | 2 | 3,
   frameLength: 1024 | 960,
@@ -244,11 +244,14 @@ export function synthesizeFrame(
       const value = out[i]! - current[i]!
       previous[i] = Math.abs(value) < 1e-15 ? 0 : value
     }
-    const region = aacOverlapRegion(
-      previousState.prevWindowSequence,
-      ics.windowSequence,
-      frameLength,
-    )
+    const hasPrevious = previous.some((value) => value !== 0)
+    const region = hasPrevious
+      ? aacOverlapRegion(
+          previousState.prevWindowSequence,
+          ics.windowSequence,
+          frameLength,
+        )
+      : { leftContextStart: 0, leftContextEnd: 0, overlapStart: 0, overlapEnd: 0 }
     trace.windowSequence = ics.windowSequence
     trace.previousWindowSequence = previousState.prevWindowSequence
     trace.windowShape = ics.windowShape

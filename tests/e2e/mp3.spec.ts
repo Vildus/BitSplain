@@ -402,11 +402,20 @@ test.describe('MP3 audio', () => {
     await page.getByTestId('tab-audio').click()
     await expect(page.getByTestId('audio-panel')).toBeVisible()
     await page.getByTestId('mp3-overlap-toggle').click()
+    const wave = page.getByTestId('waveform-canvas')
+    await expect(wave).toHaveAttribute('data-overlap-current', '2')
+    await expect(wave).toHaveAttribute('data-overlap-previous', '1')
     const inspector = page.getByTestId('mp3-overlap-inspector')
     await expect(inspector).toBeVisible()
     await expect(inspector).toContainText('previous tail (A)')
     await expect(inspector).toContainText('mixed (A+B)')
-    await expect(inspector).toContainText('not a PCM-domain A+B split')
+    await expect(inspector).toContainText('integer PCM the waveform paints')
+    // The exact IMDCT view is one subband at a time, not 32 concatenated
+    // subbands: pick it and check the subband selector appears.
+    await page.getByTestId('mp3-overlap-domain-imdct').click()
+    await expect(page.getByTestId('mp3-overlap-subband')).toBeVisible()
+    await expect(inspector).toContainText('subband')
+    await expect(inspector).toContainText('not the PCM waveform')
     await page.waitForTimeout(200)
     const ink = await page.evaluate(() => {
       const canvas = document.querySelector('[data-testid="mp3-overlap-inspector-canvas"]') as HTMLCanvasElement

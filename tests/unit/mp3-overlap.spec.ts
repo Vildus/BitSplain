@@ -45,5 +45,17 @@ describe('MP3 IMDCT overlap decomposition', () => {
         expect(trace.previous[i]! + trace.current[i]!).toBeCloseTo(trace.mixed[i]!, 10)
       }
     }
+
+    // The PCM view is exact: A + B is the integer PCM, and the mixed
+    // lane is the same samples the Audio tab paints (granule 0 here).
+    const first = traces.find((t) => t.granule === 0 && t.channel === 0)!
+    expect(first.pcm.previous.length).toBe(576)
+    for (let i = 0; i < 576; i++) {
+      expect(first.pcm.previous[i]! + first.pcm.current[i]!).toBe(first.pcm.mixed[i]!)
+    }
+    const frameStart = frame.outputStart
+    const pcmBytes = segment!.pcm.slice(frameStart, frameStart + 576 * 2)
+    const granulePcm = new Int16Array(pcmBytes.buffer, pcmBytes.byteOffset, 576)
+    expect([...first.pcm.mixed]).toEqual([...granulePcm])
   })
 })

@@ -14,6 +14,7 @@ import {
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { decodeMp3FrameOverlaps } from '@/lib/mp3/mp3-model'
+import type { Mp3OverlapTrace } from '@/lib/mp3/decode-mp3-segment'
 import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
 import MdctOverlapInspector from './MdctOverlapInspector.vue'
 
@@ -33,16 +34,26 @@ const overviewRef = ref<HTMLCanvasElement | null>(null)
 const playheadRef = ref<HTMLCanvasElement | null>(null)
 const hovered = ref<{ sample: number; channel: number; value: number } | null>(null)
 
-// ---- MDCT overlap inspector (subband domain; QMF is separate) ----
+// ---- MDCT overlap inspector ----
 const showOverlap = ref(false)
-const overlapCache = new Map<number, OverlapLaneTrace[]>()
-watch(segment, () => overlapCache.clear())
+const overlapDomain = ref<'pcm' | 'imdct'>('pcm')
+const subband = ref<number | 'auto'>('auto')
+const overlapError = ref('')
+const overlapCache = new Map<number, Mp3OverlapTrace[]>()
+watch(segment, () => {
+  overlapCache.clear()
+  overlapError.value = ''
+})
 
-/** The frame the timeline is currently inside (the last synthesis step
- *  at or before the cursor). */
+/** The frame the timeline is currently inside. Frame step ranges cover
+ *  the whole decode, so the inspector follows the frame being decoded. */
 const openFrameIndex = computed<number | null>(() => {
   const seg = segment.value
   if (!seg) return null
+  const inFrame = seg.frames.find(
+    (frame) => timeline.current >= frame.stepStart && timeline.current < frame.stepEnd,
+  )
+  if (inFrame) return inFrame.index
   let stepIndex = Math.min(timeline.current, timeline.steps.length - 1)
   while (stepIndex >= 0) {
     const step = timeline.steps[stepIndex]
@@ -53,7 +64,71 @@ const openFrameIndex = computed<number | null>(() => {
   return null
 })
 
+const previousFrameIndex = computed<number | null>(() => {
+  const seg = segment.value
+  const frameIndex = openFrameIndex.value
+  if (!seg || frameIndex === null) return null
+  return seg.frames.some((frame) => frame.index === frameIndex - 1) ? frameIndex - 1 : null
+})
+
 const BLOCK_TYPE_NAMES = ['normal', 'start', 'short', 'stop']
+
+/** The first subband with real energy — auto must not land on a flat
+ *  all-zero subband. */
+function firstActiveSubband(trace: Mp3OverlapTrace): number {
+  let maxAbs = 0
+  for (let i = 0; i < trace.mixed.length; i++) {
+    maxAbs = Math.max(maxAbs, Math.abs(trace.mixed[i]!))
+  }
+  const threshold = Math.max(1e-12, maxAbs * 1e-4)
+  for (let b = 0; b < trace.subbandCount; b++) {
+    for (let i = b * trace.subbandSize; i < (b + 1) * trace.subbandSize; i++) {
+      if (Math.abs(trace.mixed[i]!) > threshold) return b
+    }
+  }
+  return 0
+}
+
+/** The non-silent spans of one subband: where the previous tail exists,
+ *  and where both contributions are genuinely present. */
+function subbandRegions(
+  previous: Float64Array,
+  current: Float64Array,
+): Pick<OverlapLaneTrace, 'leftContextStart' | 'leftContextEnd' | 'overlapStart' | 'overlapEnd'> {
+  let maxAbs = 0
+  for (let i = 0; i < previous.length; i++) {
+    maxAbs = Math.max(maxAbs, Math.abs(previous[i]!), Math.abs(current[i]!))
+  }
+  const epsilon = Math.max(1e-12, maxAbs * 1e-6)
+  let leftStart = -1
+  let leftEnd = 0
+  let overlapStart = -1
+  let overlapEnd = 0
+  for (let i = 0; i < previous.length; i++) {
+    const hasPrevious = Math.abs(previous[i]!) > epsilon
+    const hasCurrent = Math.abs(current[i]!) > epsilon
+    if (hasPrevious) {
+      if (leftStart < 0) leftStart = i
+      leftEnd = i + 1
+    }
+    if (hasPrevious && hasCurrent) {
+      if (overlapStart < 0) overlapStart = i
+      overlapEnd = i + 1
+    }
+  }
+  return {
+    leftContextStart: Math.max(0, leftStart),
+    leftContextEnd: leftEnd,
+    overlapStart: Math.max(0, overlapStart),
+    overlapEnd,
+  }
+}
+
+const overlapTitle = computed(() =>
+  overlapDomain.value === 'pcm'
+    ? 'PCM overlap — previous tail (A) + current head (B) → mixed (A+B)'
+    : 'IMDCT overlap — one subband, previous tail (A) + current head (B) → mixed (A+B)',
+)
 
 const overlapTraces = computed<OverlapLaneTrace[]>(() => {
   const m = model.value
@@ -61,29 +136,46 @@ const overlapTraces = computed<OverlapLaneTrace[]>(() => {
   const frameIndex = openFrameIndex.value
   const bytes = fileStore.bytes
   if (!m || !seg || frameIndex === null || !bytes) return []
-  const cached = overlapCache.get(frameIndex)
-  if (cached) return cached
-  try {
-    const traces = decodeMp3FrameOverlaps(bytes, m, frameIndex, fileStore.mp3SegmentSize)
-    const lanes = traces.map((trace) => ({
+  let traces = overlapCache.get(frameIndex)
+  if (!traces) {
+    try {
+      traces = decodeMp3FrameOverlaps(bytes, m, frameIndex, fileStore.mp3SegmentSize)
+      overlapError.value = ''
+      overlapCache.set(frameIndex, traces)
+    } catch (error) {
+      overlapError.value = error instanceof Error ? error.message : String(error)
+      return []
+    }
+  }
+  if (overlapDomain.value === 'pcm') {
+    return traces.map((trace) => ({
+      label: `G${trace.granule} · ch ${trace.channel} · PCM`,
+      previous: trace.pcm.previous,
+      current: trace.pcm.current,
+      mixed: trace.pcm.mixed,
+      sampleRate: seg.sampleRateHz,
+      note: 'Both paths run through the same polyphase QMF history; A is the exact difference the saved IMDCT tail makes to the output. The mixed lane is the integer PCM the waveform paints.',
+    }))
+  }
+  return traces.map((trace) => {
+    const b = subband.value === 'auto'
+      ? firstActiveSubband(trace)
+      : Math.max(0, Math.min(trace.subbandCount - 1, subband.value))
+    const previous = trace.previous.slice(b * trace.subbandSize, (b + 1) * trace.subbandSize)
+    const current = trace.current.slice(b * trace.subbandSize, (b + 1) * trace.subbandSize)
+    const mixed = trace.mixed.slice(b * trace.subbandSize, (b + 1) * trace.subbandSize)
+    return {
       label: `G${trace.granule} · ch ${trace.channel} · ${
         BLOCK_TYPE_NAMES[trace.blockType] ?? `type ${trace.blockType}`
-      }`,
-      previous: trace.previous,
-      current: trace.current,
-      mixed: trace.mixed,
+      } · subband ${b}`,
+      previous,
+      current,
+      mixed,
       sampleRate: seg.sampleRateHz,
-      leftContextStart: 0,
-      leftContextEnd: trace.mixed.length,
-      overlapStart: 0,
-      overlapEnd: trace.mixed.length,
-      note: 'Every 18-sample subband row is its own TDAC overlap (short blocks pack three 6-sample IMDCTs). The IMDCT overlap is exact in the subband domain; the polyphase QMF filterbank has its own history, so this is not a PCM-domain A+B split.',
-    }))
-    overlapCache.set(frameIndex, lanes)
-    return lanes
-  } catch {
-    return []
-  }
+      ...subbandRegions(previous, current),
+      note: `One subband's 18 IMDCT outputs (short blocks pack three 6-sample IMDCTs). The DCT-II/QMF stage follows, so this is not the PCM waveform.`,
+    }
+  })
 })
 
 const overlapNote = computed(() => {
@@ -225,14 +317,12 @@ function zoomFit(): void {
 // ---- painting ----
 let paintFrame: number | null = null
 
-/** Mark the granule regions whose IMDCT used the previous tail. The
- *  lanes are the exact subband-domain decomposition; the polyphase QMF
- *  filterbank (and its own history) sits between these and the PCM. */
-function drawOverlapOverlay(
+/** Outline the previous and current frames — the overlap relationship
+ *  is shown by the inspector, not by tinting whole granules. */
+function drawFrameOutlines(
   ctx: CanvasRenderingContext2D,
   v: WaveView,
   cssW: number,
-  done: number,
   laneTop: (c: number) => number,
   laneHeight: number,
 ): void {
@@ -240,27 +330,26 @@ function drawOverlapOverlay(
   const seg = segment.value
   const ch = channels.value
   if (!seg || ch === 0) return
-  for (const frame of seg.frames) {
-    const frameStart = frame.outputStart / (2 * ch)
-    for (let g = 0; g < frame.granuleCount; g++) {
-      const from = frameStart + g * 576
-      const to = Math.min(from + 576, done)
-      if (to <= from) continue
-      const x0 = pixelOfSample(v, from, cssW)
-      const x1 = pixelOfSample(v, to, cssW)
-      if (x1 <= x0) continue
-      for (let c = 0; c < ch; c++) {
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.08)'
-        ctx.fillRect(x0, laneTop(c), x1 - x0, laneHeight)
-      }
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(x0 + 0.5, laneTop(0))
-      ctx.lineTo(x0 + 0.5, laneTop(ch - 1) + laneHeight)
-      ctx.stroke()
-    }
+  const outline = (frameIndex: number | null, color: string, label: string) => {
+    if (frameIndex === null) return
+    const frame = seg.frames.find((f) => f.index === frameIndex)
+    if (!frame) return
+    const from = frame.outputStart / (2 * ch)
+    const to = frame.outputEnd / (2 * ch)
+    if (to <= from) return
+    const x0 = pixelOfSample(v, from, cssW)
+    const x1 = pixelOfSample(v, to, cssW)
+    if (x1 < 0 || x0 > cssW) return
+    ctx.strokeStyle = color
+    ctx.fillStyle = color
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([])
+    ctx.strokeRect(x0 + 0.5, laneTop(0) + 0.5, Math.max(2, x1 - x0) - 1, laneHeight * ch - 1)
+    ctx.font = '9px ui-monospace, monospace'
+    ctx.fillText(label, x0 + 4, laneTop(0) + 11)
   }
+  outline(previousFrameIndex.value, 'rgba(245, 158, 11, 0.9)', 'previous')
+  outline(openFrameIndex.value, 'rgba(56, 189, 248, 0.95)', 'current')
 }
 
 function paint(): void {
@@ -349,7 +438,7 @@ function paint(): void {
     }
   }
 
-  drawOverlapOverlay(ctx, v, cssW, done, laneTop, laneHeight)
+  drawFrameOutlines(ctx, v, cssW, laneTop, laneHeight)
 
   paintOverview()
   drawPlayhead()
@@ -720,6 +809,8 @@ watch(playing, (now) => {
       <canvas
         ref="canvasRef"
         data-testid="waveform-canvas"
+        :data-overlap-current="openFrameIndex"
+        :data-overlap-previous="previousFrameIndex"
         class="h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
@@ -767,7 +858,7 @@ watch(playing, (now) => {
         :class="showOverlap
           ? 'border-sky-400 bg-sky-600 text-white'
           : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
-        title="Show the IMDCT overlap decomposition (subband domain; QMF history is separate)"
+        title="Outline the previous/current frames and show the overlap decomposition"
         @click="showOverlap = !showOverlap"
       >
         overlap
@@ -792,10 +883,53 @@ watch(playing, (now) => {
       @pointerup="overviewDrag = false"
     />
 
+    <div
+      v-if="showOverlap"
+      data-testid="mp3-overlap-controls"
+      class="flex flex-wrap items-center gap-2 text-[10px]"
+    >
+      <span class="text-slate-500">overlap view</span>
+      <button
+        type="button"
+        data-testid="mp3-overlap-domain-pcm"
+        class="rounded border px-2 py-0.5 font-medium transition-colors"
+        :class="overlapDomain === 'pcm'
+          ? 'border-sky-400 bg-sky-600 text-white'
+          : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+        @click="overlapDomain = 'pcm'"
+      >
+        PCM (after QMF)
+      </button>
+      <button
+        type="button"
+        data-testid="mp3-overlap-domain-imdct"
+        class="rounded border px-2 py-0.5 font-medium transition-colors"
+        :class="overlapDomain === 'imdct'
+          ? 'border-sky-400 bg-sky-600 text-white'
+          : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+        @click="overlapDomain = 'imdct'"
+      >
+        IMDCT subband
+      </button>
+      <label v-if="overlapDomain === 'imdct'" class="flex items-center gap-1 text-slate-500">
+        subband
+        <select
+          v-model="subband"
+          data-testid="mp3-overlap-subband"
+          class="rounded bg-slate-800 px-1 py-0.5 text-slate-200"
+        >
+          <option value="auto">auto</option>
+          <option v-for="b in 32" :key="b - 1" :value="b - 1">{{ b - 1 }}</option>
+        </select>
+      </label>
+    </div>
+
     <MdctOverlapInspector
       v-if="showOverlap"
       :traces="overlapTraces"
+      :title="overlapTitle"
       :note="overlapNote"
+      :error="overlapError"
       testid="mp3-overlap-inspector"
       empty-text="No IMDCT overlap trace for this frame."
     />

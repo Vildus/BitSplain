@@ -13,8 +13,6 @@ export interface AacFramePcm {
    *  reads, after PNS/stereo/intensity/pulse/TNS — the Spectrum tab's
    *  final (synthesis-step) view. Indexed like AAC_CODED_LAYOUTS. */
   spectra: Float64Array[]
-  /** Each coded channel's previous-window sequence before this frame. */
-  previousWindowSequences: number[]
   /** Populated only when the caller supplied an overlap collector. */
   overlaps?: AacOverlapTrace[]
 }
@@ -65,7 +63,6 @@ export function decodeAacFramePcm(
     samplesPerChannel: config.frameLength,
     channels: config.channels,
     windowSequences: result.windowSequences,
-    previousWindowSequences: result.previousWindowSequences,
     spectra: result.codedChannels.map((ch) => new Float64Array(ch.coeffs)),
     ...(result.overlaps ? { overlaps: result.overlaps } : {}),
   }

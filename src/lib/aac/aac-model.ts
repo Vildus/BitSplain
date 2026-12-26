@@ -8,7 +8,7 @@ import type { AacConfig } from './config'
 import { AAC_SAMPLE_RATES } from './tables'
 import { decodeRawDataBlock, initialAacDecodeState, type AacChannelState, type AacDecodeState } from './syntax'
 import { decodeAacFramePcm } from './frame'
-import { aacOverlapRegion, type AacOverlapRegion, type AacOverlapTrace } from './filterbank'
+import type { AacOverlapTrace } from './filterbank'
 import { id3v2PrefixLength, probeAdif, probeLatm, scanAdts } from './adts'
 
 export interface AacAccessUnit {
@@ -30,9 +30,6 @@ export interface AacFrameModel {
   outputStart: number
   outputEnd: number
   windowSequences: number[]
-  /** Per coded channel, where the previous frame's tail enters this
-   *  frame's output (the Audio tab's overlap overlay). */
-  overlapRegions?: AacOverlapRegion[]
 }
 
 export interface AacSegmentModel {
@@ -300,13 +297,6 @@ export function decodeAacSegment(
       outputStart: pcmByteOffset - framePcm.byteLength,
       outputEnd: pcmByteOffset,
       windowSequences: decoded.windowSequences,
-      overlapRegions: decoded.windowSequences.map((sequence, channel) =>
-        aacOverlapRegion(
-          (decoded.previousWindowSequences[channel] ?? 0) as 0 | 1 | 2 | 3,
-          sequence as 0 | 1 | 2 | 3,
-          frameLength,
-        ),
-      ),
     })
   }
 
