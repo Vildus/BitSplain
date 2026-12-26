@@ -197,9 +197,9 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   scrollbar covers every sample, but only the visible window plus
   overscan exists as DOM (fixed row height, stable props). Timeline
   steps, zoom and hover never re-render it — only scrolling or a new
-  active sample does. The AVC Image tab has NO frame strip; the
-  sidebar is the single sample selector (a 136k-chip strip in the
-  one panel that repaints every step was the lag).
+  active sample does. The video Image tabs (AVC and VP8) have NO
+  frame strip; the sidebar is the single sample selector (a 136k-chip
+  strip in the one panel that repaints every step was the lag).
 - **ZIP method badges:** the sidebar names every known method through
   the shared `methodName` (never a bare `method N`) and colors it with
   `isZipMethodSupported`: stored teal, DEFLATE sky, inner codecs
@@ -393,9 +393,10 @@ decision like these is made, append it here AND tell the user (§1.8).
   decision: the playing sample carries a tint, not a follow chip); the
   MP4 sidebar shares the letters and marks the open row AMBER (never
   keyframe blue — the old sky-on-sky made the open row and every I row
-  indistinguishable). The Image tab has NO frame strip: it rendered
-  every sample of the track into the one panel that repaints on every
-  timeline step, so the sidebar is the single sample selector.
+  indistinguishable). The video Image tabs have NO frame strip: they
+  rendered every sample of the track into the one panel that repaints
+  on every timeline step, so the sidebar is the single sample
+  selector.
   The KEYFRAME highlight keys on the bitstream IDR (`peekIsIdr`, the first
   VCL NAL's type), NEVER on the container's stss: the sync table is a
   muxer's hint that can legitimately list a subset of the IDRs (a real

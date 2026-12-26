@@ -109,15 +109,15 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('mkv-sidebar')).toContainText('· P')
 
     // Opening the keyframe replaces the container steps; the Image
-    // tab becomes available and shows the VP8 panel with the strip
-    // and the canvas.
+    // tab becomes available and shows the VP8 panel with the canvas.
     await page.getByTestId('mkv-sample-0').click()
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('vp8-video-panel')).toBeVisible()
     await expect(page.getByTestId('vp8-canvas')).toBeVisible()
-    // The strip marks the open frame with the full sky fill (the
-    // AVC strip's language).
-    await expect(page.getByTestId('vp8-frame-0')).toHaveClass(/bg-sky-600/)
+    // No frame strip in the Image tab — the sidebar row carries the
+    // amber active marker.
+    await expect(page.getByTestId('vp8-frame-strip')).toHaveCount(0)
+    await expect(page.getByTestId('mkv-sample-0')).toHaveClass(/border-amber-600/)
 
     // The pipeline views switch: AVC order, pre-filter (not iDCT),
     // and the raw Y/Cb/Cr planes.

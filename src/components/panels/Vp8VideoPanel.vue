@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
  * The VP8 VIDEO Image panel (the container revolution, stage A): the
- * frame strip (the track's samples, I/P letters from the frame tag),
- * the pipeline views (final / pre-filter / prediction / residual /
+ * pipeline views (final / pre-filter / prediction / residual /
  * Y / Cb / Cr — the same `computeVp8PipelineViews` the WebP lossy
  * panel uses), the hover
  * readout (raw Y samples + the prediction math), and the pixel
@@ -14,7 +13,6 @@
  * pipeline views and motion-vector overlay.
  */
 import { computed, ref, shallowRef, watch } from 'vue'
-import { nextTick } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { BMODE_EXPLANATIONS, BMODE_NAMES, SQUARE_EXPLANATIONS, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
@@ -45,11 +43,9 @@ const timeline = useTimelineStore()
 
 /** The open frame's model (the store's VP8 scope). */
 const frame = computed(() => fileStore.activeVp8SampleModel)
-/** The track's samples (the frame strip). */
+/** The track's samples (the sidebar list). */
 const samples = computed(() => fileStore.activeVp8VideoTrack?.track.samples ?? [])
 const activeSampleIndex = computed(() => fileStore.activeVp8SampleIndex)
-/** A chunked async open in flight (the strip's pending chip). */
-const pendingSampleIndex = computed(() => fileStore.vp8DecodeProgress?.sampleIndex ?? -1)
 
 /** The track has inter frames — the reference-role row exists from
  *  this TRACK-level truth, never from the open frame (a keyframe
@@ -120,21 +116,6 @@ const referenceLabel = computed(() => {
   const chip = refChips.value.find((c) => c.id === rv)
   return chip ? `${chip.name} reference${chip.sample !== null ? ` · sample ${chip.sample + 1}` : ''}` : rv
 })
-
-// The strip keeps the open chip in view (the AVC strip's scroll).
-const stripRef = ref<HTMLElement | null>(null)
-watch(
-  () => fileStore.activeVp8SampleIndex,
-  async (idx) => {
-    if (idx < 0 || !stripRef.value) return
-    await nextTick()
-    stripRef.value.querySelector<HTMLElement>(`[data-chip="${idx}"]`)?.scrollIntoView?.({
-      inline: 'nearest',
-      block: 'nearest',
-    })
-  },
-  { immediate: true, flush: 'post' },
-)
 
 // ---- The pipeline views (lazy, like the WebP panel) ----
 type LossyView = Vp8PipelineView
@@ -657,36 +638,6 @@ const kindSummary = computed(() => {
 
 <template>
   <div data-testid="vp8-video-panel" class="flex h-full min-h-0 flex-col gap-2 p-4">
-    <!-- The frame strip: the AVC Image tab's shape — a horizontal
-         scroll (never a wrap, §4.2/§4.1), the "frames" label, the
-         full sky fill on the open chip, sky border for keyframes.
-         AMBER vs SKY is the SIDEBAR lists' language; the strip's
-         open chip is the full sky fill (concrete chips pin). -->
-    <div v-if="samples.length > 1" class="flex items-center gap-2" data-testid="vp8-frame-strip">
-      <span class="shrink-0 text-[10px] uppercase tracking-wider text-slate-600">frames</span>
-      <div ref="stripRef" class="flex min-w-0 flex-1 gap-1 overflow-x-auto pb-0.5">
-        <button
-          v-for="s in samples"
-          :key="s.index"
-          type="button"
-          class="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
-          :class="[
-            s.index === activeSampleIndex
-              ? 'border-sky-400 bg-sky-600 text-white'
-              : s.index === pendingSampleIndex
-                ? 'border-sky-400 bg-sky-950/40 text-sky-200'
-                : s.idr
-                  ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
-                  : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
-          ]"
-          :data-chip="s.index"
-          :data-testid="`vp8-frame-${s.index}`"
-          :title="`video frame ${s.index + 1} — ${s.idr ? 'a keyframe (intra): starts a fresh decode' : 'an inter frame: decodes from the last/golden/alt-ref references'}${s.vp8ShowFrame === false ? ' · reference-only (show_frame=0, never displayed)' : ''}; click to open`"
-          @click="openSample(s.index)"
-        >{{ s.index + 1 }}<span class="ml-1" :class="s.idr ? 'text-sky-400' : 'text-slate-500'">{{ s.sliceKind }}</span></button>
-      </div>
-    </div>
-
     <!-- The reference-role row (the track HAS inter frames — a
          keyframe keeps the row and names why it is empty; no auto
          chip: only an explicit click moves the reference view). -->
@@ -907,7 +858,7 @@ const kindSummary = computed(() => {
         frame {{ activeSampleIndex + 1 }} — a VP8 {{ frame.header.frameType === 'key' ? 'keyframe' : 'inter frame' }}, {{ frame.width }}×{{ frame.height }},
         {{ frame.mbW * frame.mbH }} macroblocks · {{ lossyViewsLoading ? 'computing the prediction view…' : VIEW_LABELS[view] }}
       </template>
-      <span v-else>{{ kindSummary }} — click a frame to open its decode</span>
+      <span v-else>{{ kindSummary }} — click a frame in the sidebar to open its decode</span>
     </p>
 
     <!-- The hover toolbox -->
