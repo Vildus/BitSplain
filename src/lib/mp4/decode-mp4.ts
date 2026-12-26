@@ -76,7 +76,8 @@ export interface Mp4EditEntry {
 
 export interface Mp4Track {
   id: number
-  /** The hdlr handler type: 'vide', 'soun', … */
+  /** The mdia media handler: 'vide', 'soun', 'meta', … (QuickTime's
+   *  minf data handler — `alis`, `url ` — is deliberately not stored). */
   handler: string
   /** The track's timescale (ticks per second). */
   timescale: number
@@ -439,6 +440,7 @@ export function* decodeMp4Steps(
     at: number,
     end: number,
     depth: number,
+    parentType = '',
   ): Generator<DecodeStep, Mp4BoxNode | null> {
     if (at + 8 > end) return null
     let size = be32(bytes, at)
@@ -541,8 +543,26 @@ export function* decodeMp4Steps(
       if (currentTrack) currentTrack.timescale = ts
     } else if (type === 'hdlr') {
       const handler = fourCC(bytes, cursor + 8)
-      yield field(bytes, type, cursor + 8, 4, 'handler_type', handler, handler === 'vide' ? 'a video track' : handler === 'soun' ? 'an audio track' : `a ${handler} track`)
-      if (currentTrack) currentTrack.handler = handler
+      // The MEDIA handler lives in mdia. QuickTime also puts a data
+      // handler (`alis`, `url `) in minf; it used to overwrite the
+      // media handler and every track became unclickable.
+      const isMediaHandler = parentType === 'mdia'
+      yield field(
+        bytes,
+        type,
+        cursor + 8,
+        4,
+        'handler_type',
+        handler,
+        isMediaHandler
+          ? handler === 'vide'
+            ? 'a video track'
+            : handler === 'soun'
+              ? 'an audio track'
+              : `a ${handler} track`
+          : `a ${handler} data handler (the media handler is in mdia)`,
+      )
+      if (currentTrack && isMediaHandler) currentTrack.handler = handler
     } else if (type === 'stsd') {
       cursor += 4 // version+flags, entry_count
       yield field(bytes, type, cursor, 4, 'entry_count', be32(bytes, cursor), 'how many sample descriptions follow')
@@ -566,90 +586,28 @@ export function* decodeMp4Steps(
         }
         if (entryType === 'fLaC') {
           if (currentTrack) currentTrack.sampleType = 'fLaC'
-          // An AudioSampleEntry's child boxes follow its 28-byte
-          // audio header (reserved + data ref + the channel/sample
-          // fields + the sample rate) after the box header.
-          let sub = cursor + 8 + 28
-          while (sub + 8 <= entryEnd) {
-            const subSize = be32(bytes, sub)
-            const subType = fourCC(bytes, sub + 4)
-            if (subSize < 8 || sub + subSize > entryEnd) break
-            yield {
-              type: 'mp4:box',
-              category: 'mp4Container',
-              bitStart: sub * 8,
-              bitEnd: (sub + 8) * 8,
-              boxType: subType,
-              size: subSize,
-              byteStart: sub + 8,
-              depth: depth + 2,
-              container: false,
-              description:
-                subType === 'dfLa'
-                  ? 'The FLAC configuration: version/flags, then the STREAMINFO metadata block'
-                  : `Sample entry sub-box ${subType}`,
-            }
-            if (subType === 'dfLa' && currentTrack) {
-              currentTrack.flacC = bytes.slice(sub + 8 + 4, sub + subSize)
-            }
-            sub += subSize
-          }
+          // AudioSampleEntry: the 28-byte header may be followed by
+          // QuickTime's version-1/2 extension, then the codec boxes.
+          const version = be16(bytes, cursor + 16)
+          const extra = version === 1 ? 16 : version === 2 ? 36 : 0
+          yield* parseAudioConfigBoxes(
+            Math.min(entryEnd, cursor + 8 + 28 + extra),
+            entryEnd,
+            depth + 2,
+          )
         } else if (entryType === 'mp4a' || entryType === 'Opus' || entryType === 'alac') {
           if (currentTrack) currentTrack.sampleType = entryType
-          // AudioSampleEntry: the same 28-byte audio header, then the
-          // codec configuration child boxes (esds for AAC/MP3, dOps
-          // for Opus, alac for ALAC).
-          let sub = cursor + 8 + 28
-          while (sub + 8 <= entryEnd) {
-            const subSize = be32(bytes, sub)
-            const subType = fourCC(bytes, sub + 4)
-            if (subSize < 8 || sub + subSize > entryEnd) break
-            const subPayload = sub + 8
-            const subEnd = sub + subSize
-            let description = `Sample entry sub-box ${subType}`
-            if (subType === 'esds') {
-              description = 'The ES descriptor: objectTypeIndication names the codec inside mp4a'
-              if (currentTrack) {
-                const parsed = parseEsdsDecoderConfig(bytes, subPayload, subEnd)
-                if (parsed) {
-                  currentTrack.audioObjectType = parsed.objectType
-                  if (parsed.asc) {
-                    currentTrack.aacConfig = parsed.asc
-                    currentTrack.aacConfigAt = parsed.ascAt
-                  }
-                  yield field(
-                    bytes,
-                    'esds',
-                    parsed.at,
-                    1,
-                    'objectTypeIndication',
-                    `0x${parsed.objectType.toString(16).padStart(2, '0')}`,
-                    parsed.objectType === 0x6b || parsed.objectType === 0x69
-                      ? 'MPEG-1/2 audio (Layer III) — an MP3 track'
-                      : parsed.objectType === 0x40 || (parsed.objectType >= 0x66 && parsed.objectType <= 0x68)
-                        ? 'MPEG-4 AAC — an AAC track'
-                        : `codec object type 0x${parsed.objectType.toString(16)} — not decoded by this app`,
-                  )
-                }
-              }
-            } else if (subType === 'dOps') {
-              description = 'The Opus configuration: channels, pre-skip, input rate, gain and channel mapping'
-              if (currentTrack) currentTrack.dOps = bytes.slice(subPayload, subEnd)
-            }
-            yield {
-              type: 'mp4:box',
-              category: 'mp4Container',
-              bitStart: sub * 8,
-              bitEnd: (sub + 8) * 8,
-              boxType: subType,
-              size: subSize,
-              byteStart: subPayload,
-              depth: depth + 2,
-              container: false,
-              description,
-            }
-            sub += subSize
-          }
+          // AudioSampleEntry: the 28-byte header may be followed by
+          // QuickTime's version-1/2 extension, then the codec boxes
+          // (esds for AAC/MP3, dOps for Opus, alac for ALAC), possibly
+          // wrapped in `wave`.
+          const version = be16(bytes, cursor + 16)
+          const extra = version === 1 ? 16 : version === 2 ? 36 : 0
+          yield* parseAudioConfigBoxes(
+            Math.min(entryEnd, cursor + 8 + 28 + extra),
+            entryEnd,
+            depth + 2,
+          )
         } else if (entryType === 'avc1') {
           const w = be16(bytes, cursor + 32)
           const h = be16(bytes, cursor + 34)
@@ -967,13 +925,13 @@ export function* decodeMp4Steps(
       cursor = childStart
       while (cursor + 8 <= payloadEnd) {
         const childStart = cursor
-        const child = yield* parseBox(cursor, payloadEnd, depth + 1)
+        const child = yield* parseBox(cursor, payloadEnd, depth + 1, type)
         if (!child) break
         node.children!.push(child)
         cursor = nextBoxEnd(childStart, bytes, payloadEnd)
       }
-      // A trak's builder must not outlive its box (a later udta/meta
-      // hdlr would otherwise clobber the track's handler).
+      // A trak's builder must not outlive its box (a later track's
+      // boxes would otherwise inherit the previous track's state).
       if (type === 'trak') currentTrack = null
       // Say WHERE "below" is: the children's names, and that they are
       // the steps that immediately follow this one.
@@ -986,6 +944,90 @@ export function* decodeMp4Steps(
       step.description = `Box mdat (depth ${depth}): ${size.toLocaleString()} B — the media payload: the samples' raw bytes (the sample tables in moov say which bytes belong to which sample)`
     }
     return node
+  }
+
+  /** Parse an AudioSampleEntry's codec-configuration boxes. ISO MP4
+   *  puts esds/dOps directly after the 28-byte audio header; QuickTime
+   *  adds 16 (version 1) or 36 (version 2) bytes and wraps the codec
+   *  boxes in a `wave` atom. Both shapes are walked here so the same
+   *  track model comes out. */
+  const parseAudioConfigBoxes = function* (
+    start: number,
+    end: number,
+    depth: number,
+  ): Generator<DecodeStep, void> {
+    let sub = start
+    while (sub + 8 <= end) {
+      const subSize = be32(bytes, sub)
+      const subType = fourCC(bytes, sub + 4)
+      if (subSize < 8 || sub + subSize > end) break
+      const subPayload = sub + 8
+      const subEnd = sub + subSize
+      if (subType === 'wave') {
+        yield {
+          type: 'mp4:box',
+          category: 'mp4Container',
+          bitStart: sub * 8,
+          bitEnd: subPayload * 8,
+          boxType: subType,
+          size: subSize,
+          byteStart: subPayload,
+          depth,
+          container: true,
+          description:
+            'QuickTime wave wrapper — the codec configuration boxes inside the sound sample entry',
+        }
+        yield* parseAudioConfigBoxes(subPayload, subEnd, depth + 1)
+        sub = subEnd
+        continue
+      }
+      let description = `Sample entry sub-box ${subType}`
+      if (subType === 'esds') {
+        description = 'The ES descriptor: objectTypeIndication names the codec inside mp4a'
+        if (currentTrack) {
+          const parsed = parseEsdsDecoderConfig(bytes, subPayload, subEnd)
+          if (parsed) {
+            currentTrack.audioObjectType = parsed.objectType
+            if (parsed.asc) {
+              currentTrack.aacConfig = parsed.asc
+              currentTrack.aacConfigAt = parsed.ascAt
+            }
+            yield field(
+              bytes,
+              'esds',
+              parsed.at,
+              1,
+              'objectTypeIndication',
+              `0x${parsed.objectType.toString(16).padStart(2, '0')}`,
+              parsed.objectType === 0x6b || parsed.objectType === 0x69
+                ? 'MPEG-1/2 audio (Layer III) — an MP3 track'
+                : parsed.objectType === 0x40 || (parsed.objectType >= 0x66 && parsed.objectType <= 0x68)
+                  ? 'MPEG-4 AAC — an AAC track'
+                  : `codec object type 0x${parsed.objectType.toString(16)} — not decoded by this app`,
+            )
+          }
+        }
+      } else if (subType === 'dOps') {
+        description = 'The Opus configuration: channels, pre-skip, input rate, gain and channel mapping'
+        if (currentTrack) currentTrack.dOps = bytes.slice(subPayload, subEnd)
+      } else if (subType === 'dfLa') {
+        description = 'The FLAC configuration: version/flags, then the STREAMINFO metadata block'
+        if (currentTrack) currentTrack.flacC = bytes.slice(subPayload + 4, subEnd)
+      }
+      yield {
+        type: 'mp4:box',
+        category: 'mp4Container',
+        bitStart: sub * 8,
+        bitEnd: subPayload * 8,
+        boxType: subType,
+        size: subSize,
+        byteStart: subPayload,
+        depth,
+        container: false,
+        description,
+      }
+      sub = subEnd
+    }
   }
 
   let at = 0

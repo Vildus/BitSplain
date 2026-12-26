@@ -54,7 +54,7 @@ scratch and runs locally in your browser.
 | Archives & compression | gzip, ZIP, Zstandard, LZMA, XZ, bzip2, 7z, Brotli, LZ4 | DEFLATE blocks and Huffman tables, FSE state machines, BWT/MTF, adaptive probability models, coder chains, delta/BCJ filters |
 | Images | PNG, JPEG, GIF, WebP | Scanline filters and Adam7, DCT/IDCT and progressive scans, LZW and animation, VP8L transforms and lossy VP8 macroblocks |
 | Audio | FLAC, MP3, AAC-LC, Ogg Opus | LPC/Rice residuals, Huffman and spectral decode, MDCT/IMDCT, SILK/CELT, the MP3 bit reservoir, waveforms and coefficient spectra |
-| Video & containers | MP4, Matroska/WebM, H.264/AVC, VP8 | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, intra/inter prediction, motion compensation, deblocking and playback |
+| Video & containers | MP4 / QuickTime, Matroska/WebM, H.264/AVC, VP8 | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, intra/inter prediction, motion compensation, deblocking and playback |
 
 MP4 and Matroska are track-first containers: supported AAC, MP3, FLAC and
 Opus audio tracks open in the same native scopes as their standalone files.

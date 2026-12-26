@@ -501,8 +501,8 @@ function isHeifFamily(bytes: Uint8Array): boolean {
 
 export const mp4Format: FormatPlugin = {
   id: 'mp4',
-  name: 'MP4 (ISO BMFF / AVC)',
-  extensions: ['mp4', 'm4v'],
+  name: 'MP4 / QuickTime (ISO BMFF / AVC)',
+  extensions: ['mp4', 'm4v', 'mov'],
   detect(bytes) {
     // An MP4 file starts with a box whose type is 'ftyp'. (A size-0 or
     // 64-bit first box is not ftyp in practice.) AVIF/HEIF also start

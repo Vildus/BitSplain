@@ -911,6 +911,26 @@ decision like these is made, append it here AND tell the user (§1.8).
     QOI, CAB, tar and ISO 9660 magic so a wrong decoder never opens
     an unsupported file. New formats add their magic/brand exclusion
     BEFORE relying on detectFormat.
+  - **QuickTime `.mov` is MP4 with two layout differences, not a new
+    decoder:** a `qt  `-branded `ftyp` already detects as MP4, and the
+    AVC/AAC tracks decode through the same paths. Two QuickTime habits
+    used to break the container model: `minf/hdlr` carries a DATA
+    handler (`alis`, `url `) that overwrote the real media handler in
+    `mdia/hdlr` (every track became unclickable, `videoTrack` was null
+    and the Overview said "no AVC video track"), and version-1 sound
+    sample entries add 16 bytes (version 2: 36) and wrap the codec
+    config in a `wave` atom (the AAC `esds` was never found). The
+    parser now passes the parent box type (only `mdia/hdlr` sets the
+    handler) and walks AudioSampleEntry children through the
+    versioned header and `wave` recursion, shared by esds/dOps/dfLa.
+    The `.mov` extension is listed on the MP4 plugin and the sidebar
+    labels the `qt  ` brand QuickTime. Legacy `moov`-first files
+    without `ftyp`, and the `mebx` metadata tracks, stay unsupported
+    by name. A generated ffmpeg `.mov` fixture (lavfi sources, never
+    user media) lives in `.corpus/quicktime-corpus/` with an ffmpeg
+    AAC PCM oracle; `tests/unit/quicktime.spec.ts` and
+    `tests/e2e/quicktime.spec.ts` pin the handlers, the config, the
+    AVC open and the AAC samples.
 
   - **The AVC-in-MKV parity (the user's Kern-file hunt):** the mp4
     playback machinery carried THREE mp4-only guards that silently

@@ -166,7 +166,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
       <section>
         <h3 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">file</h3>
         <p class="text-slate-300">
-          MP4 · brand {{ model.brand || '?' }}
+          {{ model.brand === 'qt  ' ? 'QuickTime' : 'MP4' }} · brand {{ model.brand || '?' }}
           <span class="text-slate-500">· {{ model.tracks.length }} track{{ model.tracks.length === 1 ? '' : 's' }} ·
             {{ model.durationSec.toFixed(2) }} s</span>
         </p>

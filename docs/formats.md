@@ -43,7 +43,7 @@ visible with an honest capability chip instead of being guessed at.
 
 | Format | Extensions | Decode coverage | Main views |
 | --- | --- | --- | --- |
-| **MP4** <!-- registry: mp4 --> | `.mp4` `.m4v` | ISO-BMFF box tree, tracks and sample tables, `avcC`, edit lists, codec capability chips; AVC video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
+| **MP4 / QuickTime** <!-- registry: mp4 --> | `.mp4` `.m4v` `.mov` | ISO-BMFF box tree, tracks and sample tables, `avcC`, edit lists, codec capability chips; AVC video and AAC/MP3/FLAC/Opus audio scopes. QuickTime `.mov` files with an `ftyp` brand (including `qt  `) are read through their QuickTime layout: the `mdia` media handler wins over the `minf` data handler, and versioned sound sample entries are unwrapped through `wave` to their `esds`/`dOps` config | Track-first sidebar, scope trail, native codec tabs |
 | **Matroska / WebM** <!-- registry: mkv --> | `.mkv` `.webm` `.mka` | EBML elements, clusters, lacing, track tables and codec capability chips; AVC/VP8 video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
