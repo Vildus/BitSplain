@@ -1,0 +1,13 @@
+# Netlify build for BitSplain.
+#
+# Deliberately bypass `npm run build`: its `npm run samples` step invokes
+# ffmpeg, Python/PIL, 7z, zstd, cwebp and other reference tools that the
+# Netlify build image does not guarantee. The 67 sample files are
+# committed under public/samples and Vite copies them into dist/samples,
+# so the deployed app only needs the normal TypeScript + Vite build.
+[build]
+  command = "npx vue-tsc --noEmit -p tsconfig.json && npx vite build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"

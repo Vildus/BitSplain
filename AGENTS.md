@@ -112,6 +112,13 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   supported media codec. Update the docs with format changes.
   Screenshots are user-supplied under `docs/assets/` — never commit a
   rendered reference to a missing image.
+- **Netlify deploy:** `netlify.toml` builds with `npx vue-tsc --noEmit
+  -p tsconfig.json && npx vite build` and publishes `dist`. Do NOT use
+  `npm run build` there — it runs `npm run samples`, which needs the
+  local reference tools; the samples are committed and Vite copies
+  them into `dist/samples`. Hash routing needs no SPA redirect. After
+  a deploy, verify `.gz`/`.br` sample bytes (curl `--compressed` vs
+  the local sha256) before trusting the samples.
 - **Commits** follow the repo style: a titled commit describing the WHAT and
   the WHY (often the bug story), full body prose, counts of tests at the end
   during hunts. Look at `git log` before writing one. Commit completed work
