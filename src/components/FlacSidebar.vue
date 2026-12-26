@@ -399,6 +399,13 @@ function selectBlock(frameIndex: number): void {
       <p v-if="model.error" class="mt-3 rounded border border-red-900 bg-red-950/50 p-2 text-red-300">
         {{ model.error }}
       </p>
+      <p
+        v-if="fileStore.flacOpenError"
+        data-testid="flac-open-error"
+        class="mt-3 rounded border border-red-900 bg-red-950/50 p-2 text-red-300"
+      >
+        Segment decode error: {{ fileStore.flacOpenError }}
+      </p>
     </section>
   </nav>
 </template>

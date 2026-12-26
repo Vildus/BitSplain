@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
 import FlacFrameDetail from '@/components/FlacFrameDetail.vue'
 import FlacSidebar from '@/components/FlacSidebar.vue'
+import { decodeFlac } from '@/lib/flac/flac-model'
+import { parseFrameHeader } from '@/lib/flac/frame-header'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -19,6 +21,22 @@ function setup(sampleId = 'flac-chords') {
   const timeline = useTimelineStore()
   const view = useViewStore()
   return { pinia, fileStore, timeline, view }
+}
+
+/** A valid FLAC whose first subframe header carries a reserved type. */
+function brokenSubframeFlac(): Uint8Array {
+  const original = getSampleBytes('flac-chords')!
+  const probe = decodeFlac(original, 'probe.flac')
+  const frame = probe.container.frames[0]!
+  const header = parseFrameHeader(original, frame.byteOffset, original.length, {
+    sampleRate: probe.container.streamInfo.sampleRate,
+    bitDepth: probe.container.streamInfo.bitDepth,
+    channels: probe.container.streamInfo.channels,
+    maxBlockSize: probe.container.streamInfo.maxBlockSize,
+  })
+  const bytes = original.slice()
+  bytes[header.headerEnd + 1] = 0b00000100 // padding 0, reserved type 000010, wasted flag 0
+  return bytes
 }
 
 describe('file store wiring for FLAC', () => {
@@ -90,6 +108,19 @@ describe('file store wiring for FLAC', () => {
 })
 
 describe('FlacSidebar', () => {
+  it('shows a lazy segment decode error instead of a dead panel', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(brokenSubframeFlac(), 'broken.flac')
+    const wrapper = mount(FlacSidebar, { global: { plugins: [pinia] } })
+    expect(fileStore.status).toBe('ready')
+    expect(fileStore.activeFlacSegment).toBeNull()
+    expect(wrapper.find('[data-testid="flac-open-error"]').text()).toContain(
+      'invalid subframe type 0b10',
+    )
+  })
+
   it('lists metadata blocks, the scrubber and the segment frames', () => {
     const { pinia } = setup()
     const wrapper = mount(FlacSidebar, { global: { plugins: [pinia] } })

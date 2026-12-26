@@ -133,6 +133,8 @@ export const useFileStore = defineStore('file', () => {
 
   /** FLAC only: the currently decoded segment (null = none yet). */
   const activeFlacSegment = ref<FlacSegmentModel | null>(null)
+  /** FLAC only: a lazy segment open failed (the sidebar shows it). */
+  const flacOpenError = ref<string | null>(null)
 
   /** MP3 only: frames per decoded segment (the segment selector). */
   const mp3SegmentSize = ref(4)
@@ -593,6 +595,8 @@ export const useFileStore = defineStore('file', () => {
     activeMediaTrackBytes.value = null
     activeMkvAudioTrackIndex.value = -1
     activeFlacAudioTrackIndex.value = -1
+    activeFlacSegment.value = null
+    flacOpenError.value = null
     activeAacSegment.value = null
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
@@ -679,8 +683,16 @@ export const useFileStore = defineStore('file', () => {
     }
 
     // FLAC: eagerly show the first segment (the rest decode on demand).
+    // A malformed/unsupported subframe must not escape as an unhandled
+    // rejection — that left the loader stuck on "Decoding…" forever.
     if (decoded.kind === 'flac') {
-      activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
+      try {
+        activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
+        flacOpenError.value = null
+      } catch (error) {
+        activeFlacSegment.value = null
+        flacOpenError.value = error instanceof Error ? error.message : String(error)
+      }
     }
 
     // MP3: eagerly show the first segment (the rest decode on demand).
@@ -960,7 +972,13 @@ export const useFileStore = defineStore('file', () => {
     const m = flacScopeModel.value
     const raw = flacScopeBytes.value
     if (!m || !raw) return
-    activeFlacSegment.value = openFlacSegment(raw, m, frameIndex, flacSegmentSize.value)
+    try {
+      activeFlacSegment.value = openFlacSegment(raw, m, frameIndex, flacSegmentSize.value)
+      flacOpenError.value = null
+    } catch (error) {
+      activeFlacSegment.value = null
+      flacOpenError.value = error instanceof Error ? error.message : String(error)
+    }
   }
 
   /**
@@ -1885,7 +1903,13 @@ export const useFileStore = defineStore('file', () => {
     flacSegmentSize.value = size
     m.segments.clear()
     const frame = activeFlacSegment.value?.frameStart ?? 0
-    activeFlacSegment.value = openFlacSegment(raw, m, frame, size)
+    try {
+      activeFlacSegment.value = openFlacSegment(raw, m, frame, size)
+      flacOpenError.value = null
+    } catch (error) {
+      activeFlacSegment.value = null
+      flacOpenError.value = error instanceof Error ? error.message : String(error)
+    }
   }
 
   /**
@@ -1970,6 +1994,7 @@ export const useFileStore = defineStore('file', () => {
     vp8RefView.value = null
     videoKindOverride.value = null
     activeFlacSegment.value = null
+    flacOpenError.value = null
     activeMp3Segment.value = null
     activeAacSegment.value = null
     activeGifFrame.value = null
@@ -2022,6 +2047,7 @@ export const useFileStore = defineStore('file', () => {
     isLossyWebpWithAlpha,
     flacSegmentSize,
     activeFlacSegment,
+    flacOpenError,
     openFlacSegmentAt,
     setFlacSegmentSize,
     mp3SegmentSize,

@@ -251,7 +251,10 @@ export function* decodeFlacSegment(
       } else if (typeBits >= 0b001000 && typeBits <= 0b001100) {
         subframeType = 'fixed'
         order = typeBits - 0b001000
-      } else if (typeBits >= 0b100001) {
+      } else if (typeBits >= 0b100000) {
+        // RFC 9639 §9.2.3: 100000–111111 are LPC subframes of
+        // order 1–32. (100000 itself is order 1 — it used to fall
+        // through to the reserved-type error.)
         subframeType = 'lpc'
         order = (typeBits & 0b011111) + 1
       } else {

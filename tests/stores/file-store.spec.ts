@@ -2,10 +2,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { useFileStore } from '@/stores/file-store'
+import { decodeFlac } from '@/lib/flac/flac-model'
+import { parseFrameHeader } from '@/lib/flac/frame-header'
 import { MAX_COMPRESSED_BYTES } from '@/lib/limits'
 import { SAMPLES } from '@/samples'
 
 import { makeGz, repetitiveText } from '../helpers/gz'
+import { getSampleBytes } from '../helpers/sample-bytes'
 import { gzipModel } from '../helpers/store-helpers'
 
 describe('fileStore', () => {
@@ -90,6 +93,27 @@ describe('fileStore', () => {
 
     await store.loadSample('does-not-exist')
     expect(store.status).toBe('error')
+  })
+
+  it('surfaces a lazy FLAC segment failure instead of hanging', () => {
+    const original = getSampleBytes('flac-chords')!
+    const probe = decodeFlac(original, 'probe.flac')
+    const frame = probe.container.frames[0]!
+    const header = parseFrameHeader(original, frame.byteOffset, original.length, {
+      sampleRate: probe.container.streamInfo.sampleRate,
+      bitDepth: probe.container.streamInfo.bitDepth,
+      channels: probe.container.streamInfo.channels,
+      maxBlockSize: probe.container.streamInfo.maxBlockSize,
+    })
+    const bytes = original.slice()
+    // Subframe header: padding 0, reserved type 000010, wasted-bits flag 0.
+    bytes[header.headerEnd + 1] = 0b00000100
+
+    const store = useFileStore()
+    expect(() => store.loadBytes(bytes, 'broken.flac')).not.toThrow()
+    expect(store.status).toBe('ready')
+    expect(store.activeFlacSegment).toBeNull()
+    expect(store.flacOpenError).toMatch(/invalid subframe type 0b10/)
   })
 
   it('loads every sample file without errors', async () => {

@@ -1108,7 +1108,15 @@ decision like these is made, append it here AND tell the user (§1.8).
   skipped the update, and the rose error box never appeared: the
   user clicked a CAVLC inter frame and saw literally NOTHING happen.
   Errors that can appear after load live in their own store REF
-  (`avcOpenError`), never as a late mutation of the model.
+  (`avcOpenError`), never as a late mutation of the model. FLAC lazy
+  segment opens follow the same rule (`flacOpenError`): a bad subframe
+  used to escape as an unhandled rejection and leave the loader stuck
+  on "Decoding…" forever.
+- **FLAC subframe type `100000` is LPC order 1, not reserved** — the
+  type check started at `100001`, so a real 24-bit/96 kHz file with an
+  order-1 LPC subframe failed to open. RFC 9639 §9.2.3 assigns
+  `100000`–`111111` to LPC orders 1–32. The generated AR(1) corpus
+  fixture (`ar1-lpc1.flac`, `flac-corpus.spec.ts`) pins the boundary.
 - **An intra macroblock inside an inter slice MUST write its kind
   into the motion field** (`MB_INTRA4x4/16x16/PCM`) — an unwritten
   mbType 0 makes later macroblocks' neighbors read as UNAVAILABLE,
