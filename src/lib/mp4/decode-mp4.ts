@@ -335,9 +335,18 @@ export function resolveSampleTable(t: Mp4SampleTable): Mp4Sample[] {
   return samples
 }
 
+/** Append a resolved sample table to a track's samples. A loop, not
+ *  `push(...resolved)`: a real track can carry 200k+ samples, and the
+ *  spread would blow the argument limit ("Maximum call stack size
+ *  exceeded"). */
+export function appendSampleTable(target: Mp4Sample[], table: Mp4SampleTable): void {
+  const resolved = resolveSampleTable(table)
+  for (let i = 0; i < resolved.length; i++) target.push(resolved[i]!)
+}
+
 /** Resolve the classic sample table into the track builder's samples. */
 function resolveClassicSamples(t: TrackBuilder): void {
-  t.samples.push(...resolveSampleTable(t))
+  appendSampleTable(t.samples, t)
 }
 
 // ---------------------------------------------------------------------------

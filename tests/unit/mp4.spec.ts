@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
-import { resolveSampleTable } from '@/lib/mp4/decode-mp4'
+import { appendSampleTable, resolveSampleTable } from '@/lib/mp4/decode-mp4'
 
 const dir = ensureCorpus('mp4-corpus', () => {
   runScript('make-mp4-corpus.py')
@@ -110,6 +110,34 @@ describe('classic sample-table resolution', () => {
     expect(samples[0]!.byteStart).toBe(0)
     expect(samples[count - 1]!.byteStart).toBe((count - 1) * 16)
     expect(elapsed).toBeLessThan(2_000)
+  })
+
+  it('appends a large resolved table without spreading it onto the stack', () => {
+    const count = 200_000
+    const target = [{
+      index: 0,
+      byteStart: 0,
+      size: 1,
+      duration: 1,
+      timeStart: 0,
+      compositionOffset: 0,
+      sync: true,
+      idr: true,
+      fragmented: false,
+    }]
+    appendSampleTable(target, {
+      stsc: Array.from({ length: count }, (_, i) => ({ firstChunk: i + 1, samplesPerChunk: 1 })),
+      chunkOffsets: Array.from({ length: count }, (_, i) => i * 16),
+      stsz: [],
+      stszUniform: 16,
+      stts: [{ count, delta: 1 }],
+      stss: [],
+      ctts: [],
+    })
+    expect(target.length).toBe(count + 1)
+    expect(target[0]!.byteStart).toBe(0) // the pre-existing sample stays first
+    expect(target[1]!.byteStart).toBe(0)
+    expect(target[count]!.byteStart).toBe((count - 1) * 16)
   })
 })
 
