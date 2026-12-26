@@ -512,7 +512,7 @@ function passCellClass(pass: number, cell: number): string {
                       ? 'the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right'
                       : 'the filtered stream (pre-reconstruction) — the actual encoded bytes'
                     : 'the final image') + (showAlpha ? ' · the alpha channel' : '')
-              : ''
+              : 'the final image'
           }}
         </p>
         <PixelCanvas

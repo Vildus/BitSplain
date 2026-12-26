@@ -405,6 +405,33 @@ describe('ImagePanel residual and alpha views (PNG)', () => {
     expect(lit(dim)).toBeLessThan(lit(shown))
   })
 
+  it('always renders the view caption so switching views causes no CLS', async () => {
+    const { pinia } = setupPng()
+    const wrapper = mount(ImagePanel, { global: { plugins: [pinia] } })
+    const caption = () => wrapper.find('[data-testid="png-view-caption"]')
+    expect(caption().text()).toBe('the final image')
+
+    await wrapper.find('[data-testid="prediction-toggle"]').trigger('click')
+    await nextTick()
+    expect(caption().text()).toContain('the predicted image')
+
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(caption().text()).toContain('the filtered stream')
+
+    await wrapper.find('[data-testid="alpha-toggle"]').trigger('click')
+    await nextTick()
+    expect(caption().text()).toBe('the filtered stream — the error view: amber = the prediction undershot, sky = overshot, black = right · the alpha channel')
+
+    await wrapper.find('[data-testid="residual-toggle"]').trigger('click')
+    await nextTick()
+    expect(caption().text()).toBe('the final image · the alpha channel')
+
+    await wrapper.find('[data-testid="alpha-toggle"]').trigger('click')
+    await nextTick()
+    expect(caption().text()).toBe('the final image')
+  })
+
   it('renders the alpha view as grayscale of the alpha channel', async () => {
     const { pinia, fileStore } = setupPng()
     const model = fileStore.model
