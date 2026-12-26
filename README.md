@@ -1,4 +1,4 @@
-# Unzipped
+# BitSplain
 
 **Decompression, step by step.** Load a compressed file or media container and
 watch it decode one decision at a time — every bit, table, prediction and
@@ -14,16 +14,16 @@ match — as a scrubbable timeline.
 
 <table align="center" width="100%">
   <tr>
-    <td width="50%"><img src="docs/assets/unzipped_1.webp" width="100%" alt="Unzipped decoding a WebP image, with its bitstream and decode steps" /></td>
-    <td width="50%"><img src="docs/assets/unzipped_2.webp" width="100%" alt="Unzipped decoding a ZIP archive's DEFLATE stream" /></td>
+    <td width="50%"><img src="docs/assets/bitsplain_1.webp" width="100%" alt="BitSplain decoding a WebP image, with its bitstream and decode steps" /></td>
+    <td width="50%"><img src="docs/assets/bitsplain_2.webp" width="100%" alt="BitSplain decoding a ZIP archive's DEFLATE stream" /></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/assets/unzipped_3.webp" width="100%" alt="Unzipped's AVC/MP4 Motion tab showing macroblock motion vectors" /></td>
-    <td width="50%"><img src="docs/assets/unzipped_4.webp" width="100%" alt="Unzipped decoding an Opus CELT packet" /></td>
+    <td width="50%"><img src="docs/assets/bitsplain_3.webp" width="100%" alt="BitSplain's AVC/MP4 Motion tab showing macroblock motion vectors" /></td>
+    <td width="50%"><img src="docs/assets/bitsplain_4.webp" width="100%" alt="BitSplain decoding an Opus CELT packet" /></td>
   </tr>
 </table>
 
-Unzipped is a debugger for decoders. It opens archives, images, audio and
+BitSplain is a debugger for decoders. It opens archives, images, audio and
 video, then replays the decoder's own decisions: header fields, entropy-coded
 symbols, probability models, prediction, transforms and output writes. Scrub
 to any step and every view shows what the decoder knew at that moment.

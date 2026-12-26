@@ -1,4 +1,4 @@
-# Contributing to Unzipped
+# Contributing to BitSplain
 
 Thanks for helping make decompression inspectable. This guide covers the
 workflow; the deep design rules live in [AGENTS.md](AGENTS.md), and current

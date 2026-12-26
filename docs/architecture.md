@@ -1,6 +1,6 @@
 # Architecture
 
-Unzipped is a Vue 3 + TypeScript application with a framework-independent
+BitSplain is a Vue 3 + TypeScript application with a framework-independent
 decoder core. The central idea is that **the step log is the application**:
 decoders record what they did, and every view is a projection of that record
 at the current timeline position.

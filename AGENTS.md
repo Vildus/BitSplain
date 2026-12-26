@@ -1,4 +1,4 @@
-# AGENTS.md — Unzipped
+# AGENTS.md — BitSplain
 
 **Decompression, step by step.** A Vue 3 + TypeScript web app that decodes
 compressed files entirely in-browser and replays every internal decision of
@@ -114,7 +114,8 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   rendered reference to a missing image.
 - **Commits** follow the repo style: a titled commit describing the WHAT and
   the WHY (often the bug story), full body prose, counts of tests at the end
-  during hunts. Look at `git log` before writing one.
+  during hunts. Look at `git log` before writing one. Commit completed work
+  by default unless the user says otherwise; never push without asking.
 - **Questions** to the user go through the question API, never assumptions
   about scope.
 - **Oracle hunts:** when a decode mismatches, build an INSTRUMENTED reference

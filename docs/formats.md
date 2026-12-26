@@ -1,6 +1,6 @@
 # Format support
 
-Unzipped groups formats by family because containers and codecs are not the
+BitSplain groups formats by family because containers and codecs are not the
 same thing: one MP4 or Matroska file can carry several tracks, and each
 supported track opens in its codec's native views. Unsupported tracks stay
 visible with an honest capability chip instead of being guessed at.

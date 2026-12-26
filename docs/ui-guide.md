@@ -1,6 +1,6 @@
 # UI guide
 
-Unzipped is laid out like a debugger: the timeline is docked at the top, the
+BitSplain is laid out like a debugger: the timeline is docked at the top, the
 file/scope tree on the left, the current step inspector on the right, and the
 active tab fills the remaining space.
 

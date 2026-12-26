@@ -1,9 +1,9 @@
 {
-  "name": "unzipped",
+  "name": "bitsplain",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Unzipped — watch compressed files and media decode step by step, every bit accounted for, entirely in your browser.",
+  "description": "BitSplain — watch compressed files and media decode step by step, every bit accounted for, entirely in your browser.",
   "scripts": {
     "dev": "vite",
     "predev": "npm run samples",
