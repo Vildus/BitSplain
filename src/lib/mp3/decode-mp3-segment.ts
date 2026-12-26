@@ -29,6 +29,29 @@ export interface Mp3Spectrum {
   values: Float32Array
 }
 
+/** One granule-channel's IMDCT overlap decomposition in the subband
+ *  domain (32 subbands × 18 samples). `previous` is the share added by
+ *  the saved IMDCT tail, `current` the share the current granule would
+ *  produce with no tail, and `mixed` the actual IMDCT output (after the
+ *  MP3 sign convention). The QMF polyphase filterbank is a separate
+ *  stage with its own history — these lanes are NOT a PCM-domain split. */
+export interface Mp3OverlapTrace {
+  frameIndex: number
+  granule: number
+  channel: number
+  blockType: number
+  subbandSize: 18
+  subbandCount: 32
+  previous: Float64Array
+  current: Float64Array
+  mixed: Float64Array
+}
+
+export interface Mp3OverlapRequest {
+  frameIndex: number
+  traces: Mp3OverlapTrace[]
+}
+
 /** The driver-level segment result (raw PCM as Int16Array). */
 export interface Mp3DecodedSegment {
   kind: 'mp3Segment'
@@ -89,6 +112,7 @@ export function decodeMp3Segment(
   frameCount: number,
   state: Mp3DecodeState,
   stepsPrefix: number,
+  overlapRequest?: Mp3OverlapRequest,
 ): { model: Mp3DecodedSegment; steps: DecodeStep[]; output: Int16Array } {
   const steps: DecodeStep[] = []
   const granules: Mp3Spectrum[] = []
@@ -369,6 +393,13 @@ export function decodeMp3Segment(
           })
         }
         // Reorder / antialias / IMDCT per channel.
+        const collectOverlap = overlapRequest?.frameIndex === entry.index
+        const preImdct = collectOverlap ? new Float32Array(576 * nch) : null
+        const preOverlaps = collectOverlap
+          ? state.mdctOverlap.map((o) => new Float32Array(o))
+          : null
+        const blockTypes: number[] = []
+        const longBands: number[] = []
         const scratch2 = new Float32Array(576)
         for (let ch = 0; ch < nch; ch++) {
           const gr = grInfo[g]![ch]!
@@ -385,6 +416,11 @@ export function decodeMp3Segment(
             reorder(frameScratch, chOff + nLongBands * 18, scratch2, gr.sfbtab, gr.nLongSfb)
           }
           antialias(frameScratch, ch * 576, aaBands)
+          if (preImdct) {
+            preImdct.set(frameScratch.subarray(ch * 576, ch * 576 + 576), ch * 576)
+            blockTypes[ch] = gr.blockType
+            longBands[ch] = nLongBands
+          }
           imdctGranule(
             frameScratch,
             ch * 576,
@@ -395,8 +431,45 @@ export function decodeMp3Segment(
           )
           changeSign(frameScratch, ch * 576)
         }
+        const mixedImdct = collectOverlap ? new Float32Array(frameScratch) : null
         // Synthesis → PCM.
         synthGranule(state.qmfState, frameScratch, 18, nch, pcm, pcmOff, lins)
+        if (collectOverlap && preImdct && preOverlaps && mixedImdct) {
+          // The current-only IMDCT: same spectra, no saved tail. The
+          // difference is exactly the previous granule's overlap share
+          // in the subband domain (QMF is deliberately not involved).
+          const current = new Float32Array(preImdct)
+          const zeroOverlaps = preOverlaps.map(() => new Float32Array(9 * 32))
+          for (let ch = 0; ch < nch; ch++) {
+            imdctGranule(
+              current,
+              ch * 576,
+              zeroOverlaps[ch]!,
+              0,
+              blockTypes[ch]!,
+              longBands[ch]!,
+            )
+            changeSign(current, ch * 576)
+          }
+          for (let ch = 0; ch < nch; ch++) {
+            const previous = new Float64Array(576)
+            for (let i = 0; i < 576; i++) {
+              const value = mixedImdct[ch * 576 + i]! - current[ch * 576 + i]!
+              previous[i] = Math.abs(value) < 1e-12 ? 0 : value
+            }
+            overlapRequest!.traces.push({
+              frameIndex: entry.index,
+              granule: g,
+              channel: ch,
+              blockType: blockTypes[ch]!,
+              subbandSize: 18,
+              subbandCount: 32,
+              previous,
+              current: new Float64Array(current.subarray(ch * 576, ch * 576 + 576)),
+              mixed: new Float64Array(mixedImdct.subarray(ch * 576, ch * 576 + 576)),
+            })
+          }
+        }
         steps.push({
           type: 'mp3:synthesis',
           category: 'structure',

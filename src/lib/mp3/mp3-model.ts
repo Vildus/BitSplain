@@ -15,6 +15,7 @@ import {
   initialMp3State,
   snapshotState,
   type Mp3DecodeState,
+  type Mp3OverlapTrace,
   type Mp3Spectrum,
 } from './decode-mp3-segment'
 
@@ -270,6 +271,34 @@ function ensureStateAfter(
     boundEndStates(model)
   }
   return snapshotState(state)
+}
+
+/** Decode one frame's IMDCT overlap decomposition on demand (the Audio
+ *  tab's inspector). The state is reconstructed exactly as the segment
+ *  decoder would: the previous segments' cached anchor, then the frames
+ *  before the target inside its own segment. Only the target's traces
+ *  are returned; nothing is added to the step log. */
+export function decodeMp3FrameOverlaps(
+  bytes: Uint8Array,
+  model: Mp3FileModel,
+  frameIndex: number,
+  segmentSize: number,
+): Mp3OverlapTrace[] {
+  if (model.frames.length === 0) return []
+  const size = Math.max(1, segmentSize)
+  const clamped = Math.max(0, Math.min(frameIndex, model.frames.length - 1))
+  const segmentIndex = Math.floor(clamped / size)
+  const state = ensureStateAfter(bytes, model, segmentIndex - 1, size)
+  const first = segmentIndex * size
+  if (clamped > first) {
+    decodeMp3Segment(bytes, model.frames, first, clamped - first, state, 0)
+  }
+  const traces: Mp3OverlapTrace[] = []
+  decodeMp3Segment(bytes, model.frames, clamped, 1, state, 0, {
+    frameIndex: clamped,
+    traces,
+  })
+  return traces
 }
 
 /**

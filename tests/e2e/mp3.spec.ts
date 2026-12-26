@@ -386,4 +386,39 @@ test.describe('MP3 audio', () => {
     await page.waitForTimeout(200)
     expect(await violet()).toBe(0)
   })
+
+  test('the Audio tab shows the IMDCT overlap and names the QMF history separately', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-mp3-tone').click()
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      timeline.goTo(timeline.steps.findIndex((s: any) => s?.type === 'mp3:synthesis' && s.frameIndex === 2))
+    })
+    await page.getByTestId('tab-audio').click()
+    await expect(page.getByTestId('audio-panel')).toBeVisible()
+    await page.getByTestId('mp3-overlap-toggle').click()
+    const inspector = page.getByTestId('mp3-overlap-inspector')
+    await expect(inspector).toBeVisible()
+    await expect(inspector).toContainText('previous tail (A)')
+    await expect(inspector).toContainText('mixed (A+B)')
+    await expect(inspector).toContainText('not a PCM-domain A+B split')
+    await page.waitForTimeout(200)
+    const ink = await page.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="mp3-overlap-inspector-canvas"]') as HTMLCanvasElement
+      const ctx = canvas.getContext('2d')!
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [data[i]!, data[i + 1]!, data[i + 2]!]
+        if (r > 40 || g > 60 || b > 80) lit++
+      }
+      return lit
+    })
+    expect(ink).toBeGreaterThan(50)
+  })
 })
