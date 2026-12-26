@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
+import { resolveSampleTable } from '@/lib/mp4/decode-mp4'
 
 const dir = ensureCorpus('mp4-corpus', () => {
   runScript('make-mp4-corpus.py')
@@ -59,6 +60,58 @@ function sampleNals(bytes: Uint8Array, avcC: { lengthSizeMinusOne: number }, sam
   }
   return nals
 }
+
+describe('classic sample-table resolution', () => {
+  it('walks stsc runs with a forward cursor', () => {
+    const samples = resolveSampleTable({
+      stsc: [
+        { firstChunk: 1, samplesPerChunk: 1 },
+        { firstChunk: 3, samplesPerChunk: 2 },
+        { firstChunk: 6, samplesPerChunk: 1 },
+      ],
+      chunkOffsets: [100, 200, 300, 400, 500, 600],
+      stsz: [],
+      stszUniform: 10,
+      stts: [{ count: 9, delta: 2 }],
+      stss: [1, 9],
+      ctts: [{ count: 9, offset: -1 }],
+    })
+    expect(samples.map((s) => s.byteStart)).toEqual([100, 200, 300, 310, 400, 410, 500, 510, 600])
+    expect(samples.map((s) => s.timeStart)).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16])
+    expect(samples.map((s) => s.compositionOffset)).toEqual(Array(9).fill(-1))
+    expect(samples.map((s) => s.sync)).toEqual([
+      true, false, false, false, false, false, false, false, true,
+    ])
+  })
+
+  it('resolves a pathological stsc table in linear time', { timeout: 10_000 }, () => {
+    // A real file carried 119,760 stsc entries over 136,868 chunks;
+    // the old reverse scan made that ~8 billion iterations. Keep a
+    // synthetic version of that shape here so the quadratic scan
+    // cannot come back.
+    const count = 200_000
+    const stsc = Array.from({ length: count }, (_, i) => ({
+      firstChunk: i + 1,
+      samplesPerChunk: 1,
+    }))
+    const chunkOffsets = Array.from({ length: count }, (_, i) => i * 16)
+    const started = performance.now()
+    const samples = resolveSampleTable({
+      stsc,
+      chunkOffsets,
+      stsz: [],
+      stszUniform: 16,
+      stts: [{ count, delta: 1 }],
+      stss: [],
+      ctts: [],
+    })
+    const elapsed = performance.now() - started
+    expect(samples.length).toBe(count)
+    expect(samples[0]!.byteStart).toBe(0)
+    expect(samples[count - 1]!.byteStart).toBe((count - 1) * 16)
+    expect(elapsed).toBeLessThan(2_000)
+  })
+})
 
 describe('the MP4 container (S1)', () => {
   it('every fixture parses: tracks, samples, and the avcC', () => {

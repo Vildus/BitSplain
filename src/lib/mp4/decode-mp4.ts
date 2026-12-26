@@ -238,17 +238,36 @@ const newTrack = (id: number): TrackBuilder => ({
   presentationOrder: [],
 })
 
-/** Resolve the classic sample table (stsc + stco + stsz + stts + stss). */
-function resolveClassicSamples(t: TrackBuilder): void {
+/** The classic sample-table inputs (stsc + stco + stsz + stts + stss). */
+export interface Mp4SampleTable {
+  stsc: { firstChunk: number; samplesPerChunk: number }[]
+  chunkOffsets: number[]
+  stsz: number[]
+  stszUniform: number
+  stts: { count: number; delta: number }[]
+  stss: number[]
+  ctts: { count: number; offset: number }[]
+}
+
+/**
+ * Resolve the classic sample table into per-sample byte ranges and
+ * timestamps. `stsc` entries are sorted by first_chunk, so a forward
+ * cursor finds the entry in effect for each chunk in O(chunks + stsc)
+ * — the old reverse scan was O(chunks × stsc), which a real file with
+ * 136,868 chunks and 119,760 stsc entries turned into ~8 billion
+ * iterations (an 11 s container parse).
+ */
+export function resolveSampleTable(t: Mp4SampleTable): Mp4Sample[] {
+  const samples: Mp4Sample[] = []
   if (t.stsz.length === 0 && t.stszUniform > 0 && t.stts.length > 0) {
     const total = t.stts.reduce((n, e) => n + e.count, 0)
     for (let i = 0; i < total; i++) t.stsz.push(t.stszUniform)
   }
-  if (t.chunkOffsets.length === 0 || t.stsz.length === 0) return
+  if (t.chunkOffsets.length === 0 || t.stsz.length === 0) return samples
   // stsc: which chunk holds which samples. Entries are (first_chunk,
   // samples_per_chunk, description); sample i lives in the chunk whose
   // range covers it.
-  const sizes = t.stsz.length > 0 ? t.stsz : []
+  const sizes = t.stsz
   let sample = 0
   let time = 0
   let sttsEntry = 0
@@ -281,22 +300,23 @@ function resolveClassicSamples(t: TrackBuilder): void {
     }
     return 0
   }
+  let stscIndex = 0
   for (let chunk = 0; chunk < t.chunkOffsets.length; chunk++) {
-    // The stsc entry in effect for this chunk.
-    let perChunk = 0
-    for (let e = t.stsc.length - 1; e >= 0; e--) {
-      if (t.stsc[e]!.firstChunk <= chunk + 1) {
-        perChunk = t.stsc[e]!.samplesPerChunk
-        break
-      }
+    // The stsc entry in effect for this chunk. Entries are sorted by
+    // first_chunk, so the cursor only moves forward.
+    const chunkNo = chunk + 1
+    while (stscIndex + 1 < t.stsc.length && t.stsc[stscIndex + 1]!.firstChunk <= chunkNo) {
+      stscIndex++
     }
+    const stscEntry = t.stsc[stscIndex]
+    const perChunk = stscEntry && stscEntry.firstChunk <= chunkNo ? stscEntry.samplesPerChunk : 0
     if (perChunk === 0) continue
     let offset = t.chunkOffsets[chunk]!
     for (let i = 0; i < perChunk && sample < sizes.length; i++) {
       const size = sizes[sample]!
       const duration = durationOf()
       const compositionOffset = offsetOf()
-      t.samples.push({
+      samples.push({
         index: sample,
         byteStart: offset,
         size,
@@ -312,6 +332,12 @@ function resolveClassicSamples(t: TrackBuilder): void {
       sample++
     }
   }
+  return samples
+}
+
+/** Resolve the classic sample table into the track builder's samples. */
+function resolveClassicSamples(t: TrackBuilder): void {
+  t.samples.push(...resolveSampleTable(t))
 }
 
 // ---------------------------------------------------------------------------
