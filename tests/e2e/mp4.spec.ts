@@ -751,31 +751,20 @@ test.describe('MP4 files', () => {
     expect(((await readout.textContent()) ?? '').trim()).toBe(fitted)
   })
 
-  test('the Image tab\'s frame strip opens samples with their kind letters', async ({ page }) => {
+  test('the Image tab leaves sample selection to the sidebar', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-mp4-cabac').click()
     await page.locator('[data-testid="mp4-sample-2"]').click()
     await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('avc-image-panel')).toBeVisible()
+    // No second 136k-row sample list in the Image tab.
+    await expect(page.getByTestId('avc-image-frame-strip')).toHaveCount(0)
 
-    // The strip lists every sample of the track with the slice-kind
-    // letter (the sample-table order: I, P, B, B for this file).
-    const strip = page.getByTestId('avc-image-frame-strip')
-    await expect(strip).toBeVisible()
-    await expect(page.getByTestId('avc-image-frame-chip-0')).toContainText('I')
-    await expect(page.getByTestId('avc-image-frame-chip-1')).toContainText('P')
-    await expect(page.getByTestId('avc-image-frame-chip-2')).toContainText('B')
-    await expect(page.getByTestId('avc-image-frame-chip-3')).toContainText('B')
-    // The open chip (sample 2) carries the full fill.
-    await expect(page.getByTestId('avc-image-frame-chip-2')).toHaveClass(/bg-sky-600/)
-
-    // Clicking a chip opens that sample's decode (the payload
-    // REPLACES the container steps — the sidebar's open, from the
-    // Image tab).
-    await page.getByTestId('avc-image-frame-chip-1').click()
-    await expect(page.getByTestId('avc-image-frame-chip-1')).toHaveClass(/bg-sky-600/)
-    await expect(page.getByTestId('avc-image-frame-chip-2')).not.toHaveClass(/bg-sky-600/)
-    // The sidebar's active marker followed (both selectors agree).
+    // The sidebar remains the selector; opening another sample moves
+    // the amber active marker.
+    await page.locator('[data-testid="mp4-sample-1"]').click()
     await expect(page.locator('[data-testid="mp4-sample-1"]')).toHaveClass(/border-amber-600/)
+    await expect(page.locator('[data-testid="mp4-sample-2"]')).not.toHaveClass(/border-amber-600/)
   })
 
   test('the Image tab\'s ref-role chips and the vectors overlay (S4)', async ({ page }) => {
@@ -804,7 +793,7 @@ test.describe('MP4 files', () => {
     await expect(page.getByTestId('avc-view-caption')).toContainText('POC')
     await expect(page.getByTestId('avc-view-chips')).toHaveClass(/pointer-events-none/)
     // The frame chip comes back (explicit selection only — no auto
-    // chip, the frame-strip rule).
+    // chip, the sample-list rule).
     await page.getByTestId('avc-ref-chip-frame').click()
     await expect(page.getByTestId('avc-view-caption')).toContainText('the final picture')
 
@@ -813,7 +802,8 @@ test.describe('MP4 files', () => {
     // END of the walk first (the vectors appear with their macroblock
     // rows — the reveal gate); the strokes are REAL canvas vectors (a
     // data-URL diff proves the picture changed without re-decoding).
-    await page.getByTestId('avc-image-frame-chip-1').click()
+    // Open the P sample from the sidebar (the one sample selector).
+    await page.locator('[data-testid="mp4-sample-1"]').click()
     await page.evaluate(() => {
       const app = document.querySelector('#app') as HTMLElement & {
         __vue_app__: { config: { globalProperties: { $pinia: any } } }

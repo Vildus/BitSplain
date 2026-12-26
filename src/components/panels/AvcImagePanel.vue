@@ -14,7 +14,7 @@
  * pixel — the raw samples of the shown stage, or the signed residual
  * delta.
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { useFileStore } from '@/stores/file-store'
@@ -28,7 +28,6 @@ import {
   qpColor,
 } from '@/lib/avc/colors'
 import { INTRA_16x16_MODES, INTRA_4x4_MODES, INTRA_CHROMA_MODES } from '@/lib/avc/mb-layer'
-import { SLICE_KIND_LABELS } from '@/lib/avc/nal'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -39,7 +38,7 @@ const model = computed(() => fileStore.activeAvcFrame)
 
 /** The track carries inter samples — the ref-chip row's gate. A
  *  FILE-level gate, never per sample: the row must not appear and
- *  disappear as the frame strip opens an I vs a P/B sample (§4.2 —
+ *  disappear as the sidebar opens an I vs a P/B sample (§4.2 —
  *  the info line and the canvas below it must not move); an open I
  *  frame shows the "references nothing" note instead. */
 const trackHasInter = computed(() =>
@@ -49,7 +48,7 @@ const trackHasInter = computed(() =>
 /** The pinned reference (the chips here and the Motion tab's DPB
  *  strip set it via the store; null = the open frame's own picture —
  *  the default). Explicit selection only, no auto chip: nothing but
- *  a click moves it (the frame-strip rule). */
+ *  a click moves it (the sample-list rule). */
 const pinnedRefEntry = computed(() => {
   const pin = fileStore.avcRefView
   const refs = model.value?.refs
@@ -99,47 +98,18 @@ const pinnedRefImage = computed(() => {
   return out
 })
 
-// ---- the frame strip (every sample, the sample table's order) ----
-
-/** The container model — the strip lists the video track's samples,
- *  not just the open one. */
-const frameStripSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as import('@/lib/mp4/decode-mp4').Mp4Sample[] | undefined) ?? [])
-/** A chunked-async open in flight (far frames): its chip shows the
- *  outline state until the decode completes and the fill moves. */
-const pendingSampleIndex = computed(() => fileStore.avcDecodeProgress?.sampleIndex ?? -1)
-
-/** Open a sample from the strip (the Opus lesson: the payload
- *  REPLACES the container steps — same as the sidebar's open). */
-function openFromStrip(index: number): void {
+/** Open a sample from the Image tab (the reference chips' ▸ — the
+ *  Opus lesson: the payload REPLACES the container steps, same as the
+ *  sidebar's open). The frame strip that used to live here is gone:
+ *  it rendered every sample of the track (136k chips on a real file)
+ *  into the one panel that repaints on every timeline step. The
+ *  sidebar's sample list is the single selector now. */
+function openSampleFromImage(index: number): void {
   if (index === fileStore.activeAvcSampleIndex) return
   timeline.pause()
   fileStore.openAvcSampleAt(index)
   if (fileStore.activeAvcSampleIndex >= 0) timeline.goTo(0)
 }
-
-/** The letter color inside a chip (the open chip is white-on-sky, so
- *  its letter stays legible). */
-function stripLetterClass(s: { index: number; sliceKind?: string }): string {
-  if (s.index === fileStore.activeAvcSampleIndex) return 'text-sky-100'
-  if (!s.sliceKind) return 'text-slate-500'
-  return s.sliceKind === 'I' ? 'text-sky-400' : s.sliceKind === 'B' ? 'text-violet-300' : 'text-slate-300'
-}
-
-/** Keep the open chip in view (mount + every open — a 2 000-frame
- *  strip scrolls). */
-const stripRef = ref<HTMLElement | null>(null)
-watch(
-  () => fileStore.activeAvcSampleIndex,
-  async (idx) => {
-    if (idx < 0 || !stripRef.value) return
-    await nextTick()
-    stripRef.value.querySelector<HTMLElement>(`[data-chip="${idx}"]`)?.scrollIntoView?.({
-      inline: 'nearest',
-      block: 'nearest',
-    })
-  },
-  { immediate: true, flush: 'post' },
-)
 
 type ViewMode = 'filtered' | 'image' | 'prediction' | 'residual' | 'y' | 'cb' | 'cr'
 /** The final (post-loop-filter) picture by default — the WebP
@@ -857,45 +827,11 @@ const caption = computed(() => {
          appearing controls grow left, the chips never move. -->
     <div class="flex min-h-0 flex-1 gap-3">
       <div class="flex min-w-0 flex-1 flex-col gap-2">
-        <!-- The frame strip: every sample in the SAMPLE TABLE's order
-             (the stts decode order — B videos DISPLAY in a different
-             order, via ctts composition offsets; a presentation-order
-             strip is the S5 player's job). The kind letter comes from
-             each slice header. Always rendered while a sample is open
-             (never appears/disappears per step — §4.2). The OPEN
-             sample carries the full sky fill (§4.1 — concrete chips
-             pin); a chunked-async open in flight shows the outline
-             until the decode lands; I chips keep the sky border
-             (sky = keyframe, everywhere). -->
-        <div v-if="frameStripSamples.length > 1" class="flex items-center gap-2" data-testid="avc-image-frame-strip">
-          <span class="shrink-0 text-[10px] uppercase tracking-wider text-slate-600">frames</span>
-          <div ref="stripRef" class="flex min-w-0 flex-1 gap-1 overflow-x-auto pb-0.5">
-            <button
-              v-for="s in frameStripSamples"
-              :key="s.index"
-              type="button"
-              :data-chip="s.index"
-              :data-testid="`avc-image-frame-chip-${s.index}`"
-              class="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
-              :class="[
-                s.index === fileStore.activeAvcSampleIndex
-                  ? 'border-sky-400 bg-sky-600 text-white'
-                  : s.index === pendingSampleIndex
-                    ? 'border-sky-400 bg-sky-950/40 text-sky-300'
-                    : s.idr
-                      ? 'border-sky-800 text-sky-300 hover:border-sky-600 hover:bg-sky-950/40'
-                      : 'border-slate-700 text-slate-400 hover:border-slate-600 hover:bg-slate-800',
-              ]"
-              :title="`video sample ${s.index + 1} — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'inter-coded'}${s.idr ? (s.sync ? ' · a sync sample — an IDR, a clean random-access point' : ' · an IDR — a random-access point the container\'s sync table does not list') : ''}; click to open its decode`"
-              @click="openFromStrip(s.index)"
-            >{{ s.index + 1 }}<span v-if="s.sliceKind" class="ml-1" :class="stripLetterClass(s)">{{ s.sliceKind }}</span></button>
-          </div>
-        </div>
         <!-- The reference-role chips (a P or B frame): the open
              frame's own picture plus one chip per reference-list
              slot, in the Motion tab's list colors (L0 amber, L1
              sky). Clicking a chip PINS that reference as the view —
-             explicit selection only, no auto chip (the frame-strip
+             explicit selection only, no auto chip (the sample-list
              rule: nothing but a click moves it); the ▸ segment opens
              the reference SAMPLE's own decode instead (replacing the
              timeline scope). The row's gate is the TRACK (any inter
@@ -936,8 +872,8 @@ const caption = computed(() => {
             @click="fileStore.pinAvcRef(0, i)"
           >L0 {{ i }} · POC {{ r.poc }}<span
               class="ml-1.5 cursor-pointer text-slate-300 hover:text-white"
-              title="open this reference sample's own decode (replaces the timeline scope — the frame strip's behavior)"
-              @click.stop="openFromStrip(r.sampleIndex)"
+              title="open this reference sample's own decode (replaces the timeline scope — the sidebar sample list's behavior)"
+              @click.stop="openSampleFromImage(r.sampleIndex)"
             >▸</span></button>
           <button
             v-for="(r, i) of model.refs.list1"
@@ -954,8 +890,8 @@ const caption = computed(() => {
             @click="fileStore.pinAvcRef(1, i)"
           >L1 {{ i }} · POC {{ r.poc }}<span
               class="ml-1.5 cursor-pointer text-slate-300 hover:text-white"
-              title="open this reference sample's own decode (replaces the timeline scope — the frame strip's behavior)"
-              @click.stop="openFromStrip(r.sampleIndex)"
+              title="open this reference sample's own decode (replaces the timeline scope — the sidebar sample list's behavior)"
+              @click.stop="openSampleFromImage(r.sampleIndex)"
             >▸</span></button>
           </template>
         </div>

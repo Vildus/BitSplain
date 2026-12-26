@@ -441,10 +441,11 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
 
     // THE IMAGE TAB: the same AVC picture the MP4 scope serves, with
-    // its frame strip and (for inter samples) reference views.
+    // (for inter samples) reference views and no frame strip — the
+    // sidebar is the one sample selector.
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('avc-image-panel')).toBeVisible()
-    await expect(page.getByTestId('avc-image-frame-strip')).toBeVisible()
+    await expect(page.getByTestId('avc-image-frame-strip')).toHaveCount(0)
 
     // THE MOTION TAB: open an INTER sample (sample 0 is the IDR — the
     // Motion tab is inter-only) and walk its vectors/partitions/DPB.
