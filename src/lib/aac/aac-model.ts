@@ -8,6 +8,7 @@ import type { AacConfig } from './config'
 import { AAC_SAMPLE_RATES } from './tables'
 import { decodeRawDataBlock, initialAacDecodeState, type AacChannelState, type AacDecodeState } from './syntax'
 import { decodeAacFramePcm } from './frame'
+import { aacOverlapRegion, type AacOverlapRegion, type AacOverlapTrace } from './filterbank'
 import { id3v2PrefixLength, probeAdif, probeLatm, scanAdts } from './adts'
 
 export interface AacAccessUnit {
@@ -29,6 +30,9 @@ export interface AacFrameModel {
   outputStart: number
   outputEnd: number
   windowSequences: number[]
+  /** Per coded channel, where the previous frame's tail enters this
+   *  frame's output (the Audio tab's overlap overlay). */
+  overlapRegions?: AacOverlapRegion[]
 }
 
 export interface AacSegmentModel {
@@ -296,6 +300,13 @@ export function decodeAacSegment(
       outputStart: pcmByteOffset - framePcm.byteLength,
       outputEnd: pcmByteOffset,
       windowSequences: decoded.windowSequences,
+      overlapRegions: decoded.windowSequences.map((sequence, channel) =>
+        aacOverlapRegion(
+          (decoded.previousWindowSequences[channel] ?? 0) as 0 | 1 | 2 | 3,
+          sequence as 0 | 1 | 2 | 3,
+          frameLength,
+        ),
+      ),
     })
   }
 
@@ -318,6 +329,35 @@ export function decodeAacSegment(
 }
 
 /** Open (or reuse) the segment containing `frameIndex`. */
+/** Decode one frame's overlap-add decomposition on demand (the Audio
+ *  tab's inspector). The frame's state is reconstructed exactly as the
+ *  segment decoder would: the previous segments' cached end state, then
+ *  the frames before it inside its own segment. Nothing is stored on the
+ *  step log — only the requested frame's traces are returned. */
+export function decodeAacFrameOverlaps(
+  bytes: Uint8Array,
+  model: AacFileModel,
+  frameIndex: number,
+  segmentSize: number,
+): AacOverlapTrace[] {
+  if (model.accessUnits.length === 0) return []
+  const clamped = Math.max(0, Math.min(frameIndex, model.accessUnits.length - 1))
+  const segmentIndex = Math.floor(clamped / Math.max(1, segmentSize))
+  const state = ensureStateAfter(bytes, model, segmentIndex - 1, Math.max(1, segmentSize))
+  const scratch: DecodeStep[] = []
+  const first = segmentIndex * Math.max(1, segmentSize)
+  for (let i = first; i < clamped; i++) {
+    const unit = model.accessUnits[i]!
+    decodeAacFramePcm(bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, scratch)
+  }
+  const unit = model.accessUnits[clamped]!
+  const overlaps: AacOverlapTrace[] = []
+  decodeAacFramePcm(
+    bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, scratch, overlaps,
+  )
+  return overlaps
+}
+
 export function openAacSegment(
   bytes: Uint8Array,
   model: AacFileModel,

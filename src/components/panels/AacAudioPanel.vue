@@ -13,6 +13,9 @@ import {
 } from '@/lib/flac/waveform-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { decodeAacFrameOverlaps } from '@/lib/aac/aac-model'
+import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
+import MdctOverlapInspector from './MdctOverlapInspector.vue'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -27,6 +30,66 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 const overviewRef = ref<HTMLCanvasElement | null>(null)
 const playheadRef = ref<HTMLCanvasElement | null>(null)
 const hovered = ref<{ sample: number; channel: number; value: number } | null>(null)
+
+// ---- MDCT overlap inspector ----
+const showOverlap = ref(false)
+const overlapCache = new Map<number, OverlapLaneTrace[]>()
+watch(segment, () => overlapCache.clear())
+
+/** The frame the timeline is currently inside (the last synthesis step
+ *  at or before the cursor). */
+const openFrameIndex = computed<number | null>(() => {
+  const seg = segment.value
+  if (!seg) return null
+  let stepIndex = Math.min(timeline.current, timeline.steps.length - 1)
+  while (stepIndex >= 0) {
+    const step = timeline.steps[stepIndex]
+    if (step?.type === 'aac:synthesis') return step.frameIndex
+    if (step?.type === 'aac:segment') break
+    stepIndex--
+  }
+  return null
+})
+
+const WINDOW_SEQUENCE_NAMES = ['only-long', 'long-start', 'eight-short', 'long-stop']
+
+const overlapTraces = computed<OverlapLaneTrace[]>(() => {
+  const m = model.value
+  const seg = segment.value
+  const frameIndex = openFrameIndex.value
+  const bytes = fileStore.bytes
+  if (!m || !seg || frameIndex === null || !bytes) return []
+  const cached = overlapCache.get(frameIndex)
+  if (cached) return cached
+  try {
+    const traces = decodeAacFrameOverlaps(bytes, m, frameIndex, fileStore.aacSegmentSize)
+    const lanes = traces.map((trace) => ({
+      label: `ch ${trace.channel} · ${WINDOW_SEQUENCE_NAMES[trace.windowSequence] ?? trace.windowSequence}`,
+      previous: trace.previous,
+      current: trace.current,
+      mixed: trace.mixed,
+      sampleRate: m.sampleRateHz,
+      leftContextStart: trace.leftContextStart,
+      leftContextEnd: trace.leftContextEnd,
+      overlapStart: trace.overlapStart,
+      overlapEnd: trace.overlapEnd,
+      note: `Previous window: ${
+        WINDOW_SEQUENCE_NAMES[trace.previousWindowSequence] ?? trace.previousWindowSequence
+      }. A is the windowed saved-tail contribution; B is this frame's own contribution.`,
+    }))
+    overlapCache.set(frameIndex, lanes)
+    return lanes
+  } catch {
+    return []
+  }
+})
+
+const overlapNote = computed(() => {
+  const seg = segment.value
+  const frameIndex = openFrameIndex.value
+  if (!seg || frameIndex === null || frameIndex !== seg.frameStart || seg.index === 0) return ''
+  return 'Segment seek reconstructs the decoder state silently — this frame keeps its exact left overlap.'
+})
 
 const channels = computed(() => segment.value?.channels ?? 2)
 const sampleRate = computed(() => segment.value?.sampleRateHz ?? 44100)
@@ -167,6 +230,44 @@ function formatTime(sample: number): string {
 // ---- painting ----
 let paintFrame: number | null = null
 
+/** Shade where each decoded frame's previous-tail context enters its
+ *  output. The exact per-channel region is measured during the segment
+ *  decode; the overlay takes the union across coded channels. */
+function drawOverlapOverlay(
+  ctx: CanvasRenderingContext2D,
+  v: WaveView,
+  cssW: number,
+  done: number,
+  laneTop: (c: number) => number,
+  laneHeight: number,
+): void {
+  if (!showOverlap.value) return
+  const seg = segment.value
+  const ch = channels.value
+  if (!seg || ch === 0) return
+  for (const frame of seg.frames) {
+    const regions = frame.overlapRegions
+    if (!regions || regions.length === 0) continue
+    const frameStart = frame.outputStart / (2 * ch)
+    const frameEnd = frame.outputEnd / (2 * ch)
+    if (frameEnd <= frameStart) continue
+    const leftEnd = frameStart + Math.max(...regions.map((r) => r.leftContextEnd))
+    const overlapStart = frameStart + Math.min(...regions.map((r) => r.overlapStart))
+    const overlapEnd = frameStart + Math.max(...regions.map((r) => r.overlapEnd))
+    const paintRegion = (from: number, to: number, fill: string) => {
+      const end = Math.min(to, done)
+      if (end <= from) return
+      const x0 = pixelOfSample(v, from, cssW)
+      const x1 = pixelOfSample(v, end, cssW)
+      if (x1 <= x0) return
+      ctx.fillStyle = fill
+      for (let c = 0; c < ch; c++) ctx.fillRect(x0, laneTop(c), x1 - x0, laneHeight)
+    }
+    paintRegion(frameStart, leftEnd, 'rgba(245, 158, 11, 0.10)')
+    paintRegion(overlapStart, overlapEnd, 'rgba(56, 189, 248, 0.12)')
+  }
+}
+
 function paint(): void {
   paintFrame = null
   const canvas = canvasRef.value
@@ -225,6 +326,8 @@ function paint(): void {
       ctx.fillRect(x, laneTop(c), cssW - x, laneHeight)
     }
   }
+
+  drawOverlapOverlay(ctx, v, cssW, done, laneTop, laneHeight)
 
   paintOverview()
   drawPlayhead()
@@ -400,7 +503,7 @@ function requestPaint(): void {
 }
 
 watch(
-  [() => timeline.current, segment, decodedPerChannel, view],
+  [() => timeline.current, segment, decodedPerChannel, view, showOverlap],
   () => {
     requestPaint()
     requestPlayhead()
@@ -665,6 +768,18 @@ watch(playing, (now) => {
       >
         fit
       </button>
+      <button
+        type="button"
+        data-testid="aac-overlap-toggle"
+        class="rounded border px-2 py-1 text-xs font-medium transition-colors"
+        :class="showOverlap
+          ? 'border-sky-400 bg-sky-600 text-white'
+          : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+        title="Shade the IMDCT overlap regions and show the previous-tail + current-head decomposition"
+        @click="showOverlap = !showOverlap"
+      >
+        overlap
+      </button>
       <label class="ml-2 flex items-center gap-1 text-[10px] text-slate-500">
         <input v-model="followAudio" data-testid="follow-audio-checkbox" type="checkbox" class="accent-sky-500" />
         follow playback
@@ -681,6 +796,14 @@ watch(playing, (now) => {
       @pointerdown="overviewDragStart"
       @pointermove="overviewDragMove"
       @pointerup="overviewDrag = false"
+    />
+
+    <MdctOverlapInspector
+      v-if="showOverlap"
+      :traces="overlapTraces"
+      :note="overlapNote"
+      testid="aac-overlap-inspector"
+      empty-text="No MDCT overlap trace for this frame."
     />
   </div>
   <div

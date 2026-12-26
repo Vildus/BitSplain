@@ -2,6 +2,7 @@
 import type { DecodeStep } from '../steps'
 import type { AacConfig } from './config'
 import { decodeRawDataBlock, type AacDecodeState } from './syntax'
+import type { AacOverlapTrace } from './filterbank'
 
 export interface AacFramePcm {
   pcm: Int16Array
@@ -12,6 +13,10 @@ export interface AacFramePcm {
    *  reads, after PNS/stereo/intensity/pulse/TNS — the Spectrum tab's
    *  final (synthesis-step) view. Indexed like AAC_CODED_LAYOUTS. */
   spectra: Float64Array[]
+  /** Each coded channel's previous-window sequence before this frame. */
+  previousWindowSequences: number[]
+  /** Populated only when the caller supplied an overlap collector. */
+  overlaps?: AacOverlapTrace[]
 }
 
 /** Convert the filterbank's normalized float output to the s16le stream
@@ -44,8 +49,11 @@ export function decodeAacFramePcm(
   state: AacDecodeState,
   frameIndex: number,
   steps: DecodeStep[],
+  overlapTrace?: AacOverlapTrace[],
 ): AacFramePcm {
-  const result = decodeRawDataBlock(bytes, byteStart, byteEnd, config, state, frameIndex, steps)
+  const result = decodeRawDataBlock(
+    bytes, byteStart, byteEnd, config, state, frameIndex, steps, overlapTrace,
+  )
   if (result.outputChannels.length !== config.channels) {
     throw new Error(
       `AAC channel configuration ${config.channelConfiguration} expects ${config.channels} output channels, got ${result.outputChannels.length}`,
@@ -57,6 +65,8 @@ export function decodeAacFramePcm(
     samplesPerChannel: config.frameLength,
     channels: config.channels,
     windowSequences: result.windowSequences,
+    previousWindowSequences: result.previousWindowSequences,
     spectra: result.codedChannels.map((ch) => new Float64Array(ch.coeffs)),
+    ...(result.overlaps ? { overlaps: result.overlaps } : {}),
   }
 }

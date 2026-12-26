@@ -25,7 +25,7 @@ import { AacBitReader } from './bit-reader'
 import type { AacConfig } from './config'
 import { readScalefactorCode, readSpectralCode } from './huffman'
 import { decodeSpectralTuple, signedPow43 } from './spectral'
-import { synthesizeFrame, type AacWindowState } from './filterbank'
+import { synthesizeFrame, type AacOverlapTrace, type AacWindowState } from './filterbank'
 
 export interface AacIcsInfo {
   windowSequence: 0 | 1 | 2 | 3
@@ -80,6 +80,10 @@ export interface AacRawBlockResult {
   /** Deinterleaved PCM in the container's native output channel order. */
   outputChannels: Float64Array[]
   windowSequences: number[]
+  /** Each coded channel's previous-window sequence before this frame. */
+  previousWindowSequences: number[]
+  /** Populated only when the caller supplied an overlap collector. */
+  overlaps?: AacOverlapTrace[]
 }
 
 export function initialAacDecodeState(): AacDecodeState {
@@ -881,6 +885,7 @@ export function decodeRawDataBlock(
   state: AacDecodeState,
   frameIndex: number,
   steps: DecodeStep[],
+  overlapTrace?: AacOverlapTrace[],
 ): AacRawBlockResult {
   const reader = new AacBitReader(bytes, byteStart, byteEnd, 'AAC raw_data_block')
   state.frameLength = config.frameLength
@@ -1053,9 +1058,28 @@ export function decodeRawDataBlock(
   // the filterbank (the reference's spectral_to_sample order).
   for (const ch of coded) applyTns(ch)
 
-  const synthesized = coded.map((ch) =>
-    synthesizeFrame(ch.coeffs, ch.ics!, config.frameLength, ch.window),
-  )
+  const previousWindowSequences = coded.map((ch) => ch.window.prevWindowSequence)
+  const synthesized = coded.map((ch, index) => {
+    if (!overlapTrace) return synthesizeFrame(ch.coeffs, ch.ics!, config.frameLength, ch.window)
+    const trace: AacOverlapTrace = {
+      channel: index,
+      frameIndex,
+      windowSequence: ch.ics!.windowSequence,
+      previousWindowSequence: ch.window.prevWindowSequence,
+      windowShape: ch.ics!.windowShape,
+      previousWindowShape: ch.window.prevWindowShape,
+      leftContextStart: 0,
+      leftContextEnd: 0,
+      overlapStart: 0,
+      overlapEnd: 0,
+      previous: new Float64Array(),
+      current: new Float64Array(),
+      mixed: new Float64Array(),
+    }
+    const out = synthesizeFrame(ch.coeffs, ch.ics!, config.frameLength, ch.window, trace)
+    overlapTrace.push(trace)
+    return out
+  })
   const outputOrder = AAC_OUTPUT_ORDERS[config.channelConfiguration]
   if (!outputOrder) {
     throw new Error(`AAC channel configuration ${config.channelConfiguration} has no output order`)
@@ -1066,5 +1090,7 @@ export function decodeRawDataBlock(
     codedChannels: coded,
     outputChannels,
     windowSequences: coded.map((ch) => ch.ics!.windowSequence),
+    previousWindowSequences,
+    ...(overlapTrace ? { overlaps: overlapTrace } : {}),
   }
 }

@@ -159,9 +159,112 @@ export interface AacIcsWindowInfo {
   windowShape: number
 }
 
+/** One frame's overlap-add decomposition. `previous` is the part of
+ *  the output contributed by the saved tail (windowed, and zero where
+ *  the frame only copies or starts new audio); `current` is the rest.
+ *  `previous + current = mixed` for every sample. */
+export interface AacOverlapTrace {
+  /** Coded channel index (filled by the syntax layer). */
+  channel: number
+  frameIndex: number
+  windowSequence: 0 | 1 | 2 | 3
+  previousWindowSequence: 0 | 1 | 2 | 3
+  windowShape: number
+  previousWindowShape: number
+  /** Samples where the previous frame's tail is copied or windowed in. */
+  leftContextStart: number
+  leftContextEnd: number
+  /** The sub-range where the previous tail and the current frame are
+   *  genuinely windowed together (the TDAC region). */
+  overlapStart: number
+  overlapEnd: number
+  previous: Float64Array
+  current: Float64Array
+  mixed: Float64Array
+}
+
+export interface AacOverlapRegion {
+  leftContextStart: number
+  leftContextEnd: number
+  overlapStart: number
+  overlapEnd: number
+}
+
+/** Where the previous frame's saved tail enters this frame's output,
+ *  for any previous/current window-sequence pair. */
+export function aacOverlapRegion(
+  previousSequence: 0 | 1 | 2 | 3,
+  sequence: 0 | 1 | 2 | 3,
+  frameLength: 1024 | 960,
+): AacOverlapRegion {
+  const shortN = frameLength === 1024 ? 128 : 120
+  const longGap = (frameLength >> 1) - (shortN >> 1)
+  const longToLong =
+    (previousSequence === 0 || previousSequence === 3) &&
+    (sequence === 0 || sequence === 1)
+  return {
+    leftContextStart: 0,
+    leftContextEnd: longToLong ? frameLength : longGap + shortN,
+    overlapStart: longToLong ? 0 : longGap,
+    overlapEnd: longToLong ? frameLength : longGap + shortN,
+  }
+}
+
 /** One frame's IMDCT + window/overlap-add. Mutates `state.saved` and
- *  the previous-window bookkeeping, exactly like the reference. */
+ *  the previous-window bookkeeping, exactly like the reference. When
+ *  `trace` is supplied, the frame's previous/current contributions are
+ *  computed by a second, saved-tail-free synthesis (the filterbank is
+ *  linear) — the difference is the previous frame's exact share. */
 export function synthesizeFrame(
+  coeffs: Float64Array,
+  ics: AacIcsWindowInfo,
+  frameLength: 1024 | 960,
+  state: AacWindowState,
+  trace?: AacOverlapTrace,
+): Float64Array {
+  const previousState = trace
+    ? {
+        saved: new Float64Array(state.saved),
+        prevWindowSequence: state.prevWindowSequence,
+        prevWindowShape: state.prevWindowShape,
+      }
+    : null
+  const out = synthesizeFrameCore(coeffs, ics, frameLength, state)
+  if (trace && previousState) {
+    // The current contribution is what the frame outputs with no
+    // previous tail at all; the previous tail's share is the rest.
+    const zeroState: AacWindowState = {
+      saved: new Float64Array(state.saved.length),
+      prevWindowSequence: previousState.prevWindowSequence,
+      prevWindowShape: previousState.prevWindowShape,
+    }
+    const current = synthesizeFrameCore(coeffs, ics, frameLength, zeroState)
+    const previous = new Float64Array(out.length)
+    for (let i = 0; i < out.length; i++) {
+      const value = out[i]! - current[i]!
+      previous[i] = Math.abs(value) < 1e-15 ? 0 : value
+    }
+    const region = aacOverlapRegion(
+      previousState.prevWindowSequence,
+      ics.windowSequence,
+      frameLength,
+    )
+    trace.windowSequence = ics.windowSequence
+    trace.previousWindowSequence = previousState.prevWindowSequence
+    trace.windowShape = ics.windowShape
+    trace.previousWindowShape = previousState.prevWindowShape
+    trace.leftContextStart = region.leftContextStart
+    trace.leftContextEnd = region.leftContextEnd
+    trace.overlapStart = region.overlapStart
+    trace.overlapEnd = region.overlapEnd
+    trace.previous = previous
+    trace.current = current
+    trace.mixed = new Float64Array(out)
+  }
+  return out
+}
+
+function synthesizeFrameCore(
   coeffs: Float64Array,
   ics: AacIcsWindowInfo,
   frameLength: 1024 | 960,
