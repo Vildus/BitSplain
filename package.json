@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Unzipped — watch gzip, ZIP, zstd, PNG and 9 more compressed formats decode step by step, every bit accounted for, entirely in your browser.",
+  "description": "Unzipped — watch compressed files and media decode step by step, every bit accounted for, entirely in your browser.",
   "scripts": {
     "dev": "vite",
     "predev": "npm run samples",

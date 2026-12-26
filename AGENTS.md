@@ -105,6 +105,13 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   preview` on port 4173. A TS error in TESTS breaks the build and shows up
   as "webServer not able to start". Also beware a stale preview server on
   4173 being reused (`reuseExistingServer`) serving an old build.
+- **Docs:** README is a short landing page; durable detail lives in
+  `docs/` (formats, architecture, UI guide, testing) and
+  `CONTRIBUTING.md`. `tests/unit/docs.spec.ts` checks local Markdown
+  links and that the format matrix covers every registry plugin and
+  supported media codec. Update the docs with format changes.
+  Screenshots are user-supplied under `docs/assets/` — never commit a
+  rendered reference to a missing image.
 - **Commits** follow the repo style: a titled commit describing the WHAT and
   the WHY (often the bug story), full body prose, counts of tests at the end
   during hunts. Look at `git log` before writing one.

@@ -1,0 +1,129 @@
+# UI guide
+
+Unzipped is laid out like a debugger: the timeline is docked at the top, the
+file/scope tree on the left, the current step inspector on the right, and the
+active tab fills the remaining space.
+
+[← Back to README](../README.md)
+
+## The timeline
+
+Every decoder decision is a step. The timeline shows the steps for the
+current scope — the whole file, or the payload you opened.
+
+| Control | What it does |
+| --- | --- |
+| `←` / `→` | Move one step backward / forward |
+| `Space` | Play or pause |
+| Scrubber | Jump to any step |
+| Category filters | Hide or show step families without changing the decode |
+| Scope trail | Return from a payload to its container, track or file |
+
+Opening a payload replaces the container steps rather than appending after
+them: you walk that payload's decode, not the framing around it. A failed
+open is a named error, never a silent timeline jump.
+
+## The inspector and bit stream
+
+The right-hand inspector describes the current step in plain language and
+lists its fields. The Bit stream tab shows the exact bits the step consumed,
+in the format's real read order, with a hex view following the timeline.
+
+Annotated steps color their fields: solid fills are table-coded bits,
+checkers are raw “+ n” bits, and cross-hatching is structural. Examples
+include DEFLATE length/distance codes, zstd's three FSE streams, JPEG
+category/amplitude bits, FLAC Rice quotient/remainder, MP3 side info and
+scalefactor bands, and AAC syntax fields. Zero-bit reads get a badge instead
+of a phantom highlighted bit.
+
+## Blocks, codes and tables
+
+Blocks & Codes follows the format's own structure:
+
+- DEFLATE shows block headers, table construction and canonical code tables.
+- zstd shows literals, sequences, Huffman weights and FSE state grids.
+- JPEG/AVC/VP8 show coefficient scans, code tables and entropy state.
+- AAC shows element/ICS anatomy, section and scalefactor band maps, the
+  current spectral tuple, and the shared code table/tree.
+
+Huffman tables use the standard `HuffmanTableView`: **by code** is the
+default (length, then code value), and **by symbol** is one click away. The
+current code's row is highlighted and scrolled into view; the tree beside it
+highlights the same path.
+
+## Follow/pin selectors
+
+Rows and chips that choose an image, frame, table or sub-block follow one
+rule:
+
+- **auto** is the leftmost sibling-styled button and is selected by default.
+- While following, the chosen row/chip has an outline; a manual choice has
+  the full active fill.
+- Concrete choices pin; only clicking **auto** returns to following.
+- Auto picks the first option that actually has content, not blindly index 0.
+
+## Image views
+
+Image tabs share one layout: optional player, optional image/role chips,
+a right-aligned view toolbar, the canvas, a caption, and a hover readout.
+
+- The **final image** is the default (post-filter/deblocked where
+  applicable); intermediate prediction/residual stages are opt-in.
+- Wheel zooms toward the cursor, drag pans, and `fit` / `1:1` restore or
+  inspect at native scale. Zoom survives view switches.
+- Hover reports the raw samples (RGBA, Y/Cb/Cr, residual delta) and the
+  prediction math where applicable. Clicking a pixel jumps to that pixel's
+  own decode step.
+- Residual views offer an error tint with an honest auto-gain slider and a
+  raw academic mode. Chroma planes are shown at their real resolution.
+- Animated GIF/WebP add a frame scrubber and playback with real frame delays,
+  transparency and disposal.
+
+## Audio and spectrum views
+
+Audio tabs decode lazily in segments with zoom/pan, an overview strip and a
+play button. The full-height amber cursor is the playback position; a
+dimmer marker shows the decode position.
+
+Spectrum views show codec data, not a PCM FFT:
+
+- MP3 fills each granule's 576 MDCT lines as Huffman pairs/quads decode, with
+  scalefactor-band shading and a scalefactor-floor overlay.
+- AAC fills the dequantized MDCT buffer from spectral tuples, then switches
+  at synthesis to the exact post-PNS/stereo/pulse/TNS filterbank input. A
+  scalefactor lane draws the per-band gain staircase; eight-short windows
+  use eight 128-slot rows.
+- Opus shows band energies, PVQ pulses and synthesis stages per packet.
+
+The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
+`main_data_begin`, and strips showing exactly which earlier bytes each frame
+borrowed.
+
+## Video views
+
+Video containers are track-first. Opening a sample decodes that picture with
+steps; the Playback tab is a separate manual, picture-level player and never
+splices the timeline scope.
+
+- **Frame strip:** sample-table order with I/P/B letters and keyframe
+  highlighting. The open row is amber; keyframe blue is reserved for IDRs.
+- **Image tab:** final/deblocked picture by default, with pre-filter,
+  prediction, residual and plane views. Reference-role chips pin a reference
+  picture without leaving the step scope; the ▸ segment opens that sample's
+  own decode.
+- **Motion tab:** macroblock partitions, motion vectors, reference landing
+  and the interpolation derivation. Pins are explicit and release when the
+  subject moves.
+- **Playback tab:** a chosen display-order window, real per-frame durations,
+  and a thumbnail grid. Clicking a thumbnail opens that frame's real step
+  decode in the Image tab.
+- **Vectors overlay:** arrows and tints are vector paints over the picture,
+  not baked pixels.
+
+## Lazy opens and progress
+
+Large payloads open on demand. Far AVC frames decode only their dependency
+closure; VP8 walks the state chain from the nearest keyframe or cached state.
+Long opens show progress and can be superseded by a newer click. Closing the
+scope, switching tracks or loading a new file cancels the work and clears the
+per-file state.

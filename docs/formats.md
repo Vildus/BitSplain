@@ -1,0 +1,120 @@
+# Format support
+
+Unzipped groups formats by family because containers and codecs are not the
+same thing: one MP4 or Matroska file can carry several tracks, and each
+supported track opens in its codec's native views. Unsupported tracks stay
+visible with an honest capability chip instead of being guessed at.
+
+[← Back to README](../README.md)
+
+## Archives and compression
+
+| Format | Extensions | Decode coverage | Main views |
+| --- | --- | --- | --- |
+| **gzip** <!-- registry: gzip --> | `.gz` `.gzip` | RFC 1952 members, stored/fixed/dynamic DEFLATE, multi-member files, header/trailer CRC-32 | Overview, Blocks & Codes, Bit stream, LZ77 window, Output |
+| **ZIP** <!-- registry: zip --> | `.zip` `.jar` | EOCD and central directory, lazy entries: stored, DEFLATE, bzip2, zstd, LZMA and xz | Files, then the opened entry's codec views |
+| **Zstandard** <!-- registry: zstd --> | `.zst` `.zstd` | Frames and blocks, reverse bitstreams, FSE tables/states, Huffman weights, repeat offsets | Blocks & Codes, Literals, Output |
+| **LZMA** <!-- registry: lzma --> | `.lzma` | LZMA-alone range decoding and the adaptive probability model | Model, EC, Bit stream |
+| **XZ** <!-- registry: xz --> | `.xz` | LZMA2, multi-block/multi-stream files, CRC-32/CRC-64/SHA-256 checks, delta and BCJ filters | Overview, Model, Bit stream |
+| **bzip2** <!-- registry: bzip2 --> | `.bz2` `.bz` | RLE1, Burrows–Wheeler transform, move-to-front, RUNA/RUNB, rotating Huffman tables | BWT, MTF & Runs, Blocks & Codes |
+| **7z** <!-- registry: 7z --> | `.7z` | Encoded headers, LZMA/LZMA2/Copy folder decode, substream slicing | Files, Blocks & Codes |
+| **Brotli** <!-- registry: brotli --> | `.br` | RFC 7932 meta-blocks, context maps, command/distance codes, the static dictionary and word transforms | Contexts, Blocks & Codes, Bit stream |
+| **LZ4** <!-- registry: lz4 --> | `.lz4` | Frame/block format, token literals and match lengths, xxhash32 verification | Overview, Blocks & Codes, Bit stream |
+
+## Images
+
+| Format | Extensions | Decode coverage | Main views |
+| --- | --- | --- | --- |
+| **PNG** <!-- registry: png --> | `.png` | Chunks and per-chunk CRCs, zlib/DEFLATE, all color types, scanline filters and Adam7 | Image, Blocks & Codes, Bit stream |
+| **JPEG** <!-- registry: jpeg --> | `.jpg` `.jpeg` | Baseline and progressive scans, DQT/DHT markers, MCUs, Huffman decode, IDCT and upsampling | Image, DCT, Blocks & Codes |
+| **GIF** <!-- registry: gif --> | `.gif` | GIF87a/89a, LZW, interlacing, animation, transparency and disposal compositing | Image, LZW, animation player |
+| **WebP** <!-- registry: webp --> | `.webp` | RIFF chunks; VP8L transforms, prefix codes and color cache; lossy VP8; ALPH alpha; animated WebP | Image, Blocks & Codes, macroblock/DCT/EC views, animation player |
+
+## Audio
+
+| Format | Extensions | Decode coverage | Main views |
+| --- | --- | --- | --- |
+| **FLAC** <!-- registry: flac --> | `.flac` | Metadata, frame index, LPC prediction and Rice residuals, lazy segment decode; also MP4 `fLaC` and MKV `A_FLAC` tracks | Audio, Bit stream, Blocks & Codes |
+| **MP3** <!-- registry: mp3 --> | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2/v1, Xing/Info and LAME gapless data, side info, scalefactors, Huffman pairs/quads, stereo, IMDCT and polyphase synthesis; also MP4/MKV tracks | Audio, Spectrum, Blocks & Codes, Bit Reservoir |
+| **AAC-LC** <!-- registry: aac --> | `.aac` `.adts` | ADTS and raw access units, AudioSpecificConfig, ICS/window groups, sections, scalefactors, pulse, TNS, M/S and intensity stereo, PNS, spectral Huffman tuples, IMDCT/overlap; also MP4 `mp4a` and MKV `A_AAC` | Audio, Spectrum, Blocks & Codes |
+| **Ogg Opus** <!-- registry: opus --> | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags, packet index, SILK, CELT and hybrid packets, EC/PVQ and synthesis; also MP4 `Opus` tracks (configured by `dOps`) | Audio, packet scopes, CELT/SILK/EC views |
+
+## Video and containers
+
+| Format | Extensions | Decode coverage | Main views |
+| --- | --- | --- | --- |
+| **MP4** <!-- registry: mp4 --> | `.mp4` `.m4v` | ISO-BMFF box tree, tracks and sample tables, `avcC`, edit lists, codec capability chips; AVC video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
+| **Matroska / WebM** <!-- registry: mkv --> | `.mkv` `.webm` `.mka` | EBML elements, clusters, lacing, track tables and codec capability chips; AVC/VP8 video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
+| **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
+| **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
+
+### Container codec matrix
+
+<!-- supported-media: aac,avc,flac,mp3,opus,vp8 -->
+| Codec | MP4 | Matroska / WebM |
+| --- | --- | --- |
+| H.264 / AVC | decoded | decoded |
+| VP8 | — | decoded |
+| AAC-LC | decoded | decoded |
+| MP3 | decoded | decoded |
+| FLAC | decoded | decoded |
+| Opus | decoded | decoded |
+| HEVC, AV1, VP9, MPEG-2/4 Visual | named unsupported | named unsupported |
+| ALAC, AMR | named unsupported | named unsupported |
+| Vorbis, PCM | — | named unsupported |
+| Other / unknown identifiers | named, never guessed | named, never guessed |
+
+Unknown codec identifiers are shown by name and never guessed. AVIF/HEIF
+share MP4's `ftyp` signature but are excluded from MP4 detection rather than
+presented as empty movies.
+
+## Scope limits and named rejections
+
+Unsupported variants fail visibly with the exact method, chunk, filter or
+object type named. The important boundaries:
+
+- **AAC:** AAC-LC only. HE-AAC/SBR, HE-AAC v2/PS, Main, SSR, LTP,
+  core-coder-dependent scalable AAC, CCE and PCE-defined layouts are rejected
+  by name. ADIF and LATM/LOAS are detected and named; ADTS is the raw `.aac`
+  transport. Multiple discontinuous MP4 edit segments are rejected rather
+  than trimmed incorrectly.
+- **MP3:** Layer III only; Layers I/II are rejected. Free-format streams and
+  CRC-protected frames are supported. PCM is reference-tolerance, not
+  bit-exact, because the implementation uses float64 where the references
+  use float32.
+- **Opus:** mapping families 1/2 (multistream) are rejected by name instead
+  of being decoded as independent channels. SILK, CELT, hybrid and both
+  mode-transition redundancy directions are supported.
+- **WebP:** metadata chunks after the image payload (EXIF/XMP/ICCP) are not
+  walked. Near-lossless uses the VP8L path but is not part of the verified
+  corpus.
+- **Brotli:** large-window Brotli (beyond RFC 7932) is rejected; metadata
+  meta-blocks are skipped because encoders do not emit them.
+- **JPEG:** arithmetic coding, lossless JPEG (SOF3), 12-bit precision,
+  RGB/YCCK colorspaces and restart-marker desync recovery are out of scope.
+  Truncated files zero-fill and are flagged in the UI.
+- **xz:** IA-64 BCJ (filter `0x06`) is not implemented; the other delta/BCJ
+  filters are.
+- **7z:** multi-coder folders (BCJ+LZMA chains, BCJ2, PPMd,
+  Deflate/BZip2-in-7z, AES) are rejected with the method ID named. Folder
+  output is shown whole, not as per-file scopes.
+- **ZIP:** PPMd (method 98), Deflate64 (9) and encrypted entries are
+  rejected. Multi-frame zstd entries decode but have no oracle fixture.
+- **AVC:** MMCO 2/3/5/6 long-term reference marking and MBAFF/field pictures
+  remain named rejections. Progressive multi-slice streams, B pictures and
+  CABAC/CAVLC inter prediction are supported.
+- **GIF:** compositing follows PIL in the specification's ambiguous corners
+  (initial background, disposal-2 fill, first-frame transparency), so a
+  browser may differ for files that lean on those corners. Out-of-bounds
+  frames are clipped to the logical screen.
+- **Detection:** the permissive LZMA probe explicitly excludes JP2/J2K, QOI,
+  CAB, tar and ISO 9660 magic. Empty Brotli streams are not claimed by
+  detection.
+
+## Size limits
+
+Formats that decode the whole stream up front refuse input above **10 MiB**.
+The lazy formats — FLAC, GIF, animated WebP, JPEG, MP3, AAC, MP4, MKV and 7z —
+have no size refusal because only the opened payload decodes; above
+**64 MiB** they show a dismissible note. A separate warning appears when
+decoded output exceeds **1 MiB**.

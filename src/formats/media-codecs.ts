@@ -70,6 +70,10 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
   pcm: { family: 'pcm', label: 'PCM', kind: 'audio', supported: false, note: 'not decoded yet' },
 }
 
+/** Every mapped codec family, so docs and tests can enumerate the
+ *  capability registry instead of keeping a second hand-written list. */
+export const MEDIA_CODECS: readonly CodecInfo[] = Object.values(INFO)
+
 export const codecInfo = (family: MediaCodecFamily): CodecInfo => INFO[family]
 
 /** An unknown codec identifier (a container lists a codec this
