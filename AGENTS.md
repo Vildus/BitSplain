@@ -193,6 +193,13 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   are stable (tests reference them); metadata lives in `src/samples.ts`
   with a group, a short description and tags, and the picker shows one
   group or all of them.
+- **The MP4 sample list is virtualized** (`Mp4SampleList.vue`): the
+  scrollbar covers every sample, but only the visible window plus
+  overscan exists as DOM (fixed row height, stable props). Timeline
+  steps, zoom and hover never re-render it — only scrolling or a new
+  active sample does. The AVC Image tab has NO frame strip; the
+  sidebar is the single sample selector (a 136k-chip strip in the
+  one panel that repaints every step was the lag).
 - **ZIP method badges:** the sidebar names every known method through
   the shared `methodName` (never a bare `method N`) and colors it with
   `isZipMethodSupported`: stored teal, DEFLATE sky, inner codecs
@@ -208,7 +215,7 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   also marks the OPEN sample (the Motion tab's "this picture" language) —
   sky stays reserved for keyframes, so an open row can never look like an
   I-frame; the picture-kind letters are I = sky, B = violet, P = slate
-  everywhere (sidebar, frame strip).
+  everywhere (sidebar, player).
 
 ### 4.2 No Cumulative Layout Shift — the exact mechanics
 
@@ -273,9 +280,9 @@ The rules that were violated and must not be again:
   `webp-view-chips`, GIF's frame selector). A single-image panel has no
   left chip row at all. Role chips that OPEN rather than SELECT carry NO
   auto chip — nothing but an explicit click moves the selection (the AVC
-  frame strip and its reference-role chips: `frame · L0 0 · POC 0 · ▸`,
-  where the frame chip is the default and the ▸ segment opens the
-  reference sample's own decode).
+  reference-role chips: `frame · L0 0 · POC 0 · ▸`, where the frame chip
+  is the default and the ▸ segment opens the reference sample's own
+  decode).
 - **The FINAL image is the default view** — the post-loop-filter picture,
   what a decoder actually outputs (WebP lossy's `final`, AVC's `deblocked`).
   Intermediate stages (pre-filter reconstruction, prediction, residual) are
@@ -380,13 +387,15 @@ decision like these is made, append it here AND tell the user (§1.8).
   container decode. The oracle is ffprobe's per-frame `pict_type` joined
   through the decode-order packet list — the sample table is DECODE order
   (stts), and the player's display order is the ctts composition order
-  (see the S5 player decision below). The Image tab's frame strip is
+  (see the S5 player decision below). The sidebar's sample list is
   therefore the sample-table order, a plain selector with NO auto chip
   (nothing but an explicit open moves the selection — the user's S5
   decision: the playing sample carries a tint, not a follow chip); the
   MP4 sidebar shares the letters and marks the open row AMBER (never
   keyframe blue — the old sky-on-sky made the open row and every I row
-  indistinguishable).
+  indistinguishable). The Image tab has NO frame strip: it rendered
+  every sample of the track into the one panel that repaints on every
+  timeline step, so the sidebar is the single sample selector.
   The KEYFRAME highlight keys on the bitstream IDR (`peekIsIdr`, the first
   VCL NAL's type), NEVER on the container's stss: the sync table is a
   muxer's hint that can legitimately list a subset of the IDRs (a real
@@ -609,7 +618,7 @@ decision like these is made, append it here AND tell the user (§1.8).
   switch tabs (the plan's "clicking pins the ref in the Image tab").
   The row's gate is the TRACK (any inter sample), never the open
   frame: an I frame shows the "references nothing" note instead, so
-  nothing below the row moves as the frame strip opens I vs P/B
+  nothing below the row moves as the sidebar opens I vs P/B
   samples (§4.2).
   The shown picture is the DEBLOCKED final motion compensation reads,
   composed once per reference (WeakMap on the picture object). The
@@ -619,7 +628,8 @@ decision like these is made, append it here AND tell the user (§1.8).
   0 (the reveal walk belongs to the open frame); the hover readout
   gives the raw samples with an honest "no prediction math here". The
   ▸ segment on each chip opens the reference SAMPLE's own decode
-  instead (the frame strip's behavior — replaces the timeline scope).
+  instead (the sidebar sample list's behavior — replaces the timeline
+  scope).
   The VECTORS overlay is a VECTOR paint on PixelCanvas (the new
   `overlayPaint` hook: the ctx arrives translated/scaled into image
   units, constant-SCREEN strokes are lineWidth = w / zoom), drawn
@@ -1122,6 +1132,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   order-1 LPC subframe failed to open. RFC 9639 §9.2.3 assigns
   `100000`–`111111` to LPC orders 1–32. The generated AR(1) corpus
   fixture (`ar1-lpc1.flac`, `flac-corpus.spec.ts`) pins the boundary.
+- **MP4 detection must not scan the media payload:** `isHeifFamily`
+  walked compatible brands to EOF; on a 333 MB file that was 11 s of
+  `String.fromCharCode` before the decoder even started. Bound the
+  loop to the ftyp box's declared size — a payload full of `avif`
+  bytes is not a HEIF brand list.
+- **The classic sample table is a forward walk, not a per-chunk
+  reverse scan:** a real file's 119,760 stsc entries over 136,868
+  chunks made ~8 billion iterations (an 11 s parse). A forward cursor
+  made it 0.8 s. Append resolved samples with a loop, never
+  `push(...array)` — 200k+ samples overflow the argument limit.
 - **An intra macroblock inside an inter slice MUST write its kind
   into the motion field** (`MB_INTRA4x4/16x16/PCM`) — an unwritten
   mbType 0 makes later macroblocks' neighbors read as UNAVAILABLE,

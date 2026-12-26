@@ -488,8 +488,12 @@ function isHeifFamily(bytes: Uint8Array): boolean {
   const brandAt = (at: number): string =>
     String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
   if (bytes.length >= 12 && HEIF_FAMILY_BRANDS.has(brandAt(8))) return true
-  // The compatible-brand list starts after the minor version.
-  for (let at = 16; at + 4 <= bytes.length; at += 4) {
+  // The compatible-brand list lives INSIDE the ftyp box. It used to
+  // be scanned to EOF, so every MP4 paid one String.fromCharCode-per-
+  // 4-bytes over the whole media payload (11 s on a 333 MB file).
+  const declared = bytes[0]! * 0x1000000 + (bytes[1]! << 16) + (bytes[2]! << 8) + bytes[3]!
+  const ftypEnd = declared >= 16 && declared <= bytes.length ? declared : Math.min(bytes.length, 16)
+  for (let at = 16; at + 4 <= ftypEnd; at += 4) {
     if (HEIF_FAMILY_BRANDS.has(brandAt(at))) return true
   }
   return false

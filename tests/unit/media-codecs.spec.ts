@@ -44,6 +44,22 @@ describe('format detection does not claim unsupported formats', () => {
     expect(detectFormat(ftyp('mp42'))).toBe(mp4Format)
   })
 
+  it('only scans the ftyp box for HEIF compatible brands', () => {
+    const bytes = new Uint8Array(1024 * 1024)
+    const put = (at: number, text: string): void => {
+      for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
+    }
+    bytes[3] = 24 // ftyp ends at byte 24; the rest is media payload
+    put(4, 'ftyp')
+    put(8, 'isom')
+    bytes[15] = 1
+    put(16, 'iso2')
+    put(20, 'avc1')
+    // A HEIF brand in the payload must not make this an AVIF/HEIF file.
+    for (let at = 24; at + 4 <= bytes.length; at += 4) put(at, 'avif')
+    expect(detectFormat(bytes)).toBe(mp4Format)
+  })
+
   it('JP2/QOI/CAB/tar/ISO are not LZMA', () => {
     const jp2 = new Uint8Array(24)
     jp2.set([0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, 0x87, 0x0a])
