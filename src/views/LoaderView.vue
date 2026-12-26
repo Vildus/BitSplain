@@ -36,7 +36,7 @@ async function onSample(id: string): Promise<void> {
   <main class="mx-auto max-w-5xl px-6 py-10">
     <header class="mb-10 text-center">
       <h1 class="text-3xl font-bold tracking-tight text-slate-100">
-        <span class="text-sky-400">Un</span>zipped
+        <span class="text-sky-400">Bit</span>Splain
       </h1>
       <p class="mt-1 text-sm font-medium uppercase tracking-widest text-slate-500">
         Decompression, step by step
