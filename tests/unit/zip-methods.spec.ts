@@ -16,7 +16,7 @@ import { ensureCorpus, runScript } from '../helpers/corpus'
 
 import { replayOutput } from '@/lib/model'
 import { decodeZipContainer, decodeZipEntry } from '@/lib/zip/zip-model'
-import { methodName } from '@/lib/zip/decode-zip'
+import { isZipMethodSupported, methodName } from '@/lib/zip/decode-zip'
 
 // Self-generating: built under .corpus/ on the first run.
 const corpusDir = ensureCorpus('zip-methods', () => runScript('make-zip-methods-corpus.py'))
@@ -48,6 +48,15 @@ describe('zip inner compression methods (oracle corpus)', () => {
     expect(methodName(20)).toContain('Zstandard')
     expect(methodName(93)).toBe('Zstandard')
     expect(methodName(95)).toBe('XZ')
+  })
+
+  it('knows which methods the app can decode', () => {
+    for (const method of [0, 8, 12, 14, 20, 93, 95]) {
+      expect(isZipMethodSupported(method), `method ${method}`).toBe(true)
+    }
+    for (const method of [1, 7, 9, 98, 99]) {
+      expect(isZipMethodSupported(method), `method ${method}`).toBe(false)
+    }
   })
 
   it('has a corpus to test against', () => {

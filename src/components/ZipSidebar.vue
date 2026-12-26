@@ -3,7 +3,7 @@ import { computed } from 'vue'
 
 import type { BlockModel } from '@/lib/model'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
-import { methodName } from '@/lib/zip/decode-zip'
+import { isZipMethodSupported, methodName } from '@/lib/zip/decode-zip'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -18,26 +18,24 @@ const entries = computed<ZipEntryModel[]>(() => {
 })
 
 const methodBadge = (entry: ZipEntryModel): string => {
+  if (!isZipMethodSupported(entry.method)) {
+    return 'bg-red-950 text-red-400 border-red-800'
+  }
   switch (entry.method) {
     case 0:
       return 'bg-teal-950 text-teal-400 border-teal-800'
     case 8:
       return 'bg-sky-950 text-sky-300 border-sky-800'
     default:
-      return 'bg-red-950 text-red-400 border-red-800'
+      // The inner codecs open into their own decoder's world.
+      return 'bg-violet-950 text-violet-300 border-violet-800'
   }
 }
 
-const methodLabel = (entry: ZipEntryModel): string => {
-  switch (entry.method) {
-    case 0:
-      return 'stored'
-    case 8:
-      return 'DEFLATE'
-    default:
-      return `method ${entry.method}`
-  }
-}
+const methodLabel = (entry: ZipEntryModel): string =>
+  methodName(entry.method)
+    .replace(' (no compression)', '')
+    .replace(' (deprecated method ID 20)', '')
 
 function openEntry(index: number): void {
   fileStore.openEntry(index)
@@ -95,6 +93,8 @@ function isCurrentStepInBlock(block: BlockModel): boolean {
             <span
               class="shrink-0 rounded border px-1 py-0.5 text-[10px] font-semibold"
               :class="methodBadge(entry)"
+              :data-testid="`zip-method-${entry.index}`"
+              :data-supported="isZipMethodSupported(entry.method) ? 'true' : 'false'"
             >
               {{ methodLabel(entry) }}
             </span>

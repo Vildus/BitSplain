@@ -47,6 +47,21 @@ export const METHOD_ZSTD_DEPRECATED = 20
 export const METHOD_ZSTD = 93
 export const METHOD_XZ = 95
 
+/** The methods this app can actually decode — the UI's supported badge. */
+export const SUPPORTED_ZIP_METHODS: ReadonlySet<number> = new Set([
+  METHOD_STORED,
+  METHOD_DEFLATE,
+  METHOD_BZIP2,
+  METHOD_LZMA,
+  METHOD_ZSTD_DEPRECATED,
+  METHOD_ZSTD,
+  METHOD_XZ,
+])
+
+export function isZipMethodSupported(method: number): boolean {
+  return SUPPORTED_ZIP_METHODS.has(method)
+}
+
 export interface ZipEntryInfo {
   index: number
   name: string

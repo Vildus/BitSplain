@@ -8,6 +8,13 @@ test.describe('zip entries with inner compression methods', () => {
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('file-name')).toContainText('sample-methods.zip')
 
+    // The sidebar badges name the inner codecs — never a bare "method N".
+    await expect(page.getByTestId('zip-sidebar')).toContainText('bzip2')
+    await expect(page.getByTestId('zip-sidebar')).toContainText('LZMA')
+    await expect(page.getByTestId('zip-sidebar')).toContainText('Zstandard')
+    await expect(page.getByTestId('zip-sidebar')).toContainText('XZ')
+    await expect(page.getByTestId('zip-sidebar')).not.toContainText('method 12')
+
     // The Files tab lists all six entries with their methods.
     await page.getByTestId('tab-files').click()
     await expect(page.getByTestId('files-panel')).toContainText('stored.txt')

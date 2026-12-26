@@ -37,6 +37,24 @@ describe('ZipSidebar', () => {
     expect(wrapper.text()).toContain('not decoded')
   })
 
+  it('labels every known method by name, not by number', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    const methods = [0, 8, 12, 14, 20, 93, 95, 98, 77]
+    fileStore.loadBytes(
+      buildZip(methods.map((method, i) => ({ name: `f${i}.txt`, data: enc.encode('x'), method }))),
+      'methods.zip',
+    )
+    const wrapper = mount(ZipSidebar, { global: { plugins: [pinia] } })
+    const labels = ['stored', 'DEFLATE', 'bzip2', 'LZMA', 'Zstandard', 'Zstandard', 'XZ', 'PPMd', 'unknown (77)']
+    methods.forEach((method, i) => {
+      const badge = wrapper.find(`[data-testid="zip-method-${i}"]`)
+      expect(badge.text(), `method ${method}`).toBe(labels[i])
+      expect(badge.attributes('data-supported')).toBe(i < 7 ? 'true' : 'false')
+    })
+  })
+
   it('clicking an entry decodes it and shows its blocks', async () => {
     const { pinia, fileStore } = setupZip()
     const wrapper = mount(ZipSidebar, { global: { plugins: [pinia] } })

@@ -193,6 +193,11 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
   are stable (tests reference them); metadata lives in `src/samples.ts`
   with a group, a short description and tags, and the picker shows one
   group or all of them.
+- **ZIP method badges:** the sidebar names every known method through
+  the shared `methodName` (never a bare `method N`) and colors it with
+  `isZipMethodSupported`: stored teal, DEFLATE sky, inner codecs
+  (bzip2/LZMA/Zstandard/XZ) violet, unsupported methods red. The Files
+  panel, Overview and breadcrumb already read `methodName`.
 - **Colors:** active toggle = `bg-sky-600 text-white`; pipeline-view chips =
   `border-sky-500 bg-sky-950/40 text-sky-200` on
   `rounded border px-2 py-0.5 text-[11px]`; idle =
