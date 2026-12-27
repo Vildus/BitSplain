@@ -100,6 +100,7 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-modes-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-modes-readout"]').text()).toContain('block')
     expect(wrapper.find('[data-testid="vp9-modes-legend"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
     await wrapper.find('[data-testid="vp9-modes-view-ymode"]').trigger('click')
     expect(wrapper.find('[data-testid="vp9-modes-view-ymode"]').classes()).toContain('bg-sky-600')
     const block = firstCodedBlock(store)
@@ -125,7 +126,7 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-dct-quant"]').text()).toContain('Y')
     expect(wrapper.find('[data-testid="vp9-dct-coeffs"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-dct-pipeline"]').exists()).toBe(true)
-    const tuButtons = wrapper.findAll('[data-testid^="vp9-dct-tu-"]')
+    const tuButtons = wrapper.findAll('[data-testid="vp9-dct-selector"] [data-testid^="vp9-dct-tu-"]')
     if (tuButtons.length > 1) {
       await tuButtons[1]!.trigger('click')
       expect(wrapper.find('[data-testid="vp9-dct-tu-1"]').classes()).toContain('bg-sky-600')
@@ -133,6 +134,25 @@ describe('VP9 panels', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     await flushPromises()
     expect(wrapper.find('[data-testid="vp9-dct-prediction"]').exists()).toBe(true)
+    // The top grid keeps the reconstructed block beside the quant cards.
+    const top = wrapper.find('[data-testid="vp9-dct-top"]')
+    expect(top.find('[data-testid="vp9-dct-quant"]').exists()).toBe(true)
+    expect(top.find('[data-testid="vp9-dct-reconstructed"]').exists()).toBe(true)
+    // Default view: only the followed TU's grid; the toggle shows all.
+    const grids = () => wrapper.findAll('[data-testid^="vp9-dct-grid-"]')
+    expect(grids().length).toBe(1)
+    const allPlanes = wrapper.find('[data-testid="vp9-dct-all-planes"]')
+    await allPlanes.trigger('click')
+    expect(grids().length).toBe(tuButtons.length)
+    expect(allPlanes.classes()).toContain('bg-sky-600')
+    await allPlanes.trigger('click')
+    expect(grids().length).toBe(1)
+    if (tuButtons.length > 1) {
+      const before = grids()[0]!.attributes('data-testid')
+      await wrapper.find('[data-testid="vp9-dct-tu-0"]').trigger('click')
+      expect(grids()[0]!.attributes('data-testid')).not.toBe(before)
+      expect(grids().length).toBe(1)
+    }
   })
 
   it('Image: a superframe exposes its coded members with auto-follow and pin', async () => {
@@ -143,10 +163,23 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
     const members = sample.members!
     await wrapper.find(`[data-testid="vp9-member-0"]`).trigger('click')
+    expect(store.vp9MemberPin).toBe(0)
     expect(wrapper.find('[data-testid="vp9-image-caption"]').text()).toContain('coded member 1')
+    // The pin is shared by the Macroblocks and Motion tabs.
+    const modes = mount(Vp9ModesPanel)
+    expect(modes.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
+    expect(modes.find('[data-testid="vp9-member-0"]').classes()).toContain('bg-sky-600')
+    const motion = mount(Vp9MotionPanel)
+    expect(motion.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
+    expect(motion.find('[data-testid="vp9-member-0"]').classes()).toContain('bg-sky-600')
     await wrapper.find('[data-testid="auto-follow-chip"]').trigger('click')
+    expect(store.vp9MemberPin).toBeNull()
     expect(wrapper.find('[data-testid="vp9-image-caption"]').text()).toContain(`of ${members.length}`)
     expect(timeline.current).toBeGreaterThanOrEqual(0)
+    // A new sample clears the pin.
+    await wrapper.find(`[data-testid="vp9-member-1"]`).trigger('click')
+    await setup('vp9-superframe', 0)
+    expect(store.vp9MemberPin).toBeNull()
   })
 
   it('EC: value rows and bool decisions, with token bools re-derived on demand', async () => {
@@ -173,6 +206,19 @@ describe('VP9 panels', () => {
     expect(tokenWrapper.find('[data-testid="vp9-ec-panel"]').exists()).toBe(true)
     expect(tokenWrapper.text()).toContain('token bools re-derived')
     expect(strip).toBe(true)
+    expect(tokenWrapper.find('[data-testid="vp9-ec-values"]').exists()).toBe(true)
+    expect(tokenWrapper.find('[data-testid="vp9-ec-anatomy"]').exists()).toBe(true)
+    expect(tokenWrapper.find('[data-testid="vp9-ec-bits"]').exists()).toBe(true)
+    // The bits column is the actual per-token bool string, never a
+    // constant count of 1. Some token event must carry several bools.
+    const rows = tokenWrapper.findAll('[data-testid^="vp9-ec-value-"]')
+    const bitTexts = rows.map((row) => row.findAll('td')[3]!.text())
+    expect(bitTexts.length).toBeGreaterThan(0)
+    expect(bitTexts.every((text) => text !== '…' && text !== '—')).toBe(true)
+    expect(bitTexts.some((text) => text.length > 1)).toBe(true)
+    expect(bitTexts.some((text) => /^[01]+$/.test(text))).toBe(true)
+    expect(tokenWrapper.find('[data-testid="vp9-ec-prev-value"]').exists()).toBe(true)
+    expect(tokenWrapper.find('[data-testid="vp9-ec-anatomy"]').exists()).toBe(true)
   })
 
   it('Motion: anatomy, reference colors and the landing view', async () => {
@@ -185,6 +231,11 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-motion-anatomy"]').text()).toContain('block')
     expect(wrapper.find('[data-testid="vp9-motion-landing-caption"]').text()).toContain('slot')
     expect(wrapper.find('[data-testid="vp9-motion-interpolation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp9-motion-subblocks"]').classes()).toContain('grid-cols-2')
+    const grid = wrapper.find('[data-testid="vp9-motion-grid"]')
+    expect(grid.find('[data-testid="vp9-motion-anatomy"]').exists()).toBe(true)
+    expect(grid.find('[data-testid="vp9-motion-landing"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
   })
 
   it('Playback: decode a small window and render its thumbnails', async () => {

@@ -67,7 +67,7 @@ debugging the app.
 | Ogg Opus | ffmpeg/libopus, including an instrumented development build | PCM within ±1 LSB, ≥99.8% bit-exact on the corpus |
 | H.264 / AVC | ffmpeg and JM 19.0 | Byte-exact frames; JM is the reference when the two disagree |
 | VP8 video | ffmpeg raw I420 and `vpxdec --i420` | Byte-identical frames, including hidden alt-ref dependencies |
-| VP9 video | `vpxdec --i420` + ffmpeg raw I420 on constant-size fixtures | Byte-identical profile-0 frames: inter/compound, superframes, show-existing, tiles, segmentation, lossless, odd sizes, dynamic reference scaling, MI-edge token contexts and compressed-header NMV sign updates; VP9 prediction/interpolation traces and panel parity |
+| VP9 video | `vpxdec --i420` + ffmpeg raw I420 on constant-size fixtures | Byte-identical profile-0 frames: inter/compound, superframes, show-existing, tiles, segmentation, lossless, odd sizes, dynamic reference scaling, MI-edge token contexts and compressed-header NMV sign updates; VP9 prediction/interpolation traces, panel parity, shared superframe member pin, EC bool strings, and DCT slot-stability layout |
 | MP4 / Matroska | ffprobe packet/frame listings | Container structure and sample tables |
 
 When two references disagree on a real-world stream, the project matches the

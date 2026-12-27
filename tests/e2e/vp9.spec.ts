@@ -20,6 +20,16 @@ test.describe('VP9 profile 0', () => {
     await expect(page.getByTestId('vp9-ref-frame')).toHaveText('frame')
     await expect(page.getByTestId('vp9-overlay-panel')).toBeVisible()
 
+    // The member switcher and its pin are shared by the Image,
+    // Macroblocks and Motion tabs.
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('vp9-member-chips')).toBeVisible()
+    await page.getByTestId('vp9-member-0').click()
+    await expect(page.getByTestId('vp9-member-0')).toHaveClass(/bg-sky-600/)
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('vp9-member-chips')).toBeVisible()
+    await expect(page.getByTestId('vp9-member-0')).toHaveClass(/bg-sky-600/)
+
     // Frame 50 updates the NMV sign probability in its compressed
     // header; frame 30 is where the partially visible bottom-row
     // token contexts used to desynchronize the bool decoder.
@@ -72,6 +82,44 @@ test.describe('VP9 profile 0', () => {
     await expect(page.getByTestId('vp9-dct-quant')).toBeVisible()
     await expect(page.getByTestId('vp9-dct-pipeline')).toBeVisible()
 
+    // Reconstructed block shares the top row beside the quant cards.
+    const quantBox = await page.getByTestId('vp9-dct-quant').first().boundingBox()
+    const reconBox = await page.getByTestId('vp9-dct-reconstructed').boundingBox()
+    expect(quantBox && reconBox).toBeTruthy()
+    expect(reconBox!.x).toBeGreaterThan(quantBox!.x + quantBox!.width - 1)
+    expect(Math.abs(reconBox!.y - quantBox!.y)).toBeLessThan(80)
+
+    // Single TU grid by default; all-planes toggle and TU pins swap
+    // inside fixed slots, never resizing the sections (the CLS pin).
+    const dctBox = async (id: string) =>
+      (await page.getByTestId(id).boundingBox())!.height
+    const baseBoxes = {
+      top: await dctBox('vp9-dct-top'),
+      coeffs: await dctBox('vp9-dct-coeffs'),
+      pipeline: await dctBox('vp9-dct-pipeline'),
+    }
+    const grids = page.locator('[data-testid^="vp9-dct-grid-"]')
+    await expect(grids).toHaveCount(1)
+    const tuButtons = page.locator(
+      '[data-testid="vp9-dct-selector"] button[data-testid^="vp9-dct-tu-"]',
+    )
+    if ((await tuButtons.count()) > 0) {
+      await page.getByTestId('vp9-dct-all-planes').click()
+      await expect(grids).not.toHaveCount(1)
+      expect(await dctBox('vp9-dct-top')).toBe(baseBoxes.top)
+      expect(await dctBox('vp9-dct-coeffs')).toBe(baseBoxes.coeffs)
+      expect(await dctBox('vp9-dct-pipeline')).toBe(baseBoxes.pipeline)
+      await page.getByTestId('vp9-dct-all-planes').click()
+      await expect(grids).toHaveCount(1)
+      if ((await tuButtons.count()) > 1) {
+        const before = await grids.first().getAttribute('data-testid')
+        await tuButtons.nth(1).click()
+        await expect(grids.first()).not.toHaveAttribute('data-testid', before ?? '')
+        expect(await dctBox('vp9-dct-coeffs')).toBe(baseBoxes.coeffs)
+        expect(await dctBox('vp9-dct-pipeline')).toBe(baseBoxes.pipeline)
+      }
+    }
+
     await page.getByTestId('tab-ec').click()
     await expect(page.getByTestId('vp9-ec-panel')).toBeVisible()
 
@@ -80,6 +128,22 @@ test.describe('VP9 profile 0', () => {
     await expect(page.getByTestId('vp9-motion-anatomy')).toContainText('block')
     await expect(page.getByTestId('vp9-motion-interpolation')).toBeVisible()
     await expect(page.getByTestId('vp9-motion-landing')).toBeVisible()
+
+    // The landing sits right of the anatomy card and the four
+    // sub-block vectors form a 2×2 grid.
+    const anatomyBox = await page.getByTestId('vp9-motion-anatomy').boundingBox()
+    const landingBox = await page.getByTestId('vp9-motion-landing').boundingBox()
+    expect(anatomyBox && landingBox).toBeTruthy()
+    expect(landingBox!.x).toBeGreaterThan(anatomyBox!.x)
+    const subBoxes = await Promise.all(
+      [0, 1, 2, 3].map((i) =>
+        page.getByTestId(`vp9-motion-subblock-chip-${i}`).boundingBox(),
+      ),
+    )
+    expect(subBoxes.every(Boolean)).toBe(true)
+    expect(Math.abs(subBoxes[0]!.y - subBoxes[1]!.y)).toBeLessThan(2)
+    expect(subBoxes[2]!.y).toBeGreaterThan(subBoxes[0]!.y)
+    expect(Math.abs(subBoxes[0]!.x - subBoxes[2]!.x)).toBeLessThan(2)
 
     // Playback is track-level (no sample needs to be open) and its
     // manual window decodes real frames.

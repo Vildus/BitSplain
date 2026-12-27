@@ -6,7 +6,7 @@
  * only thing that triggers decompression, mirroring real unzip behaviour.
  */
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, triggerRef } from 'vue'
+import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
 
 import { detectFormat, registry } from '@/formats/registry'
 import type { BlockModel, OutputMeta } from '@/lib/model'
@@ -257,6 +257,14 @@ export const useFileStore = defineStore('file', () => {
   >(null)
   let vp9DecodeToken = 0
   const vp9RefView = ref<'last' | 'golden' | 'altref' | null>(null)
+  /** The pinned coded member of a superframe sample (null = follow
+   *  the timeline). Shared by the Image/Macroblocks/Motion tabs; every
+   *  sample change releases it — a pin on a member of another sample
+   *  would be a lie. */
+  const vp9MemberPin = ref<number | null>(null)
+  watch(activeVp9SampleModel, () => {
+    vp9MemberPin.value = null
+  })
   const activeVp9TrackIndex = ref(0)
 
   /** 7z only: the currently decoded folder (null = none yet). */
@@ -2458,6 +2466,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9SampleIndex,
     activeVp9TrackIndex,
     vp9RefView,
+    vp9MemberPin,
     pinVp9Ref,
     clearVp9RefView,
     vp9VideoTracks,

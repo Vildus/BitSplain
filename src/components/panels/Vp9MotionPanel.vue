@@ -7,6 +7,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
+import Vp9MemberChips from '@/components/panels/Vp9MemberChips.vue'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import { BLOCK_NAMES, INTERP_FILTER_NAMES, INTER_MODE_NAMES, REF_FRAME_NAMES } from '@/lib/vp9/constants'
 import type { Vp9DecodedBlock } from '@/lib/vp9/block-walk'
@@ -15,7 +16,7 @@ import {
   traceVp9InterLumaSample,
   type Vp9InterpolationTrace,
 } from '@/lib/vp9/inter-predict'
-import { vp9PlanesToRgba, vp9ReferenceDisplayPlanes, vp9ModelForStep } from '@/lib/vp9/model'
+import { vp9PlanesToRgba, vp9ReferenceDisplayPlanes, resolveVp9PanelFrame } from '@/lib/vp9/model'
 import type { Vp9ReferenceSlot } from '@/lib/vp9/state'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -24,17 +25,20 @@ import { useViewStore } from '@/stores/view-store'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 const viewStore = useViewStore()
-const model = computed(() => {
-  const sample = fileStore.activeVp9SampleModel
-  return sample ? vp9ModelForStep(sample, timeline.current) : null
+const sample = computed(() => fileStore.activeVp9SampleModel)
+const resolved = computed(() => {
+  const s = sample.value
+  return s ? resolveVp9PanelFrame(s, timeline.current, fileStore.vp9MemberPin) : null
 })
+const model = computed(() => resolved.value?.model ?? null)
+const cursor = computed(() => resolved.value?.cursor ?? timeline.current)
 
 const currentBlock = computed<Vp9DecodedBlock | null>(() => {
   const m = model.value
   if (!m) return null
   let found: Vp9DecodedBlock | null = null
   for (const b of m.blocks) {
-    if (b.modeStepIndex <= timeline.current) found = b
+    if (b.modeStepIndex <= cursor.value) found = b
     else break
   }
   return found
@@ -61,12 +65,12 @@ const selected = computed<Vp9DecodedBlock | null>(
 const mapW = computed(() => model.value?.width ?? 0)
 const mapH = computed(() => model.value?.height ?? 0)
 const zoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
-watch([() => timeline.current, model, selected], () => zoomable.value?.repaint())
+watch([cursor, model, selected], () => zoomable.value?.repaint())
 
 function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const m = model.value
   if (!m) return
-  const cur = timeline.current
+  const cur = cursor.value
   const zoom = vp.zoom || 1
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, mapW.value, mapH.value)
@@ -425,6 +429,9 @@ function openReference(id: 'last' | 'golden' | 'altref'): void {
             · {{ INTERP_FILTER_NAMES[model.header.interpolationFilter] }} interpolation
           </span>
         </h3>
+        <div class="ml-auto flex items-center">
+          <Vp9MemberChips :sample="sample" :pin="fileStore.vp9MemberPin" @update:pin="fileStore.vp9MemberPin = $event" />
+        </div>
       </div>
 
       <div class="flex h-[42vh] min-h-[240px] shrink-0" data-testid="vp9-motion-map">
@@ -458,238 +465,245 @@ function openReference(id: 'last' | 'golden' | 'altref'): void {
         <span class="text-slate-600">dimmed fill = skip (no residual)</span>
       </div>
 
-      <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400" data-testid="vp9-motion-anatomy">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h4 class="text-[12px] font-semibold text-slate-300">
-            block ({{ anatomy.block.miRow }},{{ anatomy.block.miCol }}) · {{ BLOCK_NAMES[anatomy.block.bsize] }}
-            <span class="text-sky-300">{{ anatomy.mode }}</span>
-            <span class="font-normal text-slate-500">
-              · reference {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>
-              · segment {{ anatomy.block.segmentId }}
-              · {{ anatomy.block.skip ? 'no coefficients' : 'has coefficients' }}
-            </span>
-            <span v-if="pinned" class="ml-1 text-[10px] font-normal text-amber-400">(pinned)</span>
-          </h4>
-          <AutoFollowChip
-            :active="pinned === null"
-            active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
-            idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
-            title="Follow the hovered block, else the one at the timeline cursor"
-            @select="pinned = null"
-          />
-        </div>
-        <p class="mt-2 text-[11px] text-slate-300">
-          {{ anatomy.mode }} from {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>.
-          MV ({{ anatomy.block.mv.row }},{{ anatomy.block.mv.col }}) {{ anatomy.hp }}
-          <template v-if="anatomy.block.refFrame2 && anatomy.block.refFrame2 > 0">
-            · second MV ({{ anatomy.block.mv2?.row ?? 0 }},{{ anatomy.block.mv2?.col ?? 0 }})
-          </template>
-          · interpolation {{ anatomy.filter }} · tx {{ anatomy.block.txSize }}/{{ anatomy.block.txType }}
-        </p>
-
-        <div class="mt-2 min-h-[76px]">
-          <div class="mb-1 flex items-center justify-between gap-2">
-            <p class="text-[10px] uppercase tracking-wider text-slate-500">
-              {{ anatomy.split ? 'the four 4×4 sub-block vectors' : 'sub-block vectors' }}
-            </p>
-            <AutoFollowChip
-              :active="pinnedSub === null"
-              active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
-              idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
-              :class="anatomy.split ? '' : 'pointer-events-none opacity-30'"
-              :disabled="!anatomy.split"
-              :title="anatomy.split ? 'Follow the hovered sub-block, else sub-block 0' : 'one motion vector for the whole block — no sub-block split'"
-              @select="pinnedSub = null"
-            />
-          </div>
-          <div class="grid grid-cols-4 gap-1 font-mono text-[10px]" data-testid="vp9-motion-subblocks">
-            <button
-              v-for="(mv, i) in subGrid"
-              :key="i"
-              type="button"
-              class="rounded border px-1 py-0.5 text-left transition-colors"
-              :class="
-                !anatomy.split
-                  ? 'cursor-default border-slate-800 bg-slate-950/40 text-slate-700'
-                  : pinnedSub === i
-                    ? 'border-sky-500 bg-sky-600 text-white'
-                    : selectedSub === i
-                      ? 'border-sky-400 text-sky-200'
-                      : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:bg-slate-800'
-              "
-              :disabled="!anatomy.split"
-              :data-testid="`vp9-motion-subblock-chip-${i}`"
-              :title="anatomy.split ? `sub-block ${i}: (${mv?.row ?? 0},${mv?.col ?? 0}) — click to pin it` : 'one motion vector for the whole block'"
-              @click="anatomy.split && pinSub(i)"
-              @mouseenter="anatomy.split && (hoveredSub = i)"
-              @mouseleave="hoveredSub = null"
-            >
-              <span class="text-slate-600">{{ i }}</span>
-              <template v-if="mv"> ({{ mv.row }},{{ mv.col }})</template>
-              <template v-else> —</template>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- The interpolation derivation (VP8's treatment, VP9's 8-tap
-           filters). One fixed-height frame so switching blocks does
-           not move what sits below. -->
-      <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3" data-testid="vp9-motion-interpolation">
-        <h4 class="mb-2 text-xs font-bold text-slate-300">
-          interpolation
-          <span v-if="interpolation" class="font-normal text-slate-500">
-            — block ({{ anatomy.block.miRow }},{{ anatomy.block.miCol }})
-            <template v-if="anatomy.split"> · sub-block {{ selectedSub }}</template>
-            · {{ INTERP_FILTER_NAMES[interpolation.references[0]?.filter ?? 0] }}
-            · phase {{ interpolation.references[0]?.phaseX ?? 0 }}/16, {{ interpolation.references[0]?.phaseY ?? 0 }}/16
-          </span>
-          <span v-else class="font-normal text-slate-600">— no motion-compensated sample for this block</span>
-        </h4>
-        <div class="min-h-[20rem]">
-          <template v-if="interpolation">
-            <div v-for="(ref, ri) in interpolation.references" :key="ri" class="mb-3">
-              <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
-                {{ REF_FRAME_NAMES[ref.refFrame] }} reference · {{ ref.kind }}
-              </p>
-              <p v-if="ref.kind === 'copy'" class="text-[11px] text-slate-400">
-                integer phase — the prediction sample IS the reference sample
-                ({{ ref.refX }}, {{ ref.refY }}) =
-                <span class="font-mono text-sky-300">{{ ref.result }}</span>. No filter runs.
-              </p>
-              <div v-else class="flex flex-wrap items-start gap-4">
-                <div>
-                  <div
-                    class="grid gap-px"
-                    :style="{
-                      gridTemplateColumns:
-                        ref.kind === '2d'
-                          ? 'repeat(8, 2.1rem)'
-                          : ref.kind === 'horizontal'
-                            ? 'repeat(8, 2.1rem)'
-                            : 'repeat(1, 2.1rem)',
-                    }"
-                    data-testid="vp9-motion-interp-grid"
-                  >
-                    <template v-if="ref.kind === '2d'">
-                      <template v-for="(row, ri2) in ref.rows" :key="ri2">
-                        <div
-                          v-for="(tap, ti) in row.taps"
-                          :key="`${ri2}-${ti}`"
-                          class="flex h-[2.1rem] items-center justify-center border font-mono text-[10px]"
-                          :class="
-                            tap.x === ref.refX && tap.y === ref.refY
-                              ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-1 ring-amber-300/70'
-                              : 'border-amber-900 bg-amber-950/30 text-amber-300'
-                          "
-                          :title="`reference sample (${tap.x}, ${tap.y}) = ${tap.value} · weight ${tap.weight}`"
-                        >{{ tap.value }}</div>
-                      </template>
-                    </template>
-                    <template v-else>
-                      <div
-                        v-for="(tap, ti) in ref.taps"
-                        :key="ti"
-                        class="flex h-[2.1rem] items-center justify-center border font-mono text-[10px]"
-                        :class="
-                          tap.x === ref.refX && tap.y === ref.refY
-                            ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-1 ring-amber-300/70'
-                            : 'border-amber-900 bg-amber-950/30 text-amber-300'
-                        "
-                        :title="`reference sample (${tap.x}, ${tap.y}) = ${tap.value} · weight ${tap.weight}`"
-                      >{{ tap.value }}</div>
-                    </template>
-                  </div>
-                  <p class="mt-2 max-w-[18rem] text-[10px] leading-relaxed text-slate-500">
-                    the ringed cell is the integer anchor ({{ ref.refX }}, {{ ref.refY }});
-                    {{ ref.kind === '2d' ? 'the 8×8 amber grid is the two-pass support' : ref.kind === 'horizontal' ? 'the 8 cells are the horizontal support' : 'the 8 cells are the vertical support' }}.
-                    Weights are shown on hover.
-                  </p>
-                </div>
-                <div class="min-w-0 flex-1 font-mono text-[10px] leading-relaxed text-slate-400">
-                  <template v-if="ref.kind === '2d'">
-                    <p v-for="(row, ri2) in ref.rows" :key="ri2" class="mb-0.5">
-                      row {{ ri2 }}: Σ(w·sample) + 64 = {{ row.weighted }} →
-                      <span class="text-slate-200">{{ row.value }}</span>
-                      <span class="text-slate-600"> (clipped)</span>
-                    </p>
-                    <p class="mt-2">
-                      vertical: Σ(w·row) + 64 = {{ ref.vertical?.weighted }} →
-                      <span class="text-sky-300">{{ ref.result }}</span>
-                    </p>
-                  </template>
-                  <template v-else>
-                    <p>
-                      Σ(w·sample) + 64 = {{ ref.taps.reduce((sum, tap) => sum + tap.value * tap.weight, 0) }} →
-                      <span class="text-sky-300">{{ ref.result }}</span>
-                    </p>
-                  </template>
-                  <p class="mt-2 text-slate-500">
-                    prediction = <span class="text-sky-300">{{ ref.result }}</span>.
-                    The residual (the DCT tab) adds to this prediction block.
-                  </p>
-                </div>
-              </div>
-            </div>
-            <p v-if="interpolation.references.length > 1" class="text-[11px] text-slate-400">
-              compound average: ({{ interpolation.references[0]!.result }} +
-              {{ interpolation.references[1]!.result }} + 1) >> 1 =
-              <span class="font-mono text-sky-300" data-testid="vp9-motion-interp-result">{{ interpolation.result }}</span>
-            </p>
-            <p v-else class="text-[11px] text-slate-400">
-              prediction = <span class="font-mono text-sky-300" data-testid="vp9-motion-interp-result">{{ interpolation.result }}</span>
-            </p>
-          </template>
-          <p v-else class="text-[11px] text-slate-500">
-            this block is intra-coded — it has no motion-compensated prediction, so there is no interpolation to derive.
-            Pick an inter block on the map (or step the timeline onto one).
-          </p>
-        </div>
-      </div>
-
-      <div v-if="refThumbs.length > 0" class="flex flex-wrap items-start gap-3">
-        <button
-          v-for="thumb in refThumbs"
-          :key="thumb.id"
-          type="button"
-          class="rounded-lg border p-1 text-left transition-colors"
-          :class="anatomy?.refName === thumb.name ? 'border-sky-500 bg-sky-950/30' : 'border-slate-800 bg-slate-900/40 hover:border-slate-600'"
-          :data-testid="`vp9-motion-ref-${thumb.id}`"
-          :title="`Pin the ${thumb.name} reference in the Image tab`"
-          @click="openReference(thumb.id)"
-        >
-          <span class="mb-1 block text-[10px] uppercase tracking-wider" :class="anatomy?.refName === thumb.name ? 'text-sky-300' : 'text-slate-500'">
-            {{ thumb.name }} reference{{ thumb.sample !== null ? ` · sample ${thumb.sample + 1}` : '' }}
-          </span>
-          <img :src="thumb.url" :alt="`${thumb.name} reference picture`" class="block h-20 w-32 rounded object-cover" />
-        </button>
-      </div>
-
-      <!-- Reference landing: always visible (the VP9 improvement).
-           One canvas per reference for compound blocks; dimmed with
-           the last landing when the selection is intra. -->
-      <section class="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-        <h4 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">reference landing</h4>
-        <div v-if="shownLandings.length > 0" class="flex flex-wrap gap-3" data-testid="vp9-motion-landing">
-          <div v-for="(landing, i) in shownLandings" :key="`${landing.refFrame}-${i}`" class="min-w-0 flex-1">
-            <div class="flex h-[220px]" :data-testid="`vp9-motion-landing-${i}`">
-              <ZoomableCanvas
-                ref="landingCanvases"
-                :image-width="landingCanvasFor(landing)?.width ?? 0"
-                :image-height="landingCanvasFor(landing)?.height ?? 0"
-                :paint="(ctx, vp) => paintLanding(ctx, vp, landing)"
-                :paint-minimap="(ctx) => paintLandingMinimap(ctx, landing)"
+      <div class="grid grid-cols-1 items-start gap-3 md:grid-cols-2" data-testid="vp9-motion-grid">
+        <div class="flex min-w-0 flex-col gap-3">
+          <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-[11px] leading-relaxed text-slate-400" data-testid="vp9-motion-anatomy">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="text-[12px] font-semibold text-slate-300">
+                block ({{ anatomy.block.miRow }},{{ anatomy.block.miCol }}) · {{ BLOCK_NAMES[anatomy.block.bsize] }}
+                <span class="text-sky-300">{{ anatomy.mode }}</span>
+                <span class="font-normal text-slate-500">
+                  · reference {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>
+                  · segment {{ anatomy.block.segmentId }}
+                  · {{ anatomy.block.skip ? 'no coefficients' : 'has coefficients' }}
+                </span>
+                <span v-if="pinned" class="ml-1 text-[10px] font-normal text-amber-400">(pinned)</span>
+              </h4>
+              <AutoFollowChip
+                :active="pinned === null"
+                active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+                idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
+                title="Follow the hovered block, else the one at the timeline cursor"
+                @select="pinned = null"
               />
             </div>
-            <p class="mt-1 min-h-[1rem] font-mono text-[10px] text-slate-500" :data-testid="i === 0 ? 'vp9-motion-landing-caption' : `vp9-motion-landing-caption-${i}`">
-              {{ landingNote(landing) }}
+            <p class="mt-2 text-[11px] text-slate-300">
+              {{ anatomy.mode }} from {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>.
+              MV ({{ anatomy.block.mv.row }},{{ anatomy.block.mv.col }}) {{ anatomy.hp }}
+              <template v-if="anatomy.block.refFrame2 && anatomy.block.refFrame2 > 0">
+                · second MV ({{ anatomy.block.mv2?.row ?? 0 }},{{ anatomy.block.mv2?.col ?? 0 }})
+              </template>
+              · interpolation {{ anatomy.filter }} · tx {{ anatomy.block.txSize }}/{{ anatomy.block.txType }}
             </p>
+
+            <div class="mt-2 min-h-[76px]">
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <p class="text-[10px] uppercase tracking-wider text-slate-500">
+                  {{ anatomy.split ? 'the four 4×4 sub-block vectors' : 'sub-block vectors' }}
+                </p>
+                <AutoFollowChip
+                  :active="pinnedSub === null"
+                  active-class="rounded border border-transparent bg-sky-600 px-1.5 py-0.5 text-[10px] text-white"
+                  idle-class="rounded border border-transparent bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-700"
+                  :class="anatomy.split ? '' : 'pointer-events-none opacity-30'"
+                  :disabled="!anatomy.split"
+                  :title="anatomy.split ? 'Follow the hovered sub-block, else sub-block 0' : 'one motion vector for the whole block — no sub-block split'"
+                  @select="pinnedSub = null"
+                />
+              </div>
+              <div class="grid grid-cols-2 gap-1 font-mono text-[10px]" data-testid="vp9-motion-subblocks">
+                <button
+                  v-for="(mv, i) in subGrid"
+                  :key="i"
+                  type="button"
+                  class="rounded border px-1 py-0.5 text-left transition-colors"
+                  :class="
+                    !anatomy.split
+                      ? 'cursor-default border-slate-800 bg-slate-950/40 text-slate-700'
+                      : pinnedSub === i
+                        ? 'border-sky-500 bg-sky-600 text-white'
+                        : selectedSub === i
+                          ? 'border-sky-400 text-sky-200'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:bg-slate-800'
+                  "
+                  :disabled="!anatomy.split"
+                  :data-testid="`vp9-motion-subblock-chip-${i}`"
+                  :title="anatomy.split ? `sub-block ${i}: (${mv?.row ?? 0},${mv?.col ?? 0}) — click to pin it` : 'one motion vector for the whole block'"
+                  @click="anatomy.split && pinSub(i)"
+                  @mouseenter="anatomy.split && (hoveredSub = i)"
+                  @mouseleave="hoveredSub = null"
+                >
+                  <span class="text-slate-600">{{ i }}</span>
+                  <template v-if="mv"> ({{ mv.row }},{{ mv.col }})</template>
+                  <template v-else> —</template>
+                </button>
+              </div>
+            </div>
           </div>
+
+          <!-- The interpolation derivation (VP8's treatment, VP9's 8-tap
+               filters). One fixed-height frame so switching blocks does
+               not move what sits below. -->
+          <div v-if="anatomy" class="rounded-xl border border-slate-800 bg-slate-900/60 p-3" data-testid="vp9-motion-interpolation">
+            <h4 class="mb-2 text-xs font-bold text-slate-300">
+              interpolation
+              <span v-if="interpolation" class="font-normal text-slate-500">
+                — block ({{ anatomy.block.miRow }},{{ anatomy.block.miCol }})
+                <template v-if="anatomy.split"> · sub-block {{ selectedSub }}</template>
+                · {{ INTERP_FILTER_NAMES[interpolation.references[0]?.filter ?? 0] }}
+                · phase {{ interpolation.references[0]?.phaseX ?? 0 }}/16, {{ interpolation.references[0]?.phaseY ?? 0 }}/16
+              </span>
+              <span v-else class="font-normal text-slate-600">— no motion-compensated sample for this block</span>
+            </h4>
+            <div class="min-h-[20rem]">
+              <template v-if="interpolation">
+                <div v-for="(ref, ri) in interpolation.references" :key="ri" class="mb-3">
+                  <p class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+                    {{ REF_FRAME_NAMES[ref.refFrame] }} reference · {{ ref.kind }}
+                  </p>
+                  <p v-if="ref.kind === 'copy'" class="text-[11px] text-slate-400">
+                    integer phase — the prediction sample IS the reference sample
+                    ({{ ref.refX }}, {{ ref.refY }}) =
+                    <span class="font-mono text-sky-300">{{ ref.result }}</span>. No filter runs.
+                  </p>
+                  <div v-else class="flex flex-wrap items-start gap-4">
+                    <div>
+                      <div
+                        class="grid gap-px"
+                        :style="{
+                          gridTemplateColumns:
+                            ref.kind === '2d'
+                              ? 'repeat(8, 2.1rem)'
+                              : ref.kind === 'horizontal'
+                                ? 'repeat(8, 2.1rem)'
+                                : 'repeat(1, 2.1rem)',
+                        }"
+                        data-testid="vp9-motion-interp-grid"
+                      >
+                        <template v-if="ref.kind === '2d'">
+                          <template v-for="(row, ri2) in ref.rows" :key="ri2">
+                            <div
+                              v-for="(tap, ti) in row.taps"
+                              :key="`${ri2}-${ti}`"
+                              class="flex h-[2.1rem] items-center justify-center border font-mono text-[10px]"
+                              :class="
+                                tap.x === ref.refX && tap.y === ref.refY
+                                  ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-1 ring-amber-300/70'
+                                  : 'border-amber-900 bg-amber-950/30 text-amber-300'
+                              "
+                              :title="`reference sample (${tap.x}, ${tap.y}) = ${tap.value} · weight ${tap.weight}`"
+                            >{{ tap.value }}</div>
+                          </template>
+                        </template>
+                        <template v-else>
+                          <div
+                            v-for="(tap, ti) in ref.taps"
+                            :key="ti"
+                            class="flex h-[2.1rem] items-center justify-center border font-mono text-[10px]"
+                            :class="
+                              tap.x === ref.refX && tap.y === ref.refY
+                                ? 'border-amber-400 bg-amber-950/60 text-amber-200 ring-1 ring-amber-300/70'
+                                : 'border-amber-900 bg-amber-950/30 text-amber-300'
+                            "
+                            :title="`reference sample (${tap.x}, ${tap.y}) = ${tap.value} · weight ${tap.weight}`"
+                          >{{ tap.value }}</div>
+                        </template>
+                      </div>
+                      <p class="mt-2 max-w-[18rem] text-[10px] leading-relaxed text-slate-500">
+                        the ringed cell is the integer anchor ({{ ref.refX }}, {{ ref.refY }});
+                        {{ ref.kind === '2d' ? 'the 8×8 amber grid is the two-pass support' : ref.kind === 'horizontal' ? 'the 8 cells are the horizontal support' : 'the 8 cells are the vertical support' }}.
+                        Weights are shown on hover.
+                      </p>
+                    </div>
+                    <div class="min-w-0 flex-1 font-mono text-[10px] leading-relaxed text-slate-400">
+                      <template v-if="ref.kind === '2d'">
+                        <p v-for="(row, ri2) in ref.rows" :key="ri2" class="mb-0.5">
+                          row {{ ri2 }}: Σ(w·sample) + 64 = {{ row.weighted }} →
+                          <span class="text-slate-200">{{ row.value }}</span>
+                          <span class="text-slate-600"> (clipped)</span>
+                        </p>
+                        <p class="mt-2">
+                          vertical: Σ(w·row) + 64 = {{ ref.vertical?.weighted }} →
+                          <span class="text-sky-300">{{ ref.result }}</span>
+                        </p>
+                      </template>
+                      <template v-else>
+                        <p>
+                          Σ(w·sample) + 64 = {{ ref.taps.reduce((sum, tap) => sum + tap.value * tap.weight, 0) }} →
+                          <span class="text-sky-300">{{ ref.result }}</span>
+                        </p>
+                      </template>
+                      <p class="mt-2 text-slate-500">
+                        prediction = <span class="text-sky-300">{{ ref.result }}</span>.
+                        The residual (the DCT tab) adds to this prediction block.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <p v-if="interpolation.references.length > 1" class="text-[11px] text-slate-400">
+                  compound average: ({{ interpolation.references[0]!.result }} +
+                  {{ interpolation.references[1]!.result }} + 1) >> 1 =
+                  <span class="font-mono text-sky-300" data-testid="vp9-motion-interp-result">{{ interpolation.result }}</span>
+                </p>
+                <p v-else class="text-[11px] text-slate-400">
+                  prediction = <span class="font-mono text-sky-300" data-testid="vp9-motion-interp-result">{{ interpolation.result }}</span>
+                </p>
+              </template>
+              <p v-else class="text-[11px] text-slate-500">
+                this block is intra-coded — it has no motion-compensated prediction, so there is no interpolation to derive.
+                Pick an inter block on the map (or step the timeline onto one).
+              </p>
+            </div>
+          </div>
+
         </div>
-        <p v-else class="flex h-[220px] items-center justify-center text-[11px] text-slate-500">
-          {{ selected?.isInter ? 'this reference slot is empty' : 'intra blocks predict from neighbors, not a reference' }}
-        </p>
-      </section>
+        <div class="flex min-w-0 flex-col gap-3">
+          <!-- Reference landing: kept always visible, now beside the block
+               anatomy (the VP9 grid layout). One canvas per reference for
+               compound blocks; dimmed with the last landing when the
+               selection is intra. -->
+          <section class="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+            <h4 class="mb-1 text-[10px] uppercase tracking-wider text-slate-500">reference landing</h4>
+            <div v-if="shownLandings.length > 0" class="flex flex-wrap gap-3" data-testid="vp9-motion-landing">
+              <div v-for="(landing, i) in shownLandings" :key="`${landing.refFrame}-${i}`" class="min-w-0 flex-1">
+                <div class="flex h-[220px]" :data-testid="`vp9-motion-landing-${i}`">
+                  <ZoomableCanvas
+                    ref="landingCanvases"
+                    :image-width="landingCanvasFor(landing)?.width ?? 0"
+                    :image-height="landingCanvasFor(landing)?.height ?? 0"
+                    :paint="(ctx, vp) => paintLanding(ctx, vp, landing)"
+                    :paint-minimap="(ctx) => paintLandingMinimap(ctx, landing)"
+                  />
+                </div>
+                <p class="mt-1 min-h-[1rem] font-mono text-[10px] text-slate-500" :data-testid="i === 0 ? 'vp9-motion-landing-caption' : `vp9-motion-landing-caption-${i}`">
+                  {{ landingNote(landing) }}
+                </p>
+              </div>
+            </div>
+            <p v-else class="flex h-[220px] items-center justify-center text-[11px] text-slate-500">
+              {{ selected?.isInter ? 'this reference slot is empty' : 'intra blocks predict from neighbors, not a reference' }}
+            </p>
+          </section>
+          <div v-if="refThumbs.length > 0" class="flex flex-wrap items-start gap-3">
+            <button
+              v-for="thumb in refThumbs"
+              :key="thumb.id"
+              type="button"
+              class="rounded-lg border p-1 text-left transition-colors"
+              :class="anatomy?.refName === thumb.name ? 'border-sky-500 bg-sky-950/30' : 'border-slate-800 bg-slate-900/40 hover:border-slate-600'"
+              :data-testid="`vp9-motion-ref-${thumb.id}`"
+              :title="`Pin the ${thumb.name} reference in the Image tab`"
+              @click="openReference(thumb.id)"
+            >
+              <span class="mb-1 block text-[10px] uppercase tracking-wider" :class="anatomy?.refName === thumb.name ? 'text-sky-300' : 'text-slate-500'">
+                {{ thumb.name }} reference{{ thumb.sample !== null ? ` · sample ${thumb.sample + 1}` : '' }}
+              </span>
+              <img :src="thumb.url" :alt="`${thumb.name} reference picture`" class="block h-20 w-32 rounded object-cover" />
+            </button>
+          </div>
+
+        </div>
+      </div>
     </template>
     <p v-else class="rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs text-slate-500">
       Open an inter VP9 sample to inspect its motion.

@@ -949,16 +949,20 @@ decision like these is made, append it here AND tell the user (§1.8).
     (off/luma/chroma/segment/skip/motion vectors + opacity + fixed
     legend). The column and the overlay painter deactivate together
     on residual and reference views; vectors never paint over a reference
-    picture. Superframe samples add a `coded frame` row: an
-    `AutoFollowChip` (auto follows the member under the cursor, the
-    followed member outlined) plus one chip per coded member; the
-    displayed member is labelled `frame`, hidden alt-refs `hidden`.
-    Pinning a member clamps the panel's reveal to that member's step
-    range; auto is the only way back. The Image row reveal is derived
-    from the real block/token steps (the last step of every block
-    covering an 8-pixel row) because the VP9 walk never emits the
-    defined `vp9:row` step — the old `?? 0` fallback made every row
-    complete at step 0.
+    picture. Superframe samples add the shared `Vp9MemberChips`
+    `coded frame` row (Image, Macroblocks, and Motion — Motion puts it
+    right-aligned in the block-summary row, Macroblocks below its
+    header): an `AutoFollowChip` (auto follows the member under the
+    cursor, the followed member outlined) plus one chip per coded
+    member; the displayed member is labelled `frame`, hidden alt-refs
+    `hidden`. The pin lives in `fileStore.vp9MemberPin` (cleared on
+    every sample change) and every VP9 panel resolves it through
+    `resolveVp9PanelFrame` (pinned member model + cursor clamped to that
+    member's step range); auto is the only way back. The Image row
+    reveal is derived from the real block/token steps (the last step of
+    every block covering an 8-pixel row) because the VP9 walk never
+    emits the defined `vp9:row` step — the old `?? 0` fallback made
+    every row complete at step 0.
   - The VP9 prediction view reads already-RECONSTRUCTED neighbours
     from the padded pre-filter picture and writes the zero-residual
     prediction into a separate surface. Feeding the prediction back
@@ -969,20 +973,31 @@ decision like these is made, append it here AND tell the user (§1.8).
   - The VP9 Macroblocks tab has complete legends for every view
     (luma/chroma modes, segments, transform size/type, skip,
     references) from the shared `vp9/colors.ts`, and sub-8×8 leaves
-    paint their four 4×4 luma modes. The DCT tab is the VP8 layout:
-    per-segment quant cards, every TU's coefficients in natural order,
-    a TU auto/pin selector, and prediction → residual → reconstruction
-    → loop-filtered pipeline for the followed TU. VP9 token steps
-    carry the RAW coefficient token plus its dequant factor (the VP8
-    convention); the dequantized value is token × dequant, with the
-    32×32 transform's extra ÷2, and the DCT/inspector derive it — the
-    token step's `value` is never already dequantized. The Motion tab keeps
-    the VP8 anatomy/interpolation/reference-thumbnail treatment, but
-    its reference landing is ALWAYS visible at the bottom (the
-    user-approved VP9 improvement): real reference pictures with
-    per-block/sub-block source rectangles, dimmed with the last
-    landing for intra selections, and a VP9 8-tap interpolation trace
-    pinned against `predictInterBlock`.
+    paint their four 4×4 luma modes; its shared superframe member row
+    sits below the view header. The DCT tab is the VP8 layout with two
+    VP9 refinements: the quant segment cards and the reconstructed
+    block share a top grid (`grid-cols-[minmax(0,1fr)_auto]`, the
+    reconstruction card visible even on skip), and the TU auto/pin
+    selector drives the displayed transform unit — default view shows
+    ONLY the followed TU's coefficient grid, and an `all planes` toggle
+    restores the grouped Y/U/V wall. The TU row is one horizontally
+    scrollable line, and the coefficient and pipeline sections are
+    fixed-height slots (`h-[22rem]`) so TU switches, the toggle and
+    async pipeline loading never shift the panel; the followed TU's
+    pipeline is prediction → residual → reconstruction → loop-filtered.
+    VP9 token steps carry the RAW coefficient token plus its dequant
+    factor (the VP8 convention); the dequantized value is token ×
+    dequant, with the 32×32 transform's extra ÷2, and the
+    DCT/inspector derive it — the token step's `value` is never
+    already dequantized. The Motion tab keeps the VP8
+    anatomy/interpolation/reference-thumbnail treatment, arranged in a
+    two-column grid: left column = anatomy (four sub-block vector
+    buttons in a true 2×2 grid) then interpolation, right column =
+    reference landing then thumbnails. The landing is ALWAYS visible;
+    it shows real reference pictures with per-block/sub-block source
+    rectangles, dimmed with the last landing for intra selections, and
+    the VP9 8-tap interpolation trace is pinned against
+    `predictInterBlock`.
   - Intra edge extension uses the CODED size aligned to 8
     (`y_width`/`y_height` in libvpx), not the visible crop and not the
     padded reconstruction surface — this fixed both odd-size frames
@@ -1024,6 +1039,17 @@ decision like these is made, append it here AND tell the user (§1.8).
     re-derived by re-running the frame with bool recording enabled
     for only the selected block (`tokenBoolTarget`), cached per
     block, so hot frames never carry millions of bool records.
+    The VP9 EC tab is the VP8/AVC TWO-SUBTIMELINE form with fixed
+    slots: a header, the semantic value table (field / decoded value /
+    actual BITS / meaning — the bits column is the real bool string
+    from the row's recorded bools, or the token's re-derived event
+    array, never `boolEnd − boolStart` which read `1` for every token),
+    a fixed-height selected-value anatomy (token TU raster grid or
+    block/partition card), and the flexible bit subtimeline (range
+    strip, interval bar with chosen sub-interval, split/value markers,
+    range math and renormalization bytes). Both subtimelines carry
+    prev/next buttons and a `SubstepScrubber`; inferred zero-bool
+    values keep the layout and show the explicit no-bools note.
   - Loop-filter masks and transforms are generated/verified against
     libvpx, not hand-transcribed; the loop filter runs on the padded
     surface and the visible crop is what the Image tab shows.

@@ -7,8 +7,8 @@
  *  same step timeline. */
 import { computed, ref, shallowRef, watch } from 'vue'
 
-import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
+import Vp9MemberChips from '@/components/panels/Vp9MemberChips.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import {
   VP9_PIPELINE_VIEWS,
@@ -20,7 +20,7 @@ import {
   type Vp9PipelineViews,
 } from '@/lib/vp9/pipeline-views'
 import { VP9_INTRA_COLOR, VP9_REF_COLORS, vp9BlockColor, vp9Css, vp9Legend } from '@/lib/vp9/colors'
-import { vp9PlanesToRgba, vp9ReferenceDisplayPlanes, vp9ModelForStep } from '@/lib/vp9/model'
+import { vp9PlanesToRgba, vp9ReferenceDisplayPlanes, resolveVp9PanelFrame } from '@/lib/vp9/model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
@@ -28,35 +28,18 @@ const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
 const sample = computed(() => fileStore.activeVp9SampleModel)
-const autoFrame = computed(() => {
-  const s = sample.value
-  return s ? vp9ModelForStep(s, timeline.current) : null
-})
 // A superframe sample carries several coded frames. Auto follows the
 // member under the timeline cursor; pinning one keeps that member's
-// own decode in the panel (the reusable follow/pin rule).
-const memberPin = ref<number | null>(null)
-watch(sample, () => {
-  memberPin.value = null
-})
+// own decode in the panel (the reusable follow/pin rule, shared by
+// Image/Macroblocks/Motion through the store pin).
 const members = computed(() => sample.value?.members ?? [])
-const frame = computed(() => {
+const resolved = computed(() => {
   const s = sample.value
   if (!s) return null
-  if (memberPin.value === null) return autoFrame.value
-  return s.members?.[memberPin.value] ?? s
+  return resolveVp9PanelFrame(s, timeline.current, fileStore.vp9MemberPin)
 })
-const frameCursor = computed(() => {
-  const f = frame.value
-  if (!f) return timeline.current
-  if (memberPin.value === null) return timeline.current
-  return Math.min(Math.max(timeline.current, f.stepStart), Math.max(f.stepStart, f.stepEnd - 1))
-})
-const displayedMember = computed(() => {
-  const list = members.value
-  const shown = list.findIndex((m) => m.header.showFrame)
-  return shown >= 0 ? shown : list.length - 1
-})
+const frame = computed(() => resolved.value?.model ?? null)
+const frameCursor = computed(() => resolved.value?.cursor ?? timeline.current)
 const frameMemberIndex = computed(() => {
   const f = frame.value
   return f ? members.value.indexOf(f) : -1
@@ -495,38 +478,8 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
         </span>
       </div>
 
-      <!-- Superframe member selector: auto follows the coded member
-           under the timeline cursor; pinning keeps one member's own
-           decode in the panel. The displayed member is labelled
-           frame; hidden alt-refs are named. -->
-      <div v-if="members.length > 1" class="flex flex-wrap items-center gap-1" data-testid="vp9-member-chips">
-        <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">coded frame</span>
-        <AutoFollowChip
-          :active="memberPin === null"
-          active-class="rounded-full border border-transparent bg-sky-600 px-2 py-0.5 text-[11px] text-white"
-          idle-class="rounded-full border border-transparent bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400 hover:bg-slate-700"
-          title="Follow the coded member under the timeline cursor"
-          @select="memberPin = null"
-        />
-        <button
-          v-for="(member, i) in members"
-          :key="i"
-          type="button"
-          class="rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-          :class="
-            memberPin === i
-              ? 'border-sky-500 bg-sky-600 text-white'
-              : memberPin === null && autoFrame === member
-                ? 'border-sky-400 text-sky-200'
-                : 'border-slate-700 text-slate-400 hover:bg-slate-800'
-          "
-          :data-testid="`vp9-member-${i}`"
-          :title="`Coded member ${i + 1}${i === displayedMember ? ' (the displayed frame)' : ' (hidden)'}; click to pin its decode`"
-          @click="memberPin = i"
-        >
-          {{ i + 1 }}{{ i === displayedMember ? ' · frame' : ' · hidden' }}
-        </button>
-      </div>
+      <!-- Superframe member selector (shared component). -->
+      <Vp9MemberChips :sample="sample" :pin="fileStore.vp9MemberPin" @update:pin="fileStore.vp9MemberPin = $event" />
 
       <!-- One right-aligned toolbar group: the conditional residual
            controls grow LEFT of the stable view chips (§4.2). -->

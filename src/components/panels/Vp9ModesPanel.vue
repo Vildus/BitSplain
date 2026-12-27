@@ -7,6 +7,7 @@
 import { computed, ref, watch } from 'vue'
 
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
+import Vp9MemberChips from '@/components/panels/Vp9MemberChips.vue'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import {
   BLOCK_NAMES,
@@ -19,16 +20,19 @@ import {
 } from '@/lib/vp9/constants'
 import type { Vp9DecodedBlock } from '@/lib/vp9/block-walk'
 import { vp9BlockColor, vp9Css, vp9Legend, type Vp9ColorMode } from '@/lib/vp9/colors'
-import { vp9ModelForStep } from '@/lib/vp9/model'
+import { resolveVp9PanelFrame } from '@/lib/vp9/model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
-const model = computed(() => {
-  const sample = fileStore.activeVp9SampleModel
-  return sample ? vp9ModelForStep(sample, timeline.current) : null
+const sample = computed(() => fileStore.activeVp9SampleModel)
+const resolved = computed(() => {
+  const s = sample.value
+  return s ? resolveVp9PanelFrame(s, timeline.current, fileStore.vp9MemberPin) : null
 })
+const model = computed(() => resolved.value?.model ?? null)
+const cursor = computed(() => resolved.value?.cursor ?? timeline.current)
 
 type View = 'partition' | 'ymode' | 'uvmode' | 'segment' | 'skip' | 'tx' | 'ref'
 const view = ref<View>('partition')
@@ -49,7 +53,7 @@ const mapH = computed(() => model.value?.height ?? 0)
 const currentBlock = computed<Vp9DecodedBlock | null>(() => {
   const m = model.value
   if (!m) return null
-  const cur = timeline.current
+  const cur = cursor.value
   let found: Vp9DecodedBlock | null = null
   for (const block of m.blocks) {
     if (block.modeStepIndex <= cur) found = block
@@ -78,13 +82,13 @@ const selected = computed<Vp9DecodedBlock | null>(
 )
 
 const zoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
-watch([() => timeline.current, view, model], () => zoomable.value?.repaint())
+watch([cursor, view, model], () => zoomable.value?.repaint())
 watch(selected, () => zoomable.value?.repaint())
 
 function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const m = model.value
   if (!m) return
-  const cur = timeline.current
+  const cur = cursor.value
   const zoom = vp.zoom || 1
   ctx.fillStyle = '#0f172a'
   ctx.fillRect(0, 0, mapW.value, mapH.value)
@@ -191,6 +195,8 @@ const pinnedLabel = computed(() => (pinned.value ? 'pinned — click auto to fol
           >{{ v.label }}</button>
         </div>
       </div>
+
+      <Vp9MemberChips :sample="sample" :pin="fileStore.vp9MemberPin" @update:pin="fileStore.vp9MemberPin = $event" />
 
       <ZoomableCanvas
         ref="zoomable"

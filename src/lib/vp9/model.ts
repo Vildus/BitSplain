@@ -183,3 +183,26 @@ export function offsetVp9SampleModel(
     : null
   return { ...model, walk, blocks, miGrid, steps, stepStart: offset, stepEnd }
 }
+
+/** Resolve the frame model, a superframe member pin, and the clamped
+ *  step cursor that the VP9 panels share (Image, Macroblocks, DCT, EC,
+ *  Motion). Auto follows the member under the timeline cursor; a pinned
+ *  member keeps its own model and clamps the cursor to its step range so
+ *  the panel shows that member's decode, never a preview state. */
+export function resolveVp9PanelFrame(
+  sample: Vp9VideoSampleModel,
+  stepIndex: number,
+  memberPin: number | null,
+): { model: Vp9VideoSampleModel; cursor: number; pinned: boolean } {
+  if (memberPin !== null) {
+    const member = sample.members?.[memberPin]
+    if (member) {
+      const cursor = Math.min(
+        Math.max(stepIndex, member.stepStart),
+        Math.max(member.stepStart, member.stepEnd - 1),
+      )
+      return { model: member, cursor, pinned: true }
+    }
+  }
+  return { model: vp9ModelForStep(sample, stepIndex), cursor: stepIndex, pinned: false }
+}
