@@ -322,6 +322,42 @@ describe('AvcImagePanel', () => {
     // other zooms, §6; the first version shipped exactly that).
     expect(paintOf(wrapper)).toBeTypeOf('function')
     expect([...pixelsOf(wrapper)]).toEqual([...before])
+
+    // The opacity slider is literal for every element: fills,
+    // outlines and arrows all draw at t (no t*0.35/0.5 caps, no
+    // second alpha hidden in an rgba() skip color). Walk to the end
+    // so the row-revealed overlay has real rects and arrows.
+    const timeline = useTimelineStore()
+    timeline.goTo(timeline.steps.length - 1)
+    await nextTick()
+    const draws: { kind: 'fill' | 'stroke'; style: string; alpha: number }[] = []
+    let currentAlpha = 1
+    let currentFill = ''
+    let currentStroke = ''
+    const recordCtx = {
+      save() {}, restore() {}, beginPath() {}, rect() {}, moveTo() {}, lineTo() {},
+      fill() { draws.push({ kind: 'fill', style: currentFill, alpha: currentAlpha }) },
+      stroke() { draws.push({ kind: 'stroke', style: currentStroke, alpha: currentAlpha }) },
+      set globalAlpha(v: number) { currentAlpha = v },
+      get globalAlpha(): number { return currentAlpha },
+      set fillStyle(v: string) { currentFill = v },
+      get fillStyle(): string { return currentFill },
+      set strokeStyle(v: string) { currentStroke = v },
+      get strokeStyle(): string { return currentStroke },
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D
+    const paint = () => (paintOf(wrapper) as (ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void)
+    paint()(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 0.5) < 1e-6)).toBe(true)
+    expect(draws.every((d) => !d.style.includes('rgba'))).toBe(true)
+    await wrapper.find('[data-testid="avc-overlay-opacity"]').setValue(100)
+    await nextTick()
+    draws.length = 0
+    paint()(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 1) < 1e-6)).toBe(true)
+
     // Switching it off removes the hook again.
     await wrapper.find('[data-testid="avc-overlay-off"]').trigger('click')
     await nextTick()

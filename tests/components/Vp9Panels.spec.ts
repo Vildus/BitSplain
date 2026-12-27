@@ -78,6 +78,65 @@ describe('VP9 panels', () => {
     expect(timeline.current).toBe(block.modeStepIndex)
   })
 
+  it('Image: overlay opacity is literal for map fills, outlines and arrows', async () => {
+    const { store, timeline } = await setup()
+    timeline.goTo(store.activeVp9SampleModel!.stepEnd - 1)
+    const wrapper = mount(Vp9VideoPanel)
+    await flushPromises()
+    const paintOf = () =>
+      wrapper.findComponent({ name: 'PixelCanvas' }).props('overlayPaint') as
+        | ((ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void)
+        | null
+    const draws: { kind: 'fill' | 'stroke'; style: string; alpha: number }[] = []
+    let currentAlpha = 1
+    let currentFill = ''
+    let currentStroke = ''
+    const recordCtx = {
+      save() {}, restore() {}, beginPath() {}, rect() {}, moveTo() {}, lineTo() {},
+      fillRect() { draws.push({ kind: 'fill', style: currentFill, alpha: currentAlpha }) },
+      stroke() { draws.push({ kind: 'stroke', style: currentStroke, alpha: currentAlpha }) },
+      set globalAlpha(v: number) { currentAlpha = v },
+      get globalAlpha(): number { return currentAlpha },
+      set fillStyle(v: string) { currentFill = v },
+      get fillStyle(): string { return currentFill },
+      set strokeStyle(v: string) { currentStroke = v },
+      get strokeStyle(): string { return currentStroke },
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D
+
+    // A map overlay: every leaf-block fill and the partition outline
+    // draw at the slider's literal 50%, with solid colors only.
+    await wrapper.find('[data-testid="vp9-overlay-modes"]').trigger('click')
+    await flushPromises()
+    let paint = paintOf()
+    expect(paint).toBeTypeOf('function')
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 0.5) < 1e-6)).toBe(true)
+    expect(draws.every((d) => !d.style.includes('rgba'))).toBe(true)
+
+    // The vectors overlay: reference fills, the solid partition
+    // outline and the arrows all share the SAME literal alpha.
+    await wrapper.find('[data-testid="vp9-overlay-vectors"]').trigger('click')
+    await flushPromises()
+    draws.length = 0
+    paint = paintOf()
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.some((d) => d.kind === 'fill')).toBe(true)
+    expect(draws.some((d) => d.kind === 'stroke' && d.style === 'rgb(15, 23, 42)')).toBe(true)
+    expect(draws.some((d) => d.kind === 'stroke' && d.style !== 'rgb(15, 23, 42)')).toBe(true)
+    expect(draws.every((d) => Math.abs(d.alpha - 0.5) < 1e-6)).toBe(true)
+    expect(draws.every((d) => !d.style.includes('rgba'))).toBe(true)
+
+    await wrapper.find('[data-testid="vp9-overlay-opacity"]').setValue(100)
+    await flushPromises()
+    draws.length = 0
+    paint = paintOf()
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 1) < 1e-6)).toBe(true)
+  })
+
   it('Image: row reveal is tile-correct and completes at the end', async () => {
     const { store, timeline } = await setup('vp9-tiles', 0)
     const wrapper = mount(Vp9VideoPanel)

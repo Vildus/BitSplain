@@ -153,8 +153,9 @@ splices the timeline scope.
 - **Playback tab:** a chosen display-order window, real per-frame durations,
   and a thumbnail grid. Clicking a thumbnail opens that frame's real step
   decode in the Image tab.
-- **Vectors overlay:** arrows and tints are vector paints over the picture,
-  not baked pixels.
+- **Vectors overlay:** arrows, outlines and tints are vector paints over the
+  picture, not baked pixels, and every element draws at the opacity slider's
+  literal value (50% is 50% alpha, 100% is full cover).
 
 ## Lazy opens and progress
 

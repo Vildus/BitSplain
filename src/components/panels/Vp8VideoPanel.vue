@@ -384,13 +384,13 @@ function paintVectors(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   const t = overlayOpacity.value
   ctx.save()
   // The block tint first (the AVC treatment): one translucent fill
-  // per MB/sub-block, reference-colored, at a fraction of the
-  // overlay strength. Intra blocks are a fainter slate. The arrows
-  // stay vector strokes on top — never baked into the bitmap.
+  // per MB/sub-block, reference-colored, at the slider's literal
+  // opacity. Intra blocks are the slate color. The arrows stay vector
+  // strokes on top — never baked into the bitmap.
   for (const r of vectorRects.value) {
     if (r.step > cur) continue
     const color = r.ref === 0 ? INTER_MB_COLOR : (REF_COLORS[r.ref] ?? INTER_MB_COLOR)
-    ctx.globalAlpha = t * (r.ref === 0 ? 0.5 : 0.35)
+    ctx.globalAlpha = t
     ctx.fillStyle = rgbCss(color)
     ctx.fillRect(r.x, r.y, r.size, r.size)
   }
@@ -825,7 +825,7 @@ const kindSummary = computed(() => {
             </div>
           </template>
         </div>
-        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
           opacity {{ overlayOpacityPct }}%
           <input
             v-model.number="overlayOpacityPct"

@@ -456,13 +456,13 @@ const vectorsOverlayPaint = computed<((ctx: CanvasRenderingContext2D, vp: { zoom
       if (s <= timeline.current) decodedRows++
       else break
     }
-    // The partition tints: one batched fill per kind, at a fraction
-    // of the overlay strength (the picture must stay readable).
+    // The partition tints: one batched fill per kind, at the
+    // slider's literal opacity (no hidden readability multiplier).
     const r = flat.rects
     const KIND_COLORS = ['rgb(245, 158, 11)', 'rgb(56, 189, 248)', 'rgb(71, 85, 105)'] as const
     for (let kind = 0; kind < 3; kind++) {
       ctx.fillStyle = KIND_COLORS[kind]
-      ctx.globalAlpha = t * (kind === 2 ? 0.5 : 0.35)
+      ctx.globalAlpha = t
       ctx.beginPath()
       let any = false
       for (let i = 0; i < r.length; i += 6) {
@@ -518,8 +518,8 @@ const vectorsOverlayPaint = computed<((ctx: CanvasRenderingContext2D, vp: { zoom
         if (any) ctx.stroke()
       }
     }
-    drawBatch(0, '#f59e0b', 'rgba(100, 116, 139, 0.55)')
-    drawBatch(1, '#38bdf8', 'rgba(100, 116, 139, 0.55)')
+    drawBatch(0, '#f59e0b', 'rgb(100, 116, 139)')
+    drawBatch(1, '#38bdf8', 'rgb(100, 116, 139)')
     ctx.globalAlpha = 1
   }
 })
@@ -1039,7 +1039,7 @@ const caption = computed(() => {
             {{ label }}
           </button>
         </div>
-        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
           opacity {{ overlayOpacityPct }}%
           <input
             v-model.number="overlayOpacityPct"

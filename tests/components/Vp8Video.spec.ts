@@ -271,10 +271,13 @@ describe('the VP8 video scope', () => {
       },
     } as unknown as CanvasRenderingContext2D
     vm.vectorPainter(recordCtx, { zoom: 1 })
-    // Every vector is BOLD — skip included. The skip bit has its own
-    // macroblock-map view; it must not hide motion in this overlay.
+    // Every vector is BOLD — skip included — and every fill and
+    // stroke uses the slider's LITERAL opacity: at the default 50%
+    // each tint and arrow is alpha 0.5, never a hidden 0.35/0.5 cap.
     expect(strokeAlphas.length).toBeGreaterThan(0)
     expect(strokeAlphas.every((a) => Math.abs(a - 0.5) < 1e-6)).toBe(true)
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((s) => Math.abs(s.alpha - 0.5) < 1e-6)).toBe(true)
     const refs = new Set(vm.vectorRects.map((r) => r.ref))
     // Only the references this frame actually uses get a tint, but
     // the color language is the chips': last amber, golden sky,
@@ -282,18 +285,21 @@ describe('the VP8 video scope', () => {
     if (refs.has(1)) expect(seen.some((s) => s.style === 'rgb(217, 119, 6)')).toBe(true)
     if (refs.has(2)) expect(seen.some((s) => s.style === 'rgb(2, 132, 199)')).toBe(true)
     if (refs.has(3)) expect(seen.some((s) => s.style === 'rgb(124, 58, 237)')).toBe(true)
-    expect(seen.some((s) => Math.abs(s.alpha - 0.175) < 1e-6)).toBe(true)
-    // Intra blocks are a fainter slate tint.
-    if (refs.has(0)) {
-      expect(seen.some((s) => s.style === 'rgb(71, 85, 105)' && Math.abs(s.alpha - 0.25) < 1e-6)).toBe(true)
-    }
+    if (refs.has(0)) expect(seen.some((s) => s.style === 'rgb(71, 85, 105)')).toBe(true)
     // The opacity slider is real: changing it produces a NEW paint
-    // closure (PixelCanvas's repaint trigger), not a dead control.
+    // closure (PixelCanvas's repaint trigger), not a dead control,
+    // and 100% really paints at full opacity.
     const painterBefore = vm.vectorPainter
     const slider = wrapper.find('[data-testid="vp8-overlay-opacity"]')
     await slider.setValue(100)
     await nextTick()
     expect(vm.vectorPainter).not.toBe(painterBefore)
+    seen.length = 0
+    strokeAlphas.length = 0
+    vm.vectorPainter(recordCtx, { zoom: 1 })
+    expect(seen.length + strokeAlphas.length).toBeGreaterThan(0)
+    expect(seen.every((s) => Math.abs(s.alpha - 1) < 1e-6)).toBe(true)
+    expect(strokeAlphas.every((a) => Math.abs(a - 1) < 1e-6)).toBe(true)
   })
 
   it('the residual controls are the canonical set (the PNG/WebP copy)', async () => {

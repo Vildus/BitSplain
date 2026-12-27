@@ -303,6 +303,17 @@ The rules that were violated and must not be again:
   auto button) vs raw mode (the academic near-black/near-white view) —
   both from `src/lib/residual-view.ts`. The auto button parks the slider
   thumb at the auto gain's position (the control always shows the truth).
+- **Overlay opacity is LITERAL everywhere:** the slider's percent is the
+  actual alpha (0..1) applied to every element of every overlay — baked
+  map blends, vector block tints, outlines and arrows. No hidden
+  readability multipliers (`t * 0.35`, `t * 0.5`), no offset alpha
+  (`t + 0.25`), and no second alpha hidden in an `rgba()` color while
+  `globalAlpha = t` multiplies it again. If one element should look
+  dimmer than another, encode it in the base COLOR (a darker slate for
+  skip arrows), never in alpha. 0% paints nothing, 50% is 50%, 100% is
+  full cover — matching the baked WebP/VP8 maps. Pin it with component
+  tests that drive the paint closure at 50% and 100% and assert
+  `globalAlpha` and solid color strings.
 - Chroma/subsampled planes are shown at their REAL resolution (upsampled
   for display, honestly labeled "the real half-resolution samples").
   Window sizes are real (never a lying "32 KiB" — c3fd519).
@@ -1135,13 +1146,13 @@ decision like these is made, append it here AND tell the user (§1.8).
       MB (or per 4×4 for SPLITMV) in the reference language — last
       amber, golden sky, alt-ref violet, intra slate — under the
       vector strokes. The tints batch into the same paint closure
-      (never baked into the pixel buffer), use a fraction of the
-      overlay strength (35% inter / 50% intra), and reveal with the
-      timeline like the arrows. Every vector draws at the FULL
-      slider strength — skip is already its own macroblock-map view
+      (never baked into the pixel buffer) and reveal with the
+      timeline like the arrows. Fills, outlines and every vector
+      draw at the slider's LITERAL opacity — no hidden readability
+      multipliers — and skip is already its own macroblock-map view
       (the skip bit), so the motion overlay must not hide it behind
       faint arrows. The opacity slider is real (the paint closure
-      is recreated on strength changes so PixelCanvas repaints),
+      is recreated on opacity changes so PixelCanvas repaints),
       and a fixed-height legend slot names the reference colors
       without moving the controls.
     - **Inter state is THREADED, never guessed:** a keyframe creates

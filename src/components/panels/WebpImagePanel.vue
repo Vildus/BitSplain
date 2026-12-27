@@ -1906,7 +1906,7 @@ function roleOutlineCss(role: ViewRole): string {
             {{ label }}
           </button>
         </div>
-        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
           opacity {{ overlayOpacityPct }}%
           <input
             v-model.number="overlayOpacityPct"
@@ -1952,7 +1952,7 @@ function roleOutlineCss(role: ViewRole): string {
             {{ OVERLAY_LABELS[role] }}
           </button>
         </div>
-        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+        <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
           opacity {{ overlayOpacityPct }}%
           <input
             v-model.number="overlayOpacityPct"

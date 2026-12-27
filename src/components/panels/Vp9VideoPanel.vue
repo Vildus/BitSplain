@@ -211,7 +211,7 @@ function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
     for (const block of f.blocks) {
       if (block.modeStepIndex > cur) continue
       const color = vp9BlockColor(block, mode)
-      ctx.globalAlpha = strength * (block.isInter ? 0.35 : 0.5)
+      ctx.globalAlpha = strength
       ctx.fillStyle = vp9Css(color)
       ctx.fillRect(block.miCol * 8, block.miRow * 8, block.bw * 8, block.bh * 8)
     }
@@ -228,7 +228,7 @@ function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
         const by = block.miRow * 8 + (count === 4 ? Math.floor(i / 2) * 4 : 0)
         const size = count === 4 ? 4 : block.bw * 8
         const h = count === 4 ? 4 : block.bh * 8
-        ctx.globalAlpha = strength * (block.isInter ? 0.35 : 0.5)
+        ctx.globalAlpha = strength
         ctx.fillStyle = vp9Css(color)
         ctx.fillRect(bx, by, size, h)
       }
@@ -236,8 +236,8 @@ function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   }
   // Leaf-block boundaries for both overlays (vector strokes, never
   // baked hairlines); the mode tint shows the partition tree.
-  ctx.globalAlpha = Math.min(1, strength + 0.25)
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)'
+  ctx.globalAlpha = strength
+  ctx.strokeStyle = 'rgb(15, 23, 42)'
   ctx.lineWidth = 0.5 / zoom
   ctx.beginPath()
   for (const block of f.blocks) {
@@ -591,12 +591,12 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
               </div>
             </template>
           </div>
-          <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+          <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
             opacity {{ overlayPct }}%
             <input
               v-model.number="overlayPct"
               type="range"
-              min="10"
+              min="0"
               max="100"
               step="5"
               class="accent-sky-500"
