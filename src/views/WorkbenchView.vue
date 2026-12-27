@@ -49,6 +49,10 @@ import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import Vp8MotionPanel from '@/components/panels/Vp8MotionPanel.vue'
 import Vp8PlaybackPanel from '@/components/panels/Vp8PlaybackPanel.vue'
+import Vp9ModesPanel from '@/components/panels/Vp9ModesPanel.vue'
+import Vp9DctPanel from '@/components/panels/Vp9DctPanel.vue'
+import Vp9MotionPanel from '@/components/panels/Vp9MotionPanel.vue'
+import Vp9PlaybackPanel from '@/components/panels/Vp9PlaybackPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
 import AvcPlaybackPanel from '@/components/panels/AvcPlaybackPanel.vue'
@@ -87,6 +91,7 @@ const panels = {
   dct: DctPanel,
   modes: Vp8ModesPanel,
   vp8dct: Vp8DctPanel,
+  vp9dct: Vp9DctPanel,
   avcdct: AvcDctPanel,
   contexts: BrotliPanel,  spectrum: Mp3SpectrumPanel,
   reservoir: Mp3ReservoirPanel,
@@ -100,12 +105,21 @@ const activePanel = computed(() => {
   if (effectiveTab.value === 'spectrum' && fileStore.isAac) return AacSpectrumPanel
   if (
     effectiveTab.value === 'playback' &&
+    fileStore.vp9TrackPresent &&
+    (fileStore.activeVideoKind === 'vp9' ||
+      (!fileStore.avcTrackPresent && !fileStore.vp8TrackPresent))
+  )
+    return Vp9PlaybackPanel
+  if (
+    effectiveTab.value === 'playback' &&
     fileStore.vp8TrackPresent &&
     (fileStore.activeVideoKind === 'vp8' || !fileStore.avcTrackPresent)
   )
     return Vp8PlaybackPanel
   if (effectiveTab.value === 'playback') return AvcPlaybackPanel
+  if (effectiveTab.value === 'modes' && fileStore.vp9SampleOk) return Vp9ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
+  if (effectiveTab.value === 'motion' && fileStore.vp9SampleOk) return Vp9MotionPanel
   if (effectiveTab.value === 'motion' && fileStore.vp8SampleOk) return Vp8MotionPanel
   if (effectiveTab.value === 'motion') return AvcMotionPanel
   if (effectiveTab.value === 'contexts' && fileStore.avcSampleCabac) return AvcContextsPanel
@@ -131,8 +145,8 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
-      (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk) &&
+      (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent || fileStore.vp9TrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (scopeKind.value !== 'lzma' &&
@@ -152,7 +166,8 @@ const visibleTabs = computed(() =>
         scopeKind.value === 'xz' ||
         scopeKind.value === '7z' ||
         fileStore.isLossyWebp ||
-        fileStore.vp8SampleOk) &&
+        fileStore.vp8SampleOk ||
+        fileStore.vp9SampleOk) &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3' || scopeKind.value === 'aac') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
@@ -171,10 +186,11 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk) &&
+      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk) &&
       (tab.id !== 'vp8dct' || fileStore.isLossyWebp || fileStore.vp8SampleOk) &&
+      (tab.id !== 'vp9dct' || fileStore.vp9SampleOk) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
-      (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter) &&
+      (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter || fileStore.vp9SampleInter) &&
       (tab.id !== 'contexts' || fileStore.isBrotli || fileStore.avcSampleCabac),
   ),
 )
@@ -268,6 +284,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <span>
         decoding VP8 sample {{ fileStore.vp8DecodeProgress.sampleIndex + 1 }} —
         frame {{ fileStore.vp8DecodeProgress.done }} of {{ fileStore.vp8DecodeProgress.total }}
+        of the state chain since the last keyframe (cached states are skipped)
+      </span>
+    </div>
+
+    <!-- VP9's far-frame open: the same state-walk progress shape,
+         with its own prefixed state. -->
+    <div
+      v-if="fileStore.vp9DecodeProgress"
+      data-testid="vp9-decode-progress"
+      class="flex items-center gap-3 border-b border-slate-700/60 bg-sky-950/40 px-4 py-2 text-xs text-sky-200"
+    >
+      <span class="inline-block size-3 animate-pulse rounded-full bg-sky-400" />
+      <span>
+        decoding VP9 sample {{ fileStore.vp9DecodeProgress.sampleIndex + 1 }} —
+        frame {{ fileStore.vp9DecodeProgress.done }} of {{ fileStore.vp9DecodeProgress.total }}
         of the state chain since the last keyframe (cached states are skipped)
       </span>
     </div>

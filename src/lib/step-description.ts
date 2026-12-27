@@ -16,6 +16,13 @@ import { runDigits } from './bzip2/mtf'
 import { DISTANCE_MAP } from './webp/constants'
 import { K_ZIGZAG } from './webp/vp8/tokens'
 import type { DecodeStep } from './steps'
+import {
+  BLOCK_NAMES as VP9_BLOCK_NAMES,
+  INTRA_MODE_NAMES as VP9_INTRA_MODE_NAMES,
+  PARTITION_NAMES as VP9_PARTITION_NAMES,
+  TX_SIZE_NAMES as VP9_TX_SIZE_NAMES,
+  TX_TYPE_NAMES as VP9_TX_TYPE_NAMES,
+} from './vp9/constants'
 
 const DISTANCE_MAP_X = DISTANCE_MAP.map((d) => d[0])
 const DISTANCE_MAP_Y = DISTANCE_MAP.map((d) => d[1])
@@ -126,6 +133,35 @@ export function stepDescription(step: DecodeStep): string {
       const dequant = step.dequant ?? 1
       return `${blockName}, position ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant} (natural position ${K_ZIGZAG[step.position]})`
     }
+    case 'vp9:uncompressed':
+      return step.description ?? 'VP9 frame header'
+    case 'vp9:field':
+      return step.description ?? 'VP9 compressed-header field'
+    case 'vp9:partition':
+      return `Partition ${VP9_PARTITION_NAMES[step.partition] ?? step.partition} at MI (${step.miRow},${step.miCol}) of a ${VP9_BLOCK_NAMES[step.bsize] ?? step.bsize} block (context ${step.context})`
+    case 'vp9:block': {
+      const where = `MI (${step.miRow},${step.miCol}) ${VP9_BLOCK_NAMES[step.bsize] ?? step.bsize}`
+      if (step.isInter) {
+        const refs = step.refFrame2 && step.refFrame2 > 0 ? `${step.refFrame}+${step.refFrame2}` : `${step.refFrame}`
+        return `${where}: inter refs ${refs}, mode ${step.mode}, MV (${step.mv?.row ?? 0},${step.mv?.col ?? 0})${step.skip ? ', no residual' : ''}`
+      }
+      return `${where}: ${VP9_INTRA_MODE_NAMES[step.mode] ?? step.mode} luma, UV ${VP9_INTRA_MODE_NAMES[step.uvMode ?? 0] ?? step.uvMode}, tx ${VP9_TX_SIZE_NAMES[step.txSize] ?? step.txSize} ${VP9_TX_TYPE_NAMES[step.txType] ?? step.txType}${step.skip ? ', no residual' : ''}`
+    }
+    case 'vp9:token': {
+      const plane = step.plane === 0 ? 'Y' : step.plane === 1 ? 'U' : 'V'
+      if (step.kind === 'eob') {
+        return `${plane} TU ${step.tuIndex}: end of block — scan positions ${step.position} onward are zero`
+      }
+      if (step.kind === 'zero') {
+        return `${plane} TU ${step.tuIndex}: run of ${step.value} zero coefficient${step.value === 1 ? '' : 's'} (scan ${step.position}–${step.position + step.value - 1})`
+      }
+      const dequant = step.dequant ?? 1
+      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant}`
+    }
+    case 'vp9:tile':
+      return step.description ?? `VP9 tile ${step.tileRow},${step.tileCol}`
+    case 'vp9:row':
+      return step.description ?? `VP9 superblock row ${step.miRow >> 3} reconstructed`
     case 'jpeg:eob-run':
       return `EOB${step.r}: run of ${step.runLength} block${step.runLength === 1 ? '' : 's'} with an all-zero band (2^${step.r}${step.r ? ` + ${step.extraBits}` : ''})`
     case 'jpeg:refine-dc':

@@ -7,6 +7,7 @@ import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import AvcImagePanel from '@/components/panels/AvcImagePanel.vue'
 import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
+import Vp9VideoPanel from '@/components/panels/Vp9VideoPanel.vue'
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
 import { gainFromSamples, gainToSlider, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
@@ -392,6 +393,7 @@ function passCellClass(pass: number, cell: number): string {
        frame, painted per macroblock row). -->
   <AvcImagePanel v-else-if="fileStore.avcSampleOk" />
   <Vp8VideoPanel v-else-if="fileStore.vp8SampleOk" />
+  <Vp9VideoPanel v-else-if="fileStore.vp9SampleOk" />
   <div v-else data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
     <!-- Image + filter strip -->
     <div class="flex min-h-0 flex-1 gap-3">

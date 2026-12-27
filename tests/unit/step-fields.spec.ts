@@ -80,6 +80,8 @@ describe('stepFields', () => {
         'webpContainer',
         'vp8Header',
         'vp8',
+        'vp9Header',
+        'vp9',
         'mp3Container',
         'aacContainer',
         'aac',

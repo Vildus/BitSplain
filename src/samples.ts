@@ -620,9 +620,9 @@ export const SAMPLES: SampleInfo[] = [
     id: 'webm-vp9-opus',
     fileName: 'sample-webm.webm',
     group: 'video',
-    title: 'WebM: VP9 (unsupported) + Opus',
+    title: 'WebM: VP9 + Opus',
     description:
-      'A two-track WebM: VP9 is named unsupported, while Opus opens as a full audio scope. The EBML tree and track-first sidebar show both.',
+      'A two-track WebM: profile-0 VP9 decodes with Image, Macroblocks, DCT, EC, Motion and Playback; Opus opens its own packet scopes.',
     tags: ['webm', 'mkv', 'vp9', 'opus', 'container'],
   },
   {

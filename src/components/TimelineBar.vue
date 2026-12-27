@@ -34,6 +34,8 @@ const categoryColors: Record<StepCategory, string> = {
   avc: 'bg-cyan-400',
   vp8Header: 'bg-orange-400',
   vp8: 'bg-orange-400',
+  vp9Header: 'bg-violet-400',
+  vp9: 'bg-violet-500',
   mp3Container: 'bg-teal-400',
   aacContainer: 'bg-amber-400',
   aac: 'bg-amber-500',

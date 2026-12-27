@@ -44,22 +44,24 @@ visible with an honest capability chip instead of being guessed at.
 | Format | Extensions | Decode coverage | Main views |
 | --- | --- | --- | --- |
 | **MP4 / QuickTime** <!-- registry: mp4 --> | `.mp4` `.m4v` `.mov` | ISO-BMFF box tree, tracks and sample tables, `avcC`, edit lists, codec capability chips; AVC video and AAC/MP3/FLAC/Opus audio scopes. QuickTime `.mov` files with an `ftyp` brand (including `qt  `) are read through their QuickTime layout: the `mdia` media handler wins over the `minf` data handler, and versioned sound sample entries are unwrapped through `wave` to their `esds`/`dOps` config | Track-first sidebar, scope trail, native codec tabs |
-| **Matroska / WebM** <!-- registry: mkv --> | `.mkv` `.webm` `.mka` | EBML elements, clusters, lacing, track tables and codec capability chips; AVC/VP8 video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
+| **Matroska / WebM** <!-- registry: mkv --> | `.mkv` `.webm` `.mka` | EBML elements, clusters, lacing, track tables and codec capability chips; AVC/VP8/VP9 video and AAC/MP3/FLAC/Opus audio scopes | Track-first sidebar, scope trail, native codec tabs |
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
+| **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
 
 ### Container codec matrix
 
-<!-- supported-media: aac,avc,flac,mp3,opus,vp8 -->
+<!-- supported-media: aac,avc,flac,mp3,opus,vp8,vp9 -->
 | Codec | MP4 | Matroska / WebM |
 | --- | --- | --- |
 | H.264 / AVC | decoded | decoded |
 | VP8 | — | decoded |
+| VP9 (profile 0) | — | decoded |
 | AAC-LC | decoded | decoded |
 | MP3 | decoded | decoded |
 | FLAC | decoded | decoded |
 | Opus | decoded | decoded |
-| HEVC, AV1, VP9, MPEG-2/4 Visual | named unsupported | named unsupported |
+| HEVC, AV1, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
 | ALAC, AMR | named unsupported | named unsupported |
 | Vorbis, PCM | — | named unsupported |
 | Other / unknown identifiers | named, never guessed | named, never guessed |
@@ -104,6 +106,14 @@ object type named. The important boundaries:
 - **AVC:** MMCO 2/3/5/6 long-term reference marking and MBAFF/field pictures
   remain named rejections. Progressive multi-slice streams, B pictures and
   CABAC/CAVLC inter prediction are supported.
+- **VP9:** profile 0, 8-bit 4:2:0 only. Profiles 1–3, 10/12-bit, 4:2:2/4:4:4/
+  4:4:0, alpha and HDR/color-management paths are named rejections. Reference
+  scaling, compound references, superframes, show-existing frames, tiles,
+  segmentation and lossless are verified against libvpx/vpxdec; ffmpeg's
+  rawvideo agrees on the constant-dimension fixtures except the synthetic
+  dimension-changing intra-only/show-existing fixture (its CLI does not
+  follow that dimension change), and it auto-scales mid-stream resizes,
+  so vpxdec is the oracle for those two.
 - **GIF:** compositing follows PIL in the specification's ambiguous corners
   (initial background, disposal-2 fill, first-frame transparency), so a
   browser may differ for files that lean on those corners. Out-of-bounds

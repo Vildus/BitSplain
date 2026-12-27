@@ -1143,6 +1143,51 @@ video track).
   frames, 4 DCT partitions, hidden alt-ref, bilinear, full-pel),
   including the invisible alt-ref's dependents.
 
+### The VP9 epic (NEW — the WebM/MKV VP9 track) — LANDED
+
+**Scope: VP9 profile 0, 8-bit 4:2:0, end to end.** `src/lib/vp9/` is a
+from-scratch decoder with its own 8×8-MI/64×64-partition model; the
+VP8 code is untouched. Generated tables/transforms come from pinned
+libvpx v1.17.0 (`scripts/gen-vp9-tables.py`,
+`gen-vp9-transforms.py`); normal tests never need the source.
+
+- **Decoder:** bool decoder, uncompressed/compressed headers,
+  superframes, keyframes, intra-only and inter frames, all partition
+  shapes, segment/skip/tx/intra/inter modes, NEAREST/NEAR/ZERO/NEW,
+  sub-8×8 MVs, single and compound references, eight reference slots,
+  switchable interpolation, high-precision MVs, reference scaling,
+  all transform sizes/types, lossless WHT, loop filter, frame-context
+  adaptation/reset and `show_existing_frame`. Every decision is a
+  `vp9:*` step with honest bit ranges; rows are steps; hot token bools
+  are re-derived on demand by a single-block replay.
+- **Container/store:** `V_VP9` is supported (profile 0), the MKV
+  sample table carries VP9 frame-type/show/profile/superframe facts,
+  presentation order is the samples with a display event (no VP9
+  reordering), and the vp9-prefixed scope state mirrors VP8's lazy
+  state walk with a bounded cache and async progress. `activeVideoKind`
+  is AVC → VP8 → VP9; new loads/resets clear every VP9 ref.
+- **UI:** VP9-specific Image (final/pre-filter/prediction/residual/
+  Y/Cb/Cr + reference-slot chips + vector overlays), Macroblocks
+  (8×8 MI partition/mode/segment/skip/tx/ref maps), DCT (quant,
+  scan-ordered coefficients, TU selectors), EC (semantic values over
+  the selected value's bools), Motion (reference-colored map, MV
+  arrows, anatomy, reference landing) and Playback (manual shown-frame
+  window, hidden/show-existing dependencies, thumbnails) tabs.
+- **Oracles:** `scripts/make-vp9-corpus.py` generates keyframes,
+  inter, frame-parallel-disabled adaptation, alt-ref, superframes +
+  show-existing, 2×2 tiles, segmentation, lossless, odd 94×62 and
+  dynamic 1280×720→640×360 resize fixtures. vpxdec I420 is the pixel
+  oracle; ffmpeg rawvideo is checked byte-identical on every
+  constant-dimension fixture. The ffmpeg CLI auto-scales a mid-stream
+  resolution change, so vpxdec is the resize oracle (documented in
+  docs/formats.md). Profile 1/2 fixtures are named rejections.
+- **Gates:** `tests/unit/vp9-corpus.spec.ts` (every displayed frame),
+  `vp9-ec-replay.spec.ts`, `mkv-vp9-async-open.spec.ts`,
+  `Vp9Panels.spec.ts`, the VP9 step-audit coverage and the VP9 e2e.
+
+Deliberate exclusions (named rejections): profiles 1–3, 10/12-bit,
+4:2:2/4:4:4/4:4:0, alpha and HDR/color-management paths.
+
 ### Stage 3 — the remaining wiring (each verified independently)
 
 - H.264-in-MKV — LANDED end to end: the avcC reuse (`openAvcSample`

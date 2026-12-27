@@ -36,10 +36,10 @@ describe('MkvSidebar', () => {
     expect(wrapper.text()).toContain('WebM')
     expect(wrapper.find('[data-testid="mkv-track-0"]').text()).toContain('VP9')
     expect(wrapper.find('[data-testid="mkv-track-1"]').text()).toContain('Opus')
-    // The VP9 track: unsupported → disabled, no "decodable" claim.
+    // The VP9 track is decodable (profile 0) → enabled and claimed.
     const vp9 = wrapper.find('[data-testid="mkv-track-0"]')
-    expect(vp9.attributes('disabled')).toBeDefined()
-    expect(vp9.text()).not.toContain('decodable')
+    expect(vp9.attributes('disabled')).toBeUndefined()
+    expect(vp9.text()).toContain('decodable')
     // The Opus track: supported → clickable.
     const opus = wrapper.find('[data-testid="mkv-track-1"]')
     expect(opus.attributes('disabled')).toBeUndefined()
@@ -144,9 +144,13 @@ describe('MkvSidebar', () => {
     expect(trail[0]!.level).toBe('file')
     expect(trail[1]!.level).toBe('track')
     expect(trail[1]!.label).toContain('Opus')
-    // Clicking the file crumb closes the scope.
+    // Closing the audio scope returns to the container, with the
+    // default VP9 video track as the track-level crumb (profile 0 is
+    // decodable now, so the trail names it).
     fileStore.closeMkvAudioTrack()
-    expect(fileStore.scopeTrail.length).toBe(1)
+    expect(fileStore.scopeTrail.length).toBe(2)
+    expect(fileStore.scopeTrail[1]!.level).toBe('track')
+    expect(fileStore.scopeTrail[1]!.label).toContain('VP9')
   })
 
   it('opening an MP3 track presents the MP3 scope (the reservoir survives)', async () => {

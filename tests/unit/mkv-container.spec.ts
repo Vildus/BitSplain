@@ -221,11 +221,11 @@ describe('mkv sample tables vs the ffprobe packet list', () => {
     expect(picture.y.length).toBe(96 * 64)
   })
 
-  it('webm-vp9-opus: the video chip is honest (VP9 unsupported) and the Opus track decodes', () => {
+  it('webm-vp9-opus: the VP9 video chip is decodable and the Opus track decodes', () => {
     const bytes = readFixture('webm-vp9-opus.webm')
     const model = decodeMkv(bytes, 'webm-vp9-opus.webm')
     const vp9 = model.tracks.find((t) => t.codecId === 'V_VP9')!
-    expect(vp9.codec.supported).toBe(false)
+    expect(vp9.codec.supported).toBe(true)
     expect(vp9.codec.label).toBe('VP9')
     const opus = model.tracks.find((t) => t.codecId === 'A_OPUS')!
     expect(opus.codec.supported).toBe(true)

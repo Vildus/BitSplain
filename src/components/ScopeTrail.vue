@@ -24,10 +24,11 @@ const crumbs = computed(() => fileStore.scopeTrail)
 function navigateTo(index: number): void {
   if (index >= crumbs.value.length - 1) return
   timeline.pause()
-  // Pop whichever scope is open: the audio track scope, the VP8
+  // Pop whichever scope is open: the audio track scope, the VP8/VP9
   // sample scope, or the AVC sample scope.
   if (fileStore.activeMediaTrackScope) fileStore.closeMkvAudioTrack()
   else if (fileStore.vp8SampleOk) fileStore.closeVp8Sample()
+  else if (fileStore.vp9SampleOk) fileStore.closeVp9Sample()
   else fileStore.closeAvcSample()
   timeline.goTo(0)
 }

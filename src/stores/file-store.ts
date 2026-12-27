@@ -23,6 +23,8 @@ import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
+import { decodeVp9SampleFrames } from '@/lib/vp9/video-frame'
+import { splitVp9Superframe } from '@/lib/vp9/superframe'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
@@ -225,11 +227,37 @@ export const useFileStore = defineStore('file', () => {
   /** MKV only: WHICH video track the VP8 decode serves (the AVC
    *  index's own space — the filtered VP8 track list). */
   const activeVp8TrackIndex = ref(0)
-  /** Which kind of video track the sample section reads: the AVC
-   *  list or the VP8 one (a mixed container has both; the sidebar's
-   *  track clicks move it). Null = the derived default (an AVC track
-   *  when one exists, else a VP8 track). */
-  const videoKindOverride = ref<'avc' | 'vp8' | null>(null)
+  /** Which kind of video track the sample section reads: the AVC,
+   *  VP8 or VP9 list (a mixed container can have all three; the
+   *  sidebar's track clicks move it). Null = the derived default. */
+  const videoKindOverride = ref<'avc' | 'vp8' | 'vp9' | null>(null)
+
+  // ---- The VP9 video scope (profile 0, 8-bit 4:2:0). Same lazy
+  //      state-walk shape as VP8, with its own prefixed state. ----
+  const activeVp9Sample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
+  const activeVp9SampleModel =
+    shallowRef<import('@/lib/vp9/model').Vp9VideoSampleModel | null>(null)
+  const vp9StateCache = new Map<number, import('@/lib/vp9/state').Vp9DecoderState>()
+  const VP9_STATE_CACHE_MAX = 8
+  function rememberVp9State(
+    index: number,
+    state: import('@/lib/vp9/state').Vp9DecoderState,
+  ): void {
+    vp9StateCache.delete(index)
+    vp9StateCache.set(index, state)
+    while (vp9StateCache.size > VP9_STATE_CACHE_MAX) {
+      const oldest = vp9StateCache.keys().next().value
+      if (oldest === undefined) break
+      vp9StateCache.delete(oldest)
+    }
+  }
+  const activeVp9SampleIndex = ref(-1)
+  const vp9DecodeProgress = ref<
+    { done: number; total: number; sampleIndex: number; token: number } | null
+  >(null)
+  let vp9DecodeToken = 0
+  const vp9RefView = ref<'last' | 'golden' | 'altref' | null>(null)
+  const activeVp9TrackIndex = ref(0)
 
   /** 7z only: the currently decoded folder (null = none yet). */
   const activeSevenzFolder = ref<SevenzFolderModel | null>(null)
@@ -450,6 +478,7 @@ export const useFileStore = defineStore('file', () => {
       // segment — the track scope presents as its format).
       if (activeAvcSample.value) return activeAvcSample.value
       if (activeVp8Sample.value) return activeVp8Sample.value
+      if (activeVp9Sample.value) return activeVp9Sample.value
       if (activeMediaTrackScope.value) {
         if (activeMediaTrackScope.value.kind === 'flac') {
           return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
@@ -606,6 +635,14 @@ export const useFileStore = defineStore('file', () => {
     vp8DecodeToken++
     vp8DecodeProgress.value = null
     vp8RefView.value = null
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    activeVp9TrackIndex.value = 0
+    vp9StateCache.clear()
+    vp9DecodeToken++
+    vp9DecodeProgress.value = null
+    vp9RefView.value = null
     videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
     // would decode the new bytes against the old container's state
@@ -1036,9 +1073,13 @@ export const useFileStore = defineStore('file', () => {
     const entry = avcVideoTracks.value[trackIndex]
     if (!entry || !raw) return
     const m = entry.container
-    // The scopes are exclusive: an AVC open closes the VP8 one, and
-    // the sample section reads the AVC list.
+    // The scopes are exclusive: an AVC open closes the VP8/VP9 ones,
+    // and the sample section reads the AVC list.
     closeVp8Sample()
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9RefView.value = null
     videoKindOverride.value = 'avc'
     // The sample list is the ACTIVE track's: a track switch that
     // arrives with a pending open drops the old scope first.
@@ -1267,6 +1308,14 @@ export const useFileStore = defineStore('file', () => {
     if (pos === activeAvcTrackIndex.value) return
     videoKindOverride.value = 'avc'
     closeMkvAudioTrack()
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9RefView.value = null
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    vp8RefView.value = null
     avcDecodeToken++
     avcDecodeProgress.value = null
     avcOpenError.value = null
@@ -1287,6 +1336,10 @@ export const useFileStore = defineStore('file', () => {
     if (pos < 0) return
     videoKindOverride.value = 'vp8'
     closeMkvAudioTrack()
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9RefView.value = null
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
@@ -1326,6 +1379,7 @@ export const useFileStore = defineStore('file', () => {
     avcPlayPlaying.value = false
     avcPlayFrame.value = -1
     closeVp8Sample()
+    closeVp9Sample()
     activeMkvAudioTrackIndex.value = trackIndex
     // A different track's codec machinery must not leak into this
     // scope: the stream decode is bound to ONE container.
@@ -1613,6 +1667,10 @@ export const useFileStore = defineStore('file', () => {
       // The exclusive scopes: the other video scope and the audio
       // track scope close (the timeline shows one payload at a time).
       closeMkvAudioTrack()
+      activeVp9Sample.value = null
+      activeVp9SampleModel.value = null
+      activeVp9SampleIndex.value = -1
+      vp9RefView.value = null
       avcOpenError.value = null
     } catch (error) {
       reportVp8OpenError(error)
@@ -1687,6 +1745,272 @@ export const useFileStore = defineStore('file', () => {
     vp8StateCache.clear()
   }
 
+  // ---- The VP9 video scope ----
+
+  /** The VP9 video tracks (profile 0, 8-bit 4:2:0 — the registry
+   *  gates the rest). */
+  const vp9VideoTracks = computed(() => {
+    const m = model.value
+    if (m?.kind !== 'mkv') return []
+    return m.tracks
+      .map((track, index) => ({ track, index, container: m }))
+      .filter(
+        ({ track }) =>
+          track.trackType === 'video' && track.codecId === 'V_VP9' && track.codec.supported,
+      )
+  })
+  const activeVp9VideoTrack = computed(() => {
+    const tracks = vp9VideoTracks.value
+    if (tracks.length === 0) return null
+    return tracks[Math.min(activeVp9TrackIndex.value, tracks.length - 1)]!
+  })
+  const vp9TrackPresent = computed(() => vp9VideoTracks.value.length > 0)
+  const vp9SampleOk = computed(() => activeVp9SampleIndex.value >= 0)
+  const vp9SampleInter = computed(
+    () => activeVp9SampleModel.value?.blocks.some((block) => block.isInter) ?? false,
+  )
+
+  /** The sample's coded frames (a superframe's members, or the block
+   *  itself). Metadata was parsed at container decode; fall back to
+   *  the splitter when a synthetic track carries no frames list. */
+  function vp9RangesForSample(
+    raw: Uint8Array,
+    sample: { byteStart: number; size: number; frames?: { byteStart: number; size: number }[] },
+  ): { start: number; end: number }[] {
+    const fromModel = sample.frames ?? []
+    if (fromModel.length > 1) {
+      return fromModel.map((f) => ({ start: f.byteStart, end: f.byteStart + f.size }))
+    }
+    return splitVp9Superframe(raw, sample.byteStart, sample.byteStart + sample.size)
+  }
+
+  /** Decode one sample's coded frames with a state, combining their
+   *  steps. The displayed model is the LAST frame that shows (a
+   *  show_existing frame counts); a reference-only sample still has
+   *  a model (the last coded frame) so its steps stay inspectable. */
+  function decodeVp9SampleWithState(
+    raw: Uint8Array,
+    sampleIndex: number,
+    sample: { byteStart: number; size: number; frames?: { byteStart: number; size: number }[] },
+    initialState: import('@/lib/vp9/state').Vp9DecoderState | undefined,
+  ): {
+    steps: import('@/lib/steps').DecodeStep[]
+    sample: import('@/lib/vp9/model').Vp9VideoSampleModel
+    state: import('@/lib/vp9/state').Vp9DecoderState
+  } {
+    const ranges = vp9RangesForSample(raw, sample)
+    return decodeVp9SampleFrames(raw, ranges, initialState, sampleIndex)
+  }
+
+  function vp9WalkStart(
+    sampleIndex: number,
+    trackIndex: number,
+  ): {
+    start: number
+    state: import('@/lib/vp9/state').Vp9DecoderState | undefined
+  } {
+    const raw = bytes.value
+    const entry = vp9VideoTracks.value[trackIndex]
+    if (!entry || !raw) return { start: sampleIndex, state: undefined }
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample || sample.idr) return { start: sampleIndex, state: undefined }
+    let key = sampleIndex - 1
+    while (key >= 0 && !entry.track.samples[key]!.idr) key--
+    if (key < 0) throw new Error('no VP9 keyframe before this frame')
+    let state: import('@/lib/vp9/state').Vp9DecoderState | undefined
+    let start = key
+    for (let i = sampleIndex - 1; i >= key; i--) {
+      const cached = vp9StateCache.get(i)
+      if (cached) {
+        state = cached
+        start = i + 1
+        break
+      }
+    }
+    return { start, state }
+  }
+
+  function vp9StateBefore(
+    sampleIndex: number,
+    trackIndex: number,
+  ): import('@/lib/vp9/state').Vp9DecoderState | undefined {
+    const raw = bytes.value
+    const entry = vp9VideoTracks.value[trackIndex]
+    if (!entry || !raw) return undefined
+    const { start, state: initialState } = vp9WalkStart(sampleIndex, trackIndex)
+    let state = initialState
+    for (let i = start; i < sampleIndex; i++) {
+      const s = entry.track.samples[i]!
+      const decoded = decodeVp9SampleWithState(raw, i, s, state)
+      state = decoded.state
+      rememberVp9State(i, state)
+    }
+    return state
+  }
+
+  function decodeVp9FrameAt(
+    sampleIndex: number,
+    trackIndex = activeVp9TrackIndex.value,
+  ): {
+    steps: import('@/lib/steps').DecodeStep[]
+    sample: import('@/lib/vp9/model').Vp9VideoSampleModel
+    state: import('@/lib/vp9/state').Vp9DecoderState
+  } | null {
+    const raw = bytes.value
+    const entry = vp9VideoTracks.value[trackIndex]
+    if (!entry || !raw) return null
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return null
+    const state = vp9StateBefore(sampleIndex, trackIndex)
+    const decoded = decodeVp9SampleWithState(raw, sampleIndex, sample, state)
+    rememberVp9State(sampleIndex, decoded.state)
+    return decoded
+  }
+
+  function pinVp9Ref(view: 'last' | 'golden' | 'altref'): void {
+    if (!activeVp9SampleModel.value?.references) return
+    vp9RefView.value = view
+  }
+  function clearVp9RefView(): void {
+    vp9RefView.value = null
+  }
+
+  function prepareVp9Open(trackIndex: number): void {
+    if (trackIndex === activeVp9TrackIndex.value) return
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9StateCache.clear()
+    vp9DecodeToken++
+    vp9DecodeProgress.value = null
+    activeVp9TrackIndex.value = trackIndex
+  }
+
+  function reportVp9OpenError(error: unknown): void {
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9RefView.value = null
+    vp9DecodeProgress.value = null
+    avcOpenError.value = error instanceof Error ? error.message : String(error)
+  }
+
+  function selectVp9Track(trackIndex: number): void {
+    const pos = vp9VideoTracks.value.findIndex((e) => e.index === trackIndex)
+    if (pos < 0) return
+    videoKindOverride.value = 'vp9'
+    closeMkvAudioTrack()
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    vp8RefView.value = null
+    if (pos !== activeVp9TrackIndex.value) {
+      activeVp9Sample.value = null
+      activeVp9SampleModel.value = null
+      activeVp9SampleIndex.value = -1
+      vp9RefView.value = null
+      vp9StateCache.clear()
+      vp9DecodeToken++
+      vp9DecodeProgress.value = null
+      activeVp9TrackIndex.value = pos
+    }
+  }
+
+  function openVp9SampleAt(sampleIndex: number, trackIndex = activeVp9TrackIndex.value): void {
+    const raw = bytes.value
+    const entry = vp9VideoTracks.value[trackIndex]
+    if (!entry || !raw) return
+    vp9DecodeToken++
+    vp9DecodeProgress.value = null
+    vp9RefView.value = null
+    prepareVp9Open(trackIndex)
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return
+    try {
+      const decoded = decodeVp9FrameAt(sampleIndex, trackIndex)
+      if (!decoded) return
+      activeVp9Sample.value = decoded.steps
+      activeVp9SampleModel.value = decoded.sample
+      activeVp9SampleIndex.value = sampleIndex
+      vp9RefView.value = null
+      closeMkvAudioTrack()
+      activeVp8Sample.value = null
+      activeVp8SampleModel.value = null
+      activeVp8SampleIndex.value = -1
+      vp8RefView.value = null
+      activeAvcSample.value = null
+      activeAvcFrame.value = null
+      activeAvcSampleIndex.value = -1
+      avcRefView.value = null
+      avcOpenError.value = null
+    } catch (error) {
+      reportVp9OpenError(error)
+    }
+  }
+
+  async function openVp9SampleAtAsync(
+    sampleIndex: number,
+    trackIndex = activeVp9TrackIndex.value,
+  ): Promise<boolean> {
+    const raw = bytes.value
+    const entry = vp9VideoTracks.value[trackIndex]
+    if (!entry || !raw) return false
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return false
+    prepareVp9Open(trackIndex)
+    let plan: ReturnType<typeof vp9WalkStart>
+    try {
+      plan = sample.idr ? { start: sampleIndex, state: undefined } : vp9WalkStart(sampleIndex, trackIndex)
+    } catch (error) {
+      reportVp9OpenError(error)
+      return false
+    }
+    const total = sampleIndex - plan.start
+    if (total <= 2) {
+      openVp9SampleAt(sampleIndex, trackIndex)
+      return activeVp9SampleIndex.value === sampleIndex
+    }
+    const token = ++vp9DecodeToken
+    vp9DecodeProgress.value = { done: 0, total, sampleIndex, token }
+    avcOpenError.value = null
+    try {
+      let state = plan.state
+      for (let i = plan.start; i < sampleIndex; i++) {
+        if (token !== vp9DecodeToken) return false
+        const s = entry.track.samples[i]!
+        const decoded = decodeVp9SampleWithState(raw, i, s, state)
+        state = decoded.state
+        rememberVp9State(i, state)
+        vp9DecodeProgress.value = { done: i - plan.start + 1, total, sampleIndex, token }
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      if (token !== vp9DecodeToken) return false
+      vp9DecodeProgress.value = null
+      openVp9SampleAt(sampleIndex, trackIndex)
+      return activeVp9SampleIndex.value === sampleIndex
+    } catch (error) {
+      if (token === vp9DecodeToken) reportVp9OpenError(error)
+      return false
+    }
+  }
+
+  function closeVp9Sample(): void {
+    vp9DecodeToken++
+    vp9DecodeProgress.value = null
+    vp9RefView.value = null
+    if (activeVp9SampleIndex.value < 0) return
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    vp9StateCache.clear()
+  }
+
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
    *  the current scope path, most general first. The LAST crumb is
    *  where you are; clicking an earlier one pops the scope. */
@@ -1735,6 +2059,18 @@ export const useFileStore = defineStore('file', () => {
         })
         if (activeVp8SampleIndex.value >= 0) {
           crumbs.push({ label: `sample ${activeVp8SampleIndex.value + 1}`, level: 'sample', sampleIndex: activeVp8SampleIndex.value })
+        }
+        return crumbs
+      }
+      const vp9Entry = kind === 'vp9' ? activeVp9VideoTrack.value : null
+      if (vp9Entry) {
+        crumbs.push({
+          label: `Video track #${vp9Entry.track.trackNumber} (${vp9Entry.track.codec.label})`,
+          level: 'track',
+          sampleIndex: -1,
+        })
+        if (activeVp9SampleIndex.value >= 0) {
+          crumbs.push({ label: `sample ${activeVp9SampleIndex.value + 1}`, level: 'sample', sampleIndex: activeVp9SampleIndex.value })
         }
         return crumbs
       }
@@ -1804,9 +2140,11 @@ export const useFileStore = defineStore('file', () => {
   /** Which video kind the sample section reads (the sidebar's clicks
    *  move it; the derived default prefers AVC — the historical single
    *  kind — and falls to VP8 when the container has no AVC track). */
-  const activeVideoKind = computed<'avc' | 'vp8'>(() => {
+  const activeVideoKind = computed<'avc' | 'vp8' | 'vp9'>(() => {
     if (videoKindOverride.value) return videoKindOverride.value
-    return avcVideoTracks.value.length > 0 ? 'avc' : 'vp8'
+    if (avcVideoTracks.value.length > 0) return 'avc'
+    if (vp8VideoTracks.value.length > 0) return 'vp8'
+    return 'vp9'
   })
   /** True when a VP8 sample scope is open (the Image tab's gate and
    *  the VP8 codes tabs'). */
@@ -1992,6 +2330,14 @@ export const useFileStore = defineStore('file', () => {
     vp8DecodeToken++
     vp8DecodeProgress.value = null
     vp8RefView.value = null
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    activeVp9TrackIndex.value = 0
+    vp9StateCache.clear()
+    vp9DecodeToken++
+    vp9DecodeProgress.value = null
+    vp9RefView.value = null
     videoKindOverride.value = null
     activeFlacSegment.value = null
     flacOpenError.value = null
@@ -2102,6 +2448,23 @@ export const useFileStore = defineStore('file', () => {
     vp8SampleOk,
     vp8SampleInter,
     vp8TrackPresent,
+    selectVp9Track,
+    openVp9SampleAt,
+    openVp9SampleAtAsync,
+    vp9DecodeProgress,
+    decodeVp9FrameAt,
+    closeVp9Sample,
+    activeVp9SampleModel,
+    activeVp9SampleIndex,
+    activeVp9TrackIndex,
+    vp9RefView,
+    pinVp9Ref,
+    clearVp9RefView,
+    vp9VideoTracks,
+    activeVp9VideoTrack,
+    vp9SampleOk,
+    vp9SampleInter,
+    vp9TrackPresent,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

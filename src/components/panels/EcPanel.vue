@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import LzmaEcPanel from '@/components/panels/LzmaEcPanel.vue'
 import OpusEcPanel from '@/components/panels/OpusEcPanel.vue'
 import Vp8EcPanel from '@/components/panels/Vp8EcPanel.vue'
+import Vp9EcPanel from '@/components/panels/Vp9EcPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 
 const fileStore = useFileStore()
@@ -19,10 +20,12 @@ const lzmaFamily = computed(() => {
 })
 
 const vp8 = computed(() => fileStore.isLossyWebp || fileStore.vp8SampleOk)
+const vp9 = computed(() => fileStore.vp9SampleOk)
 </script>
 
 <template>
   <LzmaEcPanel v-if="lzmaFamily" />
+  <Vp9EcPanel v-else-if="vp9" />
   <Vp8EcPanel v-else-if="vp8" />
   <OpusEcPanel v-else />
 </template>

@@ -1226,6 +1226,74 @@ export function stepFields(step: DecodeStep): StepField[] {
     case 'lzma2:end':
       push('marker', '0x00 — the end of the LZMA2 stream')
       break
+    case 'vp9:uncompressed':
+      push('content', step.description ?? 'VP9 frame header')
+      push('kind', 'uncompressed frame header')
+      break
+    case 'vp9:field':
+      push('field', step.description ?? 'VP9 header field')
+      push('bool decisions', `${step.bools.length}`)
+      break
+    case 'vp9:partition':
+      push('MI position', `(${step.miRow},${step.miCol})`)
+      push('parent block', `${step.bsize}`)
+      push('partition', `${step.partition}`)
+      push('context', `${step.context}`)
+      push('bool decisions', `${step.bools.length}`)
+      break
+    case 'vp9:block':
+      push('MI position', `(${step.miRow},${step.miCol})`)
+      push('block size', `${step.bsize}`)
+      push('segment', `${step.segmentId}`)
+      push('skip', step.skip ? 'yes — no coefficients' : 'no')
+      push('transform', `${step.txSize}/${step.txType}`)
+      push('block type', step.isInter ? 'inter' : 'intra')
+      if (step.isInter) {
+        push('reference', `${step.refFrame}${step.refFrame2 && step.refFrame2 > 0 ? `+${step.refFrame2}` : ''}`)
+        push('mode', `${step.mode}`)
+        if (step.mv) push('motion vector', `(${step.mv.row},${step.mv.col})`)
+        if (step.mv2) push('second motion vector', `(${step.mv2.row},${step.mv2.col})`)
+        if (step.interpolationFilter !== undefined) push('interpolation filter', `${step.interpolationFilter}`)
+      } else {
+        push('luma mode', `${step.mode}`)
+        if (step.uvMode !== undefined) push('chroma mode', `${step.uvMode}`)
+        if (step.subModes) push('sub-block modes', step.subModes.join(' '))
+      }
+      push('bool decisions', `${step.bools.length}`)
+      break
+    case 'vp9:token': {
+      push('MI position', `(${step.miRow},${step.miCol})`)
+      push('block', `#${step.blockIndex}`)
+      push('plane', step.plane === 0 ? 'Y' : step.plane === 1 ? 'U' : 'V')
+      push('transform unit', `${step.tuIndex}`)
+      push('transform', `${step.txSize}/${step.txType}`)
+      if (step.kind === 'coeff') {
+        push('kind', 'coefficient')
+        push('scan position', `${step.position}`)
+        push('token value', `${step.value}`)
+        if (step.dequant !== undefined) push('dequantized', `${step.value * step.dequant}`)
+      } else if (step.kind === 'zero') {
+        push('kind', 'zero run')
+        push('run length', `${step.value}`)
+        push('scan positions', `${step.position}–${step.position + step.value - 1}`)
+      } else {
+        push('kind', 'end of block')
+        push('from scan position', `${step.position}`)
+      }
+      break
+    }
+    case 'vp9:tile':
+      push('tile', `(${step.tileRow},${step.tileCol})`)
+      push('MI rows', `${step.miRowStart}–${step.miRowEnd}`)
+      push('MI columns', `${step.miColStart}–${step.miColEnd}`)
+      push('byte range', `${Math.floor(step.bitStart / 8)}–${Math.ceil(step.bitEnd / 8)}`)
+      break
+    case 'vp9:row':
+      push('MI row', `${step.miRow}`)
+      push('superblock row', `${step.miRow >> 3}`)
+      push('reconstructs pixel rows', `${step.miRow * 8}–${step.miRow * 8 + 7}`)
+      push('loop-filter level', `${step.filterLevel}`)
+      break
     case 'vp8:uncompressed':
       if (step.width !== undefined) push('dimensions', `${step.width}×${step.height} pixels`)
       else push('content', 'the keyframe\'s uncompressed header (start code + dimensions)')

@@ -52,7 +52,7 @@ Blocks & Codes follows the format's own structure:
 
 - DEFLATE shows block headers, table construction and canonical code tables.
 - zstd shows literals, sequences, Huffman weights and FSE state grids.
-- JPEG/AVC/VP8 show coefficient scans, code tables and entropy state.
+- JPEG/AVC/VP8/VP9 show coefficient scans, code tables and entropy state.
 - AAC shows element/ICS anatomy, section and scalefactor band maps, the
   current spectral tuple, and the shared code table/tree.
 
@@ -159,7 +159,7 @@ splices the timeline scope.
 ## Lazy opens and progress
 
 Large payloads open on demand. Far AVC frames decode only their dependency
-closure; VP8 walks the state chain from the nearest keyframe or cached state.
+closure; VP8/VP9 walk the state chain from the nearest keyframe or cached state.
 Long opens show progress and can be superseded by a newer click. Closing the
 scope, switching tracks or loading a new file cancels the work and clears the
 per-file state.

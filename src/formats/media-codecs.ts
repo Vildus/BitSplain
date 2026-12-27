@@ -47,7 +47,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
   avc: { family: 'avc', label: 'H.264 / AVC', kind: 'video', supported: true },
   hevc: { family: 'hevc', label: 'H.265 / HEVC', kind: 'video', supported: false, note: 'not decoded yet' },
   av1: { family: 'av1', label: 'AV1', kind: 'video', supported: false, note: 'not decoded yet' },
-  vp9: { family: 'vp9', label: 'VP9', kind: 'video', supported: false, note: 'not decoded yet' },
+  vp9: { family: 'vp9', label: 'VP9', kind: 'video', supported: true, note: 'profile 0, 8-bit 4:2:0' },
   vp8: {
     family: 'vp8',
     label: 'VP8',

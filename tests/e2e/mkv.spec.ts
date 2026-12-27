@@ -15,10 +15,9 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('mkv-sidebar')).toContainText('EBML header')
     await expect(page.getByTestId('mkv-track-0')).toContainText('VP9')
     await expect(page.getByTestId('mkv-track-1')).toContainText('Opus')
-    // The honest capability: the VP9 video track is DISABLED (an
-    // unsupported codec is a badge with a note, never a silent skip),
-    // the Opus audio track claims decodable.
-    await expect(page.getByTestId('mkv-track-0')).toBeDisabled()
+    // The honest capability: profile-0 VP9 and Opus both claim
+    // decodable (the registry flip); unsupported codecs stay badges.
+    await expect(page.getByTestId('mkv-track-0')).toBeEnabled()
     await expect(page.getByTestId('mkv-track-1')).toBeEnabled()
 
     // Expand the Segment and jump to a cluster's step.
@@ -43,7 +42,9 @@ test.describe('WebM / MKV files', () => {
     // own crumb). Clicking the file crumb pops back to the container.
     await page.getByTestId('scope-trail-file-0').click()
     await expect(page.getByTestId('mkv-sidebar')).toBeVisible()
-    await expect(page.getByTestId('scope-trail')).not.toBeVisible()
+    // Profile-0 VP9 is decodable now: the container's track-level
+    // crumb stays (the sample scope closed).
+    await expect(page.getByTestId('scope-trail-track-1')).toContainText('VP9')
   })
 
   test('the overview follows the scope: Opus cards while the track scope is open, Matroska cards after', async ({ page }) => {
@@ -85,7 +86,7 @@ test.describe('WebM / MKV files', () => {
     await page.getByTestId('sample-webm-vp9-opus').click()
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('mkv-sidebar')).toBeVisible()
-    await expect(page.getByTestId('scope-trail')).not.toBeVisible()
+    await expect(page.getByTestId('scope-trail-track-1')).toContainText('VP9')
     await expect(page.getByTestId('overview-panel')).toContainText('WebM (EBML)')
     await expect(page.getByTestId('opus-audio-panel')).not.toBeVisible()
     // The audio tab is not the active one (the loader reset the tab):

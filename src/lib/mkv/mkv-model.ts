@@ -20,6 +20,7 @@ import { opusModelFromTrack, parseOpusHeadInfo } from '../opus/opus-model'
 import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
 import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
 import { parseAudioSpecificConfig } from '../aac/config'
+import { peekVp9Sample } from '../vp9/peek'
 
 export interface MkvSample {
   index: number
@@ -45,6 +46,19 @@ export interface MkvSample {
   /** VP8 only: the frame tag's version bits (bit 0 selects the
    *  interpolation filter; version 3 = full-pel chroma MVs). */
   vp8Version?: number
+  /** VP9 only: the bitstream frame type (the keyframe truth — a
+   *  muxer's sync bit can disagree). */
+  vp9FrameType?: 'key' | 'inter'
+  /** VP9 only: the sample displays a frame (a superframe's visible
+   *  member, or a show_existing frame). False = reference-only. */
+  vp9ShowFrame?: boolean
+  /** VP9 only: the sample displays an already-decoded reference
+   *  (show_existing_frame) rather than a fresh picture. */
+  vp9ShowExisting?: boolean
+  vp9ShowExistingIndex?: number
+  vp9IntraOnly?: boolean
+  vp9Profile?: number
+  vp9ErrorResilient?: boolean
   idr: boolean
   /** Lacing produced multiple FRAMES inside one block payload: the
    *  frames' byte ranges (equal to the block itself for a single
@@ -552,6 +566,26 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
         sample.vp8ShowFrame = (tag & 0x10) !== 0
         sample.vp8Version = (tag >> 1) & 7
         sample.idr = keyframe
+      } else if (draft.codecId === 'V_VP9' && frame.size > 0) {
+        // VP9: the frame header's own keyframe bit (never the muxer's
+        // hint), plus the superframe/show-existing facts. A block can
+        // carry several coded frames, so the sample-level display
+        // truth comes from every constituent's header.
+        const peek = peekVp9Sample(bytesArg, frame.byteStart, frame.byteStart + frame.size)
+        const first = peek.first
+        if (first) {
+          sample.vp9FrameType = first.frameType
+          sample.vp9ShowFrame = peek.shown
+          sample.vp9ShowExisting = peek.showExisting
+          sample.vp9ShowExistingIndex =
+            peek.showExistingIndex >= 0 ? peek.showExistingIndex : undefined
+          sample.vp9IntraOnly = first.intraOnly
+          sample.vp9Profile = first.profile
+          sample.vp9ErrorResilient = first.errorResilient
+          sample.sliceKind = first.frameType === 'key' ? 'I' : 'P'
+          sample.idr = first.frameType === 'key'
+        }
+        sample.frames = peek.ranges.map((r) => ({ byteStart: r.start, size: r.end - r.start }))
       }
       list.push(sample)
     }
@@ -597,9 +631,13 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
     mkvTrack.presentationOrder =
       draft.codecId === 'V_VP8'
         ? mkvTrack.samples.filter((s) => s.vp8ShowFrame !== false).map((s) => s.index)
-        : mkvTrack.samples
-            .map((_, i) => i)
-            .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
+        : draft.codecId === 'V_VP9'
+          ? mkvTrack.samples
+              .filter((s) => s.vp9ShowFrame !== false)
+              .map((s) => s.index)
+          : mkvTrack.samples
+              .map((_, i) => i)
+              .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
     tracks.push(mkvTrack)
   }
   tracks.sort((a, b) => a.trackNumber - b.trackNumber)

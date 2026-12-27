@@ -69,6 +69,9 @@ function isVideoActive(i: number, t: MkvTrack): boolean {
   if (t.codecId === 'V_VP8') {
     return fileStore.activeVideoKind === 'vp8' && fileStore.activeVp8VideoTrack?.index === i
   }
+  if (t.codecId === 'V_VP9') {
+    return fileStore.activeVideoKind === 'vp9' && fileStore.activeVp9VideoTrack?.index === i
+  }
   return fileStore.activeVideoKind === 'avc' && fileStore.activeAvcVideoTrack?.index === i
 }
 /** Click behavior per track kind: a supported VIDEO track selects
@@ -112,6 +115,9 @@ function selectTrack(i: number): void {
   } else if (t.codecId === 'V_VP8') {
     // The VP8 video scope: keyframes and inter frames.
     fileStore.selectVp8Track(i)
+  } else if (t.codecId === 'V_VP9') {
+    // The VP9 video scope (profile 0).
+    fileStore.selectVp9Track(i)
   } else {
     fileStore.selectAvcTrack(i)
   }
@@ -129,6 +135,11 @@ async function openSample(index: number): Promise<void> {
     if (ok) timeline.goTo(0)
     return
   }
+  if (fileStore.activeVideoKind === 'vp9') {
+    const ok = await fileStore.openVp9SampleAtAsync(index)
+    if (ok) timeline.goTo(fileStore.activeVp9SampleModel?.stepStart ?? 0)
+    return
+  }
   fileStore.openAvcSampleAt(index)
   // Jump to the sample's first step — only if the open succeeded
   // (a failure keeps the timeline where it is; the error banner says why).
@@ -141,15 +152,23 @@ const videoSamples = computed<MkvSample[]>(() => {
   if (fileStore.activeVideoKind === 'vp8') {
     return (fileStore.activeVp8VideoTrack?.track.samples as MkvSample[] | undefined) ?? []
   }
+  if (fileStore.activeVideoKind === 'vp9') {
+    return (fileStore.activeVp9VideoTrack?.track.samples as MkvSample[] | undefined) ?? []
+  }
   return (fileStore.activeAvcVideoTrack?.track.samples as MkvSample[] | undefined) ?? []
 })
 /** The active sample's index, of the active kind. */
-const activeSampleIndex = computed(() =>
-  fileStore.activeVideoKind === 'vp8' ? fileStore.activeVp8SampleIndex : fileStore.activeAvcSampleIndex,
-)
+const activeSampleIndex = computed(() => {
+  if (fileStore.activeVideoKind === 'vp8') return fileStore.activeVp8SampleIndex
+  if (fileStore.activeVideoKind === 'vp9') return fileStore.activeVp9SampleIndex
+  return fileStore.activeAvcSampleIndex
+})
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 const referenceOnlyCount = computed(
-  () => videoSamples.value.filter((s) => s.vp8ShowFrame === false).length,
+  () =>
+    videoSamples.value.filter(
+      (s) => s.vp8ShowFrame === false || s.vp9ShowFrame === false,
+    ).length,
 )
 
 function fmtTime(ms: number): string {
@@ -160,8 +179,14 @@ function fmtTime(ms: number): string {
  *  (the old text always said AVC), and a hidden alt-ref is named as
  *  reference-only. */
 function sampleTitle(s: MkvSample): string {
-  const codec = fileStore.activeVideoKind === 'vp8' ? 'VP8' : 'AVC'
-  const hidden = s.vp8ShowFrame === false ? ' · reference-only (show_frame=0, never displayed)' : ''
+  const kind = fileStore.activeVideoKind
+  const codec = kind === 'vp8' ? 'VP8' : kind === 'vp9' ? 'VP9' : 'AVC'
+  const hidden =
+    s.vp8ShowFrame === false || s.vp9ShowFrame === false
+      ? ' · reference-only (never displayed)'
+      : s.vp9ShowExisting
+        ? ` · shows reference slot ${s.vp9ShowExistingIndex} (show_existing_frame)`
+        : ''
   return `sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${
     s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'
   }${keyframeNote(s)}${hidden}; click to open its ${codec} decode`

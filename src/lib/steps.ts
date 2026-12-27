@@ -36,6 +36,8 @@ export type StepCategory =
   | 'avc'
   | 'vp8Header'
   | 'vp8'
+  | 'vp9Header'
+  | 'vp9'
   | 'mp3Container'
   | 'aacContainer'
   | 'aac'
@@ -2927,6 +2929,135 @@ export interface Vp8RowStep extends StepBase {
   filterLevel: number
 }
 
+// ---------------------------------------------------------------------------
+// VP9 (WebM/MKV) — its own types: 64×64 superblocks, an 8×8 MI grid,
+// 8 reference slots and 4 frame contexts. VP8's 16×16 types are not
+// reused (a VP9 64×64 can contain 256 4×4 leaves).
+// ---------------------------------------------------------------------------
+
+/** One boolean decision inside a VP9 symbol step (15-bit probability). */
+export interface Vp9BoolRecord {
+  /** The 15-bit probability of a 1 (16384 = fair coin). */
+  prob: number
+  bit: 0 | 1
+  rangeBefore: number
+  valueBefore: number
+  split: number
+  /** Input bytes pulled by renormalization during this decision. */
+  renormBytes: number
+  context: string
+  bitStart: number
+  bitEnd: number
+}
+
+/** One semantic value decoded inside a VP9 step, with the exact
+ *  bool-record range that produced it (the EC tab's value table). */
+export interface Vp9ValueRow {
+  field: string
+  value: string
+  meaning: string
+  boolStart: number
+  boolEnd: number
+}
+
+/** A VP9 uncompressed-header framing field (frame marker, profile,
+ *  size, superframe index, …). */
+export interface Vp9UncompressedStep extends StepBase {
+  type: 'vp9:uncompressed'
+}
+
+/** One semantic field of the VP9 frame header (compressed fields
+ *  carry their bool decisions). */
+export interface Vp9FieldStep extends StepBase {
+  type: 'vp9:field'
+  bools: Vp9BoolRecord[]
+}
+
+/** One partition-tree decision: NONE/HORZ/VERT/SPLIT at one node of
+ *  the 64×64 superblock recursion. */
+export interface Vp9PartitionStep extends StepBase {
+  type: 'vp9:partition'
+  miRow: number
+  miCol: number
+  bsize: number
+  partition: number
+  /** Context (0..3) used for the decision. */
+  context: number
+  /** The semantic values decoded for this node (partition result). */
+  values?: Vp9ValueRow[]
+  bools: Vp9BoolRecord[]
+}
+
+/** One leaf coding block's mode info: segment, skip, tx size/type,
+ *  intra/inter mode, references, motion and interpolation filter. */
+export interface Vp9BlockStep extends StepBase {
+  type: 'vp9:block'
+  miRow: number
+  miCol: number
+  bsize: number
+  segmentId: number
+  skip: boolean
+  txSize: number
+  txType: number
+  isInter: boolean
+  /** INTRA_FRAME (0) for intra blocks, LAST/GOLDEN/ALTREF (1..3)
+   *  for single-reference inter, or the pair for compound. */
+  refFrame: number
+  refFrame2?: number
+  /** Intra: luma mode; inter: the inter mode (NEARESTMV..NEWMV). */
+  mode: number
+  uvMode?: number
+  /** Sub-8×8 luma modes when the block is intra and smaller. */
+  subModes?: number[]
+  mv?: { row: number; col: number }
+  mv2?: { row: number; col: number }
+  interpolationFilter?: number
+  /** The semantic values this block decoded, in order. */
+  values?: Vp9ValueRow[]
+  bools: Vp9BoolRecord[]
+}
+
+/** One coefficient event (a coefficient, a zero run or EOB) in one
+ *  transform unit. Hot: no bools here (re-derived on demand). */
+export interface Vp9TokenStep extends StepBase {
+  type: 'vp9:token'
+  miRow: number
+  miCol: number
+  /** 0 = Y, 1 = U, 2 = V. */
+  plane: number
+  /** Transform-unit index within the plane's block. */
+  tuIndex: number
+  txSize: number
+  txType: number
+  kind: 'coeff' | 'zero' | 'eob'
+  /** Scan position (coeff/zero's first/eob). */
+  position: number
+  /** coeff: the signed token; zero: the run length. */
+  value: number
+  /** coeff: the dequant factor applied. */
+  dequant?: number
+  /** The block's raster position for the EC row snapshot. */
+  blockIndex: number
+}
+
+/** One tile's framing: byte range and MI bounds (structural). */
+export interface Vp9TileStep extends StepBase {
+  type: 'vp9:tile'
+  tileRow: number
+  tileCol: number
+  miRowStart: number
+  miRowEnd: number
+  miColStart: number
+  miColEnd: number
+}
+
+/** One reconstructed superblock row. */
+export interface Vp9RowStep extends StepBase {
+  type: 'vp9:row'
+  miRow: number
+  filterLevel: number
+}
+
 export type WebpHeaderField =
   | 'vp8l-signature'
   | 'vp8x-flags'
@@ -3730,6 +3861,13 @@ export type DecodeStep =
   | Vp8MbStep
   | Vp8TokenStep
   | Vp8RowStep
+  | Vp9UncompressedStep
+  | Vp9FieldStep
+  | Vp9PartitionStep
+  | Vp9BlockStep
+  | Vp9TokenStep
+  | Vp9TileStep
+  | Vp9RowStep
   | WebpHeaderFieldStep
   | WebpTransformStep
   | WebpColorCacheStep
@@ -3805,6 +3943,8 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   avc: 'avc macroblocks',
   vp8Header: 'vp8 header',
   vp8: 'vp8 decode',
+  vp9Header: 'vp9 header',
+  vp9: 'vp9 decode',
   mp3Container: 'mp3 container',
   aacContainer: 'aac container',
   aac: 'aac decode',

@@ -57,7 +57,8 @@ current when conventions change** (non-negotiable 8).
 src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
                   mp4 + avc, ogg + opus, mp3, aac, flac, lzma, xz, bzip2, gif,
-                  7z, brotli, lz4, zip, deflate [shared], byte-filters …)
+                  7z, brotli, lz4, zip, deflate [shared], byte-filters,
+                  vp9 [profile 0, 8-bit 4:2:0] …)
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
     model.ts      FileModel: the aggregated structural tree (blocks,
@@ -73,7 +74,7 @@ src/
   components/
     panels/       tab bodies (Overview, Bit stream, Blocks & Codes, Image,
                   Audio, …) — ImagePanel dispatches to the per-format image
-                  panels (PNG/JPEG/GIF/WebP/AVC) by file kind
+                  panels (PNG/JPEG/GIF/WebP/AVC/VP8/VP9) by file kind
     PixelCanvas.vue    layered-canvas image renderer (compose once per
                        progress; dirty-rect blits — NEVER per-pixel painting)
     ZoomableCanvas.vue macroblock/DCT-map renderer (viewport never moves in
@@ -338,6 +339,7 @@ The rules that were violated and must not be again:
 | An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3 outline previous/current frames instead of tinting the scope |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
+| VP9 image/modes/DCT/EC/motion/playback | `Vp9VideoPanel.vue`, `Vp9ModesPanel.vue`, `Vp9DctPanel.vue`, `Vp9EcPanel.vue`, `Vp9MotionPanel.vue`, `Vp9PlaybackPanel.vue` | VP9's own 8×8-MI / partition-tree model (never VP8's 16×16 types); profile-0 scope state is vp9-prefixed in the store; generated tables/transforms from pinned libvpx; token bools re-derived on demand by a single-block replay |
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
 | Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
 | Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
@@ -911,7 +913,66 @@ decision like these is made, append it here AND tell the user (§1.8).
     QOI, CAB, tar and ISO 9660 magic so a wrong decoder never opens
     an unsupported file. New formats add their magic/brand exclusion
     BEFORE relying on detectFormat.
-  - **QuickTime `.mov` is MP4 with two layout differences, not a new
+  - **VP9 profile 0 is the full profile, not a keyframe subset (the VP9
+  epic):** `src/lib/vp9/` is separate from VP8 — its model is a 64×64
+  superblock partition tree over an 8×8 MI grid, eight reference slots
+  and four frame contexts, never VP8's 16×16 macroblock types. The
+  store state is `vp9`-prefixed (`activeVp9Sample*`, `vp9StateCache`,
+  `vp9DecodeProgress`, `vp9RefView`) and the panels are VP9-specific.
+  Generated tables/transforms (`scripts/gen-vp9-tables.py`,
+  `gen-vp9-transforms.py`, pinned libvpx v1.17.0) are committed;
+  normal builds never need the libvpx source. The corpus
+  (`scripts/make-vp9-corpus.py`) covers keyframes, inter,
+  frame-parallel-disabled adaptation, alt-ref superframes,
+  `show_existing_frame`, an intra-only frame made visible through a
+  show-existing reference, tiles, segmentation, lossless/WHT, odd
+  sizes, dynamic reference scaling and profile-1/2 named rejection.
+  Correctness rules learned the hard way:
+  - A sample may be a SUPERFRAME: the container's sample range splits
+    into coded frames, the state threads through every member, and the
+    timeline concatenates their steps with the member's block/token
+    step indices shifted into the combined space. Every member keeps
+    its OWN block/reference model plus a global step range
+    (`vp9ModelForStep`), so scrubbing into a hidden alt-ref never
+    borrows the visible member's blocks/panels; opening a sample
+    starts at the displayed member's first step. `show_existing_frame`
+    displays a reference slot without changing the reference map; a
+    sample's `vp9ShowFrame` is true if ANY member displays. The
+    container's `presentationOrder` is the samples with a display
+    event (VP9 never reorders), not a timestamp sort.
+  - Intra edge extension uses the CODED size aligned to 8
+    (`y_width`/`y_height` in libvpx), not the visible crop and not the
+    padded reconstruction surface — this fixed both odd-size frames
+    and the bottom rows of resized frames. Reconstruction may write
+    into the padded surface; the UI crops to the visible frame.
+  - Reference scaling follows libvpx's exact Q4 math: the reference
+    pointer starts at the scaled containing-block origin, the MV is
+    scaled, and `vp9_scale_mv` adds the Q4 phase of the LUMA block
+    coordinate (even for chroma). The scaled convolution uses the
+    reference step (`x_step_q4`/`y_step_q4`) and the clipped 8-bit
+    horizontal intermediate. Dynamic resize is verified against
+    vpxdec; ffmpeg's CLI auto-scales a changed stream to its initial
+    dimensions, so it cannot be the resize oracle.
+  - Intra-only frames use the keyframe partition probabilities
+    (`frame_is_intra_only`), but only keyframes reset all four frame
+    contexts; a `reset_frame_context` of 3 does the same for an
+    intra-only frame. `cloneVp9FrameContext` must deep-clone (a
+    shared reference once poisoned every context). The corpus's
+    intra-only fixture re-headers a keyframe's own payload and makes
+    the hidden frame visible through a `show_existing_frame` in a
+    superframe; ffmpeg's CLI does not follow that dimension-changing
+    show-existing, so vpxdec is its oracle (the same libvpx the
+    fixture targets).
+  - The token step's byte anchors are honest: one `beginEvent` per
+    token event; the EC tab's token bools are NOT stored. They are
+    re-derived by re-running the frame with bool recording enabled
+    for only the selected block (`tokenBoolTarget`), cached per
+    block, so hot frames never carry millions of bool records.
+  - Loop-filter masks and transforms are generated/verified against
+    libvpx, not hand-transcribed; the loop filter runs on the padded
+    surface and the visible crop is what the Image tab shows.
+
+- **QuickTime `.mov` is MP4 with two layout differences, not a new
     decoder:** a `qt  `-branded `ftyp` already detects as MP4, and the
     AVC/AAC tracks decode through the same paths. Two QuickTime habits
     used to break the container model: `minf/hdlr` carries a DATA
