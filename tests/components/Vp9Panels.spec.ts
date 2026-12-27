@@ -47,9 +47,28 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-image-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-view-final"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-ref-chips"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vp9-ref-frame"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-view-switcher"]').classes()).toContain('ml-auto')
+    expect(wrapper.find('[data-testid="vp9-overlay-panel"]').exists()).toBe(true)
+    // Row reveal: nothing is complete at the member's first step,
+    // and the whole picture is complete at its last step.
+    const pixelCanvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    expect(pixelCanvas.props('completedCount')).toBe(0)
+    const last = store.activeVp9SampleModel!.stepEnd - 1
+    timeline.goTo(last)
+    await flushPromises()
+    expect(pixelCanvas.props('completedCount')).toBe(store.activeVp9SampleModel!.height)
     await wrapper.find('[data-testid="vp9-view-prefilter"]').trigger('click')
-    expect(wrapper.find('[data-testid="vp9-view-prefilter"]').classes()).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="vp9-view-prefilter"]').classes()).toContain('text-sky-200')
+    // The vector overlay deactivates with the reference view (the
+    // painter is removed, not just the buttons dimmed).
+    await wrapper.find('[data-testid="vp9-overlay-vectors"]').trigger('click')
+    store.pinVp9Ref('last')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="vp9-overlay-panel"]').classes()).toContain('opacity-30')
+    expect(pixelCanvas.props('overlayPaint')).toBeNull()
+    store.clearVp9RefView()
+    await flushPromises()
     // A pixel click jumps to its block's mode step.
     const block = firstCodedBlock(store)
     const pixel = { x: block.miCol * 8 + 1, y: block.miRow * 8 + 1 }
@@ -59,11 +78,28 @@ describe('VP9 panels', () => {
     expect(timeline.current).toBe(block.modeStepIndex)
   })
 
+  it('Image: row reveal is tile-correct and completes at the end', async () => {
+    const { store, timeline } = await setup('vp9-tiles', 0)
+    const wrapper = mount(Vp9VideoPanel)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    timeline.goTo(store.activeVp9SampleModel!.stepEnd - 1)
+    await flushPromises()
+    expect(canvas.props('completedCount')).toBe(store.activeVp9SampleModel!.height)
+  })
+
+  it('Image: a show-existing frame is a complete picture from step 0', async () => {
+    const { store } = await setup('vp9-intra-only', 1)
+    const wrapper = mount(Vp9VideoPanel)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    expect(canvas.props('completedCount')).toBe(store.activeVp9SampleModel!.height)
+  })
+
   it('Macroblocks: partition/mode map with follow/pin and a readout', async () => {
     const { store, timeline } = await setup()
     const wrapper = mount(Vp9ModesPanel)
     expect(wrapper.find('[data-testid="vp9-modes-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-modes-readout"]').text()).toContain('block')
+    expect(wrapper.find('[data-testid="vp9-modes-legend"]').exists()).toBe(true)
     await wrapper.find('[data-testid="vp9-modes-view-ymode"]').trigger('click')
     expect(wrapper.find('[data-testid="vp9-modes-view-ymode"]').classes()).toContain('bg-sky-600')
     const block = firstCodedBlock(store)
@@ -72,21 +108,45 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-modes-readout"]').text()).toContain('block (')
   })
 
-  it('DCT: quant factors, transform units and scan-ordered coefficients', async () => {
+  it('DCT: quant cards, natural-order coefficients and the calculation pipeline', async () => {
     const { store, timeline } = await setup()
     const block = firstCodedBlock(store)
-    timeline.goTo(block.modeStepIndex)
+    const steps = store.activeVp9SampleModel!.steps
+    let lastToken = block.tokenStepIndex
+    for (let i = block.tokenStepIndex; i < steps.length; i++) {
+      const s = steps[i]!
+      if (s.type === 'vp9:token' && s.blockIndex === block.blockIndex) lastToken = i
+      else if (i > block.tokenStepIndex && s.type === 'vp9:block') break
+    }
+    timeline.goTo(lastToken)
     await flushPromises()
     const wrapper = mount(Vp9DctPanel)
     expect(wrapper.find('[data-testid="vp9-dct-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-dct-quant"]').text()).toContain('Y')
     expect(wrapper.find('[data-testid="vp9-dct-coeffs"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="vp9-dct-tu-info"]').text()).toContain('scan')
+    expect(wrapper.find('[data-testid="vp9-dct-pipeline"]').exists()).toBe(true)
     const tuButtons = wrapper.findAll('[data-testid^="vp9-dct-tu-"]')
     if (tuButtons.length > 1) {
       await tuButtons[1]!.trigger('click')
       expect(wrapper.find('[data-testid="vp9-dct-tu-1"]').classes()).toContain('bg-sky-600')
     }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="vp9-dct-prediction"]').exists()).toBe(true)
+  })
+
+  it('Image: a superframe exposes its coded members with auto-follow and pin', async () => {
+    const { store, timeline } = await setup('vp9-superframe', 1)
+    const sample = store.activeVp9SampleModel!
+    expect(sample.members?.length ?? 0).toBeGreaterThan(1)
+    const wrapper = mount(Vp9VideoPanel)
+    expect(wrapper.find('[data-testid="vp9-member-chips"]').exists()).toBe(true)
+    const members = sample.members!
+    await wrapper.find(`[data-testid="vp9-member-0"]`).trigger('click')
+    expect(wrapper.find('[data-testid="vp9-image-caption"]').text()).toContain('coded member 1')
+    await wrapper.find('[data-testid="auto-follow-chip"]').trigger('click')
+    expect(wrapper.find('[data-testid="vp9-image-caption"]').text()).toContain(`of ${members.length}`)
+    expect(timeline.current).toBeGreaterThanOrEqual(0)
   })
 
   it('EC: value rows and bool decisions, with token bools re-derived on demand', async () => {
@@ -124,6 +184,7 @@ describe('VP9 panels', () => {
     expect(wrapper.find('[data-testid="vp9-motion-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vp9-motion-anatomy"]').text()).toContain('block')
     expect(wrapper.find('[data-testid="vp9-motion-landing-caption"]').text()).toContain('slot')
+    expect(wrapper.find('[data-testid="vp9-motion-interpolation"]').exists()).toBe(true)
   })
 
   it('Playback: decode a small window and render its thumbnails', async () => {

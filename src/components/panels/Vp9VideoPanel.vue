@@ -7,17 +7,19 @@
  *  same step timeline. */
 import { computed, ref, shallowRef, watch } from 'vue'
 
+import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import {
   VP9_PIPELINE_VIEWS,
   VP9_PIPELINE_VIEW_LABELS,
   VP9_PIPELINE_VIEW_TITLES,
-  computeVp9PipelineViews,
+  vp9PipelineViewsFor,
   computeVp9PlaneViews,
   type Vp9PipelineView,
   type Vp9PipelineViews,
 } from '@/lib/vp9/pipeline-views'
+import { VP9_INTRA_COLOR, VP9_REF_COLORS, vp9BlockColor, vp9Css, vp9Legend } from '@/lib/vp9/colors'
 import { vp9PlanesToRgba, vp9ReferenceDisplayPlanes, vp9ModelForStep } from '@/lib/vp9/model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -25,10 +27,64 @@ import { useTimelineStore } from '@/stores/timeline-store'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const frame = computed(() => {
-  const sample = fileStore.activeVp9SampleModel
-  return sample ? vp9ModelForStep(sample, timeline.current) : null
+const sample = computed(() => fileStore.activeVp9SampleModel)
+const autoFrame = computed(() => {
+  const s = sample.value
+  return s ? vp9ModelForStep(s, timeline.current) : null
 })
+// A superframe sample carries several coded frames. Auto follows the
+// member under the timeline cursor; pinning one keeps that member's
+// own decode in the panel (the reusable follow/pin rule).
+const memberPin = ref<number | null>(null)
+watch(sample, () => {
+  memberPin.value = null
+})
+const members = computed(() => sample.value?.members ?? [])
+const frame = computed(() => {
+  const s = sample.value
+  if (!s) return null
+  if (memberPin.value === null) return autoFrame.value
+  return s.members?.[memberPin.value] ?? s
+})
+const frameCursor = computed(() => {
+  const f = frame.value
+  if (!f) return timeline.current
+  if (memberPin.value === null) return timeline.current
+  return Math.min(Math.max(timeline.current, f.stepStart), Math.max(f.stepStart, f.stepEnd - 1))
+})
+const displayedMember = computed(() => {
+  const list = members.value
+  const shown = list.findIndex((m) => m.header.showFrame)
+  return shown >= 0 ? shown : list.length - 1
+})
+const frameMemberIndex = computed(() => {
+  const f = frame.value
+  return f ? members.value.indexOf(f) : -1
+})
+const frameRole = computed(() => {
+  const f = frame.value
+  if (!f) return ''
+  if (f.header.showExistingFrame) return 'displayed (show-existing)'
+  return f.header.showFrame ? 'displayed frame' : 'hidden reference'
+})
+const vectorLegend = [
+  { color: VP9_REF_COLORS[1]!, label: 'last' },
+  { color: VP9_REF_COLORS[2]!, label: 'golden' },
+  { color: VP9_REF_COLORS[3]!, label: 'alt-ref' },
+  { color: VP9_INTRA_COLOR, label: 'intra' },
+]
+const overlayLegend = computed(() => {
+  if (overlay.value === 'vectors') return vectorLegend
+  if (overlay.value === 'off') return []
+  return vp9Legend(overlay.value === 'modes' ? 'ymode' : overlay.value)
+})
+const overlayLabels: Record<Exclude<Overlay, 'off'>, string> = {
+  modes: 'luma modes',
+  uvmode: 'chroma modes',
+  segment: 'segments',
+  skip: 'skip bit',
+  vectors: 'motion vectors',
+}
 const samples = computed(() => fileStore.activeVp9VideoTrack?.track.samples ?? [])
 const trackHasInter = computed(() => samples.value.some((s) => !s.idr))
 const refView = computed(() => fileStore.vp9RefView)
@@ -110,7 +166,7 @@ watch(
     pipelineLoadingFrame.value = f
     setTimeout(() => {
       try {
-        pipelineCache.set(f, computeVp9PipelineViews(f))
+        pipelineCache.set(f, vp9PipelineViewsFor(f))
         pipelineVersion.value++
       } finally {
         if (pipelineLoadingFrame.value === f) setPipelineLoading(null)
@@ -154,32 +210,45 @@ function hold(f: object, pixels: Uint8Array): Uint8Array {
 
 // ---- Overlay: block tint (modes) + motion vectors. Strokes are
 //      vector (constant screen width), never baked. ----
-type Overlay = 'off' | 'modes' | 'vectors'
+type Overlay = 'off' | 'modes' | 'uvmode' | 'segment' | 'skip' | 'vectors'
 const overlay = ref<Overlay>('off')
 const overlayPct = ref(50)
 const overlayStrength = computed(() => (Math.round(overlayPct.value / 5) * 5) / 100)
-const REF_COLORS: Record<number, readonly [number, number, number]> = {
-  1: [245, 158, 11],
-  2: [56, 189, 248],
-  3: [167, 139, 250],
-}
-const INTRA_COLOR = [100, 116, 139] as const
 const overlayInactive = computed(() => view.value === 'residual' || refView.value !== null)
 
 function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
   const f = frame.value
   if (!f || overlay.value === 'off') return
   const zoom = vp.zoom || 1
-  const cur = timeline.current
+  const cur = frameCursor.value
   const strength = overlayStrength.value
   ctx.save()
-  if (overlay.value === 'modes') {
+  if (overlay.value !== 'vectors') {
+    const mode = overlay.value === 'modes' ? 'ymode' : overlay.value
     for (const block of f.blocks) {
       if (block.modeStepIndex > cur) continue
-      const color = block.isInter ? (REF_COLORS[block.refFrame] ?? INTRA_COLOR) : INTRA_COLOR
+      const color = vp9BlockColor(block, mode)
       ctx.globalAlpha = strength * (block.isInter ? 0.35 : 0.5)
-      ctx.fillStyle = `rgb(${color[0]},${color[1]},${color[2]})`
+      ctx.fillStyle = vp9Css(color)
       ctx.fillRect(block.miCol * 8, block.miRow * 8, block.bw * 8, block.bh * 8)
+    }
+  }
+  if (overlay.value === 'vectors') {
+    // The VP8 vector treatment: one translucent reference-colored
+    // fill per block/sub-block, then the vector strokes on top.
+    for (const block of f.blocks) {
+      if (block.modeStepIndex > cur) continue
+      const color = block.isInter ? (VP9_REF_COLORS[block.refFrame] ?? VP9_INTRA_COLOR) : VP9_INTRA_COLOR
+      const count = block.bsize < 3 ? 4 : 1
+      for (let i = 0; i < count; i++) {
+        const bx = block.miCol * 8 + (count === 4 ? (i % 2) * 4 : 0)
+        const by = block.miRow * 8 + (count === 4 ? Math.floor(i / 2) * 4 : 0)
+        const size = count === 4 ? 4 : block.bw * 8
+        const h = count === 4 ? 4 : block.bh * 8
+        ctx.globalAlpha = strength * (block.isInter ? 0.35 : 0.5)
+        ctx.fillStyle = vp9Css(color)
+        ctx.fillRect(bx, by, size, h)
+      }
     }
   }
   // Leaf-block boundaries for both overlays (vector strokes, never
@@ -198,9 +267,9 @@ function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
     const head = 4 / zoom
     for (const block of f.blocks) {
       if (!block.isInter || block.modeStepIndex > cur) continue
-      const color = REF_COLORS[block.refFrame] ?? [148, 163, 184]
+      const color = VP9_REF_COLORS[block.refFrame] ?? [148, 163, 184]
       ctx.globalAlpha = strength
-      ctx.strokeStyle = `rgb(${color[0]},${color[1]},${color[2]})`
+      ctx.strokeStyle = vp9Css(color)
       ctx.fillStyle = ctx.strokeStyle
       const count = block.bsize < 3 ? 4 : 1
       for (let i = 0; i < count; i++) {
@@ -235,7 +304,7 @@ function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   ctx.restore()
 }
 const overlayPainter = computed(() => {
-  void timeline.current
+  void frameCursor.value
   void overlay.value
   void overlayStrength.value
   return (ctx: CanvasRenderingContext2D, vp: { zoom: number }): void => paintOverlay(ctx, vp)
@@ -281,20 +350,35 @@ const info = computed(() => ({
   interlaced: false,
 }))
 
-// Row reveal: the vp9:row steps anchor each 8-pixel superblock row.
-const rowStepIndices = computed(() => {
+// Row reveal, derived from the REAL block/token steps. VP9 has a
+// vp9:row step type but the walk never emits one; the old fallback
+// (step 0) made every row complete at the start of the frame. A row
+// is complete when every block covering it has finished its mode and
+// token steps — the next block's mode step is the boundary. This is
+// tile-correct and needs no synthetic aggregate steps.
+const rowRevealSteps = computed(() => {
   const f = frame.value
   const map = new Map<number, number>()
   if (!f) return map
-  for (let i = f.stepStart; i < f.stepEnd && i < f.steps.length; i++) {
-    const step = f.steps[i]!
-    if (step.type === 'vp9:row') map.set(step.miRow, i)
+  const blocks = f.blocks
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!
+    const end = i + 1 < blocks.length
+      ? Math.max(block.modeStepIndex, blocks[i + 1]!.modeStepIndex - 1)
+      : Math.max(block.modeStepIndex, f.stepEnd - 1)
+    for (let r = block.miRow; r < block.miRow + block.bh; r++) {
+      const key = r * 8
+      map.set(key, Math.max(map.get(key) ?? 0, end))
+    }
   }
   return map
 })
 const scanlines = computed(() => {
   const f = frame.value
   if (!f) return []
+  // A show_existing_frame has no coded blocks: it is a complete
+  // picture from step 0, not a decode that reveals row by row.
+  const coded = f.blocks.length > 0
   return Array.from({ length: f.height }, (_, rowIndex) => {
     const miRow = Math.floor(rowIndex / 8) * 8
     return {
@@ -302,15 +386,16 @@ const scanlines = computed(() => {
       rowIndex,
       filteredStart: rowIndex * f.width * 4 - 1,
       filteredEnd: (rowIndex + 1) * f.width * 4,
-      stepIndex: rowStepIndices.value.get(miRow) ?? 0,
+      stepIndex: coded ? (rowRevealSteps.value.get(miRow) ?? f.stepEnd) : 0,
       filterType: 0,
     }
   })
 })
 const completedCount = computed(() => {
+  const cur = frameCursor.value
   let n = 0
   for (const row of scanlines.value) {
-    if (row.stepIndex <= timeline.current) n++
+    if (row.stepIndex <= cur) n++
     else break
   }
   return n
@@ -375,44 +460,130 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
 <template>
   <div data-testid="vp9-image-panel" class="flex h-full min-h-0 flex-col gap-2 p-4">
     <template v-if="frame">
-      <div class="flex flex-wrap items-center gap-2">
-        <div v-if="trackHasInter" class="flex flex-wrap items-center gap-1" data-testid="vp9-ref-chips">
-          <button
-            type="button"
-            class="rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-            :class="refView === null ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
-            data-testid="vp9-ref-auto"
-            title="Follow the open frame (the default); the reference chips pin a reference picture"
-            @click="fileStore.clearVp9RefView()"
-          >auto</button>
-          <button
-            v-for="chip in refChips"
-            :key="chip.id"
-            type="button"
-            class="rounded-full border px-2 py-0.5 text-[11px] transition-colors"
-            :class="refView === chip.id ? REF_ACTIVE[chip.id] : REF_IDLE[chip.id]"
-            :data-testid="`vp9-ref-${chip.id}`"
-            :title="`${chip.name} reference — slot ${chip.index}${chip.slot?.sampleIndex != null ? ` (sample ${chip.slot.sampleIndex + 1})` : ''}; click to pin, ▸ opens its sample`"
-            @click="fileStore.pinVp9Ref(chip.id)"
-          >
-            {{ chip.name }} · slot {{ chip.index }}{{ chip.slot?.sampleIndex != null ? ` · s${chip.slot.sampleIndex + 1}` : '' }}
-            <span
-              v-if="chip.slot?.sampleIndex != null"
-              class="ml-1 cursor-pointer underline"
-              @click.stop="openSample(chip.slot.sampleIndex!)"
-            >▸</span>
-          </button>
-          <span v-if="refChips.length === 0" class="text-[10px] text-slate-600" data-testid="vp9-ref-none">
-            this frame references nothing
-          </span>
-        </div>
-        <div class="ml-auto flex items-center gap-1" data-testid="vp9-view-switcher">
+      <!-- Reference-role row (VP8's layout): the label, the frame
+           button, then the reference chips. A keyframe keeps the row
+           and names why it is empty. -->
+      <div v-if="trackHasInter" class="flex flex-wrap items-center gap-1" data-testid="vp9-ref-chips">
+        <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">reference</span>
+        <button
+          type="button"
+          class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="refView === null ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          data-testid="vp9-ref-frame"
+          title="Show the open coded frame itself"
+          @click="fileStore.clearVp9RefView()"
+        >frame</button>
+        <button
+          v-for="chip in refChips"
+          :key="chip.id"
+          type="button"
+          class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="refView === chip.id ? REF_ACTIVE[chip.id] : REF_IDLE[chip.id]"
+          :data-testid="`vp9-ref-${chip.id}`"
+          :title="`${chip.name} reference — slot ${chip.index}${chip.slot?.sampleIndex != null ? ` (sample ${chip.slot.sampleIndex + 1})` : ''}; click to pin, ▸ opens its sample`"
+          @click="fileStore.pinVp9Ref(chip.id)"
+        >
+          {{ chip.name }} · slot {{ chip.index }}{{ chip.slot?.sampleIndex != null ? ` · s${chip.slot.sampleIndex + 1}` : '' }}
+          <span
+            v-if="chip.slot?.sampleIndex != null"
+            class="ml-1 cursor-pointer underline"
+            @click.stop="openSample(chip.slot.sampleIndex!)"
+          >▸</span>
+        </button>
+        <span v-if="refChips.length === 0" class="text-[10px] text-slate-600" data-testid="vp9-ref-none">
+          this keyframe is intra-coded — it references nothing
+        </span>
+      </div>
+
+      <!-- Superframe member selector: auto follows the coded member
+           under the timeline cursor; pinning keeps one member's own
+           decode in the panel. The displayed member is labelled
+           frame; hidden alt-refs are named. -->
+      <div v-if="members.length > 1" class="flex flex-wrap items-center gap-1" data-testid="vp9-member-chips">
+        <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">coded frame</span>
+        <AutoFollowChip
+          :active="memberPin === null"
+          active-class="rounded-full border border-transparent bg-sky-600 px-2 py-0.5 text-[11px] text-white"
+          idle-class="rounded-full border border-transparent bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400 hover:bg-slate-700"
+          title="Follow the coded member under the timeline cursor"
+          @select="memberPin = null"
+        />
+        <button
+          v-for="(member, i) in members"
+          :key="i"
+          type="button"
+          class="rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+          :class="
+            memberPin === i
+              ? 'border-sky-500 bg-sky-600 text-white'
+              : memberPin === null && autoFrame === member
+                ? 'border-sky-400 text-sky-200'
+                : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+          "
+          :data-testid="`vp9-member-${i}`"
+          :title="`Coded member ${i + 1}${i === displayedMember ? ' (the displayed frame)' : ' (hidden)'}; click to pin its decode`"
+          @click="memberPin = i"
+        >
+          {{ i + 1 }}{{ i === displayedMember ? ' · frame' : ' · hidden' }}
+        </button>
+      </div>
+
+      <!-- One right-aligned toolbar group: the conditional residual
+           controls grow LEFT of the stable view chips (§4.2). -->
+      <div class="flex items-center gap-2">
+        <div
+          class="ml-auto flex flex-wrap items-center justify-end gap-1"
+          data-testid="vp9-view-switcher"
+          :class="refView ? 'pointer-events-none opacity-30' : ''"
+          :title="refView ? 'the reference view is a finished picture — the open frame\'s pipeline stages do not apply' : undefined"
+        >
+          <template v-if="view === 'residual' && currentPipelineViews && !refView">
+            <template v-if="residualMode === 'error'">
+              <input
+                v-model.number="gainSlider"
+                type="range"
+                min="0"
+                max="100"
+                class="w-20"
+                data-testid="vp9-residual-gain"
+                title="Amplify the error tint"
+                @input="gainIsAuto = false"
+              />
+              <button
+                type="button"
+                class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="vp9-residual-auto"
+                title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+                @click="useAutoGain"
+              >auto ×{{ residualGainAuto.toFixed(1) }}</button>
+            </template>
+            <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="vp9-residual-mode">
+              <button
+                type="button"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="vp9-residual-error"
+                title="The luma delta, amber +/sky −, amplified"
+                @click="residualMode = 'error'"
+              >error</button>
+              <button
+                type="button"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="vp9-residual-raw"
+                title="The raw delta bytes (small +δ ≈ black, small −δ ≈ saturated)"
+                @click="residualMode = 'raw'"
+              >raw</button>
+            </div>
+          </template>
+          <span v-if="lossyViewsLoading" class="text-[10px] text-slate-500" data-testid="vp9-pipeline-loading">computing…</span>
           <button
             v-for="v in VP9_PIPELINE_VIEWS"
             :key="v"
             type="button"
             class="rounded border px-2 py-0.5 text-[11px] transition-colors"
-            :class="view === v ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+            :class="view === v ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
             :title="VIEW_TITLES[v]"
             :data-testid="`vp9-view-${v}`"
             @click="view = v"
@@ -420,22 +591,76 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
         </div>
       </div>
 
-      <div class="flex min-h-0 flex-1" data-testid="vp9-image-canvas">
-        <PixelCanvas
-          :pixels="canvasPixels"
-          :info="info"
-          :scanlines="displayScanlines"
-          :completed-count="displayCompleted"
-          :byte-range="null"
-          :overlay-paint="overlay === 'off' ? null : overlayPainter"
-          hint="scroll = zoom · drag = pan · click a pixel to open its block"
-          @image-click="onImageClick"
-          @image-hover="hovered = $event"
-        />
+      <div class="flex min-h-0 flex-1 gap-3" data-testid="vp9-image-canvas">
+        <div class="flex min-w-0 flex-1 flex-col">
+          <PixelCanvas
+            :pixels="canvasPixels"
+            :info="info"
+            :scanlines="displayScanlines"
+            :completed-count="displayCompleted"
+            :byte-range="null"
+            :overlay-paint="!overlayInactive && overlay !== 'off' ? overlayPainter : null"
+            hint="scroll = zoom · drag = pan · click a pixel to open its block"
+            @image-click="onImageClick"
+            @image-hover="hovered = $event"
+          />
+        </div>
+
+        <!-- The macroblock-map column (VP8's layout). Always present
+             while a frame shows; dimmed, never removed, when the
+             residual or a reference view makes it meaningless. -->
+        <div
+          class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+          :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
+          :title="overlayInactive ? 'the residual stream or a reference picture has no macroblock map over it' : undefined"
+          data-testid="vp9-overlay-panel"
+        >
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
+          <div class="flex flex-col gap-1">
+            <button
+              v-for="o in (['off', 'modes', 'uvmode', 'segment', 'skip', 'vectors'] as const)"
+              :key="o"
+              type="button"
+              class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+              :class="overlay === o ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+              :data-testid="`vp9-overlay-${o}`"
+              @click="overlay = o"
+            >{{ o === 'off' ? 'off' : overlayLabels[o] }}</button>
+          </div>
+          <div class="min-h-[4.5rem] text-[9px] text-slate-500" data-testid="vp9-vector-legend">
+            <template v-if="overlay !== 'off'">
+              <p class="mb-1 uppercase tracking-wider">{{ overlay === 'vectors' ? 'reference tint' : overlayLabels[overlay] }}</p>
+              <div class="flex flex-wrap gap-x-2 gap-y-1">
+                <span v-for="entry in overlayLegend" :key="entry.label" class="flex items-center gap-1">
+                  <span class="size-2.5 rounded-[1px] border border-black/30" :style="{ backgroundColor: vp9Css(entry.color) }" />
+                  {{ entry.label }}
+                </span>
+              </div>
+            </template>
+          </div>
+          <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay blend strength">
+            opacity {{ overlayPct }}%
+            <input
+              v-model.number="overlayPct"
+              type="range"
+              min="10"
+              max="100"
+              step="5"
+              class="accent-sky-500"
+              data-testid="vp9-overlay-opacity"
+              :disabled="overlay === 'off'"
+            />
+          </label>
+        </div>
       </div>
 
       <p class="min-h-[1rem] text-[11px] text-slate-500" data-testid="vp9-image-caption">
         <template v-if="refView">{{ referenceLabel }} — a silently decoded reference picture (no pipeline stages)</template>
+        <template v-else-if="members.length > 1">
+          coded member {{ frameMemberIndex + 1 }} of {{ members.length }}
+          ({{ frameRole }}) —
+          {{ VIEW_TITLES[view] }}
+        </template>
         <template v-else>{{ VIEW_TITLES[view] }}</template>
       </p>
 
@@ -446,69 +671,6 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
           </template>
           <template v-else>hover the picture for raw samples + the block's mode</template>
         </span>
-        <span class="ml-auto flex items-center gap-1">
-          <span class="text-slate-500">overlay</span>
-          <button
-            v-for="o in (['off', 'modes', 'vectors'] as const)"
-            :key="o"
-            type="button"
-            class="rounded border px-2 py-0.5"
-            :class="overlay === o ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
-            :disabled="overlayInactive"
-            :data-testid="`vp9-overlay-${o}`"
-            @click="overlay = o"
-          >{{ o }}</button>
-          <input
-            v-if="overlay !== 'off'"
-            v-model.number="overlayPct"
-            type="range"
-            min="10"
-            max="100"
-            step="5"
-            class="w-20"
-            data-testid="vp9-overlay-opacity"
-          />
-        </span>
-      </div>
-
-      <div
-        v-if="view === 'residual' && !refView"
-        class="flex flex-wrap items-center gap-2 text-[11px] text-slate-400"
-      >
-        <button
-          type="button"
-          class="rounded border px-2 py-0.5"
-          :class="residualMode === 'error' ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700'"
-          data-testid="vp9-residual-error"
-          @click="residualMode = 'error'"
-        >error tint</button>
-        <button
-          type="button"
-          class="rounded border px-2 py-0.5"
-          :class="residualMode === 'raw' ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700'"
-          data-testid="vp9-residual-raw"
-          @click="residualMode = 'raw'"
-        >raw delta</button>
-        <template v-if="residualMode === 'error'">
-          <input
-            v-model.number="gainSlider"
-            type="range"
-            min="0"
-            max="100"
-            class="w-28"
-            data-testid="vp9-residual-gain"
-            @input="gainIsAuto = false"
-          />
-          <button
-            type="button"
-            class="rounded border px-2 py-0.5"
-            :class="gainIsAuto ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700'"
-            data-testid="vp9-residual-auto"
-            @click="useAutoGain"
-          >auto</button>
-          <span class="font-mono">{{ residualGain.toFixed(2) }}×</span>
-        </template>
-        <span v-if="lossyViewsLoading" class="text-slate-500" data-testid="vp9-pipeline-loading">computing…</span>
       </div>
     </template>
     <p v-else class="rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs text-slate-500">

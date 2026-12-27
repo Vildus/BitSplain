@@ -198,6 +198,7 @@ function decodeCoefs(
 
     const probAfterZeros = probabilities()
     let value = 0
+    let rawToken = 0
     let cacheToken = 0
     if (dec.decision(probAfterZeros[2]!, 'coef one')) {
       // libvpx counts every magnitude >= 2 in the TWO_TOKEN slot;
@@ -227,24 +228,29 @@ function decodeCoefs(
             value = CAT_MIN[5]! + readCategory(dec, VP9_CAT1_PROB, 1)
           }
         }
+        rawToken = value
         value = (value * dqv) >> dqShift
       } else {
         if (dec.decision(p[1]!, 'coef three')) {
           cacheToken = 3
-          value = ((3 + dec.decision(p[2]!, 'coef three extra')) * dqv) >> dqShift
+          rawToken = 3 + dec.decision(p[2]!, 'coef three extra')
+          value = (rawToken * dqv) >> dqShift
         } else {
           cacheToken = 2
+          rawToken = 2
           value = (2 * dqv) >> dqShift
         }
       }
     } else {
       cacheToken = 1
       if (ctx.counts) ctx.counts.coef[txSize]![planeType]![ref]![band]![ctxIndex]![1]++
+      rawToken = 1
       value = dqv >> dqShift
     }
     tokenCache[scan[c]!] = cacheToken
     const negative = dec.literal('coef sign') === 1
     const coefficient = negative ? -value : value
+    const rawCoefficient = negative ? -rawToken : rawToken
     coeffs[scan[c]!] = coefficient
     tokenStep(
       ctx,
@@ -254,7 +260,7 @@ function decodeCoefs(
       txType,
       'coeff',
       c,
-      coefficient,
+      rawCoefficient,
       dqv,
     )
     c++

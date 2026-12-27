@@ -377,3 +377,322 @@ export function predictInterBlock(
     }
   }
 }
+
+// ------------------------------------------------------------------
+// Interpolation trace (the Motion tab's derivation view). It mirrors
+// the exact sample math above for ONE output luma sample, exposing
+// the taps, weights and intermediate rounding so the UI can show the
+// calculation instead of only naming the filter.
+// ------------------------------------------------------------------
+
+export interface Vp9Tap {
+  x: number
+  y: number
+  value: number
+  weight: number
+}
+
+export interface Vp9TapRow {
+  taps: Vp9Tap[]
+  weighted: number
+  value: number
+}
+
+export interface Vp9ReferenceInterpolation {
+  refFrame: number
+  filter: number
+  kind: 'copy' | 'horizontal' | 'vertical' | '2d'
+  /** Integer source coordinate of the top-left tap anchor. */
+  refX: number
+  refY: number
+  phaseX: number
+  phaseY: number
+  /** copy: one tap; horizontal/vertical: the 1-D taps. */
+  taps: Vp9Tap[]
+  /** 2-D: the eight horizontal rows (8 taps each). */
+  rows: Vp9TapRow[]
+  /** 2-D: the vertical pass over the clipped intermediates. */
+  vertical?: { taps: Vp9Tap[]; weighted: number }
+  result: number
+}
+
+export interface Vp9InterpolationTrace {
+  references: Vp9ReferenceInterpolation[]
+  result: number
+}
+
+function traceReferenceSample(
+  refPlane: Uint8Array,
+  refStride: number,
+  refWidth: number,
+  refHeight: number,
+  refFrame: number,
+  filter: number,
+  srcX: number,
+  srcY: number,
+  phaseX: number,
+  phaseY: number,
+): Vp9ReferenceInterpolation {
+  const kernel = kernelFor(filter)
+  if (phaseX === 0 && phaseY === 0) {
+    const value = sampleClamped(refPlane, refStride, refWidth, refHeight, srcX, srcY)
+    return {
+      refFrame,
+      filter,
+      kind: 'copy',
+      refX: srcX,
+      refY: srcY,
+      phaseX,
+      phaseY,
+      taps: [{ x: srcX, y: srcY, value, weight: 1 }],
+      rows: [],
+      result: value,
+    }
+  }
+  if (phaseY === 0) {
+    const k = kernel[phaseX]!
+    const taps: Vp9Tap[] = []
+    let sum = 0
+    for (let t = 0; t < 8; t++) {
+      const x = srcX + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, x, srcY)
+      taps.push({ x, y: srcY, value, weight: k[t]! })
+      sum += value * k[t]!
+    }
+    const result = clip8(round7(sum))
+    return {
+      refFrame, filter, kind: 'horizontal', refX: srcX, refY: srcY,
+      phaseX, phaseY, taps, rows: [], result,
+    }
+  }
+  if (phaseX === 0) {
+    const k = kernel[phaseY]!
+    const taps: Vp9Tap[] = []
+    let sum = 0
+    for (let t = 0; t < 8; t++) {
+      const y = srcY + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, srcX, y)
+      taps.push({ x: srcX, y, value, weight: k[t]! })
+      sum += value * k[t]!
+    }
+    const result = clip8(round7(sum))
+    return {
+      refFrame, filter, kind: 'vertical', refX: srcX, refY: srcY,
+      phaseX, phaseY, taps, rows: [], result,
+    }
+  }
+  const kx = kernel[phaseX]!
+  const ky = kernel[phaseY]!
+  const rows: Vp9TapRow[] = []
+  const intermediate: number[] = []
+  for (let t = 0; t < 8; t++) {
+    const taps: Vp9Tap[] = []
+    let hsum = 0
+    for (let u = 0; u < 8; u++) {
+      const x = srcX + u - 3
+      const y = srcY + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, x, y)
+      taps.push({ x, y, value, weight: kx[u]! })
+      hsum += value * kx[u]!
+    }
+    const value = clip8(round7(hsum))
+    intermediate.push(value)
+    rows.push({ taps, weighted: hsum, value })
+  }
+  const verticalTaps: Vp9Tap[] = []
+  let vsum = 0
+  for (let t = 0; t < 8; t++) {
+    const value = intermediate[t]!
+    verticalTaps.push({ x: srcX, y: srcY + t - 3, value, weight: ky[t]! })
+    vsum += value * ky[t]!
+  }
+  return {
+    refFrame,
+    filter,
+    kind: '2d',
+    refX: srcX,
+    refY: srcY,
+    phaseX,
+    phaseY,
+    taps: [],
+    rows,
+    vertical: { taps: verticalTaps, weighted: vsum },
+    result: clip8(round7(vsum)),
+  }
+}
+
+function traceScaledReferenceSample(
+  refPlane: Uint8Array,
+  refStride: number,
+  refWidth: number,
+  refHeight: number,
+  refFrame: number,
+  filter: number,
+  x0Q16: number,
+  y0Q16: number,
+  xStepQ4: number,
+  yStepQ4: number,
+): Vp9ReferenceInterpolation {
+  const kernel = kernelFor(filter)
+  const subX = x0Q16 & 15
+  const subY = y0Q16 & 15
+  const horizontalOnly = yStepQ4 === 16 && subY === 0
+  const verticalOnly = xStepQ4 === 16 && subX === 0
+  const baseX = Math.floor(x0Q16 / 16)
+  const baseY = Math.floor(y0Q16 / 16)
+  if (horizontalOnly && verticalOnly) {
+    const value = sampleClamped(refPlane, refStride, refWidth, refHeight, baseX, baseY)
+    return {
+      refFrame, filter, kind: 'copy', refX: baseX, refY: baseY,
+      phaseX: subX, phaseY: subY,
+      taps: [{ x: baseX, y: baseY, value, weight: 1 }], rows: [], result: value,
+    }
+  }
+  if (horizontalOnly) {
+    const k = kernel[subX]!
+    const taps: Vp9Tap[] = []
+    let sum = 0
+    for (let t = 0; t < 8; t++) {
+      const x = baseX + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, x, baseY)
+      taps.push({ x, y: baseY, value, weight: k[t]! })
+      sum += value * k[t]!
+    }
+    return {
+      refFrame, filter, kind: 'horizontal', refX: baseX, refY: baseY,
+      phaseX: subX, phaseY: subY, taps, rows: [], result: clip8(round7(sum)),
+    }
+  }
+  if (verticalOnly) {
+    const k = kernel[subY]!
+    const taps: Vp9Tap[] = []
+    let sum = 0
+    for (let t = 0; t < 8; t++) {
+      const y = baseY + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, baseX, y)
+      taps.push({ x: baseX, y, value, weight: k[t]! })
+      sum += value * k[t]!
+    }
+    return {
+      refFrame, filter, kind: 'vertical', refX: baseX, refY: baseY,
+      phaseX: subX, phaseY: subY, taps, rows: [], result: clip8(round7(sum)),
+    }
+  }
+  const kx = kernel[subX]!
+  const ky = kernel[subY]!
+  const rows: Vp9TapRow[] = []
+  const intermediate: number[] = []
+  for (let t = 0; t < 8; t++) {
+    const taps: Vp9Tap[] = []
+    let hsum = 0
+    for (let u = 0; u < 8; u++) {
+      const x = baseX + u - 3
+      const y = baseY + t - 3
+      const value = sampleClamped(refPlane, refStride, refWidth, refHeight, x, y)
+      taps.push({ x, y, value, weight: kx[u]! })
+      hsum += value * kx[u]!
+    }
+    const value = clip8(round7(hsum))
+    intermediate.push(value)
+    rows.push({ taps, weighted: hsum, value })
+  }
+  const verticalTaps: Vp9Tap[] = []
+  let vsum = 0
+  for (let t = 0; t < 8; t++) {
+    const value = intermediate[t]!
+    verticalTaps.push({ x: baseX, y: baseY + t - 3, value, weight: ky[t]! })
+    vsum += value * ky[t]!
+  }
+  return {
+    refFrame,
+    filter,
+    kind: '2d',
+    refX: baseX,
+    refY: baseY,
+    phaseX: subX,
+    phaseY: subY,
+    taps: [],
+    rows,
+    vertical: { taps: verticalTaps, weighted: vsum },
+    result: clip8(round7(vsum)),
+  }
+}
+
+/** Trace the top-left luma sample of a block (or of one 4×4
+ *  sub-block for sub-8×8 blocks) through the exact inter-prediction
+ *  math the reconstructor uses. Returns null for intra blocks. */
+export function traceVp9InterLumaSample(
+  block: Vp9DecodedBlock,
+  header: Vp9UncompressedHeader,
+  state: Vp9DecoderState,
+  subBlock = 0,
+): Vp9InterpolationTrace | null {
+  if (!block.isInter) return null
+  const miRows = (header.height + 7) >> 3
+  const miCols = (header.width + 7) >> 3
+  const num4x4w = block.bw << 1
+  const num4x4h = block.bh << 1
+  const bx = block.bsize < 3 ? subBlock & 1 : 0
+  const by = block.bsize < 3 ? (subBlock >> 1) & 1 : 0
+  const destX = block.miCol * 8 + bx * 4
+  const destY = block.miRow * 8 + by * 4
+  const refFrames = [block.refFrame, block.refFrame2 ?? -1]
+  const isCompound = refFrames[1]! > 0
+  const refCount = isCompound ? 2 : 1
+  const references: Vp9ReferenceInterpolation[] = []
+  for (let r = 0; r < refCount; r++) {
+    const refFrame = refFrames[r]!
+    const mv = block.bsize < 3
+      ? ((r === 0 ? block.bmiMvs : block.bmiMvs2)[by * num4x4w + bx] ?? { row: 0, col: 0 })
+      : (r === 0 ? block.mv : (block.mv2 ?? { row: 0, col: 0 }))
+    const q4 = clampMvToUmv(
+      mv,
+      num4x4w * 4,
+      num4x4h * 4,
+      0,
+      0,
+      miRows,
+      miCols,
+      block.miRow,
+      block.miCol,
+      block.bw,
+      block.bh,
+    )
+    const slot = state.refs[header.refIndices[refFrame - 1]!]
+    if (!slot) return null
+    const refPlane = slot.planes.y
+    const refStride = slot.planes.width
+    const refPlaneWidth = slot.width
+    const refPlaneHeight = slot.height
+    const sf = scaleFactorsFor(slot.width, slot.height, header.width, header.height)
+    if (!sf.scaled) {
+      const srcX = destX + (q4.col >> SUBPEL_BITS)
+      const srcY = destY + (q4.row >> SUBPEL_BITS)
+      references.push(traceReferenceSample(
+        refPlane, refStride, refPlaneWidth, refPlaneHeight, refFrame,
+        block.interpolationFilter, srcX, srcY, q4.col & 15, q4.row & 15,
+      ))
+    } else {
+      const baseCoordX = destX
+      const baseCoordY = destY
+      const mvCoordX = block.miCol * 8 + bx * 4
+      const mvCoordY = block.miRow * 8 + by * 4
+      const baseQ16X = scaleValue(baseCoordX << 4, sf.xScaleFp)
+      const baseQ16Y = scaleValue(baseCoordY << 4, sf.yScaleFp)
+      const mvPhaseX = scaleValue(mvCoordX << 4, sf.xScaleFp) & 15
+      const mvPhaseY = scaleValue(mvCoordY << 4, sf.yScaleFp) & 15
+      const scaledMvCol = scaleValue(q4.col, sf.xScaleFp)
+      const scaledMvRow = scaleValue(q4.row, sf.yScaleFp)
+      const x0Q16 = baseQ16X - (baseQ16X & 15) + mvPhaseX + scaledMvCol
+      const y0Q16 = baseQ16Y - (baseQ16Y & 15) + mvPhaseY + scaledMvRow
+      references.push(traceScaledReferenceSample(
+        refPlane, refStride, refPlaneWidth, refPlaneHeight, refFrame,
+        block.interpolationFilter, x0Q16, y0Q16, sf.xStepQ4, sf.yStepQ4,
+      ))
+    }
+  }
+  const result = references.length === 1
+    ? references[0]!.result
+    : avg2Rounded(references[0]!.result, references[1]!.result)
+  return { references, result }
+}

@@ -135,11 +135,12 @@ export function reconstructVp9Frame(
   walk: Vp9FrameWalkResult,
   state: Vp9DecoderState,
   target?: Vp9Planes,
-  options: { predictionOnly?: boolean } = {},
+  options: { predictionOnly?: boolean; predictionSource?: Vp9Planes } = {},
 ): Vp9Planes {
   const ownsPlanes = target === undefined
   const planes = target ?? createVp9PaddedPlanes(header.width, header.height)
   const predictionOnly = options.predictionOnly === true
+  const predictionSource = options.predictionSource
   for (const block of walk.blocks) {
     if (block.isInter) {
       predictInterBlock(planes, block, header, state)
@@ -195,6 +196,7 @@ export function reconstructVp9Frame(
           const rightAvailable = col + step < n4w
           predictIntraIntoPlane({
             planes,
+            sourcePlanes: predictionSource,
             plane,
             x,
             y,

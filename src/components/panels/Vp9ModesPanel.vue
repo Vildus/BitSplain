@@ -18,6 +18,7 @@ import {
   TX_TYPE_NAMES,
 } from '@/lib/vp9/constants'
 import type { Vp9DecodedBlock } from '@/lib/vp9/block-walk'
+import { vp9BlockColor, vp9Css, vp9Legend, type Vp9ColorMode } from '@/lib/vp9/colors'
 import { vp9ModelForStep } from '@/lib/vp9/model'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -40,30 +41,7 @@ const views: { id: View; label: string }[] = [
   { id: 'tx', label: 'transforms' },
   { id: 'ref', label: 'references' },
 ]
-const PALETTE: readonly (readonly [number, number, number])[] = [
-  [56, 189, 248], [245, 158, 11], [167, 139, 250], [52, 211, 153],
-  [251, 113, 133], [250, 204, 21], [45, 212, 191], [244, 114, 182],
-  [129, 140, 248], [163, 230, 53], [251, 146, 60], [148, 163, 184], [226, 232, 240],
-]
-const INTRA_COLOR = [100, 116, 139] as const
-function colorFor(block: Vp9DecodedBlock): readonly [number, number, number] {
-  switch (view.value) {
-    case 'partition':
-      return PALETTE[block.bsize % PALETTE.length]!
-    case 'ymode':
-      return block.isInter ? [56, 189, 248] : PALETTE[block.mode % PALETTE.length]!
-    case 'uvmode':
-      return PALETTE[(block.uvMode ?? 0) % PALETTE.length]!
-    case 'segment':
-      return PALETTE[block.segmentId % PALETTE.length]!
-    case 'skip':
-      return block.skip ? [45, 55, 72] : [5, 150, 105]
-    case 'tx':
-      return PALETTE[(block.txSize + block.txType * 4) % PALETTE.length]!
-    case 'ref':
-      return block.isInter ? PALETTE[(block.refFrame - 1) % 3]! : INTRA_COLOR
-  }
-}
+const legendEntries = computed(() => vp9Legend(view.value as Vp9ColorMode))
 
 const mapW = computed(() => model.value?.width ?? 0)
 const mapH = computed(() => model.value?.height ?? 0)
@@ -114,9 +92,19 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
     for (let col = 0; col < m.miCols; col++) {
       const block = m.miGrid[row * m.miCols + col]
       if (!block || block.modeStepIndex > cur) continue
-      const [r, g, b] = colorFor(block)
-      ctx.fillStyle = `rgb(${r},${g},${b})`
-      ctx.fillRect(col * 8, row * 8, 8, 8)
+      if (view.value === 'ymode' && block.bsize < 3 && !block.isInter) {
+        // Sub-8×8 leaves carry four 4×4 luma modes; paint each one
+        // (the VP8 B_PRED treatment) instead of flattening the cell.
+        for (let q = 0; q < 4; q++) {
+          const mode = block.bmiModes[q] ?? block.mode
+          const color = vp9BlockColor({ ...block, mode, isInter: false }, 'ymode')
+          ctx.fillStyle = vp9Css(color)
+          ctx.fillRect(col * 8 + (q % 2) * 4, row * 8 + Math.floor(q / 2) * 4, 4, 4)
+        }
+      } else {
+        ctx.fillStyle = vp9Css(vp9BlockColor(block, view.value))
+        ctx.fillRect(col * 8, row * 8, 8, 8)
+      }
     }
   }
   // Partition boundaries: one batched vector stroke (constant screen
@@ -149,8 +137,7 @@ function paintMinimap(ctx: CanvasRenderingContext2D): void {
     for (let col = 0; col < m.miCols; col++) {
       const block = m.miGrid[row * m.miCols + col]
       if (!block) continue
-      const [r, g, b] = colorFor(block)
-      ctx.fillStyle = `rgb(${r},${g},${b})`
+      ctx.fillStyle = vp9Css(vp9BlockColor(block, view.value))
       ctx.fillRect(col * 8, row * 8, 8, 8)
     }
   }
@@ -227,21 +214,11 @@ const pinnedLabel = computed(() => (pinned.value ? 'pinned — click auto to fol
         <span v-if="pinnedLabel" class="text-[10px] text-amber-300" data-testid="vp9-modes-pinned">{{ pinnedLabel }}</span>
       </div>
 
-      <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400">
-        <span v-for="(name, i) in (view === 'partition' ? BLOCK_NAMES : view === 'tx' ? TX_SIZE_NAMES : [])" :key="name" class="flex items-center gap-1">
-          <span class="size-3 rounded-[1px] border border-black/30" :style="{ backgroundColor: `rgb(${PALETTE[i % PALETTE.length]![0]},${PALETTE[i % PALETTE.length]![1]},${PALETTE[i % PALETTE.length]![2]})` }" />
-          {{ name }}
+      <div class="flex min-h-[3.5rem] flex-wrap content-start gap-x-3 gap-y-1 text-[11px] text-slate-400" data-testid="vp9-modes-legend">
+        <span v-for="entry in legendEntries" :key="entry.label" class="flex items-center gap-1">
+          <span class="size-3 rounded-[1px] border border-black/30" :style="{ backgroundColor: vp9Css(entry.color) }" />
+          {{ entry.label }}
         </span>
-        <template v-if="view === 'skip'">
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(45,55,72)]" />skipped (no coefficients)</span>
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(5,150,105)]" />has coefficients</span>
-        </template>
-        <template v-if="view === 'ref'">
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(56,189,248)]" />last</span>
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(245,158,11)]" />golden</span>
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(167,139,250)]" />alt-ref</span>
-          <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(100,116,139)]" />intra</span>
-        </template>
       </div>
       <p class="text-[10px] text-slate-600">
         {{ PARTITION_NAMES.join(' · ') }} — the partition tree's leaf blocks; transforms are

@@ -300,7 +300,14 @@ function predictBlock(
 }
 
 export interface Vp9IntraPredictArgs {
+  /** Destination planes (the prediction is written here). */
   planes: Vp9Planes
+  /** Optional source planes for the neighbour samples. Intra
+   *  prediction reads already-RECONSTRUCTED neighbours, so a
+   *  prediction-only view must source the real pre-filter picture
+   *  while writing its zero-residual prediction elsewhere. Defaults
+   *  to `planes` (the decoder's in-place reconstruction). */
+  sourcePlanes?: Vp9Planes
   plane: number
   x: number
   y: number
@@ -319,17 +326,20 @@ export interface Vp9IntraPredictArgs {
 /** Predict one TU into the plane (writes the prediction samples). */
 export function predictIntraIntoPlane(args: Vp9IntraPredictArgs): void {
   const { planes, plane, x, y, bs, mode, rightAvailable } = args
+  const source = args.sourcePlanes ?? planes
   const planeData = plane === 0 ? planes.y : plane === 1 ? planes.u : planes.v
+  const sourceData = plane === 0 ? source.y : plane === 1 ? source.u : source.v
   const planeWidth = plane === 0 ? planes.width : chromaWidth(planes.width)
   const planeHeight = plane === 0 ? planes.height : chromaHeight(planes.height)
+  const sourceWidth = plane === 0 ? source.width : chromaWidth(source.width)
+  const stride = planeWidth
   const edgeWidth = plane === 0 ? args.edgeWidth : chromaWidth(args.edgeWidth)
   const edgeHeight = plane === 0 ? args.edgeHeight : chromaHeight(args.edgeHeight)
-  const stride = planeWidth
   const edges = buildIntraEdges(
-    planeData,
+    sourceData,
     edgeWidth,
     edgeHeight,
-    stride,
+    sourceWidth,
     x,
     y,
     bs,

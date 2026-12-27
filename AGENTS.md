@@ -942,6 +942,47 @@ decision like these is made, append it here AND tell the user (§1.8).
     sample's `vp9ShowFrame` is true if ANY member displays. The
     container's `presentationOrder` is the samples with a display
     event (VP9 never reorders), not a timestamp sort.
+  - The VP9 Image tab is the VP8 layout, not a custom one: a
+    `reference` label + `frame` button + reference chips row, a
+    right-aligned toolbar whose residual controls grow LEFT of the
+    stable view chips, and a right-hand macroblock-map column
+    (off/luma/chroma/segment/skip/motion vectors + opacity + fixed
+    legend). The column and the overlay painter deactivate together
+    on residual and reference views; vectors never paint over a reference
+    picture. Superframe samples add a `coded frame` row: an
+    `AutoFollowChip` (auto follows the member under the cursor, the
+    followed member outlined) plus one chip per coded member; the
+    displayed member is labelled `frame`, hidden alt-refs `hidden`.
+    Pinning a member clamps the panel's reveal to that member's step
+    range; auto is the only way back. The Image row reveal is derived
+    from the real block/token steps (the last step of every block
+    covering an 8-pixel row) because the VP9 walk never emits the
+    defined `vp9:row` step — the old `?? 0` fallback made every row
+    complete at step 0.
+  - The VP9 prediction view reads already-RECONSTRUCTED neighbours
+    from the padded pre-filter picture and writes the zero-residual
+    prediction into a separate surface. Feeding the prediction back
+    into the intra edge builder made I frames collapse toward flat
+    gray; the DCT tab's calculation pipeline shares the same
+    `vp9PipelineViewsFor` cache and identity (residual = pre-filter −
+    prediction).
+  - The VP9 Macroblocks tab has complete legends for every view
+    (luma/chroma modes, segments, transform size/type, skip,
+    references) from the shared `vp9/colors.ts`, and sub-8×8 leaves
+    paint their four 4×4 luma modes. The DCT tab is the VP8 layout:
+    per-segment quant cards, every TU's coefficients in natural order,
+    a TU auto/pin selector, and prediction → residual → reconstruction
+    → loop-filtered pipeline for the followed TU. VP9 token steps
+    carry the RAW coefficient token plus its dequant factor (the VP8
+    convention); the dequantized value is token × dequant, with the
+    32×32 transform's extra ÷2, and the DCT/inspector derive it — the
+    token step's `value` is never already dequantized. The Motion tab keeps
+    the VP8 anatomy/interpolation/reference-thumbnail treatment, but
+    its reference landing is ALWAYS visible at the bottom (the
+    user-approved VP9 improvement): real reference pictures with
+    per-block/sub-block source rectangles, dimmed with the last
+    landing for intra selections, and a VP9 8-tap interpolation trace
+    pinned against `predictInterBlock`.
   - Intra edge extension uses the CODED size aligned to 8
     (`y_width`/`y_height` in libvpx), not the visible crop and not the
     padded reconstruction surface — this fixed both odd-size frames

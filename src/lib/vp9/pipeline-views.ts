@@ -63,9 +63,23 @@ export interface Vp9PlaneViews {
 
 export function computeVp9Prediction(model: Vp9VideoSampleModel): Vp9Planes {
   if (!model.walk) return model.preFilterPlanes
+  // Intra prediction reads already-RECONSTRUCTED neighbours, not the
+  // zero-residual prediction of those neighbours. Rebuild the padded
+  // pre-filter picture as the neighbour source, then write the
+  // zero-residual prediction into a separate surface. Feeding the
+  // prediction back into itself made I frames collapse toward flat
+  // gray (the prediction view's residual then showed almost the whole
+  // picture).
+  const source = reconstructVp9Frame(
+    model.header,
+    model.walk,
+    model.decodeState,
+    createVp9PaddedPlanes(model.width, model.height),
+  )
   const padded = createVp9PaddedPlanes(model.width, model.height)
   reconstructVp9Frame(model.header, model.walk, model.decodeState, padded, {
     predictionOnly: true,
+    predictionSource: source,
   })
   return cropVp9Planes(padded, model.width, model.height)
 }
@@ -101,6 +115,18 @@ export function computeVp9PlaneViews(model: Vp9VideoSampleModel): Vp9PlaneViews 
     cb: grayPlane(p, model.width, model.height, 'u'),
     cr: grayPlane(p, model.width, model.height, 'v'),
   }
+}
+
+const pipelineCache = new WeakMap<Vp9VideoSampleModel, Vp9PipelineViews>()
+
+/** The lazy pipeline views, computed once per decoded frame and
+ *  shared by the Image and DCT tabs. */
+export function vp9PipelineViewsFor(model: Vp9VideoSampleModel): Vp9PipelineViews {
+  const cached = pipelineCache.get(model)
+  if (cached) return cached
+  const views = computeVp9PipelineViews(model)
+  pipelineCache.set(model, views)
+  return views
 }
 
 export function computeVp9PipelineViews(model: Vp9VideoSampleModel): Vp9PipelineViews {

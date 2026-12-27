@@ -1271,7 +1271,10 @@ export function stepFields(step: DecodeStep): StepField[] {
         push('kind', 'coefficient')
         push('scan position', `${step.position}`)
         push('token value', `${step.value}`)
-        if (step.dequant !== undefined) push('dequantized', `${step.value * step.dequant}`)
+        if (step.dequant !== undefined) {
+          const shift = step.txSize === 3 ? 1 : 0
+          push('dequantized', `${(step.value * step.dequant) >> shift}`)
+        }
       } else if (step.kind === 'zero') {
         push('kind', 'zero run')
         push('run length', `${step.value}`)

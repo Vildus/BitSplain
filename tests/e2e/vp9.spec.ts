@@ -13,6 +13,13 @@ test.describe('VP9 profile 0', () => {
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('mkv-track-0')).toContainText('VP9')
 
+    // A superframe sample exposes its coded members with auto-follow.
+    await page.getByTestId('mkv-sample-26').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('vp9-member-chips')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('vp9-ref-frame')).toHaveText('frame')
+    await expect(page.getByTestId('vp9-overlay-panel')).toBeVisible()
+
     // Frame 50 updates the NMV sign probability in its compressed
     // header; frame 30 is where the partially visible bottom-row
     // token contexts used to desynchronize the bool decoder.
@@ -20,7 +27,7 @@ test.describe('VP9 profile 0', () => {
       await page.getByTestId(`mkv-sample-${index}`).click()
       await page.getByTestId('tab-image').click()
       await expect(page.getByTestId('vp9-image-panel')).toBeVisible({ timeout: 30000 })
-      await expect(page.getByTestId('vp9-view-final')).toHaveClass(/bg-sky-600/)
+      await expect(page.getByTestId('vp9-view-final')).toHaveClass(/text-sky-200/)
       await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
     }
   })
@@ -37,9 +44,11 @@ test.describe('VP9 profile 0', () => {
     await page.getByTestId('mkv-sample-0').click()
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('vp9-image-panel')).toBeVisible()
-    await expect(page.getByTestId('vp9-view-final')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('vp9-ref-frame')).toHaveText('frame')
+    await expect(page.getByTestId('vp9-overlay-panel')).toBeVisible()
+    await expect(page.getByTestId('vp9-view-final')).toHaveClass(/text-sky-200/)
     await page.getByTestId('vp9-view-prefilter').click()
-    await expect(page.getByTestId('vp9-view-prefilter')).toHaveClass(/bg-sky-600/)
+    await expect(page.getByTestId('vp9-view-prefilter')).toHaveClass(/text-sky-200/)
 
     // An inter frame brings the reference chips and the motion/EC/DCT
     // tabs to life.
@@ -48,6 +57,7 @@ test.describe('VP9 profile 0', () => {
     await expect(page.getByTestId('vp9-ref-last')).toContainText('last')
     await page.getByTestId('tab-modes').click()
     await expect(page.getByTestId('vp9-modes-panel')).toBeVisible()
+    await expect(page.getByTestId('vp9-modes-legend')).toBeVisible()
     await page.getByTestId('vp9-modes-view-ymode').click()
     await expect(page.getByTestId('vp9-modes-readout')).toContainText('block')
     // Scrub into the frame's decode so the DCT/EC tabs read a real
@@ -60,6 +70,7 @@ test.describe('VP9 profile 0', () => {
     await page.getByTestId('tab-vp9dct').click()
     await expect(page.getByTestId('vp9-dct-panel')).toBeVisible()
     await expect(page.getByTestId('vp9-dct-quant')).toBeVisible()
+    await expect(page.getByTestId('vp9-dct-pipeline')).toBeVisible()
 
     await page.getByTestId('tab-ec').click()
     await expect(page.getByTestId('vp9-ec-panel')).toBeVisible()
@@ -67,6 +78,8 @@ test.describe('VP9 profile 0', () => {
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('vp9-motion-panel')).toBeVisible()
     await expect(page.getByTestId('vp9-motion-anatomy')).toContainText('block')
+    await expect(page.getByTestId('vp9-motion-interpolation')).toBeVisible()
+    await expect(page.getByTestId('vp9-motion-landing')).toBeVisible()
 
     // Playback is track-level (no sample needs to be open) and its
     // manual window decodes real frames.

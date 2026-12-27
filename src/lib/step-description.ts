@@ -156,7 +156,9 @@ export function stepDescription(step: DecodeStep): string {
         return `${plane} TU ${step.tuIndex}: run of ${step.value} zero coefficient${step.value === 1 ? '' : 's'} (scan ${step.position}–${step.position + step.value - 1})`
       }
       const dequant = step.dequant ?? 1
-      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant}`
+      const shift = step.txSize === 3 ? 1 : 0
+      const value = (step.value * dequant) >> shift
+      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant}${shift ? ' ÷ 2' : ''} = ${value}`
     }
     case 'vp9:tile':
       return step.description ?? `VP9 tile ${step.tileRow},${step.tileCol}`
