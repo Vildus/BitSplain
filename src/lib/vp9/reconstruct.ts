@@ -6,10 +6,11 @@
 import type { Vp9UncompressedHeader } from './uncompressed-header'
 import type { Vp9FrameWalkResult, Vp9DecodedBlock } from './block-walk'
 import type { Vp9DecoderState, Vp9Planes } from './state'
-import { createVp9Planes, predictIntraIntoPlane } from './predict'
+import { createVp9PaddedPlanes, predictIntraIntoPlane } from './predict'
 import { predictInterBlock } from './inter-predict'
 import { inverseTransformAdd, iwht4x4Add } from './transforms'
 import { intraModeToTxType, uvTxSize } from './constants'
+import { cropVp9Planes } from './state'
 
 function planeDims(planes: Vp9Planes, plane: number): { width: number; height: number } {
   if (plane === 0) return { width: planes.width, height: planes.height }
@@ -23,6 +24,28 @@ function tuMode(block: Vp9DecodedBlock, plane: number, col: number, row: number)
   if (plane > 0) return block.uvMode ?? 0
   if (block.bsize < 3) return block.bmiModes[(row << 1) + col] ?? block.mode
   return block.mode
+}
+
+/** The coded (MI-aligned) part of a block in one plane's 4×4 units.
+ *  libvpx clips the TU walk to this rectangle (predict_recon_intra /
+ *  predict_recon_inter's max_blocks_wide/high); the rest of a block
+ *  that hangs past the frame edge has no coded transform units. */
+function codedTokenExtents(
+  block: Vp9DecodedBlock,
+  header: Vp9UncompressedHeader,
+  plane: number,
+): { n4w: number; n4h: number; maxW: number; maxH: number } {
+  const ss = plane > 0 ? 1 : 0
+  const n4w = (block.bw << 1) >> ss
+  const n4h = (block.bh << 1) >> ss
+  const miRows = (header.height + 7) >> 3
+  const miCols = (header.width + 7) >> 3
+  return {
+    n4w,
+    n4h,
+    maxW: Math.min(n4w, ((miCols - block.miCol) * 2) >> ss),
+    maxH: Math.min(n4h, ((miRows - block.miRow) * 2) >> ss),
+  }
 }
 
 function tileLeftEdge(block: Vp9DecodedBlock, header: Vp9UncompressedHeader): number {
@@ -42,23 +65,22 @@ export function reconstructVp9IntraFrame(
   header: Vp9UncompressedHeader,
   walk: Vp9FrameWalkResult,
 ): Vp9Planes {
-  const planes = createVp9Planes(header.width, header.height)
+  const padded = createVp9PaddedPlanes(header.width, header.height)
+  const planes = padded
   for (const block of walk.blocks) {
     let residualIndex = 0
     for (let plane = 0; plane < 3; plane++) {
       const ssX = plane > 0 ? 1 : 0
       const ssY = plane > 0 ? 1 : 0
-      const n4w = (block.bw << 1) >> ssX
-      const n4h = (block.bh << 1) >> ssY
+      const { n4w, maxW, maxH } = codedTokenExtents(block, header, plane)
       const txSize = plane > 0 ? uvTxSize(block.bsize, block.txSize, ssX, ssY) : block.txSize
       const step = 1 << txSize
-      const { width: planeWidth, height: planeHeight } = planeDims(planes, plane)
+      const { width: planeWidth } = planeDims(planes, plane)
       const planeData = plane === 0 ? planes.y : plane === 1 ? planes.u : planes.v
-      for (let row = 0; row < n4h; row += step) {
-        for (let col = 0; col < n4w; col += step) {
+      for (let row = 0; row < maxH; row += step) {
+        for (let col = 0; col < maxW; col += step) {
           const x = ((block.miCol * 8) >> ssX) + col * 4
           const y = ((block.miRow * 8) >> ssY) + row * 4
-          if (x >= planeWidth || y >= planeHeight) continue
           const mode = tuMode(block, plane, col, row)
           const rightAvailable = col + step < n4w
           predictIntraIntoPlane({
@@ -103,7 +125,7 @@ export function reconstructVp9IntraFrame(
       )
     }
   }
-  return planes
+  return cropVp9Planes(planes, header.width, header.height)
 }
 /** Reconstruct any VP9 frame: intra blocks use spatial prediction,
  *  inter blocks use motion compensation (single or compound), then
@@ -115,7 +137,8 @@ export function reconstructVp9Frame(
   target?: Vp9Planes,
   options: { predictionOnly?: boolean } = {},
 ): Vp9Planes {
-  const planes = target ?? createVp9Planes(header.width, header.height)
+  const ownsPlanes = target === undefined
+  const planes = target ?? createVp9PaddedPlanes(header.width, header.height)
   const predictionOnly = options.predictionOnly === true
   for (const block of walk.blocks) {
     if (block.isInter) {
@@ -125,17 +148,15 @@ export function reconstructVp9Frame(
       for (let plane = 0; plane < 3; plane++) {
         const ssX = plane > 0 ? 1 : 0
         const ssY = plane > 0 ? 1 : 0
-        const n4w = (block.bw << 1) >> ssX
-        const n4h = (block.bh << 1) >> ssY
+        const { maxW, maxH } = codedTokenExtents(block, header, plane)
         const txSize = plane > 0 ? uvTxSize(block.bsize, block.txSize, ssX, ssY) : block.txSize
         const step = 1 << txSize
-        const { width: planeWidth, height: planeHeight } = planeDims(planes, plane)
+        const { width: planeWidth } = planeDims(planes, plane)
         const planeData = plane === 0 ? planes.y : plane === 1 ? planes.u : planes.v
-        for (let row = 0; row < n4h; row += step) {
-          for (let col = 0; col < n4w; col += step) {
+        for (let row = 0; row < maxH; row += step) {
+          for (let col = 0; col < maxW; col += step) {
             const x = ((block.miCol * 8) >> ssX) + col * 4
             const y = ((block.miRow * 8) >> ssY) + row * 4
-            if (x >= planeWidth || y >= planeHeight) continue
             const residual = block.residuals[residualIndex++]
             if (!residual || residual.eob === 0) continue
             const destOffset = y * planeWidth + x
@@ -161,17 +182,15 @@ export function reconstructVp9Frame(
     for (let plane = 0; plane < 3; plane++) {
       const ssX = plane > 0 ? 1 : 0
       const ssY = plane > 0 ? 1 : 0
-      const n4w = (block.bw << 1) >> ssX
-      const n4h = (block.bh << 1) >> ssY
+      const { n4w, maxW, maxH } = codedTokenExtents(block, header, plane)
       const txSize = plane > 0 ? uvTxSize(block.bsize, block.txSize, ssX, ssY) : block.txSize
       const step = 1 << txSize
-      const { width: planeWidth, height: planeHeight } = planeDims(planes, plane)
+      const { width: planeWidth } = planeDims(planes, plane)
       const planeData = plane === 0 ? planes.y : plane === 1 ? planes.u : planes.v
-      for (let row = 0; row < n4h; row += step) {
-        for (let col = 0; col < n4w; col += step) {
+      for (let row = 0; row < maxH; row += step) {
+        for (let col = 0; col < maxW; col += step) {
           const x = ((block.miCol * 8) >> ssX) + col * 4
           const y = ((block.miRow * 8) >> ssY) + row * 4
-          if (x >= planeWidth || y >= planeHeight) continue
           const mode = tuMode(block, plane, col, row)
           const rightAvailable = col + step < n4w
           predictIntraIntoPlane({
@@ -214,5 +233,5 @@ export function reconstructVp9Frame(
       )
     }
   }
-  return planes
+  return ownsPlanes ? cropVp9Planes(planes, header.width, header.height) : planes
 }

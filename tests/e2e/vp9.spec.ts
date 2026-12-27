@@ -1,6 +1,30 @@
+import { join } from 'node:path'
+
 import { expect, test } from '@playwright/test'
 
+import { ensureCorpus, runScript } from '../helpers/corpus'
+
+const corpus = ensureCorpus('vp9-corpus', () => runScript('make-vp9-corpus.py'))
+
 test.describe('VP9 profile 0', () => {
+  test('opens the edge-context/MV-probability fixture at its regression frame', async ({ page }) => {
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'vp9-edge-mv.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('mkv-track-0')).toContainText('VP9')
+
+    // Frame 50 updates the NMV sign probability in its compressed
+    // header; frame 30 is where the partially visible bottom-row
+    // token contexts used to desynchronize the bool decoder.
+    for (const index of [30, 50]) {
+      await page.getByTestId(`mkv-sample-${index}`).click()
+      await page.getByTestId('tab-image').click()
+      await expect(page.getByTestId('vp9-image-panel')).toBeVisible({ timeout: 30000 })
+      await expect(page.getByTestId('vp9-view-final')).toHaveClass(/bg-sky-600/)
+      await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
+    }
+  })
+
   test('opens a VP9 sample and walks the Image, Macroblocks, DCT, EC, Motion and Playback tabs', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-webm-vp9-opus').click()

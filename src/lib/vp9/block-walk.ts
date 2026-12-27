@@ -279,7 +279,10 @@ function compRefContext(
     if (ai || li) {
       const edge = ai ? left! : above!
       if (!hasSecondRef(edge)) return 1 + 2 * (ref0(edge) !== compVar[1] ? 1 : 0)
-      return 1 + 2 * (ref1(edge) !== compVar[1] ? 1 : 0) // var_ref_idx indexes the pair
+      // libvpx reads ref_frame[var_ref_idx]: the variable member of
+      // the compound pair, which is ref 0 when the sign-bias layout
+      // puts the fixed reference in slot 1.
+      return 1 + 2 * ((varRefIdx === 0 ? ref0(edge) : ref1(edge)) !== compVar[1] ? 1 : 0)
     }
     const lSg = !hasSecondRef(left)
     const aSg = !hasSecondRef(above)
@@ -1430,6 +1433,8 @@ export function walkVp9Frame(options: Vp9FrameWalkOptions): Vp9FrameWalkResult {
         leftContext: tile.leftContext,
         miRow,
         miCol,
+        miRows,
+        miCols,
         bsize,
         segmentId,
         isInter: modeInfo.isInter,

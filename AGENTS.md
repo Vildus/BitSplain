@@ -926,7 +926,9 @@ decision like these is made, append it here AND tell the user (§1.8).
   frame-parallel-disabled adaptation, alt-ref superframes,
   `show_existing_frame`, an intra-only frame made visible through a
   show-existing reference, tiles, segmentation, lossless/WHT, odd
-  sizes, dynamic reference scaling and profile-1/2 named rejection.
+  sizes, dynamic reference scaling, profile-1/2 named rejection, and
+  an edge-context/MV-probability regression fixture (partially visible
+  bottom-row TUs plus a compressed-header NMV sign update).
   Correctness rules learned the hard way:
   - A sample may be a SUPERFRAME: the container's sample range splits
     into coded frames, the state threads through every member, and the
@@ -945,6 +947,19 @@ decision like these is made, append it here AND tell the user (§1.8).
     padded reconstruction surface — this fixed both odd-size frames
     and the bottom rows of resized frames. Reconstruction may write
     into the padded surface; the UI crops to the visible frame.
+  - The token walk and reconstruction clip to the MI-aligned frame
+    edge exactly like libvpx's `max_blocks_wide`/`max_blocks_high`:
+    a TU wholly beyond the coded frame is not decoded, and a partially
+    visible TU writes only the visible 4x4 cells of the entropy
+    context (`get_ctx_shift`). Writing the full transform width (or
+    decoding the full block) desynchronizes the bool decoder at the
+    bottom/right edge — the `vp9-edge-mv` fixture is the regression.
+  - Compressed-header NMV sign updates write the scalar
+    `comp.sign`, never a temporary `[comp.sign]` array. The old
+    temporary-array form updated a copy and left the frame context's
+    sign probability stale; a later NEWMV then decoded a different
+    residual and desynchronized the frame. The same `vp9-edge-mv`
+    fixture pins this (frame 50 updates the sign probability).
   - Reference scaling follows libvpx's exact Q4 math: the reference
     pointer starts at the scaled containing-block origin, the MV is
     scaled, and `vp9_scale_mv` adds the Q4 phase of the LUMA block

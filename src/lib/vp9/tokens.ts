@@ -53,6 +53,11 @@ export interface Vp9TokenContext {
   leftContext: Uint8Array[]
   miRow: number
   miCol: number
+  /** Frame dimensions in MI cells (8×8). libvpx clips the token walk
+   *  to these, and a partially visible TU only writes the visible
+   *  part of the entropy context (get_ctx_shift). */
+  miRows: number
+  miCols: number
   bsize: number
   segmentId: number
   isInter: boolean
@@ -127,6 +132,8 @@ function decodeCoefs(
   txSize: number,
   txType: number,
   txCoefProbs: Vp9CoefProbs,
+  maxBlocksWide: number,
+  maxBlocksHigh: number,
 ): { coeffs: Int32Array; eob: number } {
   const dec = ctx.dec
   const maxEob = 16 << (txSize << 1)
@@ -150,7 +157,6 @@ function decodeCoefs(
     (anyNonzero(ctx.leftContext[plane]!, leftBase + y, width) ? 1 : 0)
   let band = bandTranslate[c]!
   let dqv = dequant[0]
-
   const probabilities = (): readonly number[] => coefProbs[band]![ctxIndex]!
   const contextUpdate = (): void => {
     const nb0 = neighbors[2 * c]!
@@ -258,8 +264,15 @@ function decodeCoefs(
   }
 
   const nonzero = c > 0
-  setContexts(ctx.aboveContext[plane]!, aboveBase + x, width, nonzero)
-  setContexts(ctx.leftContext[plane]!, leftBase + y, width, nonzero)
+  // libvpx's get_ctx_shift: a TU clipped by the frame edge only
+  // writes the context entries that correspond to visible 4×4 cells.
+  // Reading still spans the full transform width (the bool-decoder
+  // context lookup uses a whole-width load and treats any nonzero as
+  // occupied), which is why only the writes are clipped here.
+  const visibleW = Math.max(0, Math.min(width, maxBlocksWide - x))
+  const visibleH = Math.max(0, Math.min(width, maxBlocksHigh - y))
+  setContexts(ctx.aboveContext[plane]!, aboveBase + x, visibleW, nonzero)
+  setContexts(ctx.leftContext[plane]!, leftBase + y, visibleH, nonzero)
   return { coeffs, eob: c }
 }
 
@@ -285,10 +298,16 @@ export function decodeVp9BlockTokens(ctx: Vp9TokenContext): Vp9TuResidual[] {
     const ssY = plane > 0 ? 1 : 0
     const n4w = (bw << 1) >> ssX
     const n4h = (bh << 1) >> ssY
+    // libvpx's max_blocks_wide/high (predict_recon_intra/inter): the
+    // token walk stops at the frame's MI-aligned edge. `miRows` /
+    // `miCols` are MI-rounded, so this is the coded edge, not the
+    // visible crop; it only drops TUs wholly beyond the coded frame.
+    const maxBlocksWide = Math.min(n4w, ((ctx.miCols - ctx.miCol) * 2) >> ssX)
+    const maxBlocksHigh = Math.min(n4h, ((ctx.miRows - ctx.miRow) * 2) >> ssY)
     const txSize = plane > 0 ? uvTxSize(ctx.bsize, ctx.txSize, ssX, ssY) : ctx.txSize
     const step = 1 << txSize
-    for (let row = 0; row < n4h; row += step) {
-      for (let col = 0; col < n4w; col += step) {
+    for (let row = 0; row < maxBlocksHigh; row += step) {
+      for (let col = 0; col < maxBlocksWide; col += step) {
         const mode = plane === 0
           ? (ctx.bsize < 3 ? ctx.bmiModes[(row << 1) + col] ?? ctx.mode : ctx.mode)
           : ctx.uvMode
@@ -306,6 +325,8 @@ export function decodeVp9BlockTokens(ctx: Vp9TokenContext): Vp9TuResidual[] {
           txSize,
           txType,
           ctx.coefProbs[txSize]!,
+          maxBlocksWide,
+          maxBlocksHigh,
         )
         out.push({
           blockIndex: ctx.blockIndex,

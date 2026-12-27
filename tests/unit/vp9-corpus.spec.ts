@@ -6,7 +6,8 @@
  * fixtures cover keyframes, inter, frame-parallel-disabled context
  * adaptation, alt-ref superframes, show_existing_frame, 2×2 tiles,
  * segmentation, lossless/WHT, odd dimensions and dynamic reference
- * scaling. Profile 1/2 streams are named rejections.
+ * scaling, and a 640x360 edge-context/MV-probability regression
+ * fixture. Profile 1/2 streams are named rejections.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -36,6 +37,7 @@ const FIXTURES = [
   'vp9-odd',
   'vp9-resize',
   'vp9-intra-only',
+  'vp9-edge-mv',
 ] as const
 
 interface OracleFrame {
@@ -76,6 +78,8 @@ describe('VP9 profile-0 corpus', () => {
       let sawSegmentation = false
       let sawLossless = false
       let compoundBlocks = 0
+      let sawEdgeResidual = false
+      let sawSignUpdate = false
       for (const sample of track.samples) {
         if (sample.frames.length > 1) superframes++
         if (sample.vp9ShowFrame === false) hiddenSamples++
@@ -98,14 +102,32 @@ describe('VP9 profile-0 corpus', () => {
         )
         if (decoded.sample.header.segmentation.enabled) sawSegmentation = true
         if (decoded.sample.header.quant.lossless) sawLossless = true
-        for (const block of decoded.sample.blocks) {
-          if (block.refFrame2 && block.refFrame2 > 0) compoundBlocks++
+        for (const member of decoded.sample.members ?? [decoded.sample]) {
+          const miRows = (member.header.height + 7) >> 3
+          const miCols = (member.header.width + 7) >> 3
+          for (const block of member.blocks) {
+            if (block.refFrame2 && block.refFrame2 > 0) compoundBlocks++
+            if (
+              !block.skip &&
+              block.residuals.length > 0 &&
+              (block.miRow + block.bh > miRows || block.miCol + block.bw > miCols)
+            ) {
+              sawEdgeResidual = true
+            }
+          }
         }
         // Every step of every fixture renders a real description and
         // inspector rows (the global step-audit bar).
         for (const step of decoded.steps) {
           expect(stepDescription(step), `${name} ${step.type}`).not.toBe(step.type)
           expect(stepFields(step).length, `${name} ${step.type}`).toBeGreaterThan(2)
+          if (step.type === 'vp9:field') {
+            for (const bool of step.bools) {
+              if (bool.context === 'mv comp 0 sign[0] update gate' && bool.bit) {
+                sawSignUpdate = true
+              }
+            }
+          }
         }
       }
       expect(shown).toBe(oracle.frameCount)
@@ -138,6 +160,13 @@ describe('VP9 profile-0 corpus', () => {
         expect(dims.has('160x120')).toBe(true)
       }
       if (name === 'vp9-superframe') expect(compoundBlocks).toBeGreaterThan(0)
+      if (name === 'vp9-edge-mv') {
+        // The fixture must keep exercising both regressions: a
+        // partially visible residual block at the MI edge, and a
+        // compressed-header NMV sign-probability update.
+        expect(sawEdgeResidual).toBe(true)
+        expect(sawSignUpdate).toBe(true)
+      }
     })
   }
 

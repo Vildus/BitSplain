@@ -120,7 +120,12 @@ function readCoefProbsForTx(
 }
 
 function readNmvComponent(dec: Vp9BoolDecoder, comp: Vp9NmvComponent, label: string): void {
-  updateMvProbs(dec, [comp.sign], `${label} sign`)
+  // The sign is a scalar, not an array slot — assigning through a
+  // temporary `[comp.sign]` would update the temporary and leave the
+  // frame context's sign probability stale.
+  if (dec.decision(252, `${label} sign[0] update gate`)) {
+    comp.sign = (dec.literalBits(7, `${label} sign[0] value`) << 1) | 1
+  }
   updateMvProbs(dec, comp.classes, `${label} classes`)
   updateMvProbs(dec, comp.class0, `${label} class0`)
   updateMvProbs(dec, comp.bits, `${label} bits`)

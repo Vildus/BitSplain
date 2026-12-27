@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The VP9 profile-0 corpus: keyframes, inter, alt-ref, superframes,
 show_existing_frame, tiles, segmentation, lossless, odd sizes, dynamic
-reference scaling and profile rejection.
+reference scaling, profile rejection, and the MI-edge token-context /
+NMV-sign-update regression fixture.
 
 The PIXEL ORACLE is vpxdec (libvpx's own decoder CLI) as tight I420,
 with one SHA-256 per DISPLAYED frame in decode order. For every
@@ -41,9 +42,13 @@ for tool in ("ffmpeg", "ffprobe", "vpxenc", "vpxdec"):
     require(tool)
 
 
-def raw_source(path, source, frames, pix_fmt="yuv420p"):
-    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", source,
-         "-frames:v", str(frames), "-pix_fmt", pix_fmt, "-f", "rawvideo", path])
+def raw_source(path, source, frames, pix_fmt="yuv420p", vf=None):
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", source]
+    if vf is not None:
+        cmd += ["-vf", vf]
+    cmd += ["-frames:v", str(frames), "-pix_fmt", pix_fmt,
+            "-f", "rawvideo", path]
+    run(cmd)
 
 
 def vpxenc(name, width, height, fps, src, extra, frames):
@@ -281,6 +286,30 @@ def two_pass(name, auto_alt_ref):
 
 oracle("vp9-altref", two_pass("vp9-altref", 1))
 oracle("vp9-superframe", two_pass("vp9-superframe", 2))
+
+# Edge-context and MV-probability regression fixture. The 640x360
+# frame has a partially visible bottom MI row, so non-skipped blocks
+# there exercise libvpx's max_blocks_high/get_ctx_shift clipping (a
+# full-block token walk desynchronizes the bool decoder). The long
+# static lead-in followed by a fast vertical pan also makes frame 50
+# update an NMV sign probability in the compressed header; the
+# decoder must apply that scalar update to the frame context.
+src_edge = os.path.join(OUT, "src-edge.i420")
+raw_source(
+    src_edge,
+    "testsrc2=size=1280x720:rate=10",
+    60,
+    vf=("loop=loop=24:size=1:start=0,"
+        "crop=640:360:x='0':y='if(gte(n,25),min((n-25)*(n-25)/2,360),0)'"),
+)
+edge_fpf = os.path.join(OUT, "vp9-edge-mv.fpf")
+edge_common = ["--passes=2", f"--fpf={edge_fpf}", "--lag-in-frames=12",
+               "--auto-alt-ref=2", "--arnr-maxframes=3"]
+vpxenc("vp9-edge-mv", 640, 360, "10/1", src_edge,
+       ["--pass=1", *edge_common], 59)
+oracle("vp9-edge-mv",
+       vpxenc("vp9-edge-mv", 640, 360, "10/1", src_edge,
+              ["--pass=2", *edge_common], 59))
 
 # Tiles: 512×512 allows two 256-pixel tile columns and rows.
 oracle("vp9-tiles", vpxenc("vp9-tiles", 512, 512, "5/1", srctile,
