@@ -2295,14 +2295,13 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  /** AAC only: change the segment size — the decode state cache resets. */
+  /** AAC only: change the segment size — the cached segments reset. */
   function setAacSegmentSize(size: number): void {
     const m = aacScopeModel.value
     const raw = bytes.value
     if (!m || !raw) return
     aacSegmentSize.value = size
     m.segments.clear()
-    m.endStates.clear()
     const frame = activeAacSegment.value?.frameStart ?? 0
     activeAacSegment.value = openAacSegment(raw, m, frame, size)
     if (!activeAacSegment.value) triggerRef(model)

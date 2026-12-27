@@ -79,7 +79,10 @@ object type named. The important boundaries:
   core-coder-dependent scalable AAC, CCE and PCE-defined layouts are rejected
   by name. ADIF and LATM/LOAS are detected and named; ADTS is the raw `.aac`
   transport. Multiple discontinuous MP4 edit segments are rejected rather
-  than trimmed incorrectly.
+  than trimmed incorrectly. Segment seeks are anchored by the preceding
+  frame's filterbank tail; PNS noise bands use a freshly seeded generator at
+  a seek, and the UI marks such segments as approximate (PNS-free seeks are
+  byte-exact with a sequential decode).
 - **MP3:** Layer III only; Layers I/II are rejected. Free-format streams and
   CRC-protected frames are supported. PCM is reference-tolerance, not
   bit-exact, because the implementation uses float64 where the references

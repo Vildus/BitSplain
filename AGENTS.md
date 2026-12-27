@@ -916,6 +916,19 @@ decision like these is made, append it here AND tell the user (§1.8).
     spot-asserted in tests; the PCM oracle is ffmpeg, with FAAC's
     forced short/M-S/intensity/PNS/TNS encodes and FAAD2 as secondary
     references.
+    **Segment seeks are O(1), anchored by the preceding frame:** AAC-LC
+    has no backward bit reservoir, and the filterbank's saved overlap
+    tail is written from the current frame's own IMDCT — decoding just
+    `frameStart - 1` restores the exact filterbank/previous-window
+    state. Never walk from frame 0 or chain cached end states to a
+    segment: a prefix walk froze a 64 MB, 91k-frame ADTS file for ~73 s
+    on a middle click (the tab was unusable). PNS's LCG is the one
+    cross-frame generator the anchor cannot reconstruct; a seek seeds
+    it fresh, marks the segment `seekPnsApproximate`, and BOTH the
+    sidebar and Audio tab show an amber note (PNS-free streams stay
+    byte-exact with the sequential decode). `decodeAacFrameOverlaps`
+    uses the same segment anchor, so its mixed lane matches the
+    segment's frame PCM exactly.
   - **Detection must not claim what it cannot decode:** AVIF/HEIF
     share MP4's `ftyp` but are item-based image formats — the MP4
     detector excludes the HEIF brand family (major + compatible

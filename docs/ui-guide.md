@@ -121,7 +121,10 @@ replaying its decode, so the step log carries no extra per-frame arrays.
   (the filterbank is linear). The waveform outlines the previous frame
   (amber) and the current frame (sky) instead of tinting the scope — a
   long-to-long overlap spans the whole frame, so a fill would paint
-  everything.
+  everything. A segment seek restores the filterbank tail from the
+  preceding frame; when the segment carries PNS noise its fresh-seed
+  approximation is announced in the sidebar and Audio tab (and the overlap
+  inspector says which part is exact).
 - MP3 has two explicit views. **PCM** runs the current-only IMDCT through
   the same polyphase QMF history and subtracts the integer PCM, so A + B is
   the mixed waveform exactly. **IMDCT subband** shows one 18-sample subband

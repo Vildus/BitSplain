@@ -30,6 +30,17 @@ const segmentCount = computed(() =>
 const SEGMENT_SIZES = AAC_SEGMENT_SIZES
 const WINDOW_NAMES = ['only long', 'long start', 'eight short', 'long stop']
 
+/** Scrubber bar normalization: one pass per model, not per paint/step. */
+const maxFrameBytes = computed(() => {
+  const frames = model.value?.accessUnits ?? []
+  let max = 1
+  for (const frame of frames) {
+    const length = frame.byteEnd - frame.byteStart
+    if (length > max) max = length
+  }
+  return max
+})
+
 const currentFrame = computed<number | null>(() => {
   const seg = segment.value
   if (!seg) return null
@@ -169,7 +180,7 @@ function paint(): void {
   const activeLast = seg ? seg.frameStart + seg.frameCount - 1 : -1
   const current = currentFrame.value
   const hovered = hoveredFrame.value
-  const maxLen = frames.reduce((max, f) => Math.max(max, f.byteEnd - f.byteStart), 1)
+  const maxLen = maxFrameBytes.value
   const first = Math.max(0, Math.floor(v.start))
   const last = Math.min(frames.length, Math.ceil(v.start + v.visible))
   const barWidth = cssW / v.visible
@@ -205,7 +216,7 @@ function paint(): void {
 }
 
 watch([segment, currentFrame, duration, hoveredFrame, scrubView], requestPaint)
-watch(frameCount, requestPaint)
+watch([frameCount, maxFrameBytes], requestPaint)
 onMounted(requestPaint)
 onBeforeUnmount(() => {
   if (paintFrame !== null) cancelAnimationFrame(paintFrame)
@@ -273,6 +284,14 @@ onBeforeUnmount(() => {
         <span v-if="scrubZoomed" class="text-slate-600">
           (zoomed: {{ scrubView.visible.toFixed(0) }} frames visible — double-click to fit)
         </span>
+      </p>
+      <p
+        v-if="segment?.seekPnsApproximate"
+        data-testid="aac-seek-pns-note"
+        class="mt-1 rounded border border-amber-900 bg-amber-950/30 p-1.5 text-[10px] leading-relaxed text-amber-300"
+      >
+        Seek seeds the PNS noise generator fresh at this segment (the filterbank tail still
+        comes from the preceding frame), so noise bands differ from a decode from frame 0.
       </p>
 
       <div class="mt-2 flex items-center gap-1 text-[10px] text-slate-500">

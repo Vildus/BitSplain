@@ -105,8 +105,12 @@ const overlapTraces = computed<OverlapLaneTrace[]>(() => {
 const overlapNote = computed(() => {
   const seg = segment.value
   const frameIndex = openFrameIndex.value
-  if (!seg || frameIndex === null || frameIndex !== seg.frameStart || seg.index === 0) return ''
-  return 'Segment seek reconstructs the decoder state silently — this frame keeps its exact left overlap.'
+  if (!seg || frameIndex === null || seg.index === 0) return ''
+  if (seg.seekPnsApproximate) {
+    return 'Seek restores the filterbank tail from the preceding frame; PNS noise bands use a freshly seeded generator, not the earlier frames\'.'
+  }
+  if (frameIndex !== seg.frameStart) return ''
+  return 'Segment seek seeds the filterbank from the preceding frame — this frame keeps its exact left overlap.'
 })
 
 const channels = computed(() => segment.value?.channels ?? 2)
@@ -728,6 +732,14 @@ watch(playing, (now) => {
       </span>
       <span v-else class="text-slate-500">hover the waveform to inspect samples · click to jump the timeline</span>
     </div>
+    <p
+      v-if="segment.seekPnsApproximate"
+      data-testid="aac-seek-pns-note"
+      class="rounded border border-amber-900 bg-amber-950/30 px-2 py-1 text-[10px] leading-relaxed text-amber-300"
+    >
+      Approximate seek: the filterbank overlap tail comes from the preceding frame, but PNS
+      noise bands use a freshly seeded generator rather than the file's earlier noise sequence.
+    </p>
 
     <div class="relative min-h-0 flex-1">
       <canvas

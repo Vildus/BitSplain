@@ -1,12 +1,13 @@
 /**
  * AAC file/segment model: configuration + access-unit index, lazy
- * per-segment decode with the filterbank/PNS state threaded through
- * cached snapshots (the MP3/FLAC pattern).
+ * per-segment decode. AAC-LC has no backward bit reservoir, so a seek
+ * is anchored by decoding only the frame before the segment for its
+ * filterbank overlap tail — never by walking from the file start.
  */
 import type { DecodeStep } from '../steps'
 import type { AacConfig } from './config'
 import { AAC_SAMPLE_RATES } from './tables'
-import { decodeRawDataBlock, initialAacDecodeState, type AacChannelState, type AacDecodeState } from './syntax'
+import { decodeRawDataBlock, initialAacDecodeState, type AacDecodeState } from './syntax'
 import { decodeAacFramePcm } from './frame'
 import type { AacOverlapTrace } from './filterbank'
 import { id3v2PrefixLength, probeAdif, probeLatm, scanAdts } from './adts'
@@ -47,6 +48,10 @@ export interface AacSegmentModel {
   channels: number
   /** Per-channel sample count in this segment. */
   sampleCount: number
+  /** True when this segment's seek seeded the PNS generator (a PNS band
+   *  occurs at or after the anchor frame, so its noise depends on the
+   *  fresh seek seed rather than the file's earlier frames). */
+  seekPnsApproximate?: boolean
 }
 
 export interface AacFileModel {
@@ -63,7 +68,6 @@ export interface AacFileModel {
   totalSamples: number
   sampleRateHz: number
   segments: Map<number, AacSegmentModel>
-  endStates: Map<number, AacDecodeState>
   error?: string
   /** Non-fatal transport notes (resync, dropped truncated tail). */
   warning?: string
@@ -127,7 +131,6 @@ export function aacModelFromUnits(
     totalSamples: trimEnd - trimStart,
     sampleRateHz: config.sampleRateHz,
     segments: new Map(),
-    endStates: new Map(),
     error: options.error,
     warning: options.warning,
   }
@@ -135,36 +138,6 @@ export function aacModelFromUnits(
 
 export function aacDuration(model: AacFileModel): number {
   return model.sampleRateHz > 0 ? model.totalSamples / model.sampleRateHz : 0
-}
-
-function cloneChannel(ch: AacChannelState): AacChannelState {
-  return {
-    ...ch,
-    ics: ch.ics
-      ? { ...ch.ics, groupLengths: [...ch.ics.groupLengths] }
-      : null,
-    bandType: new Int16Array(ch.bandType),
-    sfo: new Int16Array(ch.sfo),
-    coeffs: new Float64Array(ch.coeffs),
-    quantized: new Int32Array(ch.quantized),
-    tnsFilters: ch.tnsFilters.map((filters) =>
-      filters.map((f) => ({ ...f, coefficients: [...f.coefficients] })),
-    ),
-    window: {
-      saved: new Float64Array(ch.window.saved),
-      prevWindowSequence: ch.window.prevWindowSequence,
-      prevWindowShape: ch.window.prevWindowShape,
-    },
-  }
-}
-
-export function cloneAacState(state: AacDecodeState): AacDecodeState {
-  return {
-    channels: new Map([...state.channels].map(([key, ch]) => [key, cloneChannel(ch)])),
-    randomState: state.randomState,
-    frameLength: state.frameLength,
-    sampleRateIndex: state.sampleRateIndex,
-  }
 }
 
 function boundMap<T>(map: Map<number, T>, cap: number): void {
@@ -175,44 +148,33 @@ function boundMap<T>(map: Map<number, T>, cap: number): void {
   }
 }
 
-function advanceSegmentSilently(
+/**
+ * The decoder state immediately BEFORE the segment's first frame.
+ * AAC-LC has no backward bit reservoir, and the filterbank's saved
+ * overlap buffer is written from the CURRENT frame's IMDCT alone (the
+ * previous tail only shapes that frame's output, never the next saved
+ * buffer). So decoding just the preceding frame reconstructs the exact
+ * overlap tail and previous-window bookkeeping — a seek costs O(1)
+ * frames, independent of where in the file it lands.
+ *
+ * PNS noise is the one generator whose LCG state normally chains across
+ * frames; a seek seeds it fresh (the frame-0 seed) and lets the anchor
+ * and segment advance it deterministically. A PNS-free stream is
+ * byte-identical to a sequential decode; the flag marks the rare case
+ * where the segment's noise bands used the seeded generator.
+ */
+function segmentAnchorState(
   bytes: Uint8Array,
   model: AacFileModel,
-  state: AacDecodeState,
-  segmentIndex: number,
-  segmentSize: number,
-): void {
-  const frameStart = segmentIndex * segmentSize
-  const frameCount = Math.min(segmentSize, model.accessUnits.length - frameStart)
+  frameStart: number,
+): { state: AacDecodeState; pnsSeeded: boolean } {
+  const state = initialAacDecodeState()
+  if (frameStart <= 0) return { state, pnsSeeded: false }
+  const unit = model.accessUnits[frameStart - 1]!
   const scratch: DecodeStep[] = []
-  for (let i = 0; i < frameCount; i++) {
-    const unit = model.accessUnits[frameStart + i]!
-    decodeRawDataBlock(bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, scratch)
-    scratch.length = 0
-  }
-}
-
-function ensureStateAfter(
-  bytes: Uint8Array,
-  model: AacFileModel,
-  segmentIndex: number,
-  segmentSize: number,
-): AacDecodeState {
-  if (segmentIndex < 0) return initialAacDecodeState()
-  const cached = model.endStates.get(segmentIndex)
-  if (cached) return cloneAacState(cached)
-
-  let best = -1
-  for (const key of model.endStates.keys()) {
-    if (key < segmentIndex && key > best) best = key
-  }
-  const state = best >= 0 ? cloneAacState(model.endStates.get(best)!) : initialAacDecodeState()
-  for (let si = best + 1; si <= segmentIndex; si++) {
-    advanceSegmentSilently(bytes, model, state, si, segmentSize)
-    model.endStates.set(si, cloneAacState(state))
-  }
-  boundMap(model.endStates, 128)
-  return state
+  const before = state.randomState
+  decodeRawDataBlock(bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, scratch)
+  return { state, pnsSeeded: state.randomState !== before }
 }
 
 /** Decode a segment by index (frameStart = segmentIndex * segmentSize). */
@@ -225,7 +187,9 @@ export function decodeAacSegment(
 ): AacSegmentModel {
   const frameStart = segmentIndex * segmentSize
   const frameCount = Math.max(0, Math.min(segmentSize, model.accessUnits.length - frameStart))
-  const state = ensureStateAfter(bytes, model, segmentIndex - 1, segmentSize)
+  const anchor = segmentAnchorState(bytes, model, frameStart)
+  const state = anchor.state
+  let seekPnsApproximate = frameStart > 0 && anchor.pnsSeeded
   const steps: DecodeStep[] = []
   const frames: AacFrameModel[] = []
   const channels = model.config.channels
@@ -253,12 +217,14 @@ export function decodeAacSegment(
   for (let i = 0; i < frameCount; i++) {
     const unit = model.accessUnits[frameStart + i]!
     const frameStepStart = steps.length
+    const randomBefore = state.randomState
     let decoded
     try {
       decoded = decodeAacFramePcm(bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, steps)
     } catch (error) {
       throw new Error(`AAC frame ${unit.index}: ${error instanceof Error ? error.message : String(error)}`)
     }
+    if (frameStart > 0 && state.randomState !== randomBefore) seekPnsApproximate = true
     const globalStart = (frameStart + i) * frameLength
     const from = Math.max(globalStart, model.trimStart)
     const to = Math.min(globalStart + frameLength, model.trimEnd)
@@ -300,8 +266,6 @@ export function decodeAacSegment(
     })
   }
 
-  model.endStates.set(segmentIndex, cloneAacState(state))
-  boundMap(model.endStates, 128)
   return {
     kind: 'aacSegment',
     index: segmentIndex,
@@ -315,15 +279,16 @@ export function decodeAacSegment(
     sampleRateHz: model.sampleRateHz,
     channels,
     sampleCount,
+    ...(seekPnsApproximate ? { seekPnsApproximate: true } : {}),
   }
 }
 
-/** Open (or reuse) the segment containing `frameIndex`. */
 /** Decode one frame's overlap-add decomposition on demand (the Audio
  *  tab's inspector). The frame's state is reconstructed exactly as the
- *  segment decoder would: the previous segments' cached end state, then
- *  the frames before it inside its own segment. Nothing is stored on the
- *  step log — only the requested frame's traces are returned. */
+ *  segment decoder would: the preceding frame anchors the filterbank
+ *  state, then the frames before it inside its own segment run silently.
+ *  Nothing is stored on the step log — only the requested frame's
+ *  traces are returned. */
 export function decodeAacFrameOverlaps(
   bytes: Uint8Array,
   model: AacFileModel,
@@ -332,10 +297,11 @@ export function decodeAacFrameOverlaps(
 ): AacOverlapTrace[] {
   if (model.accessUnits.length === 0) return []
   const clamped = Math.max(0, Math.min(frameIndex, model.accessUnits.length - 1))
-  const segmentIndex = Math.floor(clamped / Math.max(1, segmentSize))
-  const state = ensureStateAfter(bytes, model, segmentIndex - 1, Math.max(1, segmentSize))
+  const size = Math.max(1, segmentSize)
+  const segmentIndex = Math.floor(clamped / size)
+  const first = segmentIndex * size
+  const state = segmentAnchorState(bytes, model, first).state
   const scratch: DecodeStep[] = []
-  const first = segmentIndex * Math.max(1, segmentSize)
   for (let i = first; i < clamped; i++) {
     const unit = model.accessUnits[i]!
     decodeAacFramePcm(bytes, unit.byteStart, unit.byteEnd, unit.config, state, unit.index, scratch)
@@ -348,6 +314,7 @@ export function decodeAacFrameOverlaps(
   return overlaps
 }
 
+/** Open (or reuse) the segment containing `frameIndex`. */
 export function openAacSegment(
   bytes: Uint8Array,
   model: AacFileModel,

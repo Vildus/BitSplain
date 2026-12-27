@@ -77,10 +77,14 @@ ICS window/grouping, section data, scalefactors (including the noise
 preamble and intensity positions), pulse escape, TNS, M/S + intensity
 stereo, PNS, spectral Huffman tuples with escape magnitudes, the folded
 IMDCT (1024/960) and the exact window/overlap state machine. PCM is
-replayed from `aac:synthesis` steps. Lazy segments cache the filterbank
-overlap and PNS generator state per segment index; there is NO MP3-style
+replayed from `aac:synthesis` steps. A lazy segment seek decodes only the
+preceding frame to restore the filterbank overlap tail, so seek cost is
+independent of the file position (no prefix walk); there is NO MP3-style
 bit reservoir (ADTS buffer fullness is transport metadata, not a
-`main_data_begin`).
+`main_data_begin`). PNS noise is the one cross-frame generator not
+reconstructed at a seek: noise bands use a freshly seeded LCG, the segment
+carries `seekPnsApproximate`, and the sidebar/Audio tab mark it visibly.
+PNS-free streams are byte-exact against a sequential decode at any seek.
 
 Verified against ffmpeg over the generated corpus: mono/stereo/3/4/5-channel
 ADTS, 5.1, forced short blocks, M/S, intensity, PNS, TNS, and 7.1 in MP4;

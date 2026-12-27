@@ -172,6 +172,24 @@ describe('AAC panels', () => {
     expect(scalefactorSymbols()).toEqual([...scalefactorSymbols()].sort((a, b) => a - b))
   })
 
+  it('a PNS-bearing middle seek is visibly marked approximate', async () => {
+    const dir = ensureCorpus('aac-corpus', () => runScript('make-aac-corpus.py'))
+    const bytes = new Uint8Array(readFileSync(join(dir, 'pns-stereo.aac')))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'pns-stereo.aac')
+    fileStore.setAacSegmentSize(4)
+    fileStore.openAacSegmentAt(12)
+    expect(fileStore.activeAacSegment?.index).toBe(3)
+    expect(fileStore.activeAacSegment?.seekPnsApproximate).toBe(true)
+    const sidebar = mount(AacSidebar, { global: { plugins: [pinia] } })
+    const audio = mount(AacAudioPanel, { global: { plugins: [pinia] } })
+    await nextTick()
+    expect(sidebar.find('[data-testid="aac-seek-pns-note"]').text()).toMatch(/PNS noise generator fresh/)
+    expect(audio.find('[data-testid="aac-seek-pns-note"]').text()).toMatch(/Approximate seek/)
+  })
+
   it('a HE-AAC file fails visibly in the sidebar and Audio tab', async () => {
     const dir = ensureCorpus('aac-corpus', () => runScript('make-aac-corpus.py'))
     const bytes = new Uint8Array(readFileSync(join(dir, 'he-aac.aac')))
