@@ -468,12 +468,15 @@ export const useFileStore = defineStore('file', () => {
       // returns to the container scope. A FLAC audio scope (the fLaC
       // sample entry) shows its own decode walk.
       if (activeFlacAudioTrackIndex.value >= 0) {
-        if (activeMediaTrackScope.value?.kind === 'mp3') {
-          return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
+        const scope = activeMediaTrackScope.value
+        if (scope?.kind === 'mp3') {
+          return activeMp3Segment.value ? [...scope.steps, ...activeMp3Segment.value.steps] : scope.steps
         }
-        if (activeMediaTrackScope.value?.kind === 'aac') {
-          const scope = activeMediaTrackScope.value
+        if (scope?.kind === 'aac') {
           return activeAacSegment.value ? [...scope.steps, ...activeAacSegment.value.steps] : scope.steps
+        }
+        if (scope?.kind === 'flac') {
+          return activeFlacSegment.value ? [...scope.steps, ...activeFlacSegment.value.steps] : scope.steps
         }
         return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
       }
@@ -488,14 +491,14 @@ export const useFileStore = defineStore('file', () => {
       if (activeVp8Sample.value) return activeVp8Sample.value
       if (activeVp9Sample.value) return activeVp9Sample.value
       if (activeMediaTrackScope.value) {
-        if (activeMediaTrackScope.value.kind === 'flac') {
-          return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
+        const scope = activeMediaTrackScope.value
+        if (scope.kind === 'flac') {
+          return activeFlacSegment.value ? [...scope.steps, ...activeFlacSegment.value.steps] : scope.steps
         }
-        if (activeMediaTrackScope.value.kind === 'mp3') {
-          return activeMp3Segment.value ? [...m.steps, ...activeMp3Segment.value.steps] : m.steps
+        if (scope.kind === 'mp3') {
+          return activeMp3Segment.value ? [...scope.steps, ...activeMp3Segment.value.steps] : scope.steps
         }
-        if (activeMediaTrackScope.value.kind === 'aac') {
-          const scope = activeMediaTrackScope.value
+        if (scope.kind === 'aac') {
           return activeAacSegment.value ? [...scope.steps, ...activeAacSegment.value.steps] : scope.steps
         }
         return activeOpusScope.value?.steps ?? m.steps
@@ -593,6 +596,11 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
     if (m.kind === '7z') return activeSevenzFolder.value ? [activeSevenzFolder.value] : []
     if (m.kind === 'jpeg') return activeJpegScan.value ? [activeJpegScan.value] : []
+    // A container-hosted FLAC scope (MP4/MKV): the active segment's
+    // frames, exactly like a direct FLAC file. The frame step ranges
+    // are in FLAC-scope coordinates (the scope's metadata steps + the
+    // segment intro), so the timeline must use the scope's own steps.
+    if (scopeModel.value?.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     // A container-hosted MP3 scope (MP4/MKV): the reconstructed frame
     // stream's own blocks, exactly like a direct MP3 file.
     if (scopeModel.value?.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
@@ -928,6 +936,21 @@ export const useFileStore = defineStore('file', () => {
     const m = model.value
     if (m?.kind === 'mp3') return bytes.value
     return activeMediaTrackBytes.value
+  })
+  /**
+   * The byte buffer the CURRENT scope's step anchors index into. Most
+   * scopes read the loaded file directly (a zip inner codec's steps are
+   * rebased to the archive file, MP4/MKV AAC and Opus packets keep
+   * their real container offsets). A container-hosted FLAC/MP3 track
+   * is decoded from a rebuilt native stream ('fLaC' + metadata + frames,
+   * or the concatenated MP3 frames) whose offsets are NOT the outer
+   * container's — panels that display raw bytes must read THIS buffer.
+   */
+  const timelineBytes = computed<Uint8Array | null>(() => {
+    const kind = scopeKind.value
+    if (kind === 'flac') return flacScopeBytes.value
+    if (kind === 'mp3') return mp3ScopeBytes.value
+    return bytes.value
   })
   /** Stable per-container ids (the scope cache's keys must never
    *  collide across files or tracks). */
@@ -2372,6 +2395,7 @@ export const useFileStore = defineStore('file', () => {
     status,
     fileName,
     bytes,
+    timelineBytes,
     model,
     error,
     warning,

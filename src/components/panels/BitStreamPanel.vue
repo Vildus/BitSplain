@@ -11,7 +11,7 @@ import { useTimelineStore } from '@/stores/timeline-store'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const bytes = computed(() => fileStore.bytes ?? new Uint8Array(0))
+const bytes = computed(() => fileStore.timelineBytes ?? new Uint8Array(0))
 
 const currentStep = computed(() => timeline.currentStep)
 
@@ -107,7 +107,9 @@ const scfNoBits = computed(() => {
 const highlight = computed<[number, number]>(() => {
   const step = currentStep.value
   if (!step || !bytes.value.length) return [0, 0]
-  return [Math.floor(step.bitStart / 8), Math.ceil(step.bitEnd / 8)]
+  const start = Math.max(0, Math.min(bytes.value.length, Math.floor(step.bitStart / 8)))
+  const end = Math.max(start, Math.min(bytes.value.length, Math.ceil(step.bitEnd / 8)))
+  return [start, end]
 })
 
 /**
@@ -139,7 +141,7 @@ const localColors = computed(
           </template>
           <template v-else>
             the exact bits the current step consumes, in
-            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : scopeKind === 'aac' ? 'the AAC bitstream, MSB first' : scopeKind === 'mp4' ? 'the box stream, big-endian and byte-aligned' : "DEFLATE's read order" }}
+            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'flac' ? 'the FLAC bitstream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : scopeKind === 'aac' ? 'the AAC bitstream, MSB first' : scopeKind === 'mp4' ? 'the box stream, big-endian and byte-aligned' : "DEFLATE's read order" }}
           </template>
         </span>
         <span
@@ -193,6 +195,7 @@ const localColors = computed(
         :bytes="bytes"
         :highlight-start="highlight[0]"
         :highlight-end="highlight[1]"
+        :follow-key="timeline.current"
       />
     </section>
   </div>

@@ -857,6 +857,20 @@ decision like these is made, append it here AND tell the user (§1.8).
     state, then the mode-change reset runs before the main frame
     (SILK→CELT resets before its redundant frame); a forced-mode
     libopus fixture exercises both directions.
+  - **Container-hosted FLAC/MP3 scopes index their OWN source bytes
+    and container steps (the bit-stream desync hunt):** the rebuilt
+    native stream (`activeMediaTrackBytes`) is what FLAC/MP3 segment
+    step anchors index, NOT the outer MKV/MP4 file. `timelineBytes` is
+    the current scope's byte source (`flacScopeBytes`/`mp3ScopeBytes`,
+    else the loaded `bytes`; zip inner steps are already rebased to
+    the archive file and AAC/Opus/video steps keep real container
+    offsets). Panels that display raw bytes (BitStreamPanel → BitStream
+    + HexView) MUST read `timelineBytes`, never `bytes`. The scope's
+    timeline is `[...scope.steps, ...segment.steps]` — the scope model's
+    own metadata steps, never the hosting container's — so frame/block
+    `stepStart` ranges line up; `scopeBlocks` exposes the active
+    FLAC/MP3 segment's frames for container-hosted scopes just like
+    direct files.
   - **AAC-LC transport/config scope (the AAC epic):** AAC-LC is the
     only decoded audio object type; ADTS, MP4 `mp4a` and Matroska
     `A_AAC` share ONE `AacFileModel` over access units at their
@@ -1308,6 +1322,16 @@ decision like these is made, append it here AND tell the user (§1.8).
   error naming the exact chunk/filter/method (PPMd, Deflate64, BCJ2,
   SOF3, VP8-lossy before it was built, CABAC before S5…). Scope limits
   are documented in TODO.md, kept per format.
+- **HexView's virtualized spacer is height-capped:** browsers clamp a
+  scroll container's content height (Chromium ~33.5M px, Firefox
+  ~17.9M px), so a large file's `totalRows * 20px` silently becomes
+  unreachable past ~26.8 MiB and `followHighlight`'s scrollTop jump
+  clamps with no highlighted row on screen. `HexView` caps the spacer
+  at 15M px and maps scrollTop proportionally onto the row range
+  (fractional top row keeps scrolling smooth), keeping exact
+  row-per-pixel layout below the cap; `BitStreamPanel` passes
+  `timeline.current` as `followKey` so a timeline move re-follows even
+  when the byte offset is unchanged after a manual scroll.
 - **Performance:** PixelCanvas composes once per progress with dirty-rect
   blits; the op-count regression test in
   `tests/components/ImagePanel.spec.ts` fails if per-pixel painting
