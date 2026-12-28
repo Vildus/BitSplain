@@ -348,7 +348,7 @@ The rules that were violated and must not be again:
 | A stream-defined codebook/setup view | `VorbisBlocksPanel.vue` + `VorbisCodebookView.vue` | the AAC frame-detail treatment: packet header/config, a "decoding now" stage label, a fixed code-table + stage-context row and the Huffman tree full width below; there is NO manual codebook selector or auto button — `vorbisCodebookUseAt` follows the floor/residue read under the timeline and highlights its path and row; raw floor posts and other no-code steps keep the last book dimmed with an explicit reason, and fixed slots + internal-only row scrolling keep step changes from moving the page; floor/residue/mapping/mode cards live only in the no-packet setup state; VQ vector meanings come from `codebookValues` |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
-| An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3 outline previous/current frames instead of tinting the scope |
+| An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3/Vorbis outline previous/current frames/packets instead of tinting the scope |
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline |
 | VP9 image/modes/DCT/EC/motion/playback | `Vp9VideoPanel.vue`, `Vp9ModesPanel.vue`, `Vp9DctPanel.vue`, `Vp9EcPanel.vue`, `Vp9MotionPanel.vue`, `Vp9PlaybackPanel.vue` | VP9's own 8×8-MI / partition-tree model (never VP8's 16×16 types); profile-0 scope state is vp9-prefixed in the store; generated tables/transforms from pinned libvpx; token bools re-derived on demand by a single-block replay |
@@ -610,15 +610,15 @@ decision like these is made, append it here AND tell the user (§1.8).
   old "not unfolded here yet" line is gone.
 
 - **The MDCT overlap inspector is shared, on-demand, and honest about
-  its domain:** AAC, MP3 and Opus all mix the previous frame/packet's
-  tail into the current output, and the Audio tab's `overlap` toggle
-  opens the same `MdctOverlapInspector` for all three — previous tail
-  (A), current head (B), and the mixed output (A+B), with bands for the
-  left-context region and the genuine windowed-overlap region. The
-  lanes are CONTRIBUTIONS (windowed A + windowed B = mixed exactly),
-  not redrawings of raw waveform. Traces are computed on demand for
-  the open frame/packet by replaying its decode — never stored as
-  per-step arrays (the step-log diet):
+  its domain:** AAC, MP3, Opus and Vorbis all mix the previous
+  frame/packet's tail into the current output, and the Audio tab's
+  `overlap` toggle opens the same `MdctOverlapInspector` for all four —
+  previous tail (A), current head (B), and the mixed output (A+B), with
+  bands for the left-context region and the genuine windowed-overlap
+  region. The lanes are CONTRIBUTIONS (windowed A + windowed B = mixed
+  exactly), not redrawings of raw waveform. Traces are computed on
+  demand for the open frame/packet by replaying its decode — never
+  stored as per-step arrays (the step-log diet):
   - AAC runs a second, saved-tail-free synthesis through the linear
     filterbank and subtracts it (previous = actual − current), so the
     decomposition is exact for long, short and transition windows.
@@ -640,6 +640,22 @@ decision like these is made, append it here AND tell the user (§1.8).
     windowed contributions alongside the raw tail/head. Its waveform
     paints PER FRAME (CELT packets can carry several frames), matching
     AAC/MP3's per-synthesis-step progressive fill.
+  - Vorbis uses the packet's ALREADY-WINDOWED IMDCT outputs directly:
+    `vorbisOverlapSample` is the same helper the PCM mixer uses, so
+    A + B is the exact float mix and int16(mixed) equals the packet's
+    PCM (pinned across the corpus and a Matroska track). Region bands
+    come from `vorbisWindow` SUPPORT, never sample magnitudes — a
+    silent packet is still overlapped. Long/short transitions are
+    asymmetric: long→short leaves a left-context region before the
+    current short head starts (448 of 576 samples), short→long's
+    previous tail only spans the 128-sample overlap; both are pinned
+    with synthetic window tests through `vorbisOverlapRegion`. The
+    trace re-decodes the selected packet plus ONE preceding audio
+    packet on demand, so segment seeks keep the exact left overlap
+    and no arrays enter the step log. The waveform outlines the
+    previous/current packets only when they are present in the open
+    segment, and the first packet's no-PCM priming role is stated
+    instead of drawing an empty canvas.
   Non-adjacent Opus segment seeks start from a FRESH `CeltStreamState`
   (the old clone leaked the last decoded segment's overlap tail into
   the first packet, contradicting the `approximate` badge); adjacent
@@ -927,9 +943,12 @@ decision like these is made, append it here AND tell the user (§1.8).
     final IMDCT input. The Audio tab uses the MP3/AAC three-mode
     waveform renderer (envelope/polyline/sample stems, full-height
     playhead, overview, follow playback) and the sidebar carries the
-    MP3/AAC-style packet scrubber plus packets/segment selector. Vorbis
-    has no overlap inspector yet (unlike AAC/MP3/Opus); do not add a
-    button without an exact trace.
+    MP3/AAC-style packet scrubber plus packets/segment selector. Its
+    Audio tab's `overlap` toggle opens the shared three-lane inspector
+    for the packet under the cursor, with the exact windowed tail/head
+    contributions, block-size-aware region bands and previous/current
+    packet outlines; the trace is re-derived on demand and never stored
+    per step.
     Vorbis packet EOP is nominal after the mode/window header: floor
     EOP zeroes every channel and skips residue/coupling, residue EOP
     keeps the vectors decoded so far, and reserved packet types are

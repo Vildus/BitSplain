@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 
 import {
   clampView,
@@ -12,6 +12,13 @@ import {
 } from '@/lib/flac/waveform-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import {
+  decodeVorbisPacketOverlaps,
+  type VorbisOverlapTrace,
+  type VorbisPcmPacket,
+} from '@/lib/vorbis/decode-pcm'
+import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
+import MdctOverlapInspector from './MdctOverlapInspector.vue'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
@@ -41,6 +48,122 @@ const view = ref<WaveView>({ start: 0, visible: 1 })
 const viewInitialized = ref(false)
 const renderMode = ref<'envelope' | 'polyline' | 'samples'>('envelope')
 
+// ---- MDCT overlap inspector -------------------------------------------
+const showOverlap = ref(false)
+const overlapError = ref('')
+const overlapCache = new Map<number, VorbisOverlapTrace[]>()
+
+/** Container-hosted Vorbis prepends its scope steps to the packet
+ *  timeline; direct Ogg segment steps already include their intro. */
+const stepBase = computed(() => {
+  if (fileStore.model?.kind !== 'mkv' && fileStore.model?.kind !== 'mp4') return 0
+  return fileStore.scopeModel?.kind === 'vorbis' ? fileStore.scopeModel.steps.length : 0
+})
+
+/** The packet whose own decode steps contain the timeline cursor. */
+const overlapPacket = computed<VorbisPcmPacket | null>(() => {
+  const seg = segment.value
+  if (!seg || !scopeOpen.value) return null
+  const at = timeline.current - stepBase.value
+  return seg.packets.find((packet) => at >= packet.stepStart && at < packet.stepEnd) ?? null
+})
+
+/** The previous AUDIO packet when it lives in the same segment, for the
+ *  waveform outline. A segment's first packet still has its exact left
+ *  overlap, but its predecessor is not part of this waveform. */
+const previousOverlapPacket = computed<VorbisPcmPacket | null>(() => {
+  const current = overlapPacket.value
+  if (!current || current.audioIndex === 0) return null
+  return (
+    segment.value?.packets.find((packet) => packet.audioIndex === current.audioIndex - 1) ?? null
+  )
+})
+
+function overlapTraceNote(trace: VorbisOverlapTrace): string {
+  const previous =
+    trace.previousAudioIndex === null
+      ? 'stream start — no previous packet'
+      : `previous packet #${trace.previousAudioIndex} (${trace.previousBlockSize}-sample ${
+          trace.previousLongBlock ? 'long' : 'short'
+        } block)`
+  const flags = trace.longBlock
+    ? `; window flags previous=${trace.previousWindowFlag ? 'long' : 'short'}, next=${
+        trace.nextWindowFlag ? 'long' : 'short'
+      }`
+    : ''
+  return `${previous}; current packet #${trace.audioIndex} (${trace.blockSize}-sample ${
+    trace.longBlock ? 'long' : 'short'
+  } block${flags}). A is the previous packet's windowed tail, B is this packet's windowed head.`
+}
+
+const overlapData = computed<VorbisOverlapTrace[]>(() => {
+  const m = model.value
+  const packet = overlapPacket.value
+  if (!m || !packet) return []
+  const cached = overlapCache.get(packet.audioIndex)
+  if (cached) {
+    overlapError.value = ''
+    return cached
+  }
+  try {
+    const traces = decodeVorbisPacketOverlaps(toRaw(m), toRaw(packet))
+    overlapError.value = ''
+    overlapCache.set(packet.audioIndex, traces)
+    return traces
+  } catch (error) {
+    overlapError.value = error instanceof Error ? error.message : String(error)
+    return []
+  }
+})
+
+const overlapTraces = computed<OverlapLaneTrace[]>(() => {
+  const rate = model.value?.sampleRateHz
+  return overlapData.value.map((trace) => ({
+    label: `ch ${trace.channel} · ${trace.blockSize} ${trace.longBlock ? 'long' : 'short'}`,
+    previous: trace.previous,
+    current: trace.current,
+    mixed: trace.mixed,
+    sampleRate: rate,
+    leftContextStart: trace.leftContextStart,
+    leftContextEnd: trace.leftContextEnd,
+    overlapStart: trace.overlapStart,
+    overlapEnd: trace.overlapEnd,
+    note: overlapTraceNote(trace),
+  }))
+})
+
+const overlapNote = computed(() => {
+  const seg = segment.value
+  const packet = overlapPacket.value
+  if (!seg || !packet) return ''
+  if (packet.audioIndex === 0) {
+    return 'The first audio packet primes the overlap and returns no PCM; packet #1 is the first with output.'
+  }
+  const trace = overlapData.value[0]
+  const hop = trace
+    ? `hop = (${trace.previousBlockSize} + ${trace.blockSize}) / 4 = ${trace.hop.toLocaleString()} samples${
+        trace.samplesPerChannel !== trace.hop
+          ? `; ${trace.samplesPerChannel.toLocaleString()} presented samples remain after the container trim`
+          : ''
+      }`
+    : ''
+  if (packet.audioIndex === seg.packetStart) {
+    return `Segment seek decodes the preceding packet silently, so this packet keeps its exact left overlap — Vorbis has no other cross-packet entropy state.${hop ? ` ${hop}.` : ''}`
+  }
+  return hop ? `${hop}. The lanes are the exact float contributions before int16 conversion.` : ''
+})
+
+const overlapEmptyText = computed(() => {
+  const packet = overlapPacket.value
+  if (!packet) return 'Open a packet’s decode steps to inspect its MDCT overlap.'
+  if (packet.samplesPerChannel === 0) {
+    return packet.audioIndex === 0
+      ? 'This priming packet produces no PCM; its windowed tail becomes the left overlap of the next packet.'
+      : 'The container trim leaves this packet with no presented PCM; its windowed tail still feeds the next packet.'
+  }
+  return 'No MDCT overlap trace for this packet.'
+})
+
 watch(
   sampleCount,
   (count) => {
@@ -55,6 +178,8 @@ watch(segment, () => {
   view.value = fitView(sampleCount.value)
   playheadSample.value = 0
   hovered.value = null
+  overlapCache.clear()
+  overlapError.value = ''
   stopPlayback()
 })
 
@@ -186,6 +311,49 @@ function formatTime(sample: number): string {
 // ---- painting: the same three-mode renderer as AAC/MP3 -------------------
 let paintFrame: number | null = null
 
+/** Outline the packets whose overlap is being inspected. Vorbis packets
+ *  are short and may sit at different block sizes, so both outlines can
+ *  be visible at once without tinting the whole scope. */
+function drawOverlapOutlines(
+  ctx: CanvasRenderingContext2D,
+  v: WaveView,
+  cssW: number,
+  laneTop: (c: number) => number,
+  laneHeight: number,
+): void {
+  if (!showOverlap.value) return
+  const seg = segment.value
+  const ch = channels.value
+  if (!seg || ch === 0) return
+  const outline = (
+    packet: VorbisPcmPacket | null,
+    color: string,
+    label: string,
+  ): void => {
+    if (!packet) return
+    const from = packet.sampleOffset - seg.sampleOffset
+    const to = from + packet.samplesPerChannel
+    if (to <= from) return
+    const x0 = pixelOfSample(v, from, cssW)
+    const x1 = pixelOfSample(v, to, cssW)
+    if (x1 < 0 || x0 > cssW) return
+    ctx.strokeStyle = color
+    ctx.fillStyle = color
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([])
+    ctx.strokeRect(
+      x0 + 0.5,
+      laneTop(0) + 0.5,
+      Math.max(2, x1 - x0) - 1,
+      laneHeight * ch - 1,
+    )
+    ctx.font = '9px ui-monospace, monospace'
+    ctx.fillText(label, x0 + 4, laneTop(0) + 11)
+  }
+  outline(previousOverlapPacket.value, 'rgba(245, 158, 11, 0.9)', 'previous')
+  outline(overlapPacket.value, 'rgba(56, 189, 248, 0.95)', 'current')
+}
+
 function paint(): void {
   paintFrame = null
   const canvas = canvasRef.value
@@ -238,6 +406,7 @@ function paint(): void {
     }
   }
 
+  drawOverlapOutlines(ctx, v, cssW, laneTop, laneHeight)
   paintOverview()
   drawPlayhead()
 }
@@ -404,7 +573,7 @@ function requestPaint(): void {
   if (paintFrame !== null) return
   paintFrame = requestAnimationFrame(paint)
 }
-watch([() => timeline.current, segment, decodedSamples, view], () => {
+watch([() => timeline.current, segment, decodedSamples, view, showOverlap], () => {
   requestPaint()
   requestPlayhead()
 })
@@ -623,6 +792,8 @@ onBeforeUnmount(() => {
         :data-view-start="view.start"
         :data-view-visible="view.visible"
         :data-render-mode="renderMode"
+        :data-overlap-current="overlapPacket?.audioIndex ?? null"
+        :data-overlap-previous="previousOverlapPacket?.audioIndex ?? null"
         class="absolute inset-0 h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
         @wheel="onWheel"
         @pointerdown="onPointerDown"
@@ -666,6 +837,18 @@ onBeforeUnmount(() => {
         class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"
         @click="zoomFit()"
       >fit</button>
+      <button
+        type="button"
+        data-testid="vorbis-overlap-toggle"
+        class="rounded border px-2 py-1 text-xs font-medium transition-colors"
+        :class="showOverlap
+          ? 'border-sky-400 bg-sky-600 text-white'
+          : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+        title="Outline the previous/current packets and show the exact windowed overlap decomposition"
+        @click="showOverlap = !showOverlap"
+      >
+        overlap
+      </button>
       <label class="ml-2 flex items-center gap-1 text-[10px] text-slate-500">
         <input v-model="followAudio" data-testid="follow-audio-checkbox" type="checkbox" class="accent-sky-500" />
         follow playback
@@ -682,6 +865,15 @@ onBeforeUnmount(() => {
       @pointerdown="overviewDragStart"
       @pointermove="overviewDragMove"
       @pointerup="overviewDrag = false"
+    />
+
+    <MdctOverlapInspector
+      v-if="showOverlap"
+      :traces="overlapTraces"
+      :note="overlapNote"
+      :error="overlapError"
+      :empty-text="overlapEmptyText"
+      testid="vorbis-overlap-inspector"
     />
   </div>
   <div v-else class="p-4 text-xs text-slate-500">

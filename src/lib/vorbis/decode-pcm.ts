@@ -207,8 +207,206 @@ function toInt16(sample: number): number {
   return Math.max(-32768, Math.min(32767, rounded))
 }
 
-function packetWindowed(packet: VorbisDecodedPacket): Float64Array[] {
-  return packet.channels.map((c) => c.windowed)
+/** The exact overlap formula, shared by the PCM renderer and the
+ *  inspector: `out[0]` is the previous packet's windowed contribution,
+ *  `out[1]` is the current packet's. `hop` is the centre-to-centre
+ *  distance; the current head starts at `blockSize/2 − hop` and the
+ *  previous tail at `previousBlockSize/2`. */
+function vorbisOverlapSample(
+  out: Float64Array,
+  previous: VorbisDecodedPacket | null,
+  current: VorbisDecodedPacket,
+  channel: number,
+  previousBlockSize: number,
+  hop: number,
+  t: number,
+): void {
+  const pi = previousBlockSize / 2 + t
+  const ci = current.blockSize / 2 - hop + t
+  const previousWindowed = previous?.channels[channel]?.windowed
+  out[0] =
+    previousWindowed && pi >= 0 && pi < previousBlockSize ? previousWindowed[pi]! : 0
+  out[1] = ci >= 0 && ci < current.blockSize ? current.channels[channel]!.windowed[ci]! : 0
+}
+
+/** One channel's overlap-add decomposition for a decoded packet. */
+export interface VorbisOverlapTrace {
+  /** 0-based audio-packet position in the stream. */
+  audioIndex: number
+  /** Transport packet index (headers included in native Ogg). */
+  packetIndex: number
+  /** The previous AUDIO packet, or null for the priming packet. */
+  previousAudioIndex: number | null
+  previousPacketIndex: number | null
+  channel: number
+  blockSize: number
+  previousBlockSize: number
+  longBlock: boolean
+  previousLongBlock: boolean | null
+  previousWindowFlag?: boolean
+  nextWindowFlag?: boolean
+  /** Centre-to-centre hop: (previousBlockSize + blockSize) / 4. */
+  hop: number
+  /** Presented samples per channel (may be shorter than hop at the
+   *  container's final trim). */
+  samplesPerChannel: number
+  /** Region where the previous tail is present at all (window support). */
+  leftContextStart: number
+  leftContextEnd: number
+  /** Region where both packets' windows are present together. */
+  overlapStart: number
+  overlapEnd: number
+  previous: Float64Array
+  current: Float64Array
+  mixed: Float64Array
+}
+
+/** The nonzero support of a Vorbis window. Region shading must follow
+ *  window support, never sample magnitudes — a silent packet is still
+ *  overlapped. */
+function windowSupport(window: Float64Array): { start: number; end: number } {
+  let start = 0
+  while (start < window.length && window[start] === 0) start++
+  let end = window.length
+  while (end > start && window[end - 1] === 0) end--
+  return { start, end }
+}
+
+export interface VorbisOverlapRegion {
+  /** Samples where the previous tail is present at all. */
+  leftContextStart: number
+  leftContextEnd: number
+  /** Samples where both windows are present together. */
+  overlapStart: number
+  overlapEnd: number
+}
+
+/** The overlap regions for one previous/current window pair. The
+ *  indices are packet-output sample positions (0..samples). */
+export function vorbisOverlapRegion(
+  previousWindow: Float64Array | null,
+  previousBlockSize: number,
+  currentWindow: Float64Array,
+  currentBlockSize: number,
+  hop: number,
+  samples: number,
+): VorbisOverlapRegion {
+  const currentSupport = windowSupport(currentWindow)
+  const previousSupport = previousWindow ? windowSupport(previousWindow) : null
+  let leftContextStart = -1
+  let leftContextEnd = 0
+  let overlapStart = -1
+  let overlapEnd = 0
+  for (let t = 0; t < samples; t++) {
+    const pi = previousBlockSize / 2 + t
+    const ci = currentBlockSize / 2 - hop + t
+    const previousPresent =
+      previousSupport !== null && pi >= previousSupport.start && pi < previousSupport.end
+    const currentPresent = ci >= currentSupport.start && ci < currentSupport.end
+    if (previousPresent) {
+      if (leftContextStart < 0) leftContextStart = t
+      leftContextEnd = t + 1
+    }
+    if (previousPresent && currentPresent) {
+      if (overlapStart < 0) overlapStart = t
+      overlapEnd = t + 1
+    }
+  }
+  return {
+    leftContextStart: Math.max(0, leftContextStart),
+    leftContextEnd,
+    overlapStart: Math.max(0, overlapStart),
+    overlapEnd,
+  }
+}
+
+/**
+ * Re-decode one packet and its one-packet overlap anchor, then expose
+ * the exact windowed contributions the PCM mixer adds. Computed on
+ * demand: no overlap arrays are stored in the step log or the packet
+ * model. `packet.samplesPerChannel` keeps the lanes aligned with the
+ * presented PCM (including final-packet granule trimming).
+ */
+export function decodeVorbisPacketOverlaps(
+  model: VorbisFileModel,
+  packet: VorbisPcmPacket,
+): VorbisOverlapTrace[] {
+  const timing = timingOf(model)
+  const audioIndex = packet.audioIndex
+  if (audioIndex < 0 || audioIndex >= model.audioPackets.length) return []
+  if (!timing.isAudio[audioIndex]) return []
+
+  let previousAudioIndex: number | null = null
+  for (let i = audioIndex - 1; i >= 0; i--) {
+    if (timing.isAudio[i]) {
+      previousAudioIndex = i
+      break
+    }
+  }
+
+  const currentInfo = model.audioPackets[audioIndex]!
+  const current = decodeVorbisPacket(model.setup, model.identification, currentInfo.source, false)
+  const previous =
+    previousAudioIndex === null
+      ? null
+      : decodeVorbisPacket(
+          model.setup,
+          model.identification,
+          model.audioPackets[previousAudioIndex]!.source,
+          false,
+        )
+  const previousBlockSize = previous?.blockSize ?? 0
+  const hop = previous ? (previousBlockSize + current.blockSize) / 4 : 0
+  const samples = Math.max(0, Math.min(packet.samplesPerChannel, hop))
+  // The first audio packet primes the overlap and emits no PCM; there
+  // are no lanes to draw until the next packet produces output.
+  if (samples === 0) return []
+  // Region shading follows window support, not audio magnitudes.
+  const region = vorbisOverlapRegion(
+    previous?.window ?? null,
+    previousBlockSize,
+    current.window,
+    current.blockSize,
+    hop,
+    samples,
+  )
+
+  const traces: VorbisOverlapTrace[] = []
+  const terms = new Float64Array(2)
+  for (let channel = 0; channel < current.channels.length; channel++) {
+    const previousLane = new Float64Array(samples)
+    const currentLane = new Float64Array(samples)
+    const mixed = new Float64Array(samples)
+    for (let t = 0; t < samples; t++) {
+      vorbisOverlapSample(terms, previous, current, channel, previousBlockSize, hop, t)
+      previousLane[t] = terms[0]!
+      currentLane[t] = terms[1]!
+      mixed[t] = terms[0]! + terms[1]!
+    }
+    traces.push({
+      audioIndex,
+      packetIndex: current.packetIndex,
+      previousAudioIndex,
+      previousPacketIndex: previous?.packetIndex ?? null,
+      channel,
+      blockSize: current.blockSize,
+      previousBlockSize,
+      longBlock: current.longBlock,
+      previousLongBlock: previous?.longBlock ?? null,
+      previousWindowFlag: current.previousWindowFlag,
+      nextWindowFlag: current.nextWindowFlag,
+      hop,
+      samplesPerChannel: samples,
+      leftContextStart: region.leftContextStart,
+      leftContextEnd: region.leftContextEnd,
+      overlapStart: region.overlapStart,
+      overlapEnd: region.overlapEnd,
+      previous: previousLane,
+      current: currentLane,
+      mixed,
+    })
+  }
+  return traces
 }
 
 export function decodeVorbisSegment(
@@ -262,17 +460,12 @@ export function decodeVorbisSegment(
     const samples = Math.max(0, Math.min(hop, totalSamples - globalSample))
     const pcm = new Int16Array(samples * channels)
     if (samples > 0) {
-      const prevWindowed = previous ? packetWindowed(previous) : []
       const prevN = previous?.blockSize ?? 0
+      const terms = new Float64Array(2)
       for (let c = 0; c < channels; c++) {
-        const current = decoded.channels[c]!.windowed
-        const prev = prevWindowed[c]!
         for (let t = 0; t < samples; t++) {
-          const pi = prevN / 2 + t
-          const ci = decoded.blockSize / 2 - hop + t
-          const a = previous && prev && pi < prevN ? prev[pi]! : 0
-          const b = ci >= 0 && ci < decoded.blockSize ? current[ci]! : 0
-          pcm[t * channels + c] = toInt16(a + b)
+          vorbisOverlapSample(terms, previous, decoded, c, prevN, hop, t)
+          pcm[t * channels + c] = toInt16(terms[0]! + terms[1]!)
         }
       }
     }

@@ -191,6 +191,48 @@ describe('Vorbis panels', () => {
     expect(wrapper.find('[data-testid="follow-audio-checkbox"]').exists()).toBe(true)
   })
 
+  it('the Audio tab opens the exact overlap inspector for the packet under the cursor', async () => {
+    const { pinia, timeline } = setup()
+    const synthesisIndex = timeline.steps.findIndex(
+      (step) => step.type === 'vorbis:synthesis' && step.samplesPerChannel > 0,
+    )
+    expect(synthesisIndex).toBeGreaterThanOrEqual(0)
+    timeline.goTo(synthesisIndex)
+    const wrapper = mount(VorbisAudioPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="vorbis-overlap-toggle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="vorbis-overlap-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector-canvas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector"]').text()).toContain('hop =')
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector"]').text()).toContain(
+      'exact float contributions',
+    )
+    const waveform = wrapper.find('[data-testid="waveform-canvas"]')
+    expect(Number(waveform.attributes('data-overlap-current'))).toBeGreaterThan(0)
+    expect(waveform.attributes('data-overlap-previous')).toBeDefined()
+  })
+
+  it('the overlap inspector explains the first packet’s priming role', async () => {
+    const { pinia, timeline } = setup()
+    const firstSynthesis = timeline.steps.findIndex((step) => step.type === 'vorbis:synthesis')
+    expect(firstSynthesis).toBeGreaterThanOrEqual(0)
+    timeline.goTo(firstSynthesis)
+    const wrapper = mount(VorbisAudioPanel, { global: { plugins: [pinia] } })
+    await wrapper.find('[data-testid="vorbis-overlap-toggle"]').trigger('click')
+    await flushPromises()
+
+    const inspector = wrapper.find('[data-testid="vorbis-overlap-inspector"]')
+    expect(inspector.exists()).toBe(true)
+    expect(inspector.text()).toContain('first audio packet primes the overlap')
+    expect(inspector.text()).toContain('This priming packet produces no PCM')
+    expect(wrapper.find('[data-testid="vorbis-overlap-inspector-canvas"]').exists()).toBe(false)
+  })
+
   it('the Audio tab counts the final packet at the end of the timeline', async () => {
     const { pinia, fileStore, timeline } = setup()
     const wrapper = mount(VorbisAudioPanel, { global: { plugins: [pinia] } })

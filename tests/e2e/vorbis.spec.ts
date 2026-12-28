@@ -168,7 +168,56 @@ test.describe('Ogg Vorbis', () => {
     await expect(page.getByTestId('hex-view')).toBeVisible()
   })
 
-  test('Blocks & Codes keeps its geometry across codebook and no-code steps', async ({ page }) => {
+  test('the Audio tab shows the exact MDCT overlap decomposition', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('sample-vorbis-tone').click()
+  await page.getByTestId('tab-audio').click()
+  await goToStep(page, "s?.type === 'vorbis:synthesis' && s.samplesPerChannel > 0")
+
+  const waveform = page.getByTestId('waveform-canvas')
+  await expect(waveform).toHaveAttribute('data-overlap-current', /^[1-9]\d*$/)
+  await expect(waveform).toHaveAttribute('data-overlap-previous', '0')
+  await expect(page.getByTestId('vorbis-overlap-inspector')).toHaveCount(0)
+
+  await page.getByTestId('vorbis-overlap-toggle').click()
+  await expect(page.getByTestId('vorbis-overlap-inspector')).toBeVisible()
+  await expect(page.getByTestId('vorbis-overlap-inspector-canvas')).toBeVisible()
+  await expect(page.getByTestId('vorbis-overlap-inspector')).toContainText('hop =')
+  await expect(page.getByTestId('vorbis-overlap-inspector')).toContainText(
+    'exact float contributions',
+  )
+  await page.waitForTimeout(150)
+
+  // The three lanes are actually painted: amber previous tail, sky
+  // current head, emerald mixed output.
+  const ink = await page.evaluate(() => {
+    const canvas = document.querySelector(
+      '[data-testid="vorbis-overlap-inspector-canvas"]',
+    ) as HTMLCanvasElement
+    const ctx = canvas.getContext('2d')!
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    let amber = 0
+    let sky = 0
+    let emerald = 0
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i]!
+      const g = data[i + 1]!
+      const b = data[i + 2]!
+      if (r > 180 && g > 100 && g < 210 && b < 90) amber++
+      else if (b > 150 && g > 90 && r < 100) sky++
+      else if (g > 140 && r < 110 && b > 80 && b < 180) emerald++
+    }
+    return { amber, sky, emerald }
+  })
+  expect(ink.amber).toBeGreaterThan(20)
+  expect(ink.sky).toBeGreaterThan(20)
+  expect(ink.emerald).toBeGreaterThan(20)
+
+  await page.getByTestId('vorbis-overlap-toggle').click()
+  await expect(page.getByTestId('vorbis-overlap-inspector')).toHaveCount(0)
+})
+
+test('Blocks & Codes keeps its geometry across codebook and no-code steps', async ({ page }) => {
   await page.goto('/')
   await page.getByTestId('sample-vorbis-tone').click()
   await page.getByTestId('tab-blocks').click()

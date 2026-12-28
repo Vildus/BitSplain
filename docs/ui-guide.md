@@ -126,13 +126,14 @@ The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
 `main_data_begin`, and strips showing exactly which earlier bytes each frame
 borrowed.
 
-The **overlap inspector** (the Audio tab's `overlap` toggle on AAC, MP3 and
-Opus) opens the MDCT overlap-add that every one of those codecs performs
-between adjacent frames. Three lanes show the previous frame's windowed
-contribution (A), the current frame's contribution (B), and the mixed output
-(A+B), with bands for the left-context region and the genuine windowed-overlap
-region. The traces are computed on demand for the open frame/packet by
-replaying its decode, so the step log carries no extra per-frame arrays.
+The **overlap inspector** (the Audio tab's `overlap` toggle on AAC, MP3,
+Opus and Vorbis) opens the MDCT overlap-add that every one of those codecs
+performs between adjacent frames/packets. Three lanes show the previous
+frame's windowed contribution (A), the current frame's contribution (B), and
+the mixed output (A+B), with bands for the left-context region and the genuine
+windowed-overlap region. The traces are computed on demand for the open
+frame/packet by replaying its decode, so the step log carries no extra
+per-frame arrays.
 
 - AAC derives the previous share with a second, saved-tail-free synthesis
   (the filterbank is linear). The waveform outlines the previous frame
@@ -154,6 +155,15 @@ replaying its decode, so the step log carries no extra per-frame arrays.
   from a fresh state, so its first packet's previous-tail lane is honestly
   zero (and the inspector says so). CELT packets paint the waveform frame by
   frame as each frame's PCM synthesis lands.
+- Vorbis uses the packet's already-windowed IMDCT outputs directly through
+  the same per-sample helper as the PCM mixer, so A + B is the exact float
+  mix and converting it to int16 gives the packet's PCM. The region bands
+  follow `vorbisWindow` support, not sample magnitudes: long→short leaves a
+  left-context region before the short head starts, while short→long's
+  previous tail only spans the genuine overlap. The selected packet and one
+  preceding audio packet are re-decoded on demand, so seeks stay exact and no
+  trace arrays enter the step log. The first audio packet is identified as
+  the no-PCM primer instead of showing an empty canvas.
 
 ## Video views
 

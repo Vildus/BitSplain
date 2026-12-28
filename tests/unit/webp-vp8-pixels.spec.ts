@@ -85,7 +85,9 @@ function readPam(name: string): Uint8Array {
   const all = readFileSync(join(dir, name.replace('.webp', '.pam')))
   const head = all.toString('latin1')
   const end = head.indexOf('ENDHDR\n') + 'ENDHDR\n'.length
-  return new Uint8Array(all.buffer, all.byteOffset + end)
+  // The file's remaining bytes, not the rest of Node's (possibly
+  // pooled/larger) underlying ArrayBuffer.
+  return new Uint8Array(all.buffer, all.byteOffset + end, all.byteLength - end)
 }
 
 const FIXTURES = readdirSync(dir).filter((n) => n.endsWith('.webp')).sort()

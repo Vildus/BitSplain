@@ -27,8 +27,15 @@ AAC frame-detail treatment: a fixed code-table | stage-context row, a
 full-width tree, and automatic codebook following with no manual
 selector; the floor/residue/mapping/mode cards live in the no-packet
 setup state), plus Bit stream (LSB first). The sidebar uses the MP3/AAC
-packet-scrubber selector. There is no separate Setup tab and no Vorbis
-overlap inspector yet.
+packet-scrubber selector. The Audio tab's `overlap` toggle opens the
+shared three-lane inspector for the packet under the cursor: the exact
+previous/current windowed contributions (the same helper the PCM mixer
+uses), block-size-aware region bands derived from window support, and
+previous/current packet outlines. Traces are re-decoded on demand from
+the selected packet plus one preceding audio packet — never stored per
+step — so segment seeks keep the exact left overlap, and the first
+packet's no-PCM priming role is stated explicitly. There is no separate
+Setup tab.
 Matroska CodecPrivate uses the same Xiph-lacing helper as
 Matroska block lacing; the old one-byte Xiph size bug and the Ogg
 page-spanning packet bug were fixed as prerequisites. Matroska's
