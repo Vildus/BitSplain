@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import VorbisSidebar from '@/components/VorbisSidebar.vue'
-import VorbisSetupPanel from '@/components/panels/VorbisSetupPanel.vue'
+import VorbisBlocksPanel from '@/components/VorbisBlocksPanel.vue'
 import VorbisSpectrumPanel from '@/components/panels/VorbisSpectrumPanel.vue'
 import VorbisAudioPanel from '@/components/panels/VorbisAudioPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
+import OverviewPanel from '@/components/panels/OverviewPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { getSampleBytes } from '../helpers/sample-bytes'
@@ -26,6 +27,7 @@ describe('Vorbis panels', () => {
     const wrapper = mount(VorbisSidebar, { global: { plugins: [pinia] } })
     expect(wrapper.find('[data-testid="vorbis-sidebar"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Ogg Vorbis stream')
+    expect(wrapper.find('[data-testid="segment-scrubber"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vorbis-segment-size-20"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vorbis-scope-packet-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vorbis-close-packet"]').exists()).toBe(true)
@@ -41,11 +43,11 @@ describe('Vorbis panels', () => {
     expect(timeline.current).toBe(scope.packetStepIndex[0])
   })
 
-  it('the Setup tab shows codebooks, the tree/table and floor/residue/mode cards', async () => {
+  it('Blocks & Codes shows the codebooks, tree/table and floor/residue/mode cards', async () => {
     const { pinia } = setup()
-    const wrapper = mount(VorbisSetupPanel, { global: { plugins: [pinia] } })
+    const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
     await flushPromises()
-    expect(wrapper.find('[data-testid="vorbis-setup"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-blocks"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="vorbis-codebook-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="huffman-tree"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="huffman-table"]').exists()).toBe(true)
@@ -53,8 +55,66 @@ describe('Vorbis panels', () => {
     expect(wrapper.text()).toContain('Residue 0')
     expect(wrapper.text()).toContain('Mapping 0')
     expect(wrapper.text()).toContain('Mode 0')
+    expect(wrapper.text()).not.toContain('Comments')
     await wrapper.find('[data-testid="vorbis-codebook-34"]').trigger('click')
     expect(wrapper.text()).toContain('81')
+  })
+
+  it('the codebook selector follows the active read and can be pinned', async () => {
+    const { pinia, timeline } = setup()
+    const floorIndex = timeline.steps.findIndex(
+      (step) => step.type === 'vorbis:floor-read' && step.book >= 0,
+    )
+    expect(floorIndex).toBeGreaterThanOrEqual(0)
+    const floorStep = timeline.steps[floorIndex]!
+    if (floorStep.type !== 'vorbis:floor-read') throw new Error('expected a floor read')
+    timeline.goTo(floorIndex)
+    const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    const followed = wrapper.find(`[data-testid="vorbis-codebook-${floorStep.book}"]`)
+    expect(followed.classes()).toContain('border-sky-500')
+    expect(followed.classes()).not.toContain('bg-sky-950/40')
+    expect(wrapper.find('[data-testid="vorbis-codebook-auto"]').classes()).toContain('bg-sky-600')
+    const row = wrapper.find(`[data-testid="huffman-row-${floorStep.entry}"]`)
+    expect(row.attributes('data-current-code')).toBe('true')
+
+    const other = floorStep.book === 0 ? 1 : 0
+    await wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).trigger('click')
+    expect(wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).classes()).toContain('bg-sky-950/40')
+
+    const residueIndex = timeline.steps.findIndex(
+      (step, index) => index > floorIndex && step.type === 'vorbis:residue' && step.book !== undefined,
+    )
+    expect(residueIndex).toBeGreaterThan(floorIndex)
+    timeline.goTo(residueIndex)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).classes()).toContain('bg-sky-950/40')
+
+    await wrapper.find('[data-testid="vorbis-codebook-auto"]').trigger('click')
+    const residueStep = timeline.steps[residueIndex]!
+    if (residueStep.type !== 'vorbis:residue' || residueStep.book === undefined) {
+      throw new Error('expected a residue read')
+    }
+    expect(
+      wrapper.find(`[data-testid="vorbis-codebook-${residueStep.book}"]`).classes(),
+    ).toContain('border-sky-500')
+
+    const rawIndex = timeline.steps.findIndex(
+      (step) => step.type === 'vorbis:floor-read' && step.book < 0,
+    )
+    expect(rawIndex).toBeGreaterThanOrEqual(0)
+    timeline.goTo(rawIndex)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('raw floor post bits — no codebook')
+  })
+
+  it('comments live in Overview, not in Blocks & Codes', async () => {
+    const { pinia } = setup()
+    const overview = mount(OverviewPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(overview.find('[data-testid="vorbis-comments"]').exists()).toBe(true)
+    expect(overview.find('[data-testid="vorbis-comments"]').text()).toContain('vendor')
   })
 
   it('the Spectrum tab has the view switcher, packet/channel chips and a canvas', async () => {
@@ -69,13 +129,18 @@ describe('Vorbis panels', () => {
     expect(wrapper.find('[data-testid="vorbis-spectrum-floor"]').classes()).toContain('border-sky-500')
   })
 
-  it('the Audio tab has a waveform, overview and play control', () => {
+  it('the Audio tab uses the MP3/AAC waveform controls and overview', () => {
     const { pinia } = setup()
     const wrapper = mount(VorbisAudioPanel, { global: { plugins: [pinia] } })
     expect(wrapper.find('[data-testid="audio-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="waveform-canvas"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="audio-playhead-overlay"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="audio-overview"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="audio-play"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wave-zoom-in"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wave-zoom-out"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wave-zoom-fit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="follow-audio-checkbox"]').exists()).toBe(true)
   })
 
   it('the Audio tab counts the final packet at the end of the timeline', async () => {
@@ -85,7 +150,7 @@ describe('Vorbis panels', () => {
     await wrapper.vm.$nextTick()
     const segment = fileStore.activeVorbisSegment!
     const samples = segment.pcm.length / segment.channels
-    expect(wrapper.text()).toContain(`${samples.toLocaleString()} of ${samples.toLocaleString()} samples decoded`)
+    expect(Number(wrapper.attributes('data-decoded-samples'))).toBe(samples)
   })
 
   it('the Audio tab does not mistake container steps for packet progress after close', async () => {
@@ -96,7 +161,7 @@ describe('Vorbis panels', () => {
     await wrapper.vm.$nextTick()
     const segment = fileStore.activeVorbisSegment!
     const samples = segment.pcm.length / segment.channels
-    expect(wrapper.text()).toContain(`${samples.toLocaleString()} of ${samples.toLocaleString()} samples decoded`)
+    expect(Number(wrapper.attributes('data-decoded-samples'))).toBe(samples)
   })
 
   it('Blocks & Codes shows the packet anatomy for the Vorbis scope', async () => {

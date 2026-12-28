@@ -849,10 +849,33 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             {{ vorbisModel.setup.codebooks.length }} codebooks · {{ vorbisModel.setup.modes.length }} modes
           </p>
           <p class="text-xs text-slate-500">
-            {{ vorbisModel.setup.floors.length }} floors · {{ vorbisModel.setup.residues.length }} residues ·
-            vendor "{{ vorbisModel.comments.vendor.slice(0, 30) }}"
+            {{ vorbisModel.setup.floors.length }} floors · {{ vorbisModel.setup.residues.length }} residues
           </p>
         </div>
+      </section>
+
+      <section
+        class="mt-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+        data-testid="vorbis-comments"
+      >
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Comments</h4>
+          <p class="font-mono text-[11px] text-slate-400">
+            vendor "{{ vorbisModel.comments.vendor }}"
+          </p>
+        </div>
+        <p v-if="vorbisModel.comments.comments.length === 0" class="mt-2 text-[11px] text-slate-500">
+          no user comments
+        </p>
+        <ul v-else class="mt-2 max-h-48 space-y-1 overflow-y-auto text-[11px] text-slate-300">
+          <li
+            v-for="(comment, i) in vorbisModel.comments.comments"
+            :key="i"
+            class="break-words rounded bg-slate-950/50 px-2 py-1 font-mono"
+          >
+            {{ comment }}
+          </li>
+        </ul>
       </section>
 
       <section class="mt-3" data-testid="vorbis-packet-grid">

@@ -161,6 +161,25 @@ function initialSampleOffset(
   return 0
 }
 
+/** Read-only packet timing for navigation UI: raw sample offsets and
+ *  block sizes in audio-packet order (reserved packet types keep a slot
+ *  with block size 0). The arrays are the cached timing table; callers
+ *  must not mutate them. */
+export interface VorbisPacketTiming {
+  blockSizes: readonly number[]
+  offsets: readonly number[]
+  isAudio: readonly boolean[]
+}
+
+export function vorbisPacketTiming(model: VorbisFileModel): VorbisPacketTiming {
+  const timing = timingOf(model)
+  return {
+    blockSizes: timing.blockSizes,
+    offsets: timing.offsets,
+    isAudio: timing.isAudio,
+  }
+}
+
 /** Raw decoded sample count before the container's granule trim. */
 export function rawVorbisSampleCount(model: VorbisFileModel): number {
   return timingOf(model).rawSamples

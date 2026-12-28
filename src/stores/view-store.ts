@@ -39,7 +39,6 @@ export type WorkbenchTab =
   | 'silk'
   | 'ec'
   | 'blocks'
-  | 'setup'
   | 'lz77'
   | 'bwt'
   | 'mtf'
@@ -69,7 +68,6 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'silk', label: 'SILK' },
   { id: 'ec', label: 'EC' },
   { id: 'blocks', label: 'Blocks & Codes' },
-  { id: 'setup', label: 'Setup' },
   { id: 'lz77', label: 'LZ77 window' },
   { id: 'bwt', label: 'BWT' },
   { id: 'mtf', label: 'MTF & Runs' },

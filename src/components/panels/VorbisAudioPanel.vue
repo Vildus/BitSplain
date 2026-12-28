@@ -2,69 +2,60 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import {
+  clampView,
   fitView,
-  pan,
+  pixelOfSample,
   sampleAtPixel,
+  samplesPerPixel,
   zoomAt,
   type WaveView,
-} from '@/lib/audio/wave-view'
+} from '@/lib/flac/waveform-math'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
+const model = computed(() => {
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'vorbis') return scope
+  const track = fileStore.activeMediaTrackScope
+  if (track?.kind === 'vorbis') return track
+  const m = fileStore.model
+  return m?.kind === 'vorbis' ? m : null
+})
 const segment = computed(() => fileStore.activeVorbisSegment)
-const scope = computed(() => fileStore.activeVorbisScope)
-const channels = computed(() => segment.value?.channels ?? 1)
-const sampleRate = computed(() => segment.value?.sampleRateHz ?? 44100)
+const scopeOpen = computed(() => fileStore.activeVorbisScope !== null)
+const channels = computed(() => segment.value?.channels ?? model.value?.identification.channels ?? 1)
+const sampleRate = computed(() => segment.value?.sampleRateHz ?? model.value?.sampleRateHz ?? 44100)
 const sampleCount = computed(() =>
-  segment.value ? Math.floor(segment.value.pcm.length / channels.value) : 0,
+  segment.value ? Math.floor(segment.value.pcm.length / Math.max(1, channels.value)) : 0,
 )
 const duration = computed(() => (sampleRate.value > 0 ? sampleCount.value / sampleRate.value : 0))
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const overviewRef = ref<HTMLCanvasElement | null>(null)
-const view = ref<WaveView>({ start: 0, visible: 1 })
+const playheadRef = ref<HTMLCanvasElement | null>(null)
 const hovered = ref<{ sample: number; channel: number; value: number } | null>(null)
-const playing = ref(false)
-const playheadSample = ref(0)
-let audioContext: AudioContext | null = null
-let source: AudioBufferSourceNode | null = null
-let startedAt = 0
-let playOffset = 0
-let playFrame: number | null = null
+const view = ref<WaveView>({ start: 0, visible: 1 })
+const viewInitialized = ref(false)
+const renderMode = ref<'envelope' | 'polyline' | 'samples'>('envelope')
 
 watch(
-  [segment, () => fileStore.vorbisScopeModel],
-  () => {
-    view.value = fitView(sampleCount.value)
-    playheadSample.value = 0
-    hovered.value = null
-    stopPlayback()
+  sampleCount,
+  (count) => {
+    if (!viewInitialized.value || count === 0) {
+      view.value = fitView(count)
+      viewInitialized.value = count > 0
+    }
   },
   { immediate: true },
 )
-
-/** The sample position the timeline has decoded to (whole packets). */
-const decodedSamples = computed(() => {
-  const seg = segment.value
-  if (!seg) return 0
-  // With no packet scope open (back on the container/setup steps) the
-  // whole segment is decoded audio, not a partially walked timeline.
-  const open = scope.value
-  if (open !== seg) return sampleCount.value
-  const base = fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
-    ? fileStore.scopeModel?.steps.length ?? 0
-    : 0
-  const at = timeline.current - base
-  let samples = 0
-  for (const packet of seg.packets) {
-    // stepEnd is exclusive; the packet's synthesis step is stepEnd - 1.
-    if (at >= packet.stepEnd - 1) samples += packet.samplesPerChannel
-    else break
-  }
-  return samples
+watch(segment, () => {
+  view.value = fitView(sampleCount.value)
+  playheadSample.value = 0
+  hovered.value = null
+  stopPlayback()
 })
 
 function readSample(sample: number, channel: number): number {
@@ -73,13 +64,283 @@ function readSample(sample: number, channel: number): number {
   return seg.pcm[sample * channels.value + channel] ?? 0
 }
 
-function drawWave(canvas: HTMLCanvasElement | null, overview: boolean): void {
+/** Samples per channel written by packet synthesis steps at or before
+ *  the timeline cursor. Packet ranges avoid walking the reactive step
+ *  log on every cursor move (a packet can contain thousands of reads).
+ *  With the packet scope closed the retained segment is a complete
+ *  decode, so the whole waveform is shown. */
+const decodedSamples = computed(() => {
+  const seg = segment.value
+  if (!seg) return 0
+  if (!scopeOpen.value) return sampleCount.value
+  const base =
+    fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
+      ? fileStore.scopeModel?.kind === 'vorbis'
+        ? fileStore.scopeModel.steps.length
+        : 0
+      : 0
+  const at = timeline.current - base
+  let samples = 0
+  for (const packet of seg.packets) {
+    // stepEnd is exclusive; the packet's synthesis step is stepEnd - 1.
+    if (at >= packet.stepEnd - 1) samples += packet.samplesPerChannel
+    else break
+  }
+  return Math.min(sampleCount.value, samples)
+})
+
+function onWheel(event: WheelEvent): void {
+  event.preventDefault()
+  const canvas = canvasRef.value
+  if (!canvas || sampleCount.value === 0) return
+  const rect = canvas.getBoundingClientRect()
+  const fraction = (event.clientX - rect.left) / Math.max(1, rect.width)
+  view.value = zoomAt(view.value, fraction, event.deltaY < 0 ? 1 : -1, sampleCount.value)
+}
+
+let dragStart: { x: number; start: number } | null = null
+let didDrag = false
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  dragStart = { x: event.clientX, start: view.value.start }
+  didDrag = false
+  ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
+}
+function onPointerMove(event: PointerEvent): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  if (dragStart) {
+    const delta = (-(event.clientX - dragStart.x) / Math.max(1, rect.width)) * view.value.visible
+    if (Math.abs(delta) > 0.25) didDrag = true
+    view.value = clampView(
+      { start: dragStart.start + delta, visible: view.value.visible },
+      sampleCount.value,
+    )
+    return
+  }
+  const ch = channels.value
+  if (ch === 0) return
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  const channel = Math.min(ch - 1, Math.max(0, Math.floor((y * ch) / Math.max(1, rect.height))))
+  const sample = Math.floor(sampleAtPixel(view.value, x, rect.width))
+  if (sample < 0 || sample >= sampleCount.value) {
+    hovered.value = null
+    return
+  }
+  hovered.value = { sample, channel, value: readSample(sample, channel) }
+}
+function onPointerUp(): void {
+  dragStart = null
+}
+
+function onClick(): void {
+  if (didDrag) {
+    didDrag = false
+    return
+  }
+  const h = hovered.value
+  const seg = segment.value
+  if (!h || !seg) return
+  const packet = seg.packets.find((p) => {
+    const start = p.sampleOffset - seg.sampleOffset
+    return h.sample >= start && h.sample < start + p.samplesPerChannel
+  })
+  if (!packet) return
+  timeline.pause()
+  stopPlayback()
+  if (!scopeOpen.value) fileStore.openVorbisPacketAt(packet.audioIndex)
+  const open = fileStore.activeVorbisScope
+  if (!open) return
+  const opened = open.packets.find((p) => p.audioIndex === packet.audioIndex)
+  if (!opened) return
+  const base =
+    fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
+      ? fileStore.scopeModel?.kind === 'vorbis'
+        ? fileStore.scopeModel.steps.length
+        : 0
+      : 0
+  const byte = (h.sample * channels.value + h.channel) * 2
+  const stepIndex = fileStore.outputMeta?.byteStepIndex[byte]
+  timeline.goTo(stepIndex ?? base + opened.stepEnd - 1)
+}
+
+function zoomIn(): void {
+  view.value = zoomAt(view.value, 0.5, 1, sampleCount.value)
+}
+function zoomOut(): void {
+  view.value = zoomAt(view.value, 0.5, -1, sampleCount.value)
+}
+function zoomFit(): void {
+  view.value = fitView(sampleCount.value)
+}
+
+function formatTime(sample: number): string {
+  const seconds = sample / (sampleRate.value || 44100)
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds - minutes * 60
+  return `${minutes}:${rest.toFixed(3).padStart(6, '0')}`
+}
+
+// ---- painting: the same three-mode renderer as AAC/MP3 -------------------
+let paintFrame: number | null = null
+
+function paint(): void {
+  paintFrame = null
+  const canvas = canvasRef.value
+  const seg = segment.value
+  if (!canvas || !seg) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 600
+  const cssH = canvas.clientHeight || 200
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+
+  const ch = channels.value
+  const total = sampleCount.value
+  if (total === 0 || ch === 0) return
+  const v = clampView(view.value, total)
+  const done = Math.min(total, decodedSamples.value)
+  const spp = samplesPerPixel(v, cssW)
+  renderMode.value = spp < 0.5 ? 'samples' : spp <= 8 ? 'polyline' : 'envelope'
+  const laneTop = (c: number) => (c * cssH) / ch
+  const laneHeight = cssH / ch
+  const half = laneHeight / 2
+  const mid = (c: number) => laneTop(c) + half
+  const scale = half / 32768
+
+  for (let c = 0; c < ch; c++) {
+    ctx.fillStyle = '#0b1220'
+    ctx.fillRect(0, laneTop(c), cssW, laneHeight)
+    ctx.strokeStyle = '#1e293b'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(0, mid(c))
+    ctx.lineTo(cssW, mid(c))
+    ctx.stroke()
+
+    if (done === 0) continue
+    if (spp < 0.5) drawSampleView(ctx, c, v, cssW, mid, scale, done)
+    else if (spp <= 8) drawPolyline(ctx, c, v, cssW, mid, scale, done)
+    else drawEnvelope(ctx, c, v, cssW, mid, scale, done, half)
+
+    if (done < total) {
+      const x = pixelOfSample(v, Math.min(done, v.start + v.visible), cssW)
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.08)'
+      ctx.fillRect(x, laneTop(c), cssW - x, laneHeight)
+    }
+  }
+
+  paintOverview()
+  drawPlayhead()
+}
+
+/** Zoomed out: min/max envelope as solid 1px filled columns. */
+function drawEnvelope(
+  ctx: CanvasRenderingContext2D,
+  c: number,
+  v: WaveView,
+  cssW: number,
+  mid: (c: number) => number,
+  scale: number,
+  done: number,
+  half: number,
+): void {
+  ctx.fillStyle = '#38bdf8'
+  const columns = Math.ceil(cssW)
+  for (let x = 0; x < columns; x++) {
+    const from = Math.floor(sampleAtPixel(v, x, cssW))
+    const to = Math.max(from + 1, Math.floor(sampleAtPixel(v, x + 1, cssW)))
+    let min = Infinity
+    let max = -Infinity
+    for (let i = from; i < to && i < done; i++) {
+      const value = readSample(i, c)
+      if (value < min) min = value
+      if (value > max) max = value
+    }
+    if (min === Infinity) continue
+    const yMin = mid(c) - max * scale
+    const yMax = mid(c) - min * scale
+    const height = Math.max(1, Math.min(2 * half, yMax - yMin))
+    ctx.fillRect(x, yMin, 1, height)
+  }
+}
+
+/** Medium zoom: a connected polyline through the sample values. */
+function drawPolyline(
+  ctx: CanvasRenderingContext2D,
+  c: number,
+  v: WaveView,
+  cssW: number,
+  mid: (c: number) => number,
+  scale: number,
+  done: number,
+): void {
+  ctx.strokeStyle = '#38bdf8'
+  ctx.lineWidth = 1.25
+  ctx.lineJoin = 'round'
+  ctx.beginPath()
+  let started = false
+  const first = Math.max(0, Math.floor(v.start))
+  const last = Math.min(done, Math.ceil(v.start + v.visible))
+  for (let i = first; i < last; i++) {
+    const x = pixelOfSample(v, i, cssW)
+    const y = mid(c) - readSample(i, c) * scale
+    if (!started) {
+      ctx.moveTo(x, y)
+      started = true
+    } else {
+      ctx.lineTo(x, y)
+    }
+  }
+  ctx.stroke()
+}
+
+/** Zoomed in: Audacity-style stems from the center line + one dot per sample. */
+function drawSampleView(
+  ctx: CanvasRenderingContext2D,
+  c: number,
+  v: WaveView,
+  cssW: number,
+  mid: (c: number) => number,
+  scale: number,
+  done: number,
+): void {
+  const first = Math.max(0, Math.floor(v.start))
+  const last = Math.min(done, Math.ceil(v.start + v.visible))
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  for (let i = first; i < last; i++) {
+    const x = pixelOfSample(v, i, cssW)
+    const y = mid(c) - readSample(i, c) * scale
+    ctx.moveTo(x, mid(c))
+    ctx.lineTo(x, y)
+  }
+  ctx.stroke()
+  ctx.fillStyle = '#38bdf8'
+  for (let i = first; i < last; i++) {
+    const x = pixelOfSample(v, i, cssW)
+    const y = mid(c) - readSample(i, c) * scale
+    ctx.fillRect(Math.round(x) - 1, Math.round(y) - 1, 3, 3)
+  }
+}
+
+function paintOverview(): void {
+  const canvas = overviewRef.value
   if (!canvas) return
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const dpr = window.devicePixelRatio || 1
   const cssW = canvas.clientWidth || 600
-  const cssH = canvas.clientHeight || (overview ? 48 : 220)
+  const cssH = canvas.clientHeight || 36
   if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
     canvas.width = Math.round(cssW * dpr)
     canvas.height = Math.round(cssH * dpr)
@@ -88,273 +349,340 @@ function drawWave(canvas: HTMLCanvasElement | null, overview: boolean): void {
   ctx.clearRect(0, 0, cssW, cssH)
   ctx.fillStyle = '#0b1220'
   ctx.fillRect(0, 0, cssW, cssH)
-  const ch = channels.value
-  const count = sampleCount.value
-  if (count === 0) return
-  const laneH = cssH / ch
-  const v = overview ? { start: 0, visible: count } : view.value
-  const start = Math.max(0, Math.floor(v.start))
-  const end = Math.min(count, Math.ceil(v.start + v.visible))
-  const decoded = Math.min(count, decodedSamples.value)
-  for (let c = 0; c < ch; c++) {
-    const y0 = c * laneH
-    ctx.strokeStyle = 'rgba(51,65,85,0.5)'
-    ctx.beginPath()
-    ctx.moveTo(0, y0 + laneH / 2)
-    ctx.lineTo(cssW, y0 + laneH / 2)
-    ctx.stroke()
-    const cols = Math.max(1, Math.floor(cssW))
-    for (let x = 0; x < cols; x++) {
-      const s0 = start + Math.floor((x / cols) * (end - start))
-      const s1 = Math.min(end, start + Math.max(1, Math.floor(((x + 1) / cols) * (end - start))))
-      if (s1 <= s0) continue
-      let min = 32767
-      let max = -32768
-      for (let s = s0; s < s1; s++) {
-        const value = readSample(s, c)
-        if (value < min) min = value
-        if (value > max) max = value
-      }
-      const top = y0 + ((32767 - max) / 65535) * laneH
-      const bottom = y0 + ((32767 - min) / 65535) * laneH
-      const isDecoded = s0 < decoded
-      ctx.strokeStyle = isDecoded ? '#38bdf8' : 'rgba(56,189,248,0.25)'
-      ctx.beginPath()
-      ctx.moveTo(x + 0.5, top)
-      ctx.lineTo(x + 0.5, Math.max(top + 0.5, bottom))
-      ctx.stroke()
+
+  const total = sampleCount.value
+  const done = decodedSamples.value
+  if (total === 0) return
+  const half = cssH / 2
+  const scale = half / 32768
+  ctx.fillStyle = '#1e3a5f'
+  const columns = Math.ceil(cssW)
+  for (let x = 0; x < columns; x++) {
+    const from = Math.floor((x * total) / cssW)
+    const to = Math.max(from + 1, Math.floor(((x + 1) * total) / cssW))
+    let min = Infinity
+    let max = -Infinity
+    for (let i = from; i < to && i < done; i++) {
+      const value = readSample(i, 0)
+      if (value < min) min = value
+      if (value > max) max = value
     }
+    if (min === Infinity) continue
+    const yMin = half - max * scale
+    const height = Math.max(1, max * scale - min * scale)
+    ctx.fillRect(x, yMin, 1, height)
   }
-  if (!overview) {
-    const x = ((playheadSample.value - v.start) / v.visible) * cssW
-    if (x >= 0 && x <= cssW) {
-      ctx.strokeStyle = '#f59e0b'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, cssH)
-      ctx.stroke()
-    }
-  } else if (count > 0) {
-    const x = (view.value.start / count) * cssW
-    const w = (view.value.visible / count) * cssW
-    ctx.strokeStyle = 'rgba(148,163,184,0.8)'
-    ctx.strokeRect(x, 0.5, Math.max(1, w), cssH - 1)
-  }
+
+  const v = clampView(view.value, total)
+  const x0 = pixelOfSample({ start: 0, visible: total }, v.start, cssW)
+  const x1 = pixelOfSample({ start: 0, visible: total }, v.start + v.visible, cssW)
+  ctx.strokeStyle = '#38bdf8'
+  ctx.lineWidth = 1
+  ctx.strokeRect(x0, 0.5, Math.max(2, x1 - x0), cssH - 1)
 }
-function paintAll(): void {
-  drawWave(canvasRef.value, false)
-  drawWave(overviewRef.value, true)
+
+let overviewDrag = false
+function overviewClick(event: MouseEvent): void {
+  const canvas = overviewRef.value
+  if (!canvas || sampleCount.value === 0) return
+  const rect = canvas.getBoundingClientRect()
+  const sample = ((event.clientX - rect.left) / Math.max(1, rect.width)) * sampleCount.value
+  view.value = clampView(
+    { start: sample - view.value.visible / 2, visible: view.value.visible },
+    sampleCount.value,
+  )
 }
-let paintFrame: number | null = null
+function overviewDragStart(event: PointerEvent): void {
+  overviewDrag = true
+  overviewClick(event)
+}
+function overviewDragMove(event: MouseEvent): void {
+  if (overviewDrag) overviewClick(event)
+}
+
 function requestPaint(): void {
   if (paintFrame !== null) return
-  paintFrame = requestAnimationFrame(() => {
-    paintFrame = null
-    paintAll()
-  })
+  paintFrame = requestAnimationFrame(paint)
 }
-watch([segment, view, decodedSamples, playheadSample, channels], requestPaint)
+watch([() => timeline.current, segment, decodedSamples, view], () => {
+  requestPaint()
+  requestPlayhead()
+})
 
-function onWheel(event: WheelEvent): void {
-  const canvas = canvasRef.value
-  if (!canvas || sampleCount.value === 0) return
-  event.preventDefault()
-  const rect = canvas.getBoundingClientRect()
-  const fraction = (event.clientX - rect.left) / rect.width
-  view.value = zoomAt(view.value, fraction, event.deltaY < 0 ? 1 : -1, sampleCount.value)
-}
-let dragStart: { x: number; sample: number } | null = null
-function onPointerDown(event: PointerEvent): void {
-  if (event.button !== 0) return
-  dragStart = { x: event.clientX, sample: sampleAtPixel(view.value, event.offsetX, (event.currentTarget as HTMLElement).clientWidth) }
-  ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
-}
-function onPointerMove(event: PointerEvent): void {
-  const canvas = canvasRef.value
-  if (!canvas) return
-  const rect = canvas.getBoundingClientRect()
-  if (dragStart) {
-    const delta = -((event.clientX - dragStart.x) / rect.width) * view.value.visible
-    view.value = pan(view.value, delta, sampleCount.value)
-    dragStart.x = event.clientX
-    return
+// ---- playhead / timeline following --------------------------------------
+const decodePosition = computed<number | null>(() => {
+  const step = timeline.currentStep
+  if (!step || step.type !== 'vorbis:synthesis') return null
+  return step.outputStart / (2 * Math.max(1, channels.value))
+})
+function followPosition(position: number): void {
+  const total = sampleCount.value
+  if (view.value.visible >= total) return
+  const v = clampView(view.value, total)
+  const margin = v.visible * 0.1
+  if (position >= v.start + v.visible - margin || position < v.start + margin) {
+    view.value = clampView(
+      { start: position - v.visible * 0.25, visible: v.visible },
+      total,
+    )
   }
-  const x = event.clientX - rect.left
-  const y = event.clientY - rect.top
-  const ch = Math.min(channels.value - 1, Math.max(0, Math.floor((y / rect.height) * channels.value)))
-  const sample = Math.floor(sampleAtPixel(view.value, x, rect.width))
-  if (sample < 0 || sample >= sampleCount.value) {
-    hovered.value = null
-    return
-  }
-  hovered.value = { sample, channel: ch, value: readSample(sample, ch) }
 }
-function onPointerUp(): void {
-  dragStart = null
-}
-function onClick(): void {
-  const h = hovered.value
+watch(
+  () => [timeline.playing, decodePosition.value] as const,
+  ([, position]) => {
+    if (position !== null) followPosition(position)
+  },
+)
+
+// ---- playback (Web Audio) ----------------------------------------------
+let audioContext: AudioContext | null = null
+let source: AudioBufferSourceNode | null = null
+let playStartedAt = 0
+let playOffset = 0
+const playing = ref(false)
+const playheadSample = ref(0)
+const followAudio = ref(true)
+
+function pcmToAudioBuffer(context: AudioContext): AudioBuffer | null {
   const seg = segment.value
-  if (!h || !seg) return
-  const packet = seg.packets.find(
-    (p) => h.sample >= p.sampleOffset - seg.sampleOffset && h.sample < p.sampleOffset - seg.sampleOffset + p.samplesPerChannel,
-  )
-  if (!packet) return
-  timeline.pause()
-  stopPlayback()
-  // Clicking the waveform while the container/setup scope is open must
-  // first reopen the packet's segment; otherwise the timeline jump would
-  // land on an unrelated container step.
-  if (scope.value !== seg) fileStore.openVorbisPacketAt(packet.audioIndex)
-  const open = fileStore.activeVorbisScope
-  if (!open) return
-  const local = packet.audioIndex - open.packetStart
-  const base = fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
-    ? fileStore.scopeModel?.steps.length ?? 0
-    : 0
-  timeline.goTo(base + (open.packetStepIndex[local] ?? open.packetStepIndex[0] ?? 0))
+  if (!seg || channels.value === 0) return null
+  const count = sampleCount.value
+  const buffer = context.createBuffer(channels.value, Math.max(1, count), sampleRate.value || 44100)
+  for (let c = 0; c < channels.value; c++) {
+    const data = buffer.getChannelData(c)
+    for (let i = 0; i < count; i++) {
+      data[i] = (seg.pcm[i * channels.value + c] ?? 0) / 32768
+    }
+  }
+  return buffer
 }
 
 function stopPlayback(): void {
   playing.value = false
-  if (playFrame !== null) cancelAnimationFrame(playFrame)
-  playFrame = null
   if (source) {
-    try { source.stop() } catch { /* already stopped */ }
-    source.disconnect()
+    try {
+      source.onended = null
+      source.stop()
+      source.disconnect()
+    } catch {
+      /* already stopped */
+    }
     source = null
   }
 }
-function currentPlayhead(): number {
-  if (!playing.value || !audioContext) return playheadSample.value
-  return Math.min(sampleCount.value, playOffset + (audioContext.currentTime - startedAt) * sampleRate.value)
-}
-function tickPlayhead(): void {
-  playFrame = null
-  if (!playing.value) return
-  playheadSample.value = currentPlayhead()
-  if (playheadSample.value >= sampleCount.value - 1) {
-    stopPlayback()
-    return
-  }
-  const v = view.value
-  if (playheadSample.value > v.start + v.visible * 0.9) {
-    view.value = { start: playheadSample.value - v.visible * 0.5, visible: v.visible }
-  }
-  requestPaint()
-  playFrame = requestAnimationFrame(tickPlayhead)
-}
-async function togglePlay(): Promise<void> {
-  if (playing.value) {
-    playheadSample.value = currentPlayhead()
-    stopPlayback()
-    return
-  }
+function play(): void {
   const seg = segment.value
-  if (!seg || sampleCount.value === 0) return
+  if (!seg) return
+  stopPlayback()
   audioContext ??= new AudioContext()
-  await audioContext.resume()
-  const buffer = audioContext.createBuffer(channels.value, sampleCount.value, sampleRate.value)
-  for (let c = 0; c < channels.value; c++) {
-    const data = buffer.getChannelData(c)
-    for (let i = 0; i < sampleCount.value; i++) {
-      data[i] = (seg.pcm[i * channels.value + c] ?? 0) / 32768
-    }
-  }
+  void audioContext.resume()
+  const buffer = pcmToAudioBuffer(audioContext)
+  if (!buffer) return
   source = audioContext.createBufferSource()
   source.buffer = buffer
   source.connect(audioContext.destination)
-  playOffset = playheadSample.value >= sampleCount.value - 1 ? 0 : playheadSample.value
-  startedAt = audioContext.currentTime
   source.onended = () => {
-    if (playing.value) {
-      playheadSample.value = sampleCount.value
-      stopPlayback()
-    }
+    playing.value = false
+    playOffset = 0
+    playheadSample.value = 0
+    source = null
   }
-  source.start(0, playOffset / sampleRate.value)
+  playStartedAt = audioContext.currentTime
+  playOffset = playheadSample.value >= sampleCount.value - 1 ? 0 : playheadSample.value
+  source.start(0, playOffset / (sampleRate.value || 44100))
   playing.value = true
-  playFrame = requestAnimationFrame(tickPlayhead)
+}
+function pause(): void {
+  if (!audioContext || !source) return
+  const at = currentPlayheadSample()
+  playOffset = at
+  playheadSample.value = at
+  stopPlayback()
+}
+function currentPlayheadSample(): number {
+  if (!playing.value || !audioContext) return playheadSample.value
+  const elapsed = audioContext.currentTime - playStartedAt
+  return Math.min(sampleCount.value, playOffset + elapsed * (sampleRate.value || 44100))
 }
 
-function zoomIn(): void { view.value = zoomAt(view.value, 0.5, 1, sampleCount.value) }
-function zoomOut(): void { view.value = zoomAt(view.value, 0.5, -1, sampleCount.value) }
-function zoomFit(): void { view.value = fitView(sampleCount.value) }
-function openSegment(index: number): void {
-  fileStore.openVorbisSegmentAt(index * fileStore.vorbisSegmentSize)
-  const open = fileStore.activeVorbisScope
-  if (!open) return
-  const base = fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
-    ? fileStore.scopeModel?.steps.length ?? 0
-    : 0
-  timeline.goTo(base + (open.packetStepIndex[0] ?? 0))
+let playheadFrame: number | null = null
+function requestPlayhead(): void {
+  if (playheadFrame !== null) return
+  playheadFrame = requestAnimationFrame(drawPlayhead)
 }
-const segmentCount = computed(() => {
-  const packets = fileStore.vorbisScopeModel?.audioPackets.length ?? 0
-  return Math.ceil(packets / Math.max(1, fileStore.vorbisSegmentSize))
+function drawPlayhead(): void {
+  playheadFrame = null
+  const canvas = playheadRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const dpr = window.devicePixelRatio || 1
+  const cssW = canvas.clientWidth || 600
+  const cssH = canvas.clientHeight || 200
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+  const total = sampleCount.value
+  if (total === 0) return
+  const v = clampView(view.value, total)
+  const at = playing.value ? currentPlayheadSample() : playheadSample.value
+  const x = pixelOfSample(v, at, cssW)
+  if (x >= 0 && x <= cssW) {
+    ctx.strokeStyle = '#fbbf24'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x, cssH)
+    ctx.stroke()
+  }
+  const decoded = decodedSamples.value
+  if (decoded > 0 && decoded < total) {
+    const xd = pixelOfSample(v, Math.min(decoded, total - 1), cssW)
+    if (xd >= 0 && xd <= cssW) {
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(xd, 0)
+      ctx.lineTo(xd, cssH)
+      ctx.stroke()
+    }
+  }
+}
+function animatePlayhead(): void {
+  if (!playing.value) return
+  playheadSample.value = currentPlayheadSample()
+  drawPlayhead()
+  if (playheadSample.value >= sampleCount.value) {
+    stopPlayback()
+    return
+  }
+  if (view.value.visible < sampleCount.value && followAudio.value) {
+    const v = clampView(view.value, sampleCount.value)
+    if (playheadSample.value > v.start + v.visible * 0.9) {
+      view.value = clampView(
+        { start: playheadSample.value - v.visible * 0.5, visible: v.visible },
+        sampleCount.value,
+      )
+    }
+  }
+  requestAnimationFrame(animatePlayhead)
+}
+watch(playing, (now) => {
+  if (now) requestAnimationFrame(animatePlayhead)
+  else {
+    requestPaint()
+    requestPlayhead()
+  }
 })
-function formatTime(sample: number): string {
-  return `${(sample / Math.max(1, sampleRate.value)).toFixed(2)} s`
-}
-onMounted(requestPaint)
+
+onMounted(() => {
+  requestPaint()
+  requestPlayhead()
+})
 onBeforeUnmount(() => {
   stopPlayback()
+  if (audioContext) {
+    void audioContext.close()
+    audioContext = null
+  }
+  if (playheadFrame !== null) cancelAnimationFrame(playheadFrame)
   if (paintFrame !== null) cancelAnimationFrame(paintFrame)
-  void audioContext?.close()
 })
 </script>
 
 <template>
-  <div v-if="segment" data-testid="audio-panel" class="flex h-full flex-col gap-2 p-4">
-    <div class="flex flex-wrap items-center gap-2 text-xs">
+  <div
+    v-if="segment"
+    data-testid="audio-panel"
+    class="flex h-full flex-col gap-2 p-4"
+    :data-decoded-samples="decodedSamples"
+  >
+    <div class="flex items-center justify-between gap-2 text-xs">
+      <span class="font-mono text-slate-400">
+        {{ sampleRate.toLocaleString() }} Hz · {{ channels }} ch ·
+        segment {{ segment.index }} · packets
+        {{ segment.packetStart }}–{{ segment.packetStart + segment.packetCount - 1 }} ·
+        {{ duration.toFixed(2) }} s
+      </span>
+      <span v-if="hovered" data-testid="audio-hover-info" class="font-mono text-sky-300">
+        sample {{ hovered.sample.toLocaleString() }} · ch {{ hovered.channel }} ·
+        {{ hovered.value.toLocaleString() }}
+      </span>
+      <span v-else class="text-slate-500">
+        hover the waveform to inspect samples · click to jump the timeline
+      </span>
+    </div>
+
+    <div class="relative min-h-0 flex-1">
+      <canvas
+        ref="canvasRef"
+        data-testid="waveform-canvas"
+        :data-view-start="view.start"
+        :data-view-visible="view.visible"
+        :data-render-mode="renderMode"
+        class="absolute inset-0 h-full w-full cursor-crosshair rounded-lg border border-slate-800 bg-slate-950"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointerleave="onPointerUp(); hovered = null"
+        @click="onClick"
+      />
+      <canvas
+        ref="playheadRef"
+        data-testid="audio-playhead-overlay"
+        :data-playhead-sample="Math.floor(playheadSample)"
+        class="pointer-events-none absolute inset-0 h-full w-full"
+      />
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
         data-testid="audio-play"
-        class="rounded bg-sky-600 px-3 py-1 font-semibold text-white hover:bg-sky-500"
-        @click="togglePlay"
-      >{{ playing ? 'pause' : 'play segment' }}</button>
-      <span class="font-mono text-slate-400">
-        {{ segment.index }} · packets {{ segment.packetStart }}–{{ segment.packetStart + segment.packetCount - 1 }} ·
-        {{ channels }} ch · {{ sampleRate.toLocaleString() }} Hz
-      </span>
-      <span class="ml-auto flex gap-1">
-        <button type="button" data-testid="vorbis-audio-prev" class="rounded bg-slate-800 px-2 py-0.5 text-slate-300 disabled:opacity-30" :disabled="segment.index === 0" @click="openSegment(segment.index - 1)">←</button>
-        <button type="button" data-testid="vorbis-audio-next" class="rounded bg-slate-800 px-2 py-0.5 text-slate-300 disabled:opacity-30" :disabled="segment.index >= segmentCount - 1" @click="openSegment(segment.index + 1)">→</button>
-      </span>
-      <span class="flex gap-1">
-        <button type="button" class="rounded bg-slate-800 px-2 py-0.5 text-slate-300" @click="zoomOut">−</button>
-        <button type="button" class="rounded bg-slate-800 px-2 py-0.5 text-slate-300" @click="zoomIn">+</button>
-        <button type="button" class="rounded bg-slate-800 px-2 py-0.5 text-slate-300" @click="zoomFit">fit</button>
-      </span>
-      <span class="font-mono text-[10px] text-slate-400" data-testid="audio-playhead-time">
+        class="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500"
+        @click="playing ? pause() : play()"
+      >
+        {{ playing ? '⏸ Pause' : '▶ Play' }}
+      </button>
+      <button
+        type="button"
+        data-testid="wave-zoom-in"
+        class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"
+        @click="zoomIn()"
+      >zoom +</button>
+      <button
+        type="button"
+        data-testid="wave-zoom-out"
+        class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"
+        @click="zoomOut()"
+      >zoom −</button>
+      <button
+        type="button"
+        data-testid="wave-zoom-fit"
+        class="rounded bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"
+        @click="zoomFit()"
+      >fit</button>
+      <label class="ml-2 flex items-center gap-1 text-[10px] text-slate-500">
+        <input v-model="followAudio" data-testid="follow-audio-checkbox" type="checkbox" class="accent-sky-500" />
+        follow playback
+      </label>
+      <span class="ml-auto font-mono text-[10px] text-slate-400" data-testid="audio-playhead-time">
         playhead {{ formatTime(playheadSample) }} / {{ duration.toFixed(2) }} s
       </span>
     </div>
-    <canvas
-      ref="canvasRef"
-      data-testid="waveform-canvas"
-      class="h-64 w-full flex-1 rounded-lg border border-slate-800 bg-slate-950"
-      @wheel="onWheel"
-      @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointerleave="hovered = null"
-      @click="onClick"
-    />
+
     <canvas
       ref="overviewRef"
       data-testid="audio-overview"
-      class="h-12 w-full rounded border border-slate-800 bg-slate-950"
+      class="h-9 w-full cursor-pointer rounded border border-slate-800 bg-slate-950"
+      @pointerdown="overviewDragStart"
+      @pointermove="overviewDragMove"
+      @pointerup="overviewDrag = false"
     />
-    <p class="min-h-4 text-[11px] text-slate-500">
-      <template v-if="hovered">
-        sample {{ hovered.sample.toLocaleString() }} · ch {{ hovered.channel }} · {{ hovered.value }} · {{ formatTime(hovered.sample) }}
-      </template>
-      <template v-else>
-        {{ decodedSamples.toLocaleString() }} of {{ sampleCount.toLocaleString() }} samples decoded · drag to pan, wheel to zoom, click a sample to jump to its packet
-      </template>
-    </p>
   </div>
   <div v-else class="p-4 text-xs text-slate-500">
     No decodable Vorbis segment is open. Open a packet from the sidebar to decode its audio.

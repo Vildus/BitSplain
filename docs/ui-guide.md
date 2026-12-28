@@ -105,9 +105,16 @@ Spectrum views show codec data, not a PCM FFT:
   use eight 128-slot rows.
 - Opus shows band energies, PVQ pulses and synthesis stages per packet.
 - Vorbis shows the floor curve, the residue vectors and the final
-  post-floor spectrum per packet, with channel and packet selectors. Its
-  Setup tab is the codebook/configuration view: codebook tree and table,
-  floor/residue cards, mappings and modes.
+  post-floor spectrum per packet, with channel and packet selectors. All
+  three modes are timeline-derived: bins whose vector/floor/coupling step
+  has not been reached are "not decoded yet", never zero, and synthesis
+  supplies the exact final IMDCT input. Its Blocks & Codes tab combines
+  packet anatomy with the stream-defined codebook tree/table and the
+  floor/residue/mapping/mode cards; the codebook selector auto-follows
+  the read under the timeline and can be pinned. Comments live in
+  Overview. The Audio tab uses the same envelope/polyline/sample-stem
+  renderer as MP3/AAC, and the sidebar uses their packet-scrubber
+  selector style.
 
 The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
 `main_data_begin`, and strips showing exactly which earlier bytes each frame

@@ -2,27 +2,13 @@
 import { computed } from 'vue'
 
 import type { VorbisPcmPacket } from '@/lib/vorbis/decode-pcm'
-import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { useViewStore } from '@/stores/view-store'
 
-const fileStore = useFileStore()
+const props = defineProps<{ packet: VorbisPcmPacket | null }>()
+
 const timeline = useTimelineStore()
-const viewStore = useViewStore()
 
-const packet = computed<VorbisPcmPacket | null>(() => {
-  const block = viewStore.selectedBlock as VorbisPcmPacket | null
-  if (block && 'kind' in block && block.kind === 'vorbisPacket') return block
-  const seg = fileStore.activeVorbisScope
-  if (!seg) return null
-  const base = fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
-    ? fileStore.scopeModel?.steps.length ?? 0
-    : 0
-  const at = timeline.current - base
-  if (at < 0) return null
-  if (at === 0) return seg.packets[0] ?? null // the segment intro
-  return seg.packets.find((p) => at >= p.stepStart && at < p.stepEnd) ?? seg.packets[seg.packets.length - 1] ?? null
-})
+const packet = computed(() => props.packet)
 
 const stage = computed<'packet' | 'floor' | 'residue' | 'coupling' | 'synthesis' | 'idle'>(() => {
   const step = timeline.currentStep
@@ -47,7 +33,7 @@ const synthesis = computed(() => {
 </script>
 
 <template>
-  <div v-if="packet" data-testid="vorbis-packet-detail" class="space-y-3 p-4">
+  <div v-if="packet" data-testid="vorbis-packet-detail" class="space-y-3">
     <header class="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
       <h3 class="text-sm font-bold text-slate-200">
         packet #{{ packet.audioIndex }} · mode {{ packet.mode }} ·
