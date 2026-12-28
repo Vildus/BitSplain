@@ -1,6 +1,45 @@
 import { expect, test } from '@playwright/test'
 
 test.describe('Ogg Opus container', () => {
+  test('the packet scrubber zooms, reports timing and opens the clicked segment', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('sample-opus-tone').click()
+    const scrubber = page.getByTestId('segment-scrubber')
+    await expect(scrubber).toBeVisible()
+    const before = Number(await scrubber.getAttribute('data-view-visible'))
+    expect(before).toBeGreaterThan(1)
+
+    // Hover reports the packet's TOC-derived timing and byte size.
+    await scrubber.hover()
+    await expect(page.getByTestId('scrubber-hover-info')).toBeVisible()
+    await expect(page.getByTestId('scrubber-hover-info')).toContainText('packet #')
+    await expect(page.getByTestId('scrubber-hover-info')).toContainText('t=')
+
+    // Wheel zooms toward the cursor; double-click fits again.
+    await page.mouse.wheel(0, -500)
+    await expect
+      .poll(async () => Number(await scrubber.getAttribute('data-view-visible')))
+      .toBeLessThan(before)
+    await scrubber.dblclick()
+    await expect
+      .poll(async () => Number(await scrubber.getAttribute('data-view-visible')))
+      .toBe(before)
+
+    // A click opens the segment containing that packet and lands the
+    // timeline on the packet's first step.
+    const visible = Number(await scrubber.getAttribute('data-view-visible'))
+    const packetIndex = Math.floor(visible * 0.75)
+    const segmentStart = Math.floor(packetIndex / 20) * 20
+    const box = (await scrubber.boundingBox())!
+    await scrubber.click({ position: { x: box.width * 0.75, y: box.height / 2 } })
+    await expect(page.getByTestId('opus-sidebar')).toContainText(
+      `packets ${segmentStart}–${segmentStart + 19}`,
+    )
+    // Packet rows keep the container's packet index (OpusHead + OpusTags
+    // are packets 0 and 1), so audio packet N is row N + 2.
+    await expect(page.getByTestId(`opus-scope-packet-${segmentStart + 2}`)).toBeVisible()
+  })
+
   test('loads the sample: pages, headers and packets on the timeline', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-opus-tone').click()
@@ -12,10 +51,10 @@ test.describe('Ogg Opus container', () => {
     await expect(page.getByTestId('overview-panel')).toContainText('Ogg Opus')
     await expect(page.getByTestId('overview-panel')).toContainText('page CRCs OK')
 
-    // The sidebar keeps only the stream header; packets live in the
-    // Overview grid.
+    // The sidebar carries the stream header and the packet scrubber.
     await expect(page.getByTestId('opus-sidebar')).toBeVisible()
     await expect(page.getByTestId('opus-sidebar')).toContainText('CRCs ✓')
+    await expect(page.getByTestId('segment-scrubber')).toBeVisible()
     await expect(page.getByTestId('opus-packet-grid')).toBeVisible()
     await expect(page.getByTestId('opus-packet-0')).toBeVisible()
 

@@ -262,7 +262,12 @@ band (per-band norm steps), every PVQ codeword's pulse vector, and the
 synthesis stages (denormalise → IMDCT → de-emphasis) appearing as the
 timeline walks them. Packets decode with the TRUE threaded state —
 replayed from their segment's snapshot, not a fresh-state
-approximation.
+approximation. The sidebar now carries the MP3/AAC/Vorbis-style packet
+scrubber: payload-sized bars, zoom/pan/double-click fit, TOC-derived
+hover timing, the open segment highlighted, click-to-open at the
+packet's first step, and packets-per-segment buttons. A single-click
+open is briefly deferred so the synchronous segment decode cannot
+swallow a double-click fit.
 
 **SILK and hybrid are in too** (the earlier CELT-only status is
 history): the full SILK decode (gains, LSF, LTP, excitation,

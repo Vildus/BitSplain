@@ -116,6 +116,11 @@ Spectrum views show codec data, not a PCM FFT:
   scalefactor lane draws the per-band gain staircase; eight-short windows
   use eight 128-slot rows.
 - Opus shows band energies, PVQ pulses and synthesis stages per packet.
+  Its sidebar uses the same packet-scrubber selector as MP3/AAC/Vorbis:
+  payload-sized bars, zoom/pan, double-click fit, TOC-derived hover timing,
+  the open segment highlighted, and click-to-open at the packet's first
+  step. Single-click opens are briefly deferred so a double-click fit is
+  not swallowed by the synchronous segment decode.
 - Vorbis shows the floor curve, the residue vectors and the final
   post-floor spectrum per packet, with channel and packet selectors. All
   three modes are timeline-derived: bins whose vector/floor/coupling step

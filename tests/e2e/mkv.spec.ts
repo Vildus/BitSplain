@@ -33,8 +33,10 @@ test.describe('WebM / MKV files', () => {
     await expect(page.getByTestId('opus-audio-panel')).toBeVisible()
     // The scope trail gained the track crumb.
     await expect(page.getByTestId('scope-trail-track-1')).toContainText('Opus')
-    // The opus sidebar presents the track (no Ogg pages — named honestly).
+    // The opus sidebar presents the track (no Ogg pages — named honestly)
+    // and the same packet scrubber as a native Ogg Opus file.
     await expect(page.getByTestId('opus-sidebar')).toContainText('Matroska track packets')
+    await expect(page.getByTestId('segment-scrubber')).toBeVisible()
     // The audio tab decodes the track's packets: the wave view renders.
     await expect(page.getByTestId('opus-audio-panel')).toContainText('48 kHz')
 
