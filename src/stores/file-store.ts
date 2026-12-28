@@ -808,7 +808,7 @@ export const useFileStore = defineStore('file', () => {
       activeAacSegment.value = openAacSegment(input, decoded, 0, aacSegmentSize.value)
     }
     // Vorbis: open segment 0 so the Audio tab and packet timeline are
-    // immediately useful; the setup tab keeps the headers reachable.
+    // immediately useful; closing the scope returns to the setup steps.
     if (decoded.kind === 'vorbis' && !decoded.error) {
       try {
         const segment = decodeVorbisSegment(decoded, 0, vorbisSegmentSize.value)

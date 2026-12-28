@@ -43,24 +43,7 @@ describe('Vorbis panels', () => {
     expect(timeline.current).toBe(scope.packetStepIndex[0])
   })
 
-  it('Blocks & Codes shows the codebooks, tree/table and floor/residue/mode cards', async () => {
-    const { pinia } = setup()
-    const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
-    await flushPromises()
-    expect(wrapper.find('[data-testid="vorbis-blocks"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="vorbis-codebook-0"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="huffman-tree"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="huffman-table"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Floor 0')
-    expect(wrapper.text()).toContain('Residue 0')
-    expect(wrapper.text()).toContain('Mapping 0')
-    expect(wrapper.text()).toContain('Mode 0')
-    expect(wrapper.text()).not.toContain('Comments')
-    await wrapper.find('[data-testid="vorbis-codebook-34"]').trigger('click')
-    expect(wrapper.text()).toContain('81')
-  })
-
-  it('the codebook selector follows the active read and can be pinned', async () => {
+  it('Blocks & Codes copies the AAC stage layout without manual codebook controls', async () => {
     const { pinia, timeline } = setup()
     const floorIndex = timeline.steps.findIndex(
       (step) => step.type === 'vorbis:floor-read' && step.book >= 0,
@@ -72,41 +55,106 @@ describe('Vorbis panels', () => {
     const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
     await flushPromises()
 
-    const followed = wrapper.find(`[data-testid="vorbis-codebook-${floorStep.book}"]`)
-    expect(followed.classes()).toContain('border-sky-500')
-    expect(followed.classes()).not.toContain('bg-sky-950/40')
-    expect(wrapper.find('[data-testid="vorbis-codebook-auto"]').classes()).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="vorbis-blocks"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-packet-detail"]').text()).toContain('packet #0')
+    expect(wrapper.find('[data-testid="vorbis-stage-label"]').text()).toContain('floor decode')
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="huffman-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="huffman-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-setup-cards"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="vorbis-codebook-auto"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-testid="vorbis-codebook-${floorStep.book}"]`).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').attributes('data-active')).toBe('true')
     const row = wrapper.find(`[data-testid="huffman-row-${floorStep.entry}"]`)
     expect(row.attributes('data-current-code')).toBe('true')
+    expect(wrapper.find('[data-testid="vorbis-codebook-status"]').text()).toContain(
+      `entry ${floorStep.entry}`,
+    )
+  })
 
-    const other = floorStep.book === 0 ? 1 : 0
-    await wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).trigger('click')
-    expect(wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).classes()).toContain('bg-sky-950/40')
-
+  it('the code view follows floor/residue reads and stays mounted on no-code steps', async () => {
+    const { pinia, timeline } = setup()
+    const floorIndex = timeline.steps.findIndex(
+      (step) => step.type === 'vorbis:floor-read' && step.book >= 0,
+    )
     const residueIndex = timeline.steps.findIndex(
       (step, index) => index > floorIndex && step.type === 'vorbis:residue' && step.book !== undefined,
     )
-    expect(residueIndex).toBeGreaterThan(floorIndex)
-    timeline.goTo(residueIndex)
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find(`[data-testid="vorbis-codebook-${other}"]`).classes()).toContain('bg-sky-950/40')
-
-    await wrapper.find('[data-testid="vorbis-codebook-auto"]').trigger('click')
-    const residueStep = timeline.steps[residueIndex]!
-    if (residueStep.type !== 'vorbis:residue' || residueStep.book === undefined) {
-      throw new Error('expected a residue read')
-    }
-    expect(
-      wrapper.find(`[data-testid="vorbis-codebook-${residueStep.book}"]`).classes(),
-    ).toContain('border-sky-500')
-
     const rawIndex = timeline.steps.findIndex(
       (step) => step.type === 'vorbis:floor-read' && step.book < 0,
     )
+    const synthesisIndex = timeline.steps.findIndex(
+      (step, index) => index > rawIndex && step.type === 'vorbis:synthesis',
+    )
+    expect(floorIndex).toBeGreaterThanOrEqual(0)
+    expect(residueIndex).toBeGreaterThan(floorIndex)
     expect(rawIndex).toBeGreaterThanOrEqual(0)
+    expect(synthesisIndex).toBeGreaterThan(rawIndex)
+
+    timeline.goTo(floorIndex)
+    const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    timeline.goTo(residueIndex)
+    await wrapper.vm.$nextTick()
+    const residueStep = timeline.steps[residueIndex]!
+    if (residueStep.type !== 'vorbis:residue' || residueStep.entry === undefined) {
+      throw new Error('expected a residue read')
+    }
+    expect(wrapper.find('[data-testid="vorbis-stage-label"]').text()).toContain('residue decode')
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').attributes('data-active')).toBe('true')
+    expect(
+      wrapper.find(`[data-testid="huffman-row-${residueStep.entry}"]`).attributes('data-current-code'),
+    ).toBe('true')
+
     timeline.goTo(rawIndex)
     await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('raw floor post bits — no codebook')
+    expect(wrapper.find('[data-testid="vorbis-stage-label"]').text()).toContain('floor decode')
+    expect(wrapper.find('[data-testid="vorbis-codebook-status"]').text()).toContain(
+      'raw floor post bits — no codebook',
+    )
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').attributes('data-active')).toBe('false')
+
+    timeline.goTo(synthesisIndex)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="vorbis-stage-label"]').text()).toContain(
+      'IMDCT + window/overlap-add',
+    )
+    expect(wrapper.find('[data-testid="vorbis-codebook-status"]').text()).toContain(
+      'IMDCT/window/overlap — no codebook',
+    )
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').attributes('data-active')).toBe('false')
+  })
+
+  it('setup cards and setup-step codebook selection live outside the packet scope', async () => {
+    const { pinia, fileStore, timeline } = setup()
+    fileStore.closeVorbisScope()
+    const setupIndex = timeline.steps.findIndex((step) => step.type === 'vorbis:codebook')
+    expect(setupIndex).toBeGreaterThanOrEqual(0)
+    const setupStep = timeline.steps[setupIndex]!
+    if (setupStep.type !== 'vorbis:codebook') throw new Error('expected a codebook setup step')
+    timeline.goTo(setupIndex)
+    const wrapper = mount(VorbisBlocksPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="vorbis-setup-cards"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-packet-detail"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="vorbis-stage-label"]').text()).toContain('stream setup')
+    expect(wrapper.text()).toContain('Floor 0')
+    expect(wrapper.text()).toContain('Residue 0')
+    expect(wrapper.text()).toContain('Mapping 0')
+    expect(wrapper.text()).toContain('Mode 0')
+    expect(wrapper.text()).not.toContain('Comments')
+    expect(wrapper.find('[data-testid="vorbis-codebook-status"]').text()).toContain(
+      `setup codebook ${setupStep.codebookIndex}`,
+    )
+    expect(wrapper.find('[data-testid="vorbis-codebook-table"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vorbis-codebook-tree"]').exists()).toBe(true)
   })
 
   it('comments live in Overview, not in Blocks & Codes', async () => {

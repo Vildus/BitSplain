@@ -22,11 +22,13 @@ and is sample-exact with a sequential decode — no approximation badge.
 load so a seek reads only its own packets plus that one-packet anchor.
 The UI has Overview (including comments), Audio (the MP3/AAC
 envelope/polyline/sample-stem waveform renderer), Spectrum
-(timeline-derived floor/residue/final views) and Blocks & Codes (packet
-anatomy + the stream-defined codebook tree/table with an auto-following
-codebook selector + floor/residue/mapping/mode cards), plus Bit stream
-(LSB first). The sidebar uses the MP3/AAC packet-scrubber selector.
-There is no separate Setup tab and no Vorbis overlap inspector yet.
+(timeline-derived floor/residue/final views) and Blocks & Codes (the
+AAC frame-detail treatment: a fixed code-table | stage-context row, a
+full-width tree, and automatic codebook following with no manual
+selector; the floor/residue/mapping/mode cards live in the no-packet
+setup state), plus Bit stream (LSB first). The sidebar uses the MP3/AAC
+packet-scrubber selector. There is no separate Setup tab and no Vorbis
+overlap inspector yet.
 Matroska CodecPrivate uses the same Xiph-lacing helper as
 Matroska block lacing; the old one-byte Xiph size bug and the Ogg
 page-spanning packet bug were fixed as prerequisites. Matroska's

@@ -34,6 +34,29 @@ async function spectrumInk(page: Page): Promise<number> {
   })
 }
 
+/** Jump the timeline to the first step matching a source predicate. */
+async function goToStep(page: Page, predicate: string): Promise<void> {
+  await page.evaluate((expr) => {
+    const app = document.querySelector('#app') as HTMLElement & {
+      __vue_app__: { config: { globalProperties: { $pinia: any } } }
+    }
+    const pinia = app.__vue_app__.config.globalProperties.$pinia
+    const timeline = pinia._s.get('timeline')
+    const find = new Function('s', `return (${expr})`)
+    timeline.goTo(timeline.steps.findIndex((s: any) => s && find(s)))
+  }, predicate)
+}
+
+async function goToStepIndex(page: Page, index: number): Promise<void> {
+  await page.evaluate((i) => {
+    const app = document.querySelector('#app') as HTMLElement & {
+      __vue_app__: { config: { globalProperties: { $pinia: any } } }
+    }
+    const pinia = app.__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('timeline').goTo(i)
+  }, index)
+}
+
 /** Blue waveform pixels (the background/grid/text do not count). */
 async function waveformInk(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -114,13 +137,30 @@ test.describe('Ogg Vorbis', () => {
     await page.getByTestId('vorbis-spectrum-floor').click()
 
     await page.getByTestId('tab-blocks').click()
-    await jumpTimeline(page, 'start')
+    await goToStep(page, "s?.type === 'vorbis:packet'")
     await expect(page.getByTestId('vorbis-blocks')).toBeVisible()
     await expect(page.getByTestId('vorbis-packet-detail')).toBeVisible()
     await expect(page.getByTestId('vorbis-packet-detail')).toContainText('packet #0')
+    await expect(page.getByTestId('vorbis-stage-label')).toContainText('mode/window header')
+    await expect(page.getByTestId('vorbis-codebook-table-placeholder')).toBeVisible()
+
+    // AAC's codebook layout: table | context on row 1, full-width tree row 2.
+    await goToStep(page, "s?.type === 'vorbis:floor-read' && s.book >= 0")
+    await expect(page.getByTestId('vorbis-stage-label')).toContainText('floor decode')
     await expect(page.getByTestId('huffman-tree')).toBeVisible()
     await expect(page.getByTestId('huffman-table')).toBeVisible()
-    await expect(page.getByTestId('vorbis-blocks')).toContainText('Floor 0')
+    await expect(page.getByTestId('vorbis-setup-cards')).toHaveCount(0)
+    await expect(page.getByTestId('vorbis-codebook-auto')).toHaveCount(0)
+    const tableBox = await page.getByTestId('vorbis-codebook-table-slot').boundingBox()
+    const treeBox = await page.getByTestId('vorbis-codebook-tree-slot').boundingBox()
+    expect(treeBox!.y).toBeGreaterThan(tableBox!.y + tableBox!.height - 2)
+    expect(treeBox!.width).toBeGreaterThan(tableBox!.width * 1.5)
+    // The fixed table slot must not clip the shared table's own controls.
+    const tableOverflow = await page.getByTestId('vorbis-codebook-table-slot').evaluate((el) => ({
+      scroll: el.scrollHeight,
+      client: el.clientHeight,
+    }))
+    expect(tableOverflow.scroll).toBeLessThanOrEqual(tableOverflow.client + 2)
     await expect(page.getByTestId('vorbis-blocks')).not.toContainText('Comments')
 
     await page.getByTestId('tab-bitstream').click()
@@ -128,7 +168,97 @@ test.describe('Ogg Vorbis', () => {
     await expect(page.getByTestId('hex-view')).toBeVisible()
   })
 
-  test('the packet scrubber zooms and opens the clicked segment', async ({ page }) => {
+  test('Blocks & Codes keeps its geometry across codebook and no-code steps', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('sample-vorbis-tone').click()
+  await page.getByTestId('tab-blocks').click()
+
+  const indices = await page.evaluate(() => {
+    const app = document.querySelector('#app') as HTMLElement & {
+      __vue_app__: { config: { globalProperties: { $pinia: any } } }
+    }
+    const pinia = app.__vue_app__.config.globalProperties.$pinia
+    const steps = pinia._s.get('timeline').steps
+    const find = (predicate: (s: any) => boolean, from = 0): number => {
+      for (let i = Math.max(0, from); i < steps.length; i++) {
+        if (predicate(steps[i])) return i
+      }
+      return -1
+    }
+    const packet = find((s) => s?.type === 'vorbis:packet')
+    const raw = find((s) => s?.type === 'vorbis:floor-read' && s.book < 0, packet)
+    const book = find((s) => s?.type === 'vorbis:floor-read' && s.book >= 0, raw)
+    const floor = find((s) => s?.type === 'vorbis:floor', book)
+    const residueClass = find((s) => s?.type === 'vorbis:residue' && s.stage === 'class', floor)
+    const residueVector = find(
+      (s) => s?.type === 'vorbis:residue' && s.stage === 'vector',
+      residueClass,
+    )
+    const coupling = find((s) => s?.type === 'vorbis:coupling', residueVector)
+    const synthesis = find((s) => s?.type === 'vorbis:synthesis', residueVector)
+    return { packet, raw, book, floor, residueClass, residueVector, coupling, synthesis }
+  })
+
+  expect(indices.packet).toBeGreaterThanOrEqual(0)
+  expect(indices.raw).toBeGreaterThan(indices.packet)
+  expect(indices.book).toBeGreaterThan(indices.raw)
+  expect(indices.floor).toBeGreaterThan(indices.book)
+  expect(indices.residueClass).toBeGreaterThan(indices.floor)
+  expect(indices.residueVector).toBeGreaterThan(indices.residueClass)
+  expect(indices.synthesis).toBeGreaterThan(indices.residueVector)
+
+  const sequence = [
+    indices.packet,
+    indices.raw,
+    indices.book,
+    indices.floor,
+    indices.residueClass,
+    indices.residueVector,
+    indices.coupling,
+    indices.synthesis,
+  ].filter((index) => index >= 0)
+
+  await page.evaluate(() => window.scrollTo(0, 0))
+  let baseline: {
+    scrollY: number
+    stageTop: number
+    tableTop: number
+    treeTop: number
+    treeHeight: number
+  } | null = null
+
+  for (const index of sequence) {
+    await goToStepIndex(page, index)
+    await page.waitForTimeout(40)
+    const geometry = await page.evaluate(() => {
+      const rect = (selector: string) => {
+        const el = document.querySelector(selector)
+        if (!el) throw new Error(`missing ${selector}`)
+        return el.getBoundingClientRect()
+      }
+      const table = rect('[data-testid="vorbis-codebook-table-slot"]')
+      const tree = rect('[data-testid="vorbis-codebook-tree-slot"]')
+      return {
+        scrollY: window.scrollY,
+        stageTop: rect('[data-testid="vorbis-stage"]').top,
+        tableTop: table.top,
+        treeTop: tree.top,
+        treeHeight: tree.height,
+      }
+    })
+    if (!baseline) {
+      baseline = geometry
+      continue
+    }
+    expect(Math.abs(geometry.stageTop - baseline.stageTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(geometry.tableTop - baseline.tableTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(geometry.treeTop - baseline.treeTop)).toBeLessThanOrEqual(1)
+    expect(Math.abs(geometry.treeHeight - baseline.treeHeight)).toBeLessThanOrEqual(1)
+    expect(geometry.scrollY).toBe(baseline.scrollY)
+  }
+})
+
+test('the packet scrubber zooms and opens the clicked segment', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('sample-vorbis-tone').click()
     const scrubber = page.getByTestId('segment-scrubber')

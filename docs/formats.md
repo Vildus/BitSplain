@@ -38,7 +38,7 @@ visible with an honest capability chip instead of being guessed at.
 | **MP3** <!-- registry: mp3 --> | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2/v1, Xing/Info and LAME gapless data, side info, scalefactors, Huffman pairs/quads, stereo, IMDCT and polyphase synthesis; also MP4/MKV tracks | Audio, Spectrum, Blocks & Codes, Bit Reservoir |
 | **AAC-LC** <!-- registry: aac --> | `.aac` `.adts` | ADTS and raw access units, AudioSpecificConfig, ICS/window groups, sections, scalefactors, pulse, TNS, M/S and intensity stereo, PNS, spectral Huffman tuples, IMDCT/overlap; also MP4 `mp4a` and MKV `A_AAC` | Audio, Spectrum, Blocks & Codes |
 | **Ogg Opus** <!-- registry: opus --> | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags, packet index, SILK, CELT and hybrid packets, EC/PVQ and synthesis; also MP4 `Opus` tracks (configured by `dOps`) | Audio, packet scopes, CELT/SILK/EC views |
-| **Ogg Vorbis** <!-- registry: vorbis --> | `.ogg` `.oga` | Ogg pages with CRC verification, identification/comment/setup headers, stream-defined codebooks, floor 1, residue types 0/1/2, channel coupling, MDCT/window/overlap; also Matroska `A_VORBIS` tracks (three Xiph-laced CodecPrivate headers) | Audio, Spectrum, Blocks & Codes (packet anatomy + auto-following codebooks), packet scopes |
+| **Ogg Vorbis** <!-- registry: vorbis --> | `.ogg` `.oga` | Ogg pages with CRC verification, identification/comment/setup headers, stream-defined codebooks, floor 1, residue types 0/1/2, channel coupling, MDCT/window/overlap; also Matroska `A_VORBIS` tracks (three Xiph-laced CodecPrivate headers) | Audio, Spectrum, Blocks & Codes (AAC-style packet stages + automatic codebook following), packet scopes |
 
 ## Video and containers
 

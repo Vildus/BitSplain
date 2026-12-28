@@ -345,7 +345,7 @@ The rules that were violated and must not be again:
 | An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
-| A stream-defined codebook/setup view | `VorbisBlocksPanel.vue` | the Setup tab is merged INTO Blocks & Codes (no "Setup" tab): packet anatomy beside the stream-defined codebook tree/table and floor/residue/mapping/mode cards; VQ vector meanings come from `codebookValues`; the codebook selector is an auto-follow/pin row (`AutoFollowChip`) that follows the floor/residue read currently under the timeline and highlights its code path and table row; raw floor posts hold the last book with a note |
+| A stream-defined codebook/setup view | `VorbisBlocksPanel.vue` + `VorbisCodebookView.vue` | the AAC frame-detail treatment: packet header/config, a "decoding now" stage label, a fixed code-table + stage-context row and the Huffman tree full width below; there is NO manual codebook selector or auto button — `vorbisCodebookUseAt` follows the floor/residue read under the timeline and highlights its path and row; raw floor posts and other no-code steps keep the last book dimmed with an explicit reason, and fixed slots + internal-only row scrolling keep step changes from moving the page; floor/residue/mapping/mode cards live only in the no-packet setup state; VQ vector meanings come from `codebookValues` |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
 | An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3 outline previous/current frames instead of tinting the scope |
@@ -908,12 +908,17 @@ decision like these is made, append it here AND tell the user (§1.8).
     codebook table exists.
     The Vorbis UI follows the MP3/AAC precedents, not the initial
     standalone-Setup layout: there is no "Setup" tab. Blocks & Codes
-    merges packet anatomy with the stream-defined codebook tree/table and
-    the floor/residue/mapping/mode cards, and its codebook selector is an
-    auto-follow/pin row that follows the floor/residue read under the
-    timeline (raw floor posts hold the last book with an explicit note;
-    a pinned book never fakes a current-code highlight). Comments live in
-    Overview. The Spectrum tab keeps floor/residue/final modes but
+    copies `AacFrameDetail`: packet header/config, a "decoding now" stage
+    label, a fixed code-table | stage-context row and the Huffman tree
+    full width below. There is no manual codebook selector or auto
+    button: `vorbisCodebookUseAt` follows the floor/residue read under
+    the timeline, and raw floor posts/coupling/synthesis keep the last
+    book visible but dimmed with the reason. Fixed table/tree slots and
+    internal-only row scrolling keep step changes from moving the page
+    (the old `scrollIntoView` behavior is deliberately not copied from
+    AAC). The floor/residue/mapping/mode cards live only in the no-packet
+    setup state. Comments live in Overview. The Spectrum tab keeps
+    floor/residue/final modes but
     derives each from steps at or before the cursor via
     `vorbisSpectrumAt`: unknown bins are distinct from decoded zeroes,
     the current vector is amber, residue vectors are rebuilt from their

@@ -3,7 +3,8 @@
  *  Vorbis codebooks are stream-defined, so the Blocks & Codes tab follows
  *  the book the decoder is actually using rather than a fixed catalog
  *  selection. Raw floor posts have no book; floor/residue/coupling steps
- *  that read no codeword return null and the panel holds the last book.
+ *  that read no codeword return null and the panel keeps the last book
+ *  visible as a dimmed, explicitly inactive view.
  */
 import type { DecodeStep } from '../steps'
 

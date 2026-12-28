@@ -55,11 +55,18 @@ Blocks & Codes follows the format's own structure:
 - JPEG/AVC/VP8/VP9 show coefficient scans, code tables and entropy state.
 - AAC shows element/ICS anatomy, section and scalefactor band maps, the
   current spectral tuple, and the shared code table/tree.
+- Vorbis copies that AAC frame-detail layout: packet header/config, a
+  `decoding now` stage label, the code table beside the current stage
+  context, and the Huffman tree full width below. There is no manual
+  codebook selector or auto button — the floor/residue read under the
+  timeline chooses the book. Raw floor posts, coupling and synthesis keep
+  the last book dimmed with a reason; fixed slots keep step changes from
+  moving the page.
 
 Huffman tables use the standard `HuffmanTableView`: **by code** is the
 default (length, then code value), and **by symbol** is one click away. The
-current code's row is highlighted and scrolled into view; the tree beside it
-highlights the same path.
+current code's row is highlighted and scrolled into view inside the table;
+the tree below it highlights the same path.
 
 ## Follow/pin selectors
 
@@ -108,13 +115,12 @@ Spectrum views show codec data, not a PCM FFT:
   post-floor spectrum per packet, with channel and packet selectors. All
   three modes are timeline-derived: bins whose vector/floor/coupling step
   has not been reached are "not decoded yet", never zero, and synthesis
-  supplies the exact final IMDCT input. Its Blocks & Codes tab combines
-  packet anatomy with the stream-defined codebook tree/table and the
-  floor/residue/mapping/mode cards; the codebook selector auto-follows
-  the read under the timeline and can be pinned. Comments live in
-  Overview. The Audio tab uses the same envelope/polyline/sample-stem
-  renderer as MP3/AAC, and the sidebar uses their packet-scrubber
-  selector style.
+  supplies the exact final IMDCT input. Its Blocks & Codes tab follows
+  the AAC stage layout and selects codebooks automatically; the
+  floor/residue/mapping/mode cards appear only when no packet scope is
+  open. Comments live in Overview. The Audio tab uses the same
+  envelope/polyline/sample-stem renderer as MP3/AAC, and the sidebar uses
+  their packet-scrubber selector style.
 
 The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
 `main_data_begin`, and strips showing exactly which earlier bytes each frame
