@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""The AV1 profile-0 corpus and its independent oracle.
+
+Fixtures are encoded with libaom (aomenc) as IVF, then muxed without
+re-encoding into WebM and MP4 so both containers carry the same OBUs.
+The PIXEL ORACLE is aomdec's I420 output, one SHA-256 per displayed
+frame; ffmpeg/libdav1d is the secondary cross-check for constant-size
+fixtures. ffprobe records per-frame metadata (keyframe, picture type,
+geometry, color) for the container tests.
+
+aomenc/aomdec/ffmpeg/ffprobe are required; a missing tool fails loudly.
+Output lands in .corpus/av1-corpus/ (gitignored).
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "av1-corpus"))
+OUT.mkdir(parents=True, exist_ok=True)
+
+
+def run(cmd, **kwargs):
+    subprocess.run(cmd, check=True, **kwargs)
+
+
+def require(tool):
+    if shutil.which(tool) is None:
+        raise SystemExit(f"the AV1 corpus needs '{tool}' on PATH")
+
+
+for tool in ("ffmpeg", "ffprobe", "aomenc", "aomdec"):
+    require(tool)
+
+WIDTH = 160
+HEIGHT = 120
+FPS = "10/1"
+FRAMES = 10
+
+# Keep the first fixtures inside the scoped decoder's subset. Every
+# disabled tool is a feature the encoder would otherwise exercise
+# before the decoder has a stage for it.
+RESTRICTED = [
+    "--enable-cdef=0",
+    "--enable-restoration=0",
+    "--enable-global-motion=0",
+    "--enable-warped-motion=0",
+    "--enable-interintra-comp=0",
+    "--enable-masked-comp=0",
+    "--enable-obmc=0",
+    "--enable-intrabc=0",
+    "--enable-palette=0",
+    "--enable-filter-intra=0",
+    "--enable-smooth-intra=0",
+    "--enable-paeth-intra=0",
+    "--enable-cfl-intra=0",
+    "--enable-angle-delta=0",
+    "--enable-tx64=0",
+    "--enable-rect-tx=0",
+    "--enable-dual-filter=0",
+    "--enable-intra-edge-filter=0",
+    "--enable-flip-idtx=0",
+    "--enable-rect-partitions=0",
+    "--enable-ab-partitions=0",
+    "--aq-mode=0",
+    "--deltaq-mode=0",
+    "--tile-columns=0",
+    "--tile-rows=0",
+]
+
+
+def raw_source(name, source):
+    path = OUT / f"{name}.yuv"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", source,
+         "-frames:v", str(FRAMES), "-pix_fmt", "yuv420p", "-f", "rawvideo", str(path)])
+    return path
+
+
+def encode(name, src, extra, keyframe_interval):
+    ivf = OUT / f"{name}.ivf"
+    cmd = [
+        "aomenc", "--codec=av1", "--profile=0", "--ivf",
+        f"--width={WIDTH}", f"--height={HEIGHT}", f"--fps={FPS}",
+        f"--limit={FRAMES}", "--cpu-used=8", "--end-usage=q", "--cq-level=32",
+        f"--kf-min-dist={keyframe_interval}", f"--kf-max-dist={keyframe_interval}",
+        "--lag-in-frames=0", "--auto-alt-ref=0", *RESTRICTED, *extra,
+        "-o", str(ivf), str(src),
+    ]
+    run(cmd)
+    return ivf
+
+
+def mux(name, ivf):
+    for ext in ("webm", "mp4"):
+        run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(ivf),
+             "-c", "copy", str(OUT / f"{name}.{ext}")])
+
+
+def frame_hashes(raw_path, dims):
+    data = raw_path.read_bytes()
+    frames = []
+    at = 0
+    for width, height in dims:
+        y = width * height
+        c = ((width + 1) // 2) * ((height + 1) // 2)
+        size = y + 2 * c
+        chunk = data[at:at + size]
+        if len(chunk) != size:
+            raise SystemExit(f"{raw_path}: short read for a {width}x{height} frame")
+        frames.append({
+            "width": width,
+            "height": height,
+            "sha256": hashlib.sha256(chunk).hexdigest(),
+        })
+        at += size
+    if at != len(data):
+        raise SystemExit(f"{raw_path}: {len(data) - at} trailing bytes after {len(frames)} frames")
+    return frames
+
+
+def probe_frames(path):
+    doc = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
+         "-show_entries", "frame=key_frame,pict_type,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries",
+         "-of", "json", str(path)],
+        check=True, capture_output=True, text=True).stdout)
+    return doc["frames"]
+
+
+def make_oracle(name, ivf):
+    raw = OUT / f"{name}.i420"
+    run(["aomdec", "--skip-film-grain", "--i420", "-o", str(raw), str(ivf)])
+    probe = probe_frames(ivf)
+    dims = [(int(f["width"],), int(f["height"])) for f in probe]
+    frames = frame_hashes(raw, dims)
+    raw.unlink()
+    oracle = {
+        "name": name,
+        "frameCount": len(frames),
+        "frames": frames,
+        "ffprobe": probe,
+    }
+    (OUT / f"{name}.oracle.json").write_text(json.dumps(oracle, indent=2))
+
+
+def build(name, source, extra, keyframe_interval):
+    src = raw_source(name, source)
+    ivf = encode(name, src, extra, keyframe_interval)
+    mux(name, ivf)
+    make_oracle(name, ivf)
+    src.unlink()
+    print(f"  {name}: {FRAMES} frames, webm + mp4 + ivf + oracle")
+
+
+print("AV1 corpus:")
+build(
+    "av1-keyframe",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    ["--usage=2"],
+    0,
+)
+build(
+    "av1-inter",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    [],
+    10,
+)
+print("done")

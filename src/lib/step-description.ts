@@ -164,6 +164,43 @@ export function stepDescription(step: DecodeStep): string {
       return step.description ?? `VP9 tile ${step.tileRow},${step.tileCol}`
     case 'vp9:row':
       return step.description ?? `VP9 superblock row ${step.miRow >> 3} reconstructed`
+    case 'av1:config':
+      return step.description ?? `${step.field}: ${step.value}`
+    case 'av1:sequence':
+      return step.description ?? `${step.field}: ${step.value}`
+    case 'av1:obu':
+      return step.description ?? `AV1 ${step.obuName} OBU (${step.payloadSize} payload bytes)`
+    case 'av1:frame-header':
+      return step.description ?? `${step.field}: ${step.value}`
+    case 'av1:symbol':
+      return `AV1 symbol field ${step.field}: value ${step.value} (context ${step.context}, probability ${step.cdf}, range ${step.range})`
+    case 'av1:partition':
+      return `AV1 partition ${step.partition} at MI (${step.miRow},${step.miCol}) of bsize ${step.bsize} (context ${step.context})`
+    case 'av1:block': {
+      const where = `MI (${step.miRow},${step.miCol}) bsize ${step.bsize}`
+      if (step.isInter) {
+        const refs = step.refFrame2 !== undefined && step.refFrame2 > 0 ? `${step.refFrame}+${step.refFrame2}` : `${step.refFrame}`
+        return `${where}: inter refs ${refs}, mode ${step.mode}, MV (${step.mv?.row ?? 0},${step.mv?.col ?? 0})${step.skip ? ', no residual' : ''}`
+      }
+      return `${where}: intra luma ${step.mode}, UV ${step.uvMode ?? 0}, tx ${step.txSize}/${step.txType}${step.skip ? ', no residual' : ''}`
+    }
+    case 'av1:token': {
+      const plane = step.plane === 0 ? 'Y' : step.plane === 1 ? 'U' : 'V'
+      if (step.kind === 'eob') {
+        return `${plane} TU ${step.tuIndex}: end of block — scan positions ${step.position} onward are zero`
+      }
+      if (step.kind === 'zero') {
+        return `${plane} TU ${step.tuIndex}: run of ${step.value} zero coefficient${step.value === 1 ? '' : 's'} (scan ${step.position}–${step.position + step.value - 1})`
+      }
+      const dequant = step.dequant ?? 1
+      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant}`
+    }
+    case 'av1:tile':
+      return step.description ?? `AV1 tile (${step.tileRow},${step.tileCol}) MI rows ${step.miRowStart}–${step.miRowEnd}, columns ${step.miColStart}–${step.miColEnd}`
+    case 'av1:row':
+      return step.description ?? `AV1 superblock row ${step.miRow >> 5} reconstructed`
+    case 'av1:show-existing':
+      return step.description ?? `AV1 show-existing-frame: display reference slot ${step.slot}`
     case 'jpeg:eob-run':
       return `EOB${step.r}: run of ${step.runLength} block${step.runLength === 1 ? '' : 's'} with an all-zero band (2^${step.r}${step.r ? ` + ${step.extraBits}` : ''})`
     case 'jpeg:refine-dc':

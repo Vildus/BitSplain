@@ -12,6 +12,9 @@
 import type { DecodeStep, StepBitField } from '../steps'
 import { splitNals, nalStep, peekSliceType, peekIsIdr, sliceKindOf, type AvcSliceKind } from '../avc/nal'
 import { parseSps, parsePps, type AvcSps, type AvcPps } from '../avc/param-sets'
+import { parseAv1C, type Av1CodecConfig } from '../av1/config'
+import { peekAv1Sample, type Av1FrameKind } from '../av1/peek'
+import { findAv1SequenceHeader, type Av1SequenceHeader } from '../av1/sequence-header'
 
 // ---------------------------------------------------------------------------
 // The container model types
@@ -37,12 +40,23 @@ export interface Mp4Sample {
    *  the keyframe highlight keys on the bitstream's `idr` instead. */
   sync: boolean
   /** The bitstream's random-access truth: the first VCL NAL is an
-   *  IDR (type 5). What the keyframe highlight keys on. */
+   *  IDR (type 5), or the AV1 frame header says KEY_FRAME. What the
+   *  keyframe highlight keys on. */
   idr: boolean
   /** The picture's slice kind (I/P/B — the sidebar's label), from the
    *  slice header's slice_type; undefined when the peek failed on a
    *  non-sync sample. Filled in after the avcC is known. */
   sliceKind?: AvcSliceKind
+  /** AV1 picture kind from the frame header (never the muxer's hint). */
+  av1FrameType?: Av1FrameKind
+  /** AV1: this sample produces a display event (show_frame or
+   *  show_existing_frame). False = reference-only. */
+  av1ShowFrame?: boolean
+  /** AV1: the sample displays an already-decoded reference slot. */
+  av1ShowExisting?: boolean
+  av1ShowExistingIndex?: number
+  av1ErrorResilient?: boolean
+  av1Profile?: number
   /** From a fragmented track (moof/trun) rather than stsc/stco. */
   fragmented: boolean
 }
@@ -88,6 +102,10 @@ export interface Mp4Track {
   sampleType: string
   /** The video track's decoder config, when the track is AVC. */
   avcC?: Mp4AvcC
+  /** The AV1 configuration record from an `av01` sample entry. */
+  av1C?: Av1CodecConfig
+  /** The sequence header from av1C's config OBUs, when present. */
+  av1Sequence?: Av1SequenceHeader
   /** The FLAC metadata blocks (STREAMINFO first) of a `fLaC` sample
    *  entry — the dfLa box payload after its version/flags. The
    *  container revolution's CodecPrivate gold: 'fLaC' + this +
@@ -202,6 +220,8 @@ interface TrackBuilder {
   height: number
   sampleType: string
   avcC?: Mp4AvcC
+  av1C?: Av1CodecConfig
+  av1Sequence?: Av1SequenceHeader
   flacC?: Uint8Array
   audioObjectType?: number
   dOps?: Uint8Array
@@ -608,15 +628,15 @@ export function* decodeMp4Steps(
             entryEnd,
             depth + 2,
           )
-        } else if (entryType === 'avc1') {
+        } else if (entryType === 'avc1' || entryType === 'av01') {
           const w = be16(bytes, cursor + 32)
           const h = be16(bytes, cursor + 34)
           if (currentTrack) {
             if (!currentTrack.width) currentTrack.width = w
             if (!currentTrack.height) currentTrack.height = h
-            currentTrack.sampleType = 'avc1'
+            currentTrack.sampleType = entryType
           }
-          // Walk the entry's sub-boxes to find avcC.
+          // Walk the entry's sub-boxes to find the codec config record.
           let sub = cursor + 8 + 78
           while (sub + 8 <= entryEnd) {
             const subSize = be32(bytes, sub)
@@ -635,11 +655,28 @@ export function* decodeMp4Steps(
               description:
                 subType === 'avcC'
                   ? 'The AVC decoder configuration record: the SPS and PPS NALs'
-                  : `Sample entry sub-box ${subType}`,
+                  : subType === 'av1C'
+                    ? 'The AV1 codec configuration record: profile, bit depth and config OBUs'
+                    : `Sample entry sub-box ${subType}`,
             }
-            if (subType === 'avcC') {
+            if (subType === 'avcC' && entryType === 'avc1') {
               const avcC = yield* parseAvcC(bytes, sub + 8, sub + subSize, depth + 3)
               if (currentTrack) currentTrack.avcC = avcC
+            } else if (subType === 'av1C' && entryType === 'av01') {
+              const parsed = parseAv1C(bytes, sub + 8, sub + subSize)
+              if (currentTrack) {
+                currentTrack.av1C = parsed.config
+                const sequence = findAv1SequenceHeader(
+                  bytes,
+                  parsed.config.configObusStart,
+                  parsed.config.configObusEnd,
+                )
+                if (sequence) {
+                  currentTrack.av1Sequence = sequence.header
+                  yield* sequence.steps
+                }
+              }
+              yield* parsed.steps
             }
             sub += subSize
           }
@@ -1073,6 +1110,46 @@ export function* decodeMp4Steps(
     }
   }
 
+  // AV1: label every sample from its frame header. The sequence header
+  // may live in av1C's config OBUs or in the first sample; find it once
+  // so the frame-id-length prefix can be skipped correctly. AV1 has no
+  // B-frame reordering, so presentation order is the display events in
+  // decode order (show_existing samples are display events too).
+  for (const t of trackList) {
+    if (!t.av1C) continue
+    if (!t.av1Sequence) {
+      for (const s of t.samples) {
+        const found = findAv1SequenceHeader(bytes, s.byteStart, s.byteStart + s.size)
+        if (found) {
+          t.av1Sequence = found.header
+          break
+        }
+      }
+    }
+    for (const s of t.samples) {
+      const peek = peekAv1Sample(bytes, s.byteStart, s.byteStart + s.size, t.av1Sequence ?? null)
+      if (!t.av1Sequence && peek.sequence) t.av1Sequence = peek.sequence
+      if (peek.frameType) s.av1FrameType = peek.frameType
+      s.av1ShowFrame = peek.showFrame
+      s.av1ShowExisting = peek.showExisting
+      s.av1ShowExistingIndex =
+        peek.showExistingIndex >= 0 ? peek.showExistingIndex : undefined
+      s.av1ErrorResilient = peek.errorResilient
+      s.av1Profile = t.av1C.profile
+      if (peek.frameType === 'key') {
+        s.idr = true
+        s.sliceKind = 'I'
+      } else if (peek.frameType === 'intra-only') {
+        s.sliceKind = 'I'
+      } else if (peek.frameType) {
+        s.sliceKind = 'P'
+      }
+    }
+    t.presentationOrder = t.presentationOrder.filter(
+      (i) => t.samples[i]!.av1ShowFrame !== false,
+    )
+  }
+
   return {
     brand,
     timescale,
@@ -1088,6 +1165,8 @@ export function* decodeMp4Steps(
         height: t.height,
         sampleType: t.sampleType,
         avcC: t.avcC,
+        av1C: t.av1C,
+        av1Sequence: t.av1Sequence,
         flacC: t.flacC,
         audioObjectType: t.audioObjectType,
         dOps: t.dOps,

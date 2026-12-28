@@ -40,6 +40,8 @@ export type StepCategory =
   | 'vp8'
   | 'vp9Header'
   | 'vp9'
+  | 'av1Header'
+  | 'av1'
   | 'mp3Container'
   | 'aacContainer'
   | 'aac'
@@ -3282,6 +3284,125 @@ export interface Vp9RowStep extends StepBase {
   filterLevel: number
 }
 
+/** One field of the av1C configuration record. */
+export interface Av1ConfigStep extends StepBase {
+  type: 'av1:config'
+  field: string
+  value: string
+}
+
+/** One field of the AV1 sequence header. */
+export interface Av1SequenceStep extends StepBase {
+  type: 'av1:sequence'
+  field: string
+  value: string
+}
+
+/** One OBU framing record (header + payload byte range). */
+export interface Av1ObuStep extends StepBase {
+  type: 'av1:obu'
+  obuType: number
+  obuName: string
+  payloadSize: number
+}
+
+/** One cold field of the AV1 frame header. */
+export interface Av1FrameHeaderStep extends StepBase {
+  type: 'av1:frame-header'
+  field: string
+  value: string
+}
+
+/** One arithmetic-coded syntax element. Hot: the full CDF row is
+ *  re-derived on demand by `ec-replay`; the step keeps only the
+ *  selected symbol's probability/range facts. */
+export interface Av1SymbolStep extends StepBase {
+  type: 'av1:symbol'
+  /** Index into the sample model's field-name table. */
+  field: number
+  value: number
+  context: number
+  /** Probability of the selected symbol before the CDF update. */
+  cdf: number
+  /** Arithmetic range after the symbol (before renormalization). */
+  range: number
+  /** CDF adaptation count before the update. */
+  count: number
+  tileIndex: number
+  blockIndex: number
+}
+
+/** One superblock partition decision. */
+export interface Av1PartitionStep extends StepBase {
+  type: 'av1:partition'
+  miRow: number
+  miCol: number
+  bsize: number
+  partition: number
+  context: number
+}
+
+/** One leaf coding block's mode info. */
+export interface Av1BlockStep extends StepBase {
+  type: 'av1:block'
+  miRow: number
+  miCol: number
+  bsize: number
+  segmentId: number
+  skip: boolean
+  txSize: number
+  txType: number
+  isInter: boolean
+  refFrame: number
+  refFrame2?: number
+  mode: number
+  uvMode?: number
+  mv?: { row: number; col: number }
+  mv2?: { row: number; col: number }
+  interpolationFilter?: number
+}
+
+/** One coefficient event in one transform unit. Hot: dequant is
+ *  derived from the step's own factor, never stored pre-dequantized. */
+export interface Av1TokenStep extends StepBase {
+  type: 'av1:token'
+  miRow: number
+  miCol: number
+  plane: number
+  tuIndex: number
+  txSize: number
+  txType: number
+  kind: 'coeff' | 'zero' | 'eob'
+  position: number
+  value: number
+  dequant?: number
+  blockIndex: number
+}
+
+/** One tile's framing: byte range and MI bounds. */
+export interface Av1TileStep extends StepBase {
+  type: 'av1:tile'
+  tileRow: number
+  tileCol: number
+  miRowStart: number
+  miRowEnd: number
+  miColStart: number
+  miColEnd: number
+}
+
+/** One reconstructed superblock row. */
+export interface Av1RowStep extends StepBase {
+  type: 'av1:row'
+  miRow: number
+}
+
+/** A show_existing_frame display event: the sample shows a reference
+ *  slot instead of carrying a coded picture. */
+export interface Av1ShowExistingStep extends StepBase {
+  type: 'av1:show-existing'
+  slot: number
+}
+
 export type WebpHeaderField =
   | 'vp8l-signature'
   | 'vp8x-flags'
@@ -4112,6 +4233,17 @@ export type DecodeStep =
   | Vp9TokenStep
   | Vp9TileStep
   | Vp9RowStep
+  | Av1ConfigStep
+  | Av1SequenceStep
+  | Av1ObuStep
+  | Av1FrameHeaderStep
+  | Av1SymbolStep
+  | Av1PartitionStep
+  | Av1BlockStep
+  | Av1TokenStep
+  | Av1TileStep
+  | Av1RowStep
+  | Av1ShowExistingStep
   | WebpHeaderFieldStep
   | WebpTransformStep
   | WebpColorCacheStep
@@ -4191,6 +4323,8 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   vp8: 'vp8 decode',
   vp9Header: 'vp9 header',
   vp9: 'vp9 decode',
+  av1Header: 'av1 header',
+  av1: 'av1 decode',
   mp3Container: 'mp3 container',
   aacContainer: 'aac container',
   aac: 'aac decode',

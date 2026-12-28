@@ -20,6 +20,9 @@ import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
 import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
 import { parseAudioSpecificConfig } from '../aac/config'
 import { peekVp9Sample } from '../vp9/peek'
+import { parseAv1C, type Av1CodecConfig } from '../av1/config'
+import { av1SequenceFromConfig, peekAv1Sample, type Av1FrameKind } from '../av1/peek'
+import { findAv1SequenceHeader, type Av1SequenceHeader } from '../av1/sequence-header'
 import { readXiphLacedSizes } from '../ogg/xiph-lacing'
 import { parseVorbisHeaders } from '../vorbis/vorbis-model'
 import { sourceFromRange } from '../vorbis/source'
@@ -53,6 +56,17 @@ export interface MkvSample {
   /** VP8 only: the frame tag's version bits (bit 0 selects the
    *  interpolation filter; version 3 = full-pel chroma MVs). */
   vp8Version?: number
+  /** AV1 only: the frame header's picture kind (the bitstream truth,
+   *  never the muxer's sync bit). */
+  av1FrameType?: Av1FrameKind
+  /** AV1 only: this sample produces a display event (show_frame or
+   *  show_existing_frame). False = reference-only. */
+  av1ShowFrame?: boolean
+  /** AV1 only: the sample displays an already-decoded reference slot. */
+  av1ShowExisting?: boolean
+  av1ShowExistingIndex?: number
+  av1ErrorResilient?: boolean
+  av1Profile?: number
   /** VP9 only: the bitstream frame type (the keyframe truth — a
    *  muxer's sync bit can disagree). */
   vp9FrameType?: 'key' | 'inter'
@@ -81,6 +95,10 @@ export interface MkvTrack {
   /** AVC tracks only: the CodecPrivate IS an avcC record — the
    *  container revolution reuses the mp4 parser for it byte-for-byte. */
   avcC?: import('../mp4/decode-mp4').Mp4AvcC
+  /** AV1 tracks only: the CodecPrivate is an AV1CodecConfigurationRecord. */
+  av1C?: Av1CodecConfig
+  /** The sequence header from av1C's config OBUs or the first sample. */
+  av1Sequence?: Av1SequenceHeader
   name?: string
   language?: string
   /** The codec's config record — avcC for AVC, OpusHead for Opus,
@@ -653,11 +671,64 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
         // an open attempt names it.
       }
     }
+    if (draft.codecId === 'V_AV1' && draft.codecPrivate && draft.codecPrivate.length >= 4) {
+      try {
+        // Parse at the CodecPrivate's ABSOLUTE file offset so the
+        // config-OBU range (and every step anchored in it) indexes the
+        // file, not a detached copy.
+        const base = draft.codecPrivateOffset ?? 0
+        mkvTrack.av1C = parseAv1C(bytes, base, base + draft.codecPrivate.length).config
+        mkvTrack.av1Sequence =
+          av1SequenceFromConfig(
+            bytes,
+            mkvTrack.av1C.configObusStart,
+            mkvTrack.av1C.configObusEnd,
+          ) ?? undefined
+      } catch {
+        // A broken av1C: the track stays visible, and an open attempt
+        // names the exact failure (the AVC/VP9 convention).
+      }
+    }
+    if (mkvTrack.av1C) {
+      // The sequence header may be in the config OBUs or in the first
+      // sample; find it once so the frame-id prefix can be skipped.
+      if (!mkvTrack.av1Sequence) {
+        for (const s of mkvTrack.samples) {
+          const found = findAv1SequenceHeader(bytes, s.byteStart, s.byteStart + s.size)
+          if (found) {
+            mkvTrack.av1Sequence = found.header
+            break
+          }
+        }
+      }
+      for (const s of mkvTrack.samples) {
+        const peek = peekAv1Sample(
+          bytes,
+          s.byteStart,
+          s.byteStart + s.size,
+          mkvTrack.av1Sequence ?? null,
+        )
+        if (!mkvTrack.av1Sequence && peek.sequence) mkvTrack.av1Sequence = peek.sequence
+        if (peek.frameType) s.av1FrameType = peek.frameType
+        s.av1ShowFrame = peek.showFrame
+        s.av1ShowExisting = peek.showExisting
+        s.av1ShowExistingIndex =
+          peek.showExistingIndex >= 0 ? peek.showExistingIndex : undefined
+        s.av1ErrorResilient = peek.errorResilient
+        s.av1Profile = mkvTrack.av1C.profile
+        if (peek.frameType === 'key') {
+          s.idr = true
+          s.sliceKind = 'I'
+        } else if (peek.frameType === 'intra-only') {
+          s.sliceKind = 'I'
+        } else if (peek.frameType) {
+          s.sliceKind = 'P'
+        }
+      }
+    }
     // The presentation order: sort by composition timestamp (the
-    // model's clock is already ms). VP8 never reorders, and its
-    // show_frame=0 alt-ref pictures are references only — they are
-    // decoded but never displayed, so the player's order excludes
-    // them (the same mapping ffmpeg's I420 oracle uses).
+    // model's clock is already ms). VP8/VP9 never reorder, and their
+    // hidden reference-only pictures are excluded from the player.
     mkvTrack.presentationOrder =
       draft.codecId === 'V_VP8'
         ? mkvTrack.samples.filter((s) => s.vp8ShowFrame !== false).map((s) => s.index)
@@ -665,9 +736,13 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
           ? mkvTrack.samples
               .filter((s) => s.vp9ShowFrame !== false)
               .map((s) => s.index)
-          : mkvTrack.samples
-              .map((_, i) => i)
-              .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
+          : draft.codecId === 'V_AV1'
+            ? mkvTrack.samples
+                .filter((s) => s.av1ShowFrame !== false)
+                .map((s) => s.index)
+            : mkvTrack.samples
+                .map((_, i) => i)
+                .sort((a, b) => mkvTrack.samples[a]!.timeStart - mkvTrack.samples[b]!.timeStart)
     tracks.push(mkvTrack)
   }
   tracks.sort((a, b) => a.trackNumber - b.trackNumber)

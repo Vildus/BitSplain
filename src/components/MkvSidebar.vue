@@ -91,6 +91,18 @@ function trackRowClass(t: MkvTrack, i: number): string {
   return 'border-slate-800 text-slate-500'
 }
 function trackTooltip(t: MkvTrack): string {
+  if (t.av1C) {
+    const c = t.av1C
+    const depth = c.highBitDepth ? (c.twelveBit ? 12 : 10) : 8
+    const chroma = c.monochrome
+      ? 'monochrome'
+      : c.chromaSubsamplingX && c.chromaSubsamplingY
+        ? '4:2:0'
+        : !c.chromaSubsamplingX && !c.chromaSubsamplingY
+          ? '4:4:4'
+          : '4:2:2'
+    return `track #${t.trackNumber} — AV1 ${c.profile === 0 ? 'Main' : c.profile === 1 ? 'High' : 'Professional'} profile, level ${c.level}, ${depth}-bit ${chroma}${t.width ? `, ${t.width}×${t.height}` : ''}: ${t.codec.note ?? 'not decoded yet'}`
+  }
   if (t.codec.supported) {
     if (t.trackType === 'video') {
       return `track #${t.trackNumber} — ${t.codec.label}, decodable: click to select it (its samples open below, the player plays it)`
