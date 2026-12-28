@@ -15,6 +15,7 @@ import { adler32 } from '../adler32'
 import { OutputBuffer } from '../output-buffer'
 import { BitReader } from '../bit-reader'
 import type { DecodeStep } from '../steps'
+import type { ApngAnimation, ApngDataPart, ApngFrameEntry } from './apng-types'
 import { unfilterRow, filterName, filterBpp, type FilterType } from './filters'
 import {
   ADAM7_PASSES,
@@ -65,6 +66,8 @@ export interface PngDecodeResult {
   /** The filtered byte stream (deflate output). */
   filtered: Uint8Array
   apng: boolean
+  /** Present when a valid acTL declares an animation. */
+  animation?: ApngAnimation
   error?: string
 }
 
@@ -107,6 +110,12 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
   let palette: PngPalette | null = null
   let trns: TrnsKey | null = null
   let apng = false
+  let acTL: { numFrames: number; numPlays: number } | null = null
+  const fctlEntries: ApngFrameEntry[] = []
+  const fctlBeforeIdat: boolean[] = []
+  const frameDataParts: ApngDataPart[][] = []
+  let lastSequence = -1
+  let idatEnded = false
   const idatParts: { data: Uint8Array; dataStart: number }[] = []
 
   try {
@@ -278,9 +287,15 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
             description: `Chunk tRNS (${length} bytes) — ignored for color type ${info.colorType}`,
           }
         }
-      } else if (type === 'IDAT') {
-        sawIdat = true
-        idatParts.push({ data, dataStart })
+      } else if (type === 'acTL') {
+        if (length !== 8) throw new DecodeError(`acTL must be 8 bytes, got ${length}`, chunkStart * 8)
+        if (sawIdat) throw new DecodeError('acTL must precede IDAT', chunkStart * 8)
+        if (acTL) throw new DecodeError('duplicate acTL chunk', chunkStart * 8)
+        const numFrames = readBE32(data, 0)
+        const numPlays = readBE32(data, 4)
+        if (numFrames === 0) throw new DecodeError('acTL declares zero frames', chunkStart * 8)
+        acTL = { numFrames, numPlays }
+        apng = true
         yield {
           type: 'png:chunk',
           category: 'pngContainer',
@@ -290,7 +305,167 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           length,
           crcOk,
           critical,
-          description: `Chunk IDAT #${idatParts.length}: ${length.toLocaleString()} bytes of the zlib stream${idatParts.length > 1 ? ` (concatenated with the previous IDATs — they form one stream)` : ''}`,
+          description: `Chunk acTL (${length} bytes): APNG animation control — ${numFrames} frames, ${numPlays === 0 ? 'loop forever' : `${numPlays} plays`}. CRC ✓`,
+        }
+        yield {
+          type: 'png:actl',
+          category: 'pngContainer',
+          bitStart: dataStart * 8,
+          bitEnd: dataEnd * 8,
+          numFrames,
+          numPlays,
+          description: `APNG animation: ${numFrames} frame${numFrames === 1 ? '' : 's'}, ${
+            numPlays === 0 ? 'loop forever' : `play ${numPlays} time${numPlays === 1 ? '' : 's'}`
+          }`,
+        }
+      } else if (type === 'fcTL' && acTL) {
+        if (length !== 26) throw new DecodeError(`fcTL must be 26 bytes, got ${length}`, chunkStart * 8)
+        if (info.width === 0) throw new DecodeError('fcTL before IHDR', chunkStart * 8)
+        const sequence = readBE32(data, 0)
+        if (sequence !== lastSequence + 1) {
+          throw new DecodeError(
+            `fcTL sequence ${sequence} is out of order (expected ${lastSequence + 1})`,
+            chunkStart * 8,
+          )
+        }
+        lastSequence = sequence
+        const width = readBE32(data, 4)
+        const height = readBE32(data, 8)
+        const x = readBE32(data, 12)
+        const y = readBE32(data, 16)
+        const delayNum = (data[20]! << 8) | data[21]!
+        const delayDen = (data[22]! << 8) | data[23]!
+        const disposeOp = data[24]!
+        const blendOp = data[25]!
+        if (width === 0 || height === 0) {
+          throw new DecodeError(`fcTL frame has zero size ${width}×${height}`, chunkStart * 8)
+        }
+        if (x + width > info.width || y + height > info.height) {
+          throw new DecodeError(
+            `fcTL frame ${width}×${height} at (${x},${y}) exceeds the ${info.width}×${info.height} canvas`,
+            chunkStart * 8,
+          )
+        }
+        if (disposeOp > 2) throw new DecodeError(`fcTL dispose_op ${disposeOp} is invalid`, chunkStart * 8)
+        if (blendOp > 1) throw new DecodeError(`fcTL blend_op ${blendOp} is invalid`, chunkStart * 8)
+        const beforeIdat = !sawIdat
+        if (beforeIdat && fctlEntries.length > 0) {
+          throw new DecodeError('only the first fcTL may precede IDAT', chunkStart * 8)
+        }
+        if (beforeIdat && (width !== info.width || height !== info.height || x !== 0 || y !== 0)) {
+          throw new DecodeError(
+            `the IDAT frame must cover the whole canvas (${info.width}×${info.height} at 0,0)`,
+            chunkStart * 8,
+          )
+        }
+        const entry: ApngFrameEntry = {
+          index: fctlEntries.length,
+          sequence,
+          width,
+          height,
+          x,
+          y,
+          delayNum,
+          delayDen,
+          disposeOp,
+          blendOp,
+          byteStart: chunkStart,
+          byteEnd: dataEnd + 4,
+          dataParts: [],
+        }
+        fctlEntries.push(entry)
+        fctlBeforeIdat.push(beforeIdat)
+        frameDataParts.push([])
+        const delay = delayDen === 0 ? delayNum / 100 : delayNum / delayDen
+        yield {
+          type: 'png:chunk',
+          category: 'pngContainer',
+          bitStart: chunkStart * 8,
+          bitEnd: (dataEnd + 4) * 8,
+          chunkType: type,
+          length,
+          crcOk,
+          critical,
+          description: `Chunk fcTL (${length} bytes): APNG frame ${entry.index} control — ${width}×${height} at (${x},${y}), ${delay.toFixed(3)} s. CRC ✓`,
+        }
+        yield {
+          type: 'png:fctl',
+          category: 'pngContainer',
+          bitStart: dataStart * 8,
+          bitEnd: dataEnd * 8,
+          frameIndex: entry.index,
+          sequence,
+          width,
+          height,
+          x,
+          y,
+          delayNum,
+          delayDen,
+          disposeOp,
+          blendOp,
+          description: `APNG frame ${entry.index}: ${width}×${height} at (${x},${y}), delay ${
+            delayNum
+          }/${delayDen === 0 ? 100 : delayDen} s, dispose ${
+            ['none', 'background', 'previous'][disposeOp]
+          }, blend ${blendOp === 0 ? 'source' : 'over'}`,
+        }
+      } else if (type === 'fdAT' && acTL) {
+        if (length < 4) throw new DecodeError(`fdAT must carry a sequence number, got ${length} bytes`, chunkStart * 8)
+        if (!sawIdat) throw new DecodeError('fdAT must follow IDAT', chunkStart * 8)
+        if (fctlEntries.length === 0) throw new DecodeError('fdAT before any fcTL', chunkStart * 8)
+        const sequence = readBE32(data, 0)
+        if (sequence !== lastSequence + 1) {
+          throw new DecodeError(
+            `fdAT sequence ${sequence} is out of order (expected ${lastSequence + 1})`,
+            chunkStart * 8,
+          )
+        }
+        lastSequence = sequence
+        const frameIndex = fctlEntries.length - 1
+        frameDataParts[frameIndex]!.push({ data: data.subarray(4), dataStart: dataStart + 4 })
+        fctlEntries[frameIndex]!.byteEnd = dataEnd + 4
+        yield {
+          type: 'png:chunk',
+          category: 'pngContainer',
+          bitStart: chunkStart * 8,
+          bitEnd: (dataEnd + 4) * 8,
+          chunkType: type,
+          length,
+          crcOk,
+          critical,
+          description: `Chunk fdAT (${length.toLocaleString()} bytes): APNG frame ${frameIndex} data, sequence ${sequence}. CRC ✓`,
+        }
+        yield {
+          type: 'png:fdat',
+          category: 'pngContainer',
+          bitStart: dataStart * 8,
+          bitEnd: dataEnd * 8,
+          frameIndex,
+          sequence,
+          length: length - 4,
+          description: `APNG frame ${frameIndex} data: ${(length - 4).toLocaleString()} bytes (fdAT sequence ${sequence})`,
+        }
+      } else if (type === 'IDAT') {
+        if (apng && idatEnded) {
+          throw new DecodeError('IDAT chunks must be consecutive', chunkStart * 8)
+        }
+        sawIdat = true
+        idatParts.push({ data, dataStart })
+        const role = acTL
+          ? fctlEntries.length > 0 && fctlBeforeIdat[0]
+            ? ' — APNG frame 0 image data'
+            : ' — APNG default image (not an animation frame)'
+          : ''
+        yield {
+          type: 'png:chunk',
+          category: 'pngContainer',
+          bitStart: chunkStart * 8,
+          bitEnd: (dataEnd + 4) * 8,
+          chunkType: type,
+          length,
+          crcOk,
+          critical,
+          description: `Chunk IDAT #${idatParts.length}: ${length.toLocaleString()} bytes of the zlib stream${idatParts.length > 1 ? ` (concatenated with the previous IDATs — they form one stream)` : ''}${role}`,
         }
       } else if (type === 'IEND') {
         sawIend = true
@@ -306,9 +481,6 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           description: 'Chunk IEND: end of the PNG datastream',
         }
       } else {
-        if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') {
-          apng = true
-        }
         if (critical && !CRITICAL_CHUNKS.has(type)) {
           yield {
             type: 'png:chunk',
@@ -332,15 +504,67 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
           length,
           crcOk,
           critical,
-          description: `Chunk ${type} (${length.toLocaleString()} bytes): ancillary${apng && (type === 'acTL' || type === 'fcTL' || type === 'fdAT') ? ' (APNG — decoding the static image only)' : ''} — CRC ✓`,
+          description: `Chunk ${type} (${length.toLocaleString()} bytes): ancillary — CRC ✓`,
         }
       }
 
+      if (sawIdat && type !== 'IDAT') idatEnded = true
       position = dataEnd + 4
     }
 
     if (!sawIhdr) throw new DecodeError('missing IHDR chunk', 8 * 8)
     if (!sawIdat) throw new DecodeError('missing IDAT chunk', position * 8)
+
+    // ---- APNG structure (metadata only; fdAT frames decode lazily) ----
+    let animation: ApngAnimation | undefined
+    if (acTL) {
+      if (fctlEntries.length !== acTL.numFrames) {
+        throw new DecodeError(
+          `acTL declares ${acTL.numFrames} frames but ${fctlEntries.length} fcTL chunk${
+            fctlEntries.length === 1 ? ' was' : 's were'
+          } found`,
+          0,
+        )
+      }
+      const defaultImageIsFrame0 = fctlBeforeIdat[0] === true
+      if (defaultImageIsFrame0 && frameDataParts[0]!.length > 0) {
+        throw new DecodeError('frame 0 uses IDAT, so it must not have fdAT data', 0)
+      }
+      for (let i = 0; i < fctlEntries.length; i++) {
+        const parts = i === 0 && defaultImageIsFrame0 ? idatParts : frameDataParts[i]!
+        if (parts.length === 0) {
+          throw new DecodeError(`APNG frame ${i} has no image data`, 0)
+        }
+        fctlEntries[i]!.dataParts = parts
+      }
+      const idatChunk = chunks.find((c) => c.type === 'IDAT')
+      const lastIdatChunk = [...chunks].reverse().find((c) => c.type === 'IDAT')
+      if (defaultImageIsFrame0) {
+        fctlEntries[0]!.byteEnd = lastIdatChunk?.byteEnd ?? fctlEntries[0]!.byteEnd
+      }
+      const defaultImage: ApngFrameEntry = {
+        index: -1,
+        sequence: -1,
+        width: info.width,
+        height: info.height,
+        x: 0,
+        y: 0,
+        delayNum: 0,
+        delayDen: 0,
+        disposeOp: 0,
+        blendOp: 0,
+        byteStart: idatChunk?.byteStart ?? 0,
+        byteEnd: lastIdatChunk?.byteEnd ?? idatChunk?.byteEnd ?? 0,
+        dataParts: idatParts,
+      }
+      animation = {
+        numFrames: acTL.numFrames,
+        numPlays: acTL.numPlays,
+        defaultImageIsFrame0,
+        frames: fctlEntries,
+        defaultImage,
+      }
+    }
 
     // ---- the zlib stream (concatenated IDATs) ----
     const zlibBytes =
@@ -370,7 +594,7 @@ export function* decodePngSteps(bytes: Uint8Array): Generator<DecodeStep, PngDec
       }
       return emptyResult(chunks, info, palette, trns, apng)
     }
-    return { ...result, apng }
+    return { ...result, apng, animation }
   } catch (error) {
     const bitPos =
       error instanceof DecodeError ? error.bitPosition : 0
@@ -416,12 +640,13 @@ function* yieldIhdrFields(data: Uint8Array, chunkStart: number): Generator<Decod
   }
 }
 
-function* decodeIdatStream(
+export function* decodeIdatStream(
   zlibBytes: Uint8Array,
   info: PngImageInfo,
   palette: PngPalette | null,
   trns: TrnsKey | null,
   chunks: ChunkInfo[],
+  frameIndex = -1,
 ): Generator<DecodeStep, PngDecodeResult> {
   // --- zlib header (RFC 1950) ---
   if (zlibBytes.length < 6) {
@@ -546,6 +771,7 @@ function* decodeIdatStream(
       const rowDesc = info.interlaced
         ? `pass ${state.pass + 1}/7, row ${state.row + 1}/${state.rows}`
         : `row ${state.row + 1}/${state.rows}`
+      const framePrefix = frameIndex >= 0 ? `frame ${frameIndex} ` : ''
       yield {
         type: 'png:scanline',
         category: 'token',
@@ -560,7 +786,8 @@ function* decodeIdatStream(
         filterType,
         filteredStart: rowStart,
         filteredEnd: rowEnd,
-        description: `Scanline ${rowDesc}: ${filterName(filterType)} filter — unfilter ${rowEnd - rowStart - 1} bytes${info.interlaced ? ` → image row ${y}` : ''}`,
+        frameIndex: frameIndex >= 0 ? frameIndex : undefined,
+        description: `${framePrefix}Scanline ${rowDesc}: ${filterName(filterType)} filter — unfilter ${rowEnd - rowStart - 1} bytes${info.interlaced ? ` → image row ${y}` : ''}`,
       }
       rowBitStart = reader.bitPosition
 
@@ -668,7 +895,8 @@ function* remapIdatBits(
   return next.value
 }
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {  const total = parts.reduce((acc, p) => acc + p.length, 0)
+export function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((acc, p) => acc + p.length, 0)
   const out = new Uint8Array(total)
   let offset = 0
   for (const part of parts) {
@@ -684,6 +912,7 @@ function emptyResult(
   palette: PngPalette | null = null,
   trns: TrnsKey | null = null,
   apng = false,
+  animation?: ApngAnimation,
 ): PngDecodeResult {
   return {
     chunks,
@@ -694,5 +923,6 @@ function emptyResult(
     pixels: new Uint8Array(0),
     filtered: new Uint8Array(0),
     apng,
+    animation,
   }
 }

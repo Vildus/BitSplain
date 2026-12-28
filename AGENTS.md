@@ -341,7 +341,7 @@ The rules that were violated and must not be again:
 | An image tab for a new codec | `WebpImagePanel.vue` | pipeline views, right toolbar, hover toolbox, over-canvas toggle for animations |
 | A simpler image tab (PNG-like) | `ImagePanel.vue` | residual/alpha toggles in the info line's right group |
 | Channel/plane views (JPEG-like) | `JpegImagePanel.vue` | right-aligned channel buttons in the header row |
-| An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags |
+| An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` / `ApngImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags; APNG adds a separate default-image role, a frame/raw-canvas switch, progressive scanline reveal over the composited canvas, and lazy fdAT frame scopes |
 | An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
@@ -380,11 +380,14 @@ The rules that were violated and must not be again:
    (frozen samples), corpus script, unit + component + e2e tests, the
    step-audit test picks new step types up automatically.
 
-**Oracles (committed vs dev-time):** ffmpeg (including AAC PCM), node
-zlib, Python zipfile/PIL, the zstd/xz/flac/bzip2/lz4 CLIs,
-cwebp/anim_dump, minimp3, FAAC (feature-specific AAC encodes), libopus
-(instrumented clone) are the committed oracles (corpus scripts use
-them). FAAD2 is the secondary AAC oracle. AAC tables are GENERATED from
+**Oracles (committed vs dev-time):** ffmpeg (including AAC PCM and APNG
+composited frames), node zlib, Python zipfile/PIL (the APNG default-image
+and raw-frame oracle), the zstd/xz/flac/bzip2/lz4 CLIs, cwebp/anim_dump,
+minimp3, FAAC (feature-specific AAC encodes), libopus (instrumented
+clone) are the committed oracles (corpus scripts use them). Pillow's
+APNG alpha-over is NOT the W3C non-premultiplied formula (it pastes with
+an RGBA mask), so ffmpeg is the APNG compositor oracle and Pillow is
+secondary for the IDAT/default image. FAAD2 is the secondary AAC oracle. AAC tables are GENERATED from
 FFmpeg's source (`scripts/gen-aac-tables.py`), never transcribed. JM 19.0 (reference H.264 decoder) is DEV-TIME for AVC — its traces
 are regenerated under `.corpus/` or /tmp when needed; the spec markdown
 lives at a path negotiated per session (`h264-spec/`), not in the repo.
@@ -1215,6 +1218,31 @@ decision like these is made, append it here AND tell the user (§1.8).
     AAC PCM oracle; `tests/unit/quicktime.spec.ts` and
     `tests/e2e/quicktime.spec.ts` pin the handlers, the config, the
     AVC open and the AAC samples.
+
+- **APNG is PNG with lazy frame scopes, not a new format:** `acTL`,
+  `fcTL` and `fdAT` parse in the normal PNG chunk walk, and the IDAT
+  image decodes once in the container steps. When the first fcTL
+  precedes IDAT, IDAT IS animation frame 0 and its steps are reused
+  (never duplicated); otherwise IDAT is a separate default-image role
+  (the Image tab's `default image` chip, the sidebar's default row) and
+  every animation frame is fdAT. fdAT frames decode lazily through the
+  same zlib/DEFLATE/unfilter/Adam7 path, with a frame-start step and
+  file-absolute bit anchors that skip each fdAT's sequence number; the
+  frame cache is bounded like GIF's. The compositor implements W3C
+  non-premultiplied source-over plus dispose none/background/previous
+  and is verified byte-exact against ffmpeg (Pillow's APNG alpha-over
+  uses an RGBA paste mask and is only the default-image oracle). The
+  UI's pixel model is RGBA8, so 16-bit APNG frames are displayed with
+  the same high-byte downsample as static PNG: source/none frames are
+  exact, while partial-alpha 16-bit OVER is composited at 8-bit display
+  precision and is not claimed as 16-bit-exact (ffmpeg itself rejects
+  16-bit APNG blending). The Image tab (`ApngImagePanel`) follows the
+  animated-image template:
+  player, frame strip, canvas/raw-frame switch, progressive scanline
+  reveal over the composited canvas, hover readout and pixel-click
+  jumps; Blocks & Codes and Output follow the open frame's DEFLATE
+  stream. `isApng` is a bounded pre-IDAT chunk-header probe so large
+  animations get the lazy size treatment without walking the payload.
 
   - **The AVC-in-MKV parity (the user's Kern-file hunt):** the mp4
     playback machinery carried THREE mp4-only guards that silently

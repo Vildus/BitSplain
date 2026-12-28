@@ -8,6 +8,7 @@ import type { DecodeStep } from '../steps'
 import { decodePngSteps } from './decode-png'
 import type { ChunkInfo, ScanlineInfo } from './decode-png'
 import type { PngImageInfo, PngPalette, TrnsKey } from './pixels'
+import type { ApngAnimation, PngFrameModel } from './apng-types'
 
 export interface PngFileModel {
   kind: 'png'
@@ -19,13 +20,23 @@ export interface PngFileModel {
   palette: PngPalette | null
   trns: TrnsKey | null
   scanlines: (ScanlineInfo & { stepIndex: number })[]
-  /** RGBA8 pixels (16-bit depths downsampled for display). */
+  /** RGBA8 pixels of the IDAT image (16-bit depths downsampled). */
   pixels: Uint8Array
-  /** The filtered byte stream (the DEFLATE output). */
+  /** The IDAT image's filtered byte stream (the DEFLATE output). */
   filtered: Uint8Array
   /** Deflate blocks inside the IDAT stream (Blocks & Codes tab). */
   blocks: BlockModel[]
   apng: boolean
+  /** APNG frame table; absent for a static PNG. */
+  animation?: ApngAnimation
+  /** Lazily decoded APNG frames (bounded by openApngFrame). */
+  frames: Map<number, PngFrameModel>
+  /** The IDAT default image as a frame-like record (separate from the
+   *  animation when the first fcTL follows IDAT). */
+  defaultFrame?: PngFrameModel
+  /** Step range of the IDAT zlib/scanline decode inside `steps`. */
+  idatStepStart: number
+  idatStepEnd: number
   error?: string
 }
 
@@ -71,6 +82,15 @@ export function decodePng(bytes: Uint8Array, fileName: string): PngFileModel {
     globalError = errorStep.message
   }
 
+  // The IDAT zlib/scanline walk is the one image decode in the container
+  // steps. APNG's separate fdAT frames append their own steps later.
+  let idatStepStart = steps.findIndex((s) => s.type === 'zlib:header-field')
+  if (idatStepStart < 0) idatStepStart = steps.length
+  let idatStepEnd = idatStepStart
+  for (let i = idatStepStart; i < steps.length; i++) {
+    if (steps[i]!.type === 'zlib:adler-check') idatStepEnd = i + 1
+  }
+
   return {
     kind: 'png',
     fileName,
@@ -85,6 +105,10 @@ export function decodePng(bytes: Uint8Array, fileName: string): PngFileModel {
     filtered: result.filtered.length > 0 ? result.filtered : replayOutput(bytes, steps),
     blocks: buildBlocksFromSteps(steps),
     apng: result.apng,
+    animation: result.animation,
+    frames: new Map(),
+    idatStepStart,
+    idatStepEnd,
     error: globalError,
   }
 }

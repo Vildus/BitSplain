@@ -126,6 +126,64 @@ def make_interlaced():
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
             chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
 
+def _raw_rgba_rows(pixels, width, height):
+    rows = []
+    for y in range(height):
+        row = bytearray()
+        for x in range(width):
+            row.extend(pixels[y * width + x])
+        rows.append(b"\x00" + bytes(row))
+    return b"".join(rows)
+
+def _apng_chunk(ctype, data):
+    return chunk(ctype, data)
+
+def make_apng():
+    """A four-frame APNG with a separate static default image.
+
+    The frames exercise full-canvas source, subrect alpha-over, dispose
+    background and dispose previous, with real delays and a finite loop.
+    """
+    W, H = 48, 32
+    default_pixels = []
+    for y in range(H):
+        for x in range(W):
+            default_pixels.append(((x * 255) // (W - 1), (y * 255) // (H - 1), 80, 255))
+    default_raw = _raw_rgba_rows(default_pixels, W, H)
+
+    frames = []
+    bg = []
+    for y in range(H):
+        for x in range(W):
+            bg.append((18, 24, 48, 255) if (x // 4 + y // 4) % 2 else (28, 38, 72, 255))
+    frames.append((W, H, 0, 0, 1, 10, 0, 0, _raw_rgba_rows(bg, W, H)))
+
+    def ball(cx, cy, color):
+        pixels = []
+        for y in range(10):
+            for x in range(10):
+                dx, dy = x - 4.5, y - 4.5
+                pixels.append(color if dx * dx + dy * dy <= 20 else (0, 0, 0, 0))
+        return pixels
+
+    frames.append((10, 10, 6, 11, 1, 10, 0, 1, _raw_rgba_rows(ball(0, 0, (255, 220, 0, 255)), 10, 10)))
+    frames.append((10, 10, 19, 6, 1, 10, 1, 1, _raw_rgba_rows(ball(0, 0, (255, 80, 80, 220)), 10, 10)))
+    frames.append((10, 10, 32, 15, 1, 10, 2, 1, _raw_rgba_rows(ball(0, 0, (80, 255, 170, 200)), 10, 10)))
+
+    parts = [b"\x89PNG\r\n\x1a\n"]
+    parts.append(_apng_chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)))
+    parts.append(_apng_chunk(b"acTL", struct.pack(">II", len(frames), 2)))
+    parts.append(_apng_chunk(b"IDAT", zlib.compress(default_raw, 9)))
+    seq = 0
+    for width, height, x, y, dnum, dden, dispose, blend, raw in frames:
+        fctl = struct.pack(">IIIIIHHBB", seq, width, height, x, y, dnum, dden, dispose, blend)
+        seq += 1
+        parts.append(_apng_chunk(b"fcTL", fctl))
+        parts.append(_apng_chunk(b"fdAT", struct.pack(">I", seq) + zlib.compress(raw, 9)))
+        seq += 1
+    parts.append(_apng_chunk(b"IEND", b""))
+    return b"".join(parts)
+
 import os
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, "wb") as f:
@@ -134,4 +192,6 @@ with open(OUT + ".2", "wb") as f:
     f.write(make_palette())
 with open(OUT + ".3", "wb") as f:
     f.write(make_interlaced())
+with open(OUT + ".4", "wb") as f:
+    f.write(make_apng())
 print("PNG samples written")

@@ -505,6 +505,52 @@ export interface PngScanlineStep extends StepBase {
   /** Range in the filtered byte stream (the DEFLATE output). */
   filteredStart: number
   filteredEnd: number
+  /** APNG animation frame (absent for a static PNG/default image). */
+  frameIndex?: number
+}
+
+export interface PngActlStep extends StepBase {
+  type: 'png:actl'
+  numFrames: number
+  /** 0 = loop forever. */
+  numPlays: number
+}
+
+export interface PngFctlStep extends StepBase {
+  type: 'png:fctl'
+  frameIndex: number
+  sequence: number
+  width: number
+  height: number
+  x: number
+  y: number
+  delayNum: number
+  delayDen: number
+  /** 0 = none, 1 = background, 2 = previous. */
+  disposeOp: number
+  /** 0 = source, 1 = over. */
+  blendOp: number
+}
+
+export interface PngFdatStep extends StepBase {
+  type: 'png:fdat'
+  frameIndex: number
+  sequence: number
+  /** Frame-data bytes (the fdAT length minus its sequence number). */
+  length: number
+}
+
+export interface PngFrameStartStep extends StepBase {
+  type: 'png:frame-start'
+  frameIndex: number
+  width: number
+  height: number
+  x: number
+  y: number
+  delayNum: number
+  delayDen: number
+  disposeOp: number
+  blendOp: number
 }
 
 // ---------------------------------------------------------------------------
@@ -3861,6 +3907,10 @@ export type DecodeStep =
   | PngChunkStep
   | PngIhdrFieldStep
   | PngScanlineStep
+  | PngActlStep
+  | PngFctlStep
+  | PngFdatStep
+  | PngFrameStartStep
   | ZstdSkippableFrameStep
   | ZstdFrameStartStep
   | ZstdFrameHeaderFieldStep

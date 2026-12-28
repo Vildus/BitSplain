@@ -361,6 +361,15 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['png', 'Adam7', 'interlaced'],
   },
   {
+    id: 'png-apng',
+    fileName: 'sample-animated.png',
+    group: 'images',
+    title: 'APNG: animation + default image',
+    description:
+      'Four lazy frames with subrectangles, alpha-over blending, background/previous disposal and a separate IDAT default image. Play the real delays or scrub each frame’s DEFLATE/scanline decode.',
+    tags: ['png', 'apng', 'animation', 'disposal'],
+  },
+  {
     id: 'gif-static',
     fileName: 'sample-static.gif',
     group: 'images',

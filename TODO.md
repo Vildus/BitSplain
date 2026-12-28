@@ -46,6 +46,27 @@ The corpus also covers six-channel/multi-submap/coupling streams;
 unit tests cover ordered/single-entry/depth-32/lookup-2 codebooks,
 residue type 0, and malformed-setup rejection.
 
+## APNG: animated PNG
+
+**Status:** APNG decodes end to end in the browser as an extension of the
+PNG model. `acTL`/`fcTL`/`fdAT` are parsed and validated in the container
+walk; IDAT decodes once (as frame 0 when the first fcTL precedes it, or as
+a separate default image otherwise). fdAT frames decode lazily through the
+shared zlib/DEFLATE/unfilter/Adam7 path with file-absolute bit anchors,
+and the frame cache is bounded like GIF's. The compositor implements
+source/over and dispose none/background/previous, verified byte-exact
+against ffmpeg over a generated corpus (Pillow is the default-image
+oracle; its alpha-over differs from the W3C formula). 16-bit APNG frames
+use the same high-byte RGBA8 display model as static PNG: source/none is
+exact, while partial-alpha 16-bit OVER is composited at 8-bit display
+precision and is not claimed as 16-bit-exact. The Image tab has
+the animated-image player, frame strip, canvas/raw-frame views,
+progressive scanline reveal, hover readout and pixel-click jumps; the
+sidebar lists frames and the default image; Blocks & Codes and Output
+follow the open frame. All PNG color types/bit depths and Adam7 are
+supported for frames. No APNG-in-video-container path is needed — APNG
+is a PNG file format.
+
 ## MP3: accepted scope limits
 
 **Status:** the full Layer III pipeline is complete and verified:

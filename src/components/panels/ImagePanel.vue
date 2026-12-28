@@ -5,6 +5,7 @@ import PixelCanvas from '@/components/PixelCanvas.vue'
 import GifImagePanel from '@/components/panels/GifImagePanel.vue'
 import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
 import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
+import ApngImagePanel from '@/components/panels/ApngImagePanel.vue'
 import AvcImagePanel from '@/components/panels/AvcImagePanel.vue'
 import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
 import Vp9VideoPanel from '@/components/panels/Vp9VideoPanel.vue'
@@ -389,6 +390,8 @@ function passCellClass(pass: number, cell: number): string {
   <JpegImagePanel v-else-if="fileStore.isJpeg" />
   <!-- WebP files get their own image panel (residual view, predictor math). -->
   <WebpImagePanel v-else-if="fileStore.isWebp" />
+  <!-- APNG: lazy frame decode, compositing, and the animation player. -->
+  <ApngImagePanel v-else-if="model?.animation" />
   <!-- An open AVC sample gets its own image panel (the reconstructed
        frame, painted per macroblock row). -->
   <AvcImagePanel v-else-if="fileStore.avcSampleOk" />

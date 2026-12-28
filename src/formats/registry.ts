@@ -103,7 +103,7 @@ export const zstdFormat: FormatPlugin = {
 
 export const pngFormat: FormatPlugin = {
   id: 'png',
-  name: 'PNG (W3C PNG 3rd edition / zlib + DEFLATE + filters)',
+  name: 'PNG / APNG (W3C PNG 3rd edition / zlib + DEFLATE + filters)',
   extensions: ['png'],
   detect(bytes) {
     return bytes.length >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b)

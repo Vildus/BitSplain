@@ -411,6 +411,7 @@ function makePngSamples() {
     'png-photo': readFileSync(join(tmp, 'png-samples.bin')),
     'png-palette': readFileSync(join(tmp, 'png-samples.bin.2')),
     'png-interlaced': readFileSync(join(tmp, 'png-samples.bin.3')),
+    'png-apng': readFileSync(join(tmp, 'png-samples.bin.4')),
   }
 }
 

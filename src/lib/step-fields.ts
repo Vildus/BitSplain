@@ -259,10 +259,35 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('raw bytes', step.raw.map((b) => b.toString(16).padStart(2, '0')).join(' '))
       break
     case 'png:scanline':
+      if (step.frameIndex !== undefined) push('APNG frame', `#${step.frameIndex}`)
       push('pass', step.pass === 0 ? '1 (or non-interlaced)' : `${step.pass + 1}/7`)
       push('row', `${step.rowIndex}`)
       push('filter type', `${step.filterType}`)
       push('filtered range', `${step.filteredStart}–${step.filteredEnd}`)
+      break
+    case 'png:actl':
+      push('frames', step.numFrames)
+      push('plays', step.numPlays === 0 ? 'forever' : step.numPlays)
+      break
+    case 'png:fctl':
+      push('frame', `#${step.frameIndex}`)
+      push('sequence', step.sequence)
+      push('rect', `${step.width}×${step.height} at (${step.x},${step.y})`)
+      push('delay', `${step.delayNum}/${step.delayDen === 0 ? 100 : step.delayDen} s`)
+      push('dispose', ['none', 'background', 'previous'][step.disposeOp] ?? step.disposeOp)
+      push('blend', step.blendOp === 0 ? 'source' : 'over')
+      break
+    case 'png:fdat':
+      push('frame', `#${step.frameIndex}`)
+      push('sequence', step.sequence)
+      push('data bytes', step.length)
+      break
+    case 'png:frame-start':
+      push('frame', `#${step.frameIndex}`)
+      push('rect', `${step.width}×${step.height} at (${step.x},${step.y})`)
+      push('delay', `${step.delayNum}/${step.delayDen === 0 ? 100 : step.delayDen} s`)
+      push('dispose', ['none', 'background', 'previous'][step.disposeOp] ?? step.disposeOp)
+      push('blend', step.blendOp === 0 ? 'source' : 'over')
       break
     case 'zstd:frame-start':
       push('frame', `#${step.frameIndex}`)

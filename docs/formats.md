@@ -25,7 +25,7 @@ visible with an honest capability chip instead of being guessed at.
 
 | Format | Extensions | Decode coverage | Main views |
 | --- | --- | --- | --- |
-| **PNG** <!-- registry: png --> | `.png` | Chunks and per-chunk CRCs, zlib/DEFLATE, all color types, scanline filters and Adam7 | Image, Blocks & Codes, Bit stream |
+| **PNG / APNG** <!-- registry: png --> | `.png` | Chunks and per-chunk CRCs, zlib/DEFLATE, all color types, scanline filters and Adam7; APNG acTL/fcTL/fdAT, lazy frame scopes, source/over blending and none/background/previous disposal | Image, Blocks & Codes, Bit stream |
 | **JPEG** <!-- registry: jpeg --> | `.jpg` `.jpeg` | Baseline and progressive scans, DQT/DHT markers, MCUs, Huffman decode, IDCT and upsampling | Image, DCT, Blocks & Codes |
 | **GIF** <!-- registry: gif --> | `.gif` | GIF87a/89a, LZW, interlacing, animation, transparency and disposal compositing | Image, LZW, animation player |
 | **WebP** <!-- registry: webp --> | `.webp` | RIFF chunks; VP8L transforms, prefix codes and color cache; lossy VP8; ALPH alpha; animated WebP | Image, Blocks & Codes, macroblock/DCT/EC views, animation player |
@@ -102,6 +102,16 @@ object type named. The important boundaries:
   (never the container Duration, which can include video or rounded
   milliseconds). The corpus's MKV PCM is sample-for-sample the native
   Ogg decode.
+- **APNG:** full animation is supported: all PNG color types/bit depths and
+  Adam7 frames, fdAT frames split across chunks, source/over blending and
+  none/background/previous disposal. The IDAT image is either frame 0 (its
+  steps are reused) or a separate default-image role. Malformed APNG
+  structure (bad sequence numbers, frame bounds, missing frame data) is a
+  named decode error. 16-bit frames use the same high-byte RGBA8 display
+  model as static PNG: source/none is exact, while partial-alpha 16-bit
+  OVER is composited at 8-bit display precision and is not claimed as
+  16-bit-exact. ffmpeg is the composited-frame oracle; Pillow is the
+  default-image oracle because its alpha-over differs from the W3C formula.
 - **WebP:** metadata chunks after the image payload (EXIF/XMP/ICCP) are not
   walked. Near-lossless uses the VP8L path but is not part of the verified
   corpus.

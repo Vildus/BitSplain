@@ -93,8 +93,13 @@ a right-aligned view toolbar, the canvas, a caption, and a hover readout.
   own decode step.
 - Residual views offer an error tint with an honest auto-gain slider and a
   raw academic mode. Chroma planes are shown at their real resolution.
-- Animated GIF/WebP add a frame scrubber and playback with real frame delays,
-  transparency and disposal.
+- Animated GIF/WebP/APNG add a frame scrubber and playback with real frame
+  delays, transparency and disposal. APNG also has a `canvas` view (the
+  composited frame over the previous canvas, revealed scanline by scanline)
+  and a `frame` view (the raw rectangle before compositing). When IDAT is
+  not part of the animation, explicit `animation` / `default image` role
+  chips keep the static fallback inspectable; opening a frame switches
+  Blocks & Codes and Output to that frame's own DEFLATE stream.
 
 ## Audio and spectrum views
 

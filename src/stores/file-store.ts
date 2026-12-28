@@ -27,6 +27,8 @@ import { decodeVp9SampleFrames } from '@/lib/vp9/video-frame'
 import { splitVp9Superframe } from '@/lib/vp9/superframe'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
+import { isApng, openApngDefaultFrame, openApngFrame } from '@/lib/png/apng'
+import type { PngFrameModel } from '@/lib/png/apng-types'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
 import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
@@ -151,6 +153,12 @@ export const useFileStore = defineStore('file', () => {
 
   /** GIF only: the currently decoded frame (null = none yet). */
   const activeGifFrame = ref<GifFrameModel | null>(null)
+
+  /** APNG only: the open animation frame (or the separate default image,
+   *  index -1), which role the Image tab shows, and lazy-open errors. */
+  const activeApngFrame = ref<PngFrameModel | null>(null)
+  const activeApngView = ref<'animation' | 'default'>('animation')
+  const apngOpenError = ref<string | null>(null)
 
   /** Animated WebP only: the container model (frames open from it —
    *  the store's model IS the open frame's, GIF-inverted: every webp
@@ -310,6 +318,10 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded file is a PNG image. */
   const isPng = computed(() => model.value?.kind === 'png')
+  /** True for an APNG (a PNG with a valid acTL animation). */
+  const isAnimatedPng = computed(
+    () => model.value?.kind === 'png' && model.value.animation !== undefined,
+  )
 
   /** True when the loaded file is an .lzma stream. */
   const isLzma = computed(() => model.value?.kind === 'lzma')
@@ -465,8 +477,12 @@ export const useFileStore = defineStore('file', () => {
   const timelineSteps = computed<DecodeStep[]>(() => {
     const m = model.value
     if (!m) return []
-    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'png' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') {
+    if (m.kind === 'gzip' || m.kind === 'zstd' || m.kind === 'lzma' || m.kind === 'xz' || m.kind === 'bzip2' || m.kind === 'brotli' || m.kind === 'lz4' || m.kind === 'webp') {
       return m.steps
+    }
+    if (m.kind === 'png') {
+      const frame = activeApngFrame.value
+      return frame?.appended ? [...m.steps, ...frame.steps] : m.steps
     }
     if (m.kind === 'flac') {
       return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
@@ -596,7 +612,7 @@ export const useFileStore = defineStore('file', () => {
       const seg = activeVorbisScope.value
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
     }
-    if (m.kind === 'png') return m.filtered
+    if (m.kind === 'png') return activeApngFrame.value?.filtered ?? m.filtered
     if (m.kind === 'flac') return activeFlacSegment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'mp3') return activeMp3Segment.value?.pcm ?? new Uint8Array(0)
     if (m.kind === 'aac') return activeAacSegment.value?.pcm ?? new Uint8Array(0)
@@ -620,7 +636,7 @@ export const useFileStore = defineStore('file', () => {
     if (!m) return []
     if (m.kind === 'gzip') return m.members.flatMap((member) => member.blocks)
     if (m.kind === 'zstd') return m.frames.flatMap((frame) => frame.blocks)
-    if (m.kind === 'png') return m.blocks
+    if (m.kind === 'png') return activeApngFrame.value?.blocks ?? m.blocks
     if (m.kind === 'webp') return m.groups
     if (m.kind === 'xz') return m.streams.flatMap((stream) => stream.blocks.flatMap((block) => block.chunks))
     if (m.kind === 'lzma') return [] // .lzma has no block structure
@@ -671,6 +687,9 @@ export const useFileStore = defineStore('file', () => {
     warning.value = null
     model.value = null
     webpContainer.value = null
+    activeApngFrame.value = null
+    activeApngView.value = 'animation'
+    apngOpenError.value = null
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
@@ -755,6 +774,7 @@ export const useFileStore = defineStore('file', () => {
       format?.id === 'vorbis' ||
       format?.id === 'mp4' ||
       format?.id === 'mkv' ||
+      (format?.id === 'png' && isApng(input)) ||
       (format?.id === 'webp' && isAnimatedWebp(input))
     if (lazy && input.length > GIF_MAX_BYTES) {
       // Big but fine — the decode cost is what you open, not the file.
@@ -768,7 +788,7 @@ export const useFileStore = defineStore('file', () => {
       error.value =
         `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
         `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
-        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV, 7z) have no limit.'
+        'the lazily-decoded formats (FLAC, GIF, APNG, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV, 7z) have no limit.'
       return
     }
     if (!format) {
@@ -841,6 +861,19 @@ export const useFileStore = defineStore('file', () => {
         model.value = openWebpFrame(decoded, bytes.value!, 0)
       } catch (error) {
         decoded.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    // APNG: open frame 0 so the Image tab shows the animation immediately;
+    // the other fdAT frames decode on demand.
+    if (decoded.kind === 'png' && decoded.animation && !decoded.error) {
+      try {
+        activeApngFrame.value = openApngFrame(decoded, 0)
+        activeApngView.value = 'animation'
+        apngOpenError.value = null
+      } catch (error) {
+        activeApngFrame.value = null
+        apngOpenError.value = error instanceof Error ? error.message : String(error)
       }
     }
 
@@ -2361,6 +2394,28 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** APNG only: open an animation frame (or the separate default image
+   *  with index -1) and make its steps the timeline scope. */
+  function openApngFrameAt(frameIndex: number): void {
+    const m = model.value
+    const raw = bytes.value
+    if (m?.kind !== 'png' || !m.animation || !raw) return
+    try {
+      activeApngFrame.value =
+        frameIndex < 0 ? openApngDefaultFrame(m) : openApngFrame(m, frameIndex)
+      activeApngView.value = frameIndex < 0 ? 'default' : 'animation'
+      apngOpenError.value = null
+      triggerRef(model)
+    } catch (error) {
+      apngOpenError.value = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /** APNG only: show the IDAT default image (separate from the animation). */
+  function openApngDefaultAt(): void {
+    openApngFrameAt(-1)
+  }
+
   /**
    * 7z only: decode (or fetch from cache) the given folder and make it
    * the timeline scope.
@@ -2503,6 +2558,9 @@ export const useFileStore = defineStore('file', () => {
     activeMp3Segment.value = null
     activeAacSegment.value = null
     activeGifFrame.value = null
+    activeApngFrame.value = null
+    activeApngView.value = 'animation'
+    apngOpenError.value = null
     activeSevenzFolder.value = null
     activeJpegScan.value = null
     activeOpusPacket.value = null
@@ -2536,6 +2594,7 @@ export const useFileStore = defineStore('file', () => {
     isZip,
     isZstd,
     isPng,
+    isAnimatedPng,
     isLzma,
     isXz,
     isFlac,
@@ -2571,6 +2630,11 @@ export const useFileStore = defineStore('file', () => {
     openAacSegmentAt,
     setAacSegmentSize,
     activeGifFrame,
+    activeApngFrame,
+    activeApngView,
+    apngOpenError,
+    openApngFrameAt,
+    openApngDefaultAt,
     openWebpFrameAt,
     activeWebpFrameIndex,
     openAvcSampleAt,

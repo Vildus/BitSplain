@@ -478,7 +478,9 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-xs text-slate-500">
             {{ pngModel.info.bitDepth }}-bit, {{ colorTypeName(pngModel.info.colorType) }}
             <template v-if="pngModel.info.interlaced">· Adam7 interlaced</template>
-            <template v-if="pngModel.apng"> · APNG (static image only)</template>
+            <template v-if="pngModel.animation">
+              · APNG · {{ pngModel.animation.frames.length }} frame{{ pngModel.animation.frames.length === 1 ? '' : 's' }}
+            </template>
           </p>
         </div>
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
@@ -497,10 +499,25 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             {{ fileStore.timelineSteps.length.toLocaleString() }}
           </p>
           <p class="text-xs text-slate-500">
-            {{ pngModel.scanlines.length.toLocaleString() }} scanlines ·
-            {{ pngModel.blocks.length }} deflate block(s)
+            {{ (fileStore.activeApngFrame?.scanlines.length ?? pngModel.scanlines.length).toLocaleString() }} scanlines ·
+            {{ fileStore.activeApngFrame?.blocks.length ?? pngModel.blocks.length }} deflate block(s)
           </p>
         </div>
+      </section>
+
+      <section
+        v-if="pngModel.animation"
+        class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+        data-testid="apng-overview"
+      >
+        <h3 class="mb-2 text-sm font-bold text-slate-200">Animation</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          {{ pngModel.animation.frames.length }} frames ·
+          {{ pngModel.animation.numPlays === 0 ? 'loops forever' : `${pngModel.animation.numPlays} plays` }} ·
+          {{ pngModel.animation.defaultImageIsFrame0 ? 'IDAT is frame 0' : 'IDAT is a separate default image' }}.
+          Frames decode lazily with their own zlib/DEFLATE stream; open one in the Image tab or
+          sidebar to walk its scanlines.
+        </p>
       </section>
 
       <section v-if="pngModel.error" class="rounded-xl border border-red-900 bg-red-950/50 p-4 text-sm text-red-300">
