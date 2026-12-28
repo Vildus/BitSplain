@@ -107,7 +107,7 @@ async function decodeRange(): Promise<void> {
   for (let sampleIndex = firstSample; sampleIndex <= lastSample; sampleIndex++) {
     if (token !== playToken) return
     try {
-      const decoded = fileStore.decodeVp9FrameAt(sampleIndex, trackIndex.value)
+      const decoded = await fileStore.decodeVp9FrameAt(sampleIndex, trackIndex.value)
       if (!decoded) throw new Error('no VP9 video track')
       const sample = decoded.sample
       if (sample.header.showFrame) {

@@ -69,6 +69,29 @@ auto returns to following.
 - Async opens (far AVC frames, VP8/VP9 state-chain walks) run chunked with a
   visible progress state; a newer request supersedes an in-flight one.
 
+## Lazy codec bundles
+
+The decoder core is not one startup download. A codec whose decoder and UI
+would dominate the bundle (Opus and VP9 today) is reached through
+`src/formats/lazy-codecs.ts`, whose dynamic imports make Vite emit separate
+chunks. The format's sidebar and panels are async components too, so the
+first Opus/VP9 open fetches the decoder and the visible view fetches its UI.
+
+Two details make the split real rather than cosmetic:
+
+- The static core never imports a codec entry or decoder module. Container
+  adapters live in the codec entry (MP4 `dOps`, MKV Opus CodecPrivate), and
+  lightweight metadata is separated from decoder tables (Opus `config.ts`,
+  VP9 `names.ts`).
+- `npm run check:chunks` builds with a manifest and sourcemaps, walks only
+  static imports from the loader/workbench, and fails if a decoder module is
+  in that startup graph or a required dynamic entry is missing.
+
+`file-store` owns the async boundary: `loadBytes` accepts the registry's
+sync-or-Promise decode, and generation/track tokens keep a slow chunk from
+landing on a file or scope the user has already left. A failed chunk shows a
+named error panel with a reload action.
+
 ## Source map
 
 ```text
@@ -83,7 +106,8 @@ src/
     byte-filters/      delta + BCJ conversion filters
     audio/             shared audio helpers
   formats/
-    registry.ts        detection and format plugins
+    registry.ts        detection and format plugins (sync or async decode)
+    lazy-codecs.ts     dynamic codec imports + loaded-module accessors
     media-codecs.ts    MP4/MKV codec capability mapping
   stores/              Pinia: file, timeline, view
   components/
@@ -95,7 +119,7 @@ src/
   samples.ts           built-in sample registry
 tests/
   unit/ components/ stores/ e2e/ helpers/
-scripts/               corpus generators, table generators, sample tooling
+scripts/               corpus/sample/table generators, lazy-chunk audit
 public/samples/        frozen sample files served over HTTP
 ```
 

@@ -75,11 +75,11 @@ describe('Vorbis scopes', () => {
     expect(store.activeMediaTrackScope).toBeNull()
   })
 
-  it('loading another file clears Vorbis state', () => {
+  it('loading another file clears Vorbis state', async () => {
     const store = freshStore()
     store.loadBytes(getSampleBytes('vorbis-tone')!, 'sample-tone.ogg')
     expect(store.activeVorbisScope).not.toBeNull()
-    store.loadBytes(getSampleBytes('opus-tone')!, 'sample-tone.opus')
+    await store.loadBytes(getSampleBytes('opus-tone')!, 'sample-tone.opus')
     expect(store.scopeKind).toBe('opus')
     expect(store.activeVorbisScope).toBeNull()
     expect(store.activeVorbisSegment).toBeNull()

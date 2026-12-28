@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "samples": "node scripts/generate-samples.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "check:chunks": "vite build --manifest --sourcemap && node scripts/check-lazy-chunks.mjs",
     "pretest": "npm run samples",
     "test": "vitest run",
     "test:watch": "vitest",

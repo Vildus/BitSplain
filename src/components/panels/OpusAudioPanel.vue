@@ -8,7 +8,7 @@ import type { CeltOverlapTrace } from '@/lib/opus/celt/frame'
 import type { OverlapLaneTrace } from '@/lib/audio/overlap-view'
 import MdctOverlapInspector from './MdctOverlapInspector.vue'
 import { eband5ms, NB_EBANDS } from '@/lib/opus/celt/tables'
-import { opusConfig } from '@/lib/opus/decode-packet'
+import { opusConfig } from '@/lib/opus/config'
 import {
   decodeOpusPacketSteps,
   opusPacketPositionAtByte,

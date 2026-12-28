@@ -67,7 +67,11 @@ src/
     step-fields.ts       lazy bit-field annotations (same reason)
     bit-fields.ts        derives per-field coloring for hot steps
     limits.ts     size guards (opt-in 10 MiB eager refusal etc.)
-  formats/registry.ts  format detection
+  formats/registry.ts  format detection (decode may be async for a
+                   lazily-loaded codec)
+    lazy-codecs.ts  the ONLY static entry to the dynamic codec imports;
+                   loadedOpusCodec()/loadedVp9Codec() are the sync
+                   accessors for code reachable only after the load
   stores/         Pinia: file-store (model + scopes), timeline-store
                   (cursor, playback, category filter), view-store (tabs,
                   block selection — derived from the timeline, never pinned)
@@ -82,7 +86,8 @@ src/
     *Sidebar.vue  per-format sidebar (block/member tree)
 tests/
   unit/  components/  stores/  e2e/  helpers/corpus.ts
-scripts/  corpus + sample generators, table generators
+scripts/  corpus + sample generators, table generators,
+            check-lazy-chunks.mjs (the bundle-boundary audit)
 public/samples/  real committed files fetched over HTTP on demand
 ```
 
@@ -101,7 +106,9 @@ step already carries (the memory diet; see TODO.md "Bit-field annotations").
 - **Test discipline:** run targeted tests with
   `timeout 120 npx vitest run tests/unit/<file>.spec.ts` (some suites need
   more). The FULL suite (`npx vitest run`), `npx vue-tsc --noEmit`, and the
-  full e2e (`npx playwright test`) only before commits.
+  full e2e (`npx playwright test`) only before commits. After changing a
+  lazy codec boundary, `npm run check:chunks` walks the built import graph
+  and proves the decoder is still outside the startup bundle (§5.1).
 - **E2E gotcha:** Playwright's webServer is `npm run build && npm run
   preview` on port 4173. A TS error in TESTS breaks the build and shows up
   as "webServer not able to start". Also beware a stale preview server on
@@ -359,7 +366,50 @@ The rules that were violated and must not be again:
 | A substep scrubber (a panel-local cursor's slider) | `SubstepScrubber.vue` | the main-timeline-style range slider + counter, right of the prev/next buttons; stateless — the parent owns the cursor; every substep walk (EC bits, MB codes, future CABAC bins) uses it |
 | A follow/pin selector (tables, images, views) | `AutoFollowChip.vue` + `DctPanel.vue` / `AvcCavlcDetail.vue` / `WebpImagePanel.vue` / `AvcMotionPanel.vue` (rows as chips) | the §4.1 auto-chip rule: sibling-styled "auto" leftmost and selected by default; auto-following = outline on the followed chip, manual = full fill; pins never toggle-unpin — auto is the only way back; auto's default is the first option with content; a pin releases when its subject moves |
 | Step bit-field coloring | `src/lib/bit-fields.ts`, `bit-palette.ts` | derived on demand for hot steps |
+| A codec too big for the initial bundle | `src/formats/lazy-codecs.ts` + the Opus/VP9 codec entry modules | dynamic `import()` in the loader, a codec entry re-exporting runtime + container adapters, `lazyPanel()` for the format's UI; `npm run check:chunks` proves the boundary |
 | A big per-step state view over a huge step log | `src/lib/avc/cabac-views.ts` (`cabacTimeline`) | the §7 deep-proxy-tax rule: `toRaw(steps)`, one-time typed-array flatten, WeakMap-cached on the raw array; per-move work = a tight loop |
+
+### 5.1 Lazy codec chunks — the bundle boundary
+
+A codec whose decoder + UI would dominate the bundle (Opus and VP9 are
+the pilots; AV1 and JPEG XL are the reason) lives behind a dynamic
+`import()` and is downloaded only when its format/track/tab opens.
+`manualChunks` alone is NOT enough: a static import anywhere in the
+core graph still forces the browser to fetch the "separate" file at
+startup. The rules:
+
+- **`src/formats/lazy-codecs.ts` is the only static entry to a lazy
+  codec.** It holds the `import('@/lib/<codec>/<codec>-codec-entry')` calls and
+  caches the module. Core code must never `import` the codec entry or
+  its decoder modules directly. `loaded<Codec>()` is the synchronous
+  accessor for code reachable only after the load (an open scope, its
+  Audio/Image tab); it returns null before that, never a fallback
+  decoder.
+- **The codec entry owns the container adapters.** MP4 `dOps` and MKV
+  CodecPrivate Opus models moved into `opus-codec-entry.ts`; the MP4/MKV
+  models keep only metadata and types. `mkv-model.ts` may still import
+  the tiny VP9 frame-tag peek (`peek.ts`/`superframe.ts`) because the
+  container needs it at parse time, but the decoder proper stays out.
+- **The registry may be async.** `FormatPlugin<Decoded>` defaults to
+  `LoadedFileModel`; a lazy format is `FormatPlugin<Promise<…>>`.
+  `fileStore.loadBytes` handles both, returns a Promise, and uses a
+  generation token so a slow chunk cannot land on a newer file. Sync
+  formats still finish their state synchronously before returning.
+- **The UI is lazy too.** `lazyPanel(() => import(...))` (never a bare
+  `defineAsyncComponent`) wraps every codec-specific panel/sidebar in
+  `WorkbenchView`, `EcPanel`, and `ImagePanel`, and supplies the visible
+  chunk-load error/reload state. Overview may keep a codec's tiny
+  metadata helper (Opus's `config.ts` TOC table, VP9's `names.ts`) —
+  never its decoder. Splitting names from tables is what keeps the
+  initial bundle free of the 53 KB VP9 constants module.
+- **Track opens that may need a codec are async and token-guarded.**
+  `openMkvAudioTrack`/`openMp4AudioTrack` await the Opus chunk; VP9
+  sample opens and `decodeVp9FrameAt` await the VP9 chunk. A stale
+  load/open checks `audioTrackOpenToken` before touching the scope.
+- **`npm run check:chunks` is the proof.** It builds with a manifest +
+  sourcemaps, walks STATIC imports from the loader/workbench, and fails
+  if a decoder module appears there or a required dynamic entry is
+  missing. Run it after touching a codec boundary.
 
 ---
 

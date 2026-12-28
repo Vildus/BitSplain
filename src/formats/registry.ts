@@ -14,7 +14,7 @@ import { decodeLzma } from '@/lib/lzma/lzma-model'
 import { decodeXz } from '@/lib/xz/xz-model'
 import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
 import { decodeFlac } from '@/lib/flac/flac-model'
-import { decodeOpus } from '@/lib/opus/opus-model'
+import { loadOpusCodec } from '@/formats/lazy-codecs'
 import { FLAC_SIGNATURE } from '@/lib/flac/decode-flac'
 import { decodeBzip2 } from '@/lib/bzip2/bzip2-model'
 import { decodeGif } from '@/lib/gif/gif-model'
@@ -37,14 +37,17 @@ import { decodeVorbis } from '@/lib/vorbis/vorbis-model'
 const fourCCAt = (bytes: Uint8Array, at: number): string =>
   String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
 
-export interface FormatPlugin {
+export interface FormatPlugin<Decoded = LoadedFileModel> {
   id: string
   name: string
   /** Common file extensions (without dot), used for hints/errors only. */
   extensions: string[]
   /** Cheap structural detection on the first bytes. */
   detect(bytes: Uint8Array): boolean
-  decode(bytes: Uint8Array, fileName: string, options?: DecodeOptions): LoadedFileModel
+  /** Decode the file. Most formats are synchronous; a format whose
+   *  decoder lives in a lazy chunk returns a promise (Opus). The
+   *  store handles both without changing the registry's shape. */
+  decode(bytes: Uint8Array, fileName: string, options?: DecodeOptions): Decoded
   /**
    * Opt in to the 10 MiB whole-file refusal. Omit it (the default) for
    * formats that decode lazily — the limit is opt-in so a new lazy
@@ -54,6 +57,9 @@ export interface FormatPlugin {
    */
   eagerLimit?: boolean | ((bytes: Uint8Array) => boolean)
 }
+
+/** The registry contains both synchronous formats and lazy codecs. */
+export type AnyFormatPlugin = FormatPlugin<LoadedFileModel | Promise<LoadedFileModel>>
 
 export const gzipFormat: FormatPlugin = {
   id: 'gzip',
@@ -254,7 +260,7 @@ export const flacFormat: FormatPlugin = {
   },
 }
 
-export const opusFormat: FormatPlugin = {
+export const opusFormat: FormatPlugin<Promise<LoadedFileModel>> = {
   id: 'opus',
   name: 'Ogg Opus (RFC 7845 — CELT)',
   extensions: ['opus'],
@@ -280,8 +286,9 @@ export const opusFormat: FormatPlugin = {
       bytes[35] === 0x64
     )
   },
-  decode(bytes, fileName) {
-    return decodeOpus(bytes, fileName)
+  async decode(bytes, fileName) {
+    const codec = await loadOpusCodec()
+    return codec.decode(bytes, fileName)
   },
 }
 
@@ -564,7 +571,7 @@ export const mp4Format: FormatPlugin = {
   },
 }
 
-export const registry: FormatPlugin[] = [
+export const registry: AnyFormatPlugin[] = [
   gzipFormat,
   zipFormat,
   zstdFormat,
@@ -588,7 +595,7 @@ export const registry: FormatPlugin[] = [
 ]
 
 /** Find the plugin that recognizes these bytes, or null. */
-export function detectFormat(bytes: Uint8Array): FormatPlugin | null {
+export function detectFormat(bytes: Uint8Array): AnyFormatPlugin | null {
   for (const plugin of registry) {
     if (plugin.detect(bytes)) return plugin
   }

@@ -16,7 +16,6 @@
 import type { DecodeStep } from '../steps'
 import { mkvCodecIdCodec, type MediaCodec } from '../../formats/media-codecs'
 import { parseAvcCRecord } from '../mp4/decode-mp4'
-import { opusModelFromTrack, parseOpusHeadInfo } from '../opus/opus-model'
 import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
 import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
 import { parseAudioSpecificConfig } from '../aac/config'
@@ -861,27 +860,6 @@ export function mkvAacModel(
   return aacModelFromUnits(mkv.fileName, mkv.fileSize, parsed.config, accessUnits, {
     steps: [aacConfigStep(parsed.config, parsed.bitFields)],
   })
-}
-
-export function mkvOpusModel(
-  mkv: MkvFileModel,
-  track: MkvTrack,
-  bytes: Uint8Array,
-): import('../opus/opus-model').OpusFileModel {
-  const priv = track.codecPrivate
-  if (!priv) throw new Error('the Opus track carries no CodecPrivate (no OpusHead)')
-  const head = parseOpusHeadInfo(priv, 0, priv.length)
-  if (priv.length < 19 || priv[0] !== 0x4f || priv[1] !== 0x70) {
-    throw new Error('the Opus track\'s CodecPrivate is not an OpusHead')
-  }
-  return opusModelFromTrack(
-    mkv.fileName,
-    mkv.fileSize,
-    head,
-    track.samples,
-    `matroska track ${track.trackNumber}`,
-    bytes,
-  )
 }
 
 /** An MKV Vorbis track AS a VorbisFileModel: the CodecPrivate holds

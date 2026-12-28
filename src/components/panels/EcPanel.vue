@@ -6,11 +6,15 @@
  */
 import { computed } from 'vue'
 
+import { lazyPanel } from '@/components/async-chunk'
 import LzmaEcPanel from '@/components/panels/LzmaEcPanel.vue'
-import OpusEcPanel from '@/components/panels/OpusEcPanel.vue'
 import Vp8EcPanel from '@/components/panels/Vp8EcPanel.vue'
-import Vp9EcPanel from '@/components/panels/Vp9EcPanel.vue'
 import { useFileStore } from '@/stores/file-store'
+
+// The Opus and VP9 EC views pull their decoders' replay helpers into
+// their own chunks; the dispatcher itself stays in the core bundle.
+const OpusEcPanel = lazyPanel(() => import('@/components/panels/OpusEcPanel.vue'))
+const Vp9EcPanel = lazyPanel(() => import('@/components/panels/Vp9EcPanel.vue'))
 
 const fileStore = useFileStore()
 

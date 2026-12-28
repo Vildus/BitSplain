@@ -33,7 +33,7 @@ describe('OverviewPanel scope-awareness', () => {
 
   it('switches to the Opus cards while the audio-track scope is open', async () => {
     const { pinia, fileStore } = setup()
-    fileStore.openMkvAudioTrack(1)
+    await fileStore.openMkvAudioTrack(1)
     const wrapper = mount(OverviewPanel, { global: { plugins: [pinia] } })
     await nextTick()
     expect(wrapper.text()).toContain('Matroska track —')
@@ -47,7 +47,7 @@ describe('OverviewPanel scope-awareness', () => {
 
   it('closing the scope brings the Matroska cards back', async () => {
     const { pinia, fileStore } = setup()
-    fileStore.openMkvAudioTrack(1)
+    await fileStore.openMkvAudioTrack(1)
     fileStore.closeMkvAudioTrack()
     const wrapper = mount(OverviewPanel, { global: { plugins: [pinia] } })
     await nextTick()

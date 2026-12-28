@@ -81,7 +81,7 @@ describe('MP3 in MP4/MKV', () => {
     expect(track.codec).toMatchObject({ family: 'mp3', supported: true })
   })
 
-  it('Opus in MP4: the dOps box reconstructs the OpusHead and the packets decode', () => {
+  it('Opus in MP4: the dOps box reconstructs the OpusHead and the packets decode', async () => {
     const bytes = load('opus-in.mp4')
     const model = decodeMp4(bytes, 'opus-in.mp4')
     const track = model.tracks.find((t) => t.handler === 'soun')!
@@ -96,8 +96,8 @@ describe('MP3 in MP4/MKV', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useFileStore()
-    store.loadBytes(bytes, 'opus-in.mp4')
-    store.openMp4AudioTrack(model.tracks.indexOf(track))
+    await store.loadBytes(bytes, 'opus-in.mp4')
+    await store.openMp4AudioTrack(model.tracks.indexOf(track))
     expect(store.scopeKind).toBe('opus')
     const scope = store.scopeModel
     if (scope?.kind !== 'opus') throw new Error('expected opus scope')

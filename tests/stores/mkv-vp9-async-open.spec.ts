@@ -23,14 +23,14 @@ function setup(bytes: Uint8Array, name: string) {
 }
 
 describe('VP9 async frame opens', () => {
-  it('a near frame opens synchronously, a far frame walks with progress', async () => {
+  it('a near frame opens after the lazy decoder load, a far frame walks with progress', async () => {
     const store = setup(getSampleBytes('webm-vp9-opus')!, 'sample-webm.webm')
     expect(store.vp9TrackPresent).toBe(true)
     expect(store.activeVideoKind).toBe('vp9')
     const near = store.openVp9SampleAtAsync(1)
-    expect(store.activeVp9SampleIndex).toBe(1)
     expect(store.vp9DecodeProgress).toBeNull()
     await expect(near).resolves.toBe(true)
+    expect(store.activeVp9SampleIndex).toBe(1)
     const far = store.openVp9SampleAtAsync(10)
     expect(store.vp9DecodeProgress).not.toBeNull()
     expect(store.vp9DecodeProgress!.sampleIndex).toBe(10)

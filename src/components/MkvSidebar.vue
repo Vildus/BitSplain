@@ -115,12 +115,14 @@ function trackDurationSec(t: MkvTrack, index: number): number {
   return (last.timeStart + last.duration) / 1000
 }
 
-function selectTrack(i: number): void {
+async function selectTrack(i: number): Promise<void> {
   const t = model.value?.tracks[i]
   if (!t) return
   timeline.pause()
   if (t.trackType === 'audio') {
-    fileStore.openMkvAudioTrack(i)
+    // Opus fetches its decoder chunk on first open; the scope (and
+    // therefore the Audio tab's format) exists only after the await.
+    await fileStore.openMkvAudioTrack(i)
     viewStore.setTab('audio')
   } else if (t.codecId === 'V_VP8') {
     // The VP8 video scope: keyframes and inter frames.

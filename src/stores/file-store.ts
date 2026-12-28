@@ -18,13 +18,17 @@ import type { BzBlockModel } from '@/lib/bzip2/bzip2-model'
 import type { BrMetablockModel } from '@/lib/brotli/brotli-model'
 import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/webp/webp-model'
-import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, mp4AacModel, mp4OpusModel, openAvcSample } from '@/lib/mp4/mp4-model'
+import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, mp4AacModel, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
-import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvOpusModel, mkvVorbisModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvVorbisModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import {
+  loadOpusCodec,
+  loadedOpusCodec,
+  loadVp9Codec,
+  loadedVp9Codec,
+} from '@/formats/lazy-codecs'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
-import { decodeVp9SampleFrames } from '@/lib/vp9/video-frame'
-import { splitVp9Superframe } from '@/lib/vp9/superframe'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
 import { openApngDefaultFrame, openApngFrame } from '@/lib/png/apng'
@@ -35,15 +39,10 @@ import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
 import { mp3StreamFromTrack, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { openAacSegment, type AacFrameModel, type AacSegmentModel } from '@/lib/aac/aac-model'
 import { decodeVorbisSegment, type VorbisSegment, type VorbisPcmPacket } from '@/lib/vorbis/decode-pcm'
-import {
-  startOpusStreamDecode,
-  decodeOpusSegment,
-  decodeOpusSegmentSteps,
-  opusDecodedSamples,
-  opusDecodedSegments,
-  type OpusSegment,
-  type OpusSegmentScope,
-  type OpusStreamDecode,
+import type {
+  OpusSegment,
+  OpusSegmentScope,
+  OpusStreamDecode,
 } from '@/lib/opus/decode-pcm'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
@@ -56,6 +55,12 @@ import { fetchSampleBytes, getSample } from '@/samples'
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 export const useFileStore = defineStore('file', () => {
+  /** Monotonic generations for async loads and lazy track opens: a
+   *  newer request supersedes an older one, so a slow codec chunk can
+   *  never land on a file/scope the user has already left. */
+  let loadGeneration = 0
+  let audioTrackOpenToken = 0
+
   const status = ref<LoadStatus>('idle')
   const fileName = ref('')
   const bytes = ref<Uint8Array | null>(null)
@@ -347,14 +352,16 @@ export const useFileStore = defineStore('file', () => {
   const opusProgress = computed(() => {
     void opusDecodeVersion.value // re-run when the decode grows
     const d = opusDecode.value
-    return d ? opusDecodedSamples(d) : 0
+    const codec = loadedOpusCodec()
+    return d && codec ? codec.opusDecodedSamples(d) : 0
   })
 
   /** Opus only: every decoded segment, in index order. */
   const opusDecoded = computed(() => {
     void opusDecodeVersion.value
     const d = opusDecode.value
-    return d ? opusDecodedSegments(d) : []
+    const codec = loadedOpusCodec()
+    return d && codec ? codec.opusDecodedSegments(d) : []
   })
 
   /** True when the loaded file is a bzip2 stream. */
@@ -665,7 +672,9 @@ export const useFileStore = defineStore('file', () => {
     warning.value = null
   }
 
-  function loadBytes(input: Uint8Array, name: string): void {
+  function loadBytes(input: Uint8Array, name: string): Promise<void> {
+    const generation = ++loadGeneration
+    audioTrackOpenToken++
     status.value = 'loading'
     error.value = null
     warning.value = null
@@ -740,14 +749,14 @@ export const useFileStore = defineStore('file', () => {
     if (input.length === 0) {
       status.value = 'error'
       error.value = 'The file is empty — nothing to decode.'
-      return
+      return Promise.resolve()
     }
     const format = detectFormat(input)
     if (!format) {
       const tried = registry.map((p) => p.name.split(' (')[0]!).join(', ')
       status.value = 'error'
       error.value = `This does not look like a supported compressed file — no format matched (tried ${tried}). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
-      return
+      return Promise.resolve()
     }
 
     // The size refusal is OPT-IN: only formats that decode the whole
@@ -772,116 +781,142 @@ export const useFileStore = defineStore('file', () => {
         `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
         `${format.name} decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
         'formats that decode lazily have no limit.'
-      return
+      return Promise.resolve()
     }
 
-    const decoded = format.decode(input, name)
-    bytes.value = input
-    model.value = decoded
-    if (decoded.kind === 'aac' && decoded.warning) {
-      warning.value = warning.value ? `${warning.value} ${decoded.warning}` : decoded.warning
-    }
-
-    // FLAC: eagerly show the first segment (the rest decode on demand).
-    // A malformed/unsupported subframe must not escape as an unhandled
-    // rejection — that left the loader stuck on "Decoding…" forever.
-    if (decoded.kind === 'flac') {
-      try {
-        activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
-        flacOpenError.value = null
-      } catch (error) {
-        activeFlacSegment.value = null
-        flacOpenError.value = error instanceof Error ? error.message : String(error)
+    const finishLoad = (decoded: LoadedFileModel): void => {
+      if (generation !== loadGeneration) return
+      bytes.value = input
+      model.value = decoded
+      if (decoded.kind === 'aac' && decoded.warning) {
+        warning.value = warning.value ? `${warning.value} ${decoded.warning}` : decoded.warning
       }
-    }
 
-    // MP3: eagerly show the first segment (the rest decode on demand).
-    if (decoded.kind === 'mp3') {
-      activeMp3Segment.value = openMp3Segment(input, decoded, 0, mp3SegmentSize.value)
-    }
-
-    // AAC: eagerly show the first segment (the rest decode on demand).
-    if (decoded.kind === 'aac') {
-      activeAacSegment.value = openAacSegment(input, decoded, 0, aacSegmentSize.value)
-    }
-    // Vorbis: open segment 0 so the Audio tab and packet timeline are
-    // immediately useful; closing the scope returns to the setup steps.
-    if (decoded.kind === 'vorbis' && !decoded.error) {
-      try {
-        const segment = decodeVorbisSegment(decoded, 0, vorbisSegmentSize.value)
-        if (!segment) throw new Error('the Vorbis stream has no audio packets')
-        activeVorbisSegment.value = segment
-        activeVorbisScope.value = segment
-        vorbisOpenError.value = null
-      } catch (error) {
-        activeVorbisSegment.value = null
-        activeVorbisScope.value = null
-        vorbisOpenError.value = error instanceof Error ? error.message : String(error)
+      // FLAC: eagerly show the first segment (the rest decode on demand).
+      // A malformed/unsupported subframe must not escape as an unhandled
+      // rejection — that left the loader stuck on "Decoding…" forever.
+      if (decoded.kind === 'flac') {
+        try {
+          activeFlacSegment.value = openFlacSegment(input, decoded, 0, flacSegmentSize.value)
+          flacOpenError.value = null
+        } catch (error) {
+          activeFlacSegment.value = null
+          flacOpenError.value = error instanceof Error ? error.message : String(error)
+        }
       }
-    }
 
-    // GIF: eagerly decode frame 0 (the rest decode on demand).
-    if (decoded.kind === 'gif' && decoded.container.frames.length > 0) {
-      try {
-        activeGifFrame.value = openGifFrame(decoded, 0)
-      } catch (error) {
-        decoded.error = error instanceof Error ? error.message : String(error)
+      // MP3: eagerly show the first segment (the rest decode on demand).
+      if (decoded.kind === 'mp3') {
+        activeMp3Segment.value = openMp3Segment(input, decoded, 0, mp3SegmentSize.value)
       }
-    }
 
-    // Animated WebP: open frame 0 (the store's model becomes the open
-    // frame's model — every panel then works per-frame unchanged).
-    if (decoded.kind === 'webp' && decoded.animated && decoded.animFrames!.length > 0) {
-      webpContainer.value = decoded
-      activeWebpFrameIndex.value = 0
-      try {
-        model.value = openWebpFrame(decoded, bytes.value!, 0)
-      } catch (error) {
-        decoded.error = error instanceof Error ? error.message : String(error)
+      // AAC: eagerly show the first segment (the rest decode on demand).
+      if (decoded.kind === 'aac') {
+        activeAacSegment.value = openAacSegment(input, decoded, 0, aacSegmentSize.value)
       }
-    }
-
-    // APNG: open frame 0 so the Image tab shows the animation immediately;
-    // the other fdAT frames decode on demand.
-    if (decoded.kind === 'png' && decoded.animation && !decoded.error) {
-      try {
-        activeApngFrame.value = openApngFrame(decoded, 0)
-        activeApngView.value = 'animation'
-        apngOpenError.value = null
-      } catch (error) {
-        activeApngFrame.value = null
-        apngOpenError.value = error instanceof Error ? error.message : String(error)
+      // Vorbis: open segment 0 so the Audio tab and packet timeline are
+      // immediately useful; closing the scope returns to the setup steps.
+      if (decoded.kind === 'vorbis' && !decoded.error) {
+        try {
+          const segment = decodeVorbisSegment(decoded, 0, vorbisSegmentSize.value)
+          if (!segment) throw new Error('the Vorbis stream has no audio packets')
+          activeVorbisSegment.value = segment
+          activeVorbisScope.value = segment
+          vorbisOpenError.value = null
+        } catch (error) {
+          activeVorbisSegment.value = null
+          activeVorbisScope.value = null
+          vorbisOpenError.value = error instanceof Error ? error.message : String(error)
+        }
       }
-    }
 
-    // 7z: eagerly decode folder 0 (the rest decode on demand).
-    if (decoded.kind === '7z' && decoded.info.streams?.folders.length) {
-      try {
-        activeSevenzFolder.value = openSevenzFolder(input, decoded, 0)
-      } catch (error) {
-        decoded.error = error instanceof Error ? error.message : String(error)
+      // GIF: eagerly decode frame 0 (the rest decode on demand).
+      if (decoded.kind === 'gif' && decoded.container.frames.length > 0) {
+        try {
+          activeGifFrame.value = openGifFrame(decoded, 0)
+        } catch (error) {
+          decoded.error = error instanceof Error ? error.message : String(error)
+        }
       }
-    }
 
-    // JPEG: eagerly decode scan 0 (the rest decode on demand).
-    if (decoded.kind === 'jpeg' && decoded.container.scans.length > 0) {
-      try {
-        activeJpegScan.value = openJpegScan(input, decoded, 0)
-      } catch (error) {
-        decoded.error = error instanceof Error ? error.message : String(error)
+      // Animated WebP: open frame 0 (the store's model becomes the open
+      // frame's model — every panel then works per-frame unchanged).
+      if (decoded.kind === 'webp' && decoded.animated && decoded.animFrames!.length > 0) {
+        webpContainer.value = decoded
+        activeWebpFrameIndex.value = 0
+        try {
+          model.value = openWebpFrame(decoded, bytes.value!, 0)
+        } catch (error) {
+          decoded.error = error instanceof Error ? error.message : String(error)
+        }
       }
+
+      // APNG: open frame 0 so the Image tab shows the animation immediately;
+      // the other fdAT frames decode on demand.
+      if (decoded.kind === 'png' && decoded.animation && !decoded.error) {
+        try {
+          activeApngFrame.value = openApngFrame(decoded, 0)
+          activeApngView.value = 'animation'
+          apngOpenError.value = null
+        } catch (error) {
+          activeApngFrame.value = null
+          apngOpenError.value = error instanceof Error ? error.message : String(error)
+        }
+      }
+
+      // 7z: eagerly decode folder 0 (the rest decode on demand).
+      if (decoded.kind === '7z' && decoded.info.streams?.folders.length) {
+        try {
+          activeSevenzFolder.value = openSevenzFolder(input, decoded, 0)
+        } catch (error) {
+          decoded.error = error instanceof Error ? error.message : String(error)
+        }
+      }
+
+      // JPEG: eagerly decode scan 0 (the rest decode on demand).
+      if (decoded.kind === 'jpeg' && decoded.container.scans.length > 0) {
+        try {
+          activeJpegScan.value = openJpegScan(input, decoded, 0)
+        } catch (error) {
+          decoded.error = error instanceof Error ? error.message : String(error)
+        }
+      }
+
+      if (decoded.kind === 'gzip' && decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
+        warning.value = `Large file: ${decoded.output.length.toLocaleString()} bytes of output produce a very long step log — the UI may feel sluggish. You can dismiss this warning.`
+      }
+
+      status.value = 'ready'
     }
 
-    if (decoded.kind === 'gzip' && decoded.output.length > WARN_UNCOMPRESSED_BYTES) {
-      warning.value = `Large file: ${decoded.output.length.toLocaleString()} bytes of output produce a very long step log — the UI may feel sluggish. You can dismiss this warning.`
+    const failLoad = (caught: unknown): void => {
+      if (generation !== loadGeneration) return
+      status.value = 'error'
+      error.value = `The ${format.name} decoder could not be loaded — ${
+        caught instanceof Error ? caught.message : String(caught)
+      }`
     }
 
-    status.value = 'ready'
+    let decoded: LoadedFileModel | Promise<LoadedFileModel>
+    try {
+      decoded = format.decode(input, name)
+    } catch (caught) {
+      failLoad(caught)
+      return Promise.resolve()
+    }
+    if (decoded instanceof Promise) {
+      return decoded.then(
+        (model) => finishLoad(model),
+        (caught) => failLoad(caught),
+      )
+    }
+    finishLoad(decoded)
+    return Promise.resolve()
   }
 
   async function loadFile(file: File): Promise<void> {
     const buffer = await file.arrayBuffer()
-    loadBytes(new Uint8Array(buffer), file.name)
+    await loadBytes(new Uint8Array(buffer), file.name)
   }
 
   /** Load one of the built-in samples (fetched from public/samples/). */
@@ -898,7 +933,7 @@ export const useFileStore = defineStore('file', () => {
     try {
       const sampleBytes = await fetchSampleBytes(id)
       if (!sampleBytes) throw new Error(`no file for "${id}"`)
-      loadBytes(sampleBytes, sample.fileName)
+      await loadBytes(sampleBytes, sample.fileName)
     } catch (caught) {
       status.value = 'error'
       error.value = `Sample "${sample.title}" could not be loaded — ${
@@ -937,7 +972,8 @@ export const useFileStore = defineStore('file', () => {
    */
   function openOpusPacketAt(packetIndex: number): void {
     const m = opusScopeModel.value
-    if (!m) return
+    const codec = loadedOpusCodec()
+    if (!m || !codec) return
     try {
       openOpusSegmentAt(packetIndex)
       const d = opusDecode.value
@@ -951,7 +987,7 @@ export const useFileStore = defineStore('file', () => {
           if (cached && cached.segment === segment) {
             activeOpusScope.value = cached
           } else {
-            const generated = decodeOpusSegmentSteps(d, bytes.value!, m.container, segment.index)
+            const generated = codec.decodeOpusSegmentSteps(d, bytes.value!, m.container, segment.index)
             if (generated) {
               opusScopeCache.set(cacheKey, generated)
               if (opusScopeCache.size > 6) {
@@ -1042,12 +1078,13 @@ export const useFileStore = defineStore('file', () => {
 
   function ensureOpusAudio(): void {
     const container = opusScopeContainer.value
-    if (!container) return
+    const codec = loadedOpusCodec()
+    if (!container || !codec) return
     try {
-      opusDecode.value ??= startOpusStreamDecode(container)
+      opusDecode.value ??= codec.startOpusStreamDecode(container)
       opusDecodeVersion.value++
       if (!activeOpusSegment.value) {
-        activeOpusSegment.value = decodeOpusSegment(
+        activeOpusSegment.value = codec.decodeOpusSegment(
           opusDecode.value, bytes.value!, container, 0, opusSegmentSize.value,
         )
       }
@@ -1071,13 +1108,14 @@ export const useFileStore = defineStore('file', () => {
    */
   function openOpusSegmentAt(packetPosition: number): void {
     const container = opusScopeContainer.value
-    if (!container) return
+    const codec = loadedOpusCodec()
+    if (!container || !codec) return
     try {
-      opusDecode.value ??= startOpusStreamDecode(container)
+      opusDecode.value ??= codec.startOpusStreamDecode(container)
       const size = opusSegmentSize.value
       const index = Math.max(0, Math.floor(packetPosition / size))
       opusDecodeVersion.value++
-      activeOpusSegment.value = decodeOpusSegment(
+      activeOpusSegment.value = codec.decodeOpusSegment(
         opusDecode.value, bytes.value!, container, index, size,
       )
     } catch (error) {
@@ -1225,6 +1263,7 @@ export const useFileStore = defineStore('file', () => {
     const raw = bytes.value
     const entry = avcVideoTracks.value[trackIndex]
     if (!entry || !raw) return
+    audioTrackOpenToken++
     const m = entry.container
     // The scopes are exclusive: an AVC open closes the VP8/VP9 ones,
     // and the sample section reads the AVC list.
@@ -1518,9 +1557,11 @@ export const useFileStore = defineStore('file', () => {
    *  the Audio tab and the whole opus machinery serve it unchanged.
    *  Any open video-sample scope drops first (the tracks' scopes are
    *  exclusive — the timeline shows one payload at a time). */
-  function openMkvAudioTrack(trackIndex: number): void {
+  async function openMkvAudioTrack(trackIndex: number): Promise<void> {
     const m = model.value
-    if (m?.kind !== 'mkv') return
+    const raw = bytes.value
+    if (m?.kind !== 'mkv' || !raw) return
+    const openToken = ++audioTrackOpenToken
     const track = m.tracks[trackIndex]
     if (!track) return
     avcDecodeToken++
@@ -1549,8 +1590,12 @@ export const useFileStore = defineStore('file', () => {
     opusDecodeVersion.value++
     try {
       if (track.codecId === 'A_OPUS') {
+        const codec = await loadOpusCodec()
+        // The user may have opened another file or track while the
+        // chunk was in flight — a late module must not land on it.
+        if (openToken !== audioTrackOpenToken || model.value !== m || bytes.value !== raw) return
         activeMediaTrackBytes.value = null
-        activeMediaTrackScope.value = mkvOpusModel(m, track, bytes.value!)
+        activeMediaTrackScope.value = codec.mkvOpusModel(m, track, raw)
       } else if (track.codecId === 'A_FLAC') {
         // The CodecPrivate gold: 'fLaC' + CodecPrivate + the frames
         // (FLAC frames are independent) reconstructs a native FLAC
@@ -1603,14 +1648,15 @@ export const useFileStore = defineStore('file', () => {
    *  metadata + frames, MP3's frame stream, or Opus's dOps config +
    *  packets. The scopes are exclusive: an open drops the video
    *  sample scopes. */
-  function openMp4AudioTrack(trackIndex: number): void {
+  async function openMp4AudioTrack(trackIndex: number): Promise<void> {
     const m = model.value
     const raw = bytes.value
     if (m?.kind !== 'mp4' || !raw) return
+    const openToken = ++audioTrackOpenToken
     const track = m.tracks[trackIndex]
     if (!track || track.handler !== 'soun') return
-    const codec = mp4SampleEntryCodec(track.sampleType, track.audioObjectType)
-    if (!codec.supported) return
+    const entryCodec = mp4SampleEntryCodec(track.sampleType, track.audioObjectType)
+    if (!entryCodec.supported) return
     activeAvcSample.value = null
     activeAvcFrame.value = null
     activeAvcSampleIndex.value = -1
@@ -1626,7 +1672,7 @@ export const useFileStore = defineStore('file', () => {
     activeOpusScope.value = null
     opusDecodeVersion.value++
     try {
-      if (codec.family === 'flac') {
+      if (entryCodec.family === 'flac') {
         if (!track.flacC) throw new Error('the FLAC track carries no dfLa metadata')
         const built = flacStreamFromTrack(
           track.flacC,
@@ -1637,7 +1683,7 @@ export const useFileStore = defineStore('file', () => {
         activeMediaTrackBytes.value = built.bytes
         activeMediaTrackScope.value = built.model
         activeFlacSegment.value = openFlacSegment(built.bytes, built.model, 0, flacSegmentSize.value)
-      } else if (codec.family === 'mp3') {
+      } else if (entryCodec.family === 'mp3') {
         const built = mp3StreamFromTrack(
           track.samples,
           raw,
@@ -1646,17 +1692,19 @@ export const useFileStore = defineStore('file', () => {
         activeMediaTrackBytes.value = built.bytes
         activeMediaTrackScope.value = built.model
         activeMp3Segment.value = openMp3Segment(built.bytes, built.model, 0, mp3SegmentSize.value)
-      } else if (codec.family === 'opus') {
+      } else if (entryCodec.family === 'opus') {
+        const codec = await loadOpusCodec()
+        if (openToken !== audioTrackOpenToken || model.value !== m || bytes.value !== raw) return
         activeMediaTrackBytes.value = null
-        activeMediaTrackScope.value = mp4OpusModel(track, raw, m.fileName, m.fileSize)
-      } else if (codec.family === 'aac') {
+        activeMediaTrackScope.value = codec.mp4OpusModel(track, raw, m.fileName, m.fileSize)
+      } else if (entryCodec.family === 'aac') {
         const aacModel = mp4AacModel(track, raw, m.fileName, m.fileSize, m.timescale)
         activeMediaTrackBytes.value = null
         activeMediaTrackScope.value = aacModel
         activeAacSegment.value = openAacSegment(raw, aacModel, 0, aacSegmentSize.value)
         if (!activeAacSegment.value) throw new Error(aacModel.error ?? 'the AAC track could not be decoded')
       } else {
-        throw new Error(`the ${codec.label} audio track cannot be decoded yet`)
+        throw new Error(`the ${entryCodec.label} audio track cannot be decoded yet`)
       }
       activeFlacAudioTrackIndex.value = trackIndex
       avcOpenError.value = null
@@ -1680,6 +1728,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** MKV only: close the audio-track scope — back to the container. */
   function closeMkvAudioTrack(): void {
+    audioTrackOpenToken++
     if (!activeMediaTrackScope.value) return
     activeMediaTrackScope.value = null
     activeMediaTrackBytes.value = null
@@ -1820,6 +1869,7 @@ export const useFileStore = defineStore('file', () => {
     const raw = bytes.value
     const entry = vp8VideoTracks.value[trackIndex]
     if (!entry || !raw) return
+    audioTrackOpenToken++
     // A direct open supersedes any in-flight async walk.
     vp8DecodeToken++
     vp8DecodeProgress.value = null
@@ -1859,6 +1909,7 @@ export const useFileStore = defineStore('file', () => {
     const raw = bytes.value
     const entry = vp8VideoTracks.value[trackIndex]
     if (!entry || !raw) return false
+    audioTrackOpenToken++
     const sample = entry.track.samples[sampleIndex]
     if (!sample) return false
     // A track switch drops the old scope and its cache BEFORE the
@@ -1940,6 +1991,16 @@ export const useFileStore = defineStore('file', () => {
     () => activeVp9SampleModel.value?.blocks.some((block) => block.isInter) ?? false,
   )
 
+  /** The loaded VP9 chunk — reached only after an open/playback has
+   *  awaited `loadVp9Codec()`. A null here would mean a caller skipped
+   *  the lazy boundary, so fail loudly rather than silently decoding
+   *  with a missing module. */
+  function vp9Codec(): NonNullable<ReturnType<typeof loadedVp9Codec>> {
+    const codec = loadedVp9Codec()
+    if (!codec) throw new Error('the VP9 decoder is not loaded')
+    return codec
+  }
+
   /** The sample's coded frames (a superframe's members, or the block
    *  itself). Metadata was parsed at container decode; fall back to
    *  the splitter when a synthetic track carries no frames list. */
@@ -1951,7 +2012,7 @@ export const useFileStore = defineStore('file', () => {
     if (fromModel.length > 1) {
       return fromModel.map((f) => ({ start: f.byteStart, end: f.byteStart + f.size }))
     }
-    return splitVp9Superframe(raw, sample.byteStart, sample.byteStart + sample.size)
+    return vp9Codec().splitVp9Superframe(raw, sample.byteStart, sample.byteStart + sample.size)
   }
 
   /** Decode one sample's coded frames with a state, combining their
@@ -1969,7 +2030,7 @@ export const useFileStore = defineStore('file', () => {
     state: import('@/lib/vp9/state').Vp9DecoderState
   } {
     const ranges = vp9RangesForSample(raw, sample)
-    return decodeVp9SampleFrames(raw, ranges, initialState, sampleIndex)
+    return vp9Codec().decodeVp9SampleFrames(raw, ranges, initialState, sampleIndex)
   }
 
   function vp9WalkStart(
@@ -2018,7 +2079,7 @@ export const useFileStore = defineStore('file', () => {
     return state
   }
 
-  function decodeVp9FrameAt(
+  function decodeVp9FrameAtLoaded(
     sampleIndex: number,
     trackIndex = activeVp9TrackIndex.value,
   ): {
@@ -2035,6 +2096,16 @@ export const useFileStore = defineStore('file', () => {
     const decoded = decodeVp9SampleWithState(raw, sampleIndex, sample, state)
     rememberVp9State(sampleIndex, decoded.state)
     return decoded
+  }
+
+  /** Playback's silent decode: fetch the VP9 chunk on first use (the
+   *  Playback tab can be opened before any sample), then decode. */
+  async function decodeVp9FrameAt(
+    sampleIndex: number,
+    trackIndex = activeVp9TrackIndex.value,
+  ): Promise<ReturnType<typeof decodeVp9FrameAtLoaded>> {
+    await loadVp9Codec()
+    return decodeVp9FrameAtLoaded(sampleIndex, trackIndex)
   }
 
   function pinVp9Ref(view: 'last' | 'golden' | 'altref'): void {
@@ -2092,7 +2163,10 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  function openVp9SampleAt(sampleIndex: number, trackIndex = activeVp9TrackIndex.value): void {
+  function openVp9SampleAtLoaded(
+    sampleIndex: number,
+    trackIndex = activeVp9TrackIndex.value,
+  ): void {
     const raw = bytes.value
     const entry = vp9VideoTracks.value[trackIndex]
     if (!entry || !raw) return
@@ -2103,7 +2177,7 @@ export const useFileStore = defineStore('file', () => {
     const sample = entry.track.samples[sampleIndex]
     if (!sample) return
     try {
-      const decoded = decodeVp9FrameAt(sampleIndex, trackIndex)
+      const decoded = decodeVp9FrameAtLoaded(sampleIndex, trackIndex)
       if (!decoded) return
       activeVp9Sample.value = decoded.steps
       activeVp9SampleModel.value = decoded.sample
@@ -2124,6 +2198,20 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** Direct open entry point: fetch the VP9 chunk first when this is
+   *  the session's first VP9 decode. */
+  async function openVp9SampleAt(
+    sampleIndex: number,
+    trackIndex = activeVp9TrackIndex.value,
+  ): Promise<void> {
+    const raw = bytes.value
+    audioTrackOpenToken++
+    const token = ++vp9DecodeToken
+    await loadVp9Codec()
+    if (token !== vp9DecodeToken || bytes.value !== raw) return
+    openVp9SampleAtLoaded(sampleIndex, trackIndex)
+  }
+
   async function openVp9SampleAtAsync(
     sampleIndex: number,
     trackIndex = activeVp9TrackIndex.value,
@@ -2133,6 +2221,7 @@ export const useFileStore = defineStore('file', () => {
     if (!entry || !raw) return false
     const sample = entry.track.samples[sampleIndex]
     if (!sample) return false
+    audioTrackOpenToken++
     prepareVp9Open(trackIndex)
     let plan: ReturnType<typeof vp9WalkStart>
     try {
@@ -2142,14 +2231,23 @@ export const useFileStore = defineStore('file', () => {
       return false
     }
     const total = sampleIndex - plan.start
-    if (total <= 2) {
-      openVp9SampleAt(sampleIndex, trackIndex)
-      return activeVp9SampleIndex.value === sampleIndex
-    }
     const token = ++vp9DecodeToken
-    vp9DecodeProgress.value = { done: 0, total, sampleIndex, token }
-    avcOpenError.value = null
+    if (total > 2) {
+      vp9DecodeProgress.value = { done: 0, total, sampleIndex, token }
+      avcOpenError.value = null
+    } else {
+      vp9DecodeProgress.value = null
+    }
     try {
+      // The first VP9 open of the session fetches the decoder chunk.
+      // Progress is already visible for a far frame, and the token
+      // lets a newer click supersede this load.
+      await loadVp9Codec()
+      if (token !== vp9DecodeToken) return false
+      if (total <= 2) {
+        openVp9SampleAtLoaded(sampleIndex, trackIndex)
+        return activeVp9SampleIndex.value === sampleIndex
+      }
       let state = plan.state
       for (let i = plan.start; i < sampleIndex; i++) {
         if (token !== vp9DecodeToken) return false
@@ -2162,7 +2260,7 @@ export const useFileStore = defineStore('file', () => {
       }
       if (token !== vp9DecodeToken) return false
       vp9DecodeProgress.value = null
-      openVp9SampleAt(sampleIndex, trackIndex)
+      openVp9SampleAtLoaded(sampleIndex, trackIndex)
       return activeVp9SampleIndex.value === sampleIndex
     } catch (error) {
       if (token === vp9DecodeToken) reportVp9OpenError(error)
@@ -2492,6 +2590,8 @@ export const useFileStore = defineStore('file', () => {
   }
 
   function reset(): void {
+    loadGeneration++
+    audioTrackOpenToken++
     status.value = 'idle'
     fileName.value = ''
     bytes.value = null

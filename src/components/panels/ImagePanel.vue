@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
+import { lazyPanel } from '@/components/async-chunk'
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import GifImagePanel from '@/components/panels/GifImagePanel.vue'
 import JpegImagePanel from '@/components/panels/JpegImagePanel.vue'
@@ -8,7 +9,10 @@ import WebpImagePanel from '@/components/panels/WebpImagePanel.vue'
 import ApngImagePanel from '@/components/panels/ApngImagePanel.vue'
 import AvcImagePanel from '@/components/panels/AvcImagePanel.vue'
 import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
-import Vp9VideoPanel from '@/components/panels/Vp9VideoPanel.vue'
+
+// VP9's image panel pulls the VP9 decoder/model helpers into its own
+// chunk; it loads only when a VP9 sample is actually shown.
+const Vp9VideoPanel = lazyPanel(() => import('@/components/panels/Vp9VideoPanel.vue'))
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
 import { gainFromSamples, gainToSlider, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'

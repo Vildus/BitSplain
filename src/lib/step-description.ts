@@ -22,7 +22,7 @@ import {
   PARTITION_NAMES as VP9_PARTITION_NAMES,
   TX_SIZE_NAMES as VP9_TX_SIZE_NAMES,
   TX_TYPE_NAMES as VP9_TX_TYPE_NAMES,
-} from './vp9/constants'
+} from './vp9/names'
 
 const DISTANCE_MAP_X = DISTANCE_MAP.map((d) => d[0])
 const DISTANCE_MAP_Y = DISTANCE_MAP.map((d) => d[1])

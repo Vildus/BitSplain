@@ -93,7 +93,7 @@ function trackDurationSec(t: { samples: { timeStart: number; duration: number }[
 /** Select a track (the sidebar's row click): the sample list below
  *  and the player follow. Unsupported tracks don't get here (the
  *  button is disabled). */
-function selectTrack(i: number): void {
+async function selectTrack(i: number): Promise<void> {
   const t = model.value?.tracks[i]
   if (!t) return
   timeline.pause()
@@ -101,7 +101,7 @@ function selectTrack(i: number): void {
     // A supported audio track opens as its format's scope (the
     // CodecPrivate/reconstruction gold) — the Audio tab serves the
     // decode. FLAC, MP3 and Opus all present through their own model.
-    fileStore.openMp4AudioTrack(i)
+    await fileStore.openMp4AudioTrack(i)
     if (
       fileStore.scopeKind === 'flac' ||
       fileStore.scopeKind === 'mp3' ||

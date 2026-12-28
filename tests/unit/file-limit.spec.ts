@@ -74,9 +74,9 @@ describe('the file-size limit policy', () => {
     expect(webpEager(getSampleBytes('webp-anim')!)).toBe(false)
   })
 
-  it('an Opus file above 10 MiB is not refused (packet/segment decode is lazy)', () => {
+  it('an Opus file above 10 MiB is not refused (packet/segment decode is lazy)', async () => {
     const s = store()
-    s.loadBytes(bigOpus(), 'big.opus')
+    await s.loadBytes(bigOpus(), 'big.opus')
     expect(s.error ?? '').not.toMatch(/too large/i)
     expect(s.model?.kind).toBe('opus')
   })

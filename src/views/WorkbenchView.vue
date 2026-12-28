@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { lazyPanel } from '@/components/async-chunk'
+
 import FileBar from '@/components/FileBar.vue'
 import MemberTree from '@/components/MemberTree.vue'
 import ScopeBreadcrumb from '@/components/ScopeBreadcrumb.vue'
@@ -19,7 +21,6 @@ import SevenzSidebar from '@/components/SevenzSidebar.vue'
 import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
-import OpusSidebar from '@/components/OpusSidebar.vue'
 import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
 import MkvSidebar from '@/components/MkvSidebar.vue'
 import WebpSidebar from '@/components/WebpSidebar.vue'
@@ -31,7 +32,6 @@ import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
 import LzmaModelPanel from '@/components/panels/LzmaModelPanel.vue'
 import AudioPanel from '@/components/panels/AudioPanel.vue'
-import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
 import Mp3AudioPanel from '@/components/panels/Mp3AudioPanel.vue'
 import AacAudioPanel from '@/components/panels/AacAudioPanel.vue'
 import VorbisAudioPanel from '@/components/panels/VorbisAudioPanel.vue'
@@ -39,8 +39,6 @@ import VorbisSpectrumPanel from '@/components/panels/VorbisSpectrumPanel.vue'
 import AacSpectrumPanel from '@/components/panels/AacSpectrumPanel.vue'
 import Mp3SpectrumPanel from '@/components/panels/Mp3SpectrumPanel.vue'
 import Mp3ReservoirPanel from '@/components/panels/Mp3ReservoirPanel.vue'
-import CeltPanel from '@/components/panels/CeltPanel.vue'
-import SilkPanel from '@/components/panels/SilkPanel.vue'
 import EcPanel from '@/components/panels/EcPanel.vue'
 import BlocksPanel from '@/components/panels/BlocksPanel.vue'
 import Lz77Panel from '@/components/panels/Lz77Panel.vue'
@@ -52,10 +50,6 @@ import Vp8ModesPanel from '@/components/panels/Vp8ModesPanel.vue'
 import Vp8DctPanel from '@/components/panels/Vp8DctPanel.vue'
 import Vp8MotionPanel from '@/components/panels/Vp8MotionPanel.vue'
 import Vp8PlaybackPanel from '@/components/panels/Vp8PlaybackPanel.vue'
-import Vp9ModesPanel from '@/components/panels/Vp9ModesPanel.vue'
-import Vp9DctPanel from '@/components/panels/Vp9DctPanel.vue'
-import Vp9MotionPanel from '@/components/panels/Vp9MotionPanel.vue'
-import Vp9PlaybackPanel from '@/components/panels/Vp9PlaybackPanel.vue'
 import AvcModesPanel from '@/components/panels/AvcModesPanel.vue'
 import AvcMotionPanel from '@/components/panels/AvcMotionPanel.vue'
 import AvcPlaybackPanel from '@/components/panels/AvcPlaybackPanel.vue'
@@ -69,6 +63,19 @@ import FilesPanel from '@/components/panels/FilesPanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { TABS, useViewStore, type WorkbenchTab } from '@/stores/view-store'
+
+// Format chunks: these components pull their codec's decoder modules
+// into their own async chunks. They are fetched only when the matching
+// sidebar/tab is actually rendered (the Opus pilot of the lazy-codec
+// pattern; VP9 follows the same shape below).
+const OpusSidebar = lazyPanel(() => import('@/components/OpusSidebar.vue'))
+const OpusAudioPanel = lazyPanel(() => import('@/components/panels/OpusAudioPanel.vue'))
+const CeltPanel = lazyPanel(() => import('@/components/panels/CeltPanel.vue'))
+const SilkPanel = lazyPanel(() => import('@/components/panels/SilkPanel.vue'))
+const Vp9ModesPanel = lazyPanel(() => import('@/components/panels/Vp9ModesPanel.vue'))
+const Vp9DctPanel = lazyPanel(() => import('@/components/panels/Vp9DctPanel.vue'))
+const Vp9MotionPanel = lazyPanel(() => import('@/components/panels/Vp9MotionPanel.vue'))
+const Vp9PlaybackPanel = lazyPanel(() => import('@/components/panels/Vp9PlaybackPanel.vue'))
 
 const router = useRouter()
 const fileStore = useFileStore()

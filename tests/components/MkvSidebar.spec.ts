@@ -82,7 +82,7 @@ describe('MkvSidebar', () => {
     mount(MkvSidebar, { global: { plugins: [pinia] } })
     await nextTick()
     // The click path the sidebar drives: selectTrack → openMkvAudioTrack.
-    fileStore.openMkvAudioTrack(1)
+    await fileStore.openMkvAudioTrack(1)
     viewStore.setTab('audio')
     await nextTick()
     expect(fileStore.scopeKind).toBe('opus')
@@ -137,7 +137,7 @@ describe('MkvSidebar', () => {
     const { pinia, fileStore } = setup()
     mount(MkvSidebar, { global: { plugins: [pinia] } })
     await nextTick()
-    fileStore.openMkvAudioTrack(1)
+    await fileStore.openMkvAudioTrack(1)
     await nextTick()
     const trail = fileStore.scopeTrail
     expect(trail.length).toBe(2)

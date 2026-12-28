@@ -7,18 +7,18 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { getSampleBytes } from '../helpers/sample-bytes'
 
-function setup() {
+async function setup() {
   const pinia = createPinia()
   setActivePinia(pinia)
   const fileStore = useFileStore()
-  fileStore.loadBytes(getSampleBytes('opus-tone')!, 'sample-tone.opus')
+  await fileStore.loadBytes(getSampleBytes('opus-tone')!, 'sample-tone.opus')
   const timeline = useTimelineStore()
   return { pinia, fileStore, timeline }
 }
 
 describe('Opus sidebar packet scrubber', () => {
-  it('renders the packet scrubber and segment-size controls', () => {
-    const { pinia } = setup()
+  it('renders the packet scrubber and segment-size controls', async () => {
+    const { pinia } = await setup()
     const wrapper = mount(OpusSidebar, { global: { plugins: [pinia] } })
     const scrubber = wrapper.find('[data-testid="segment-scrubber"]')
     expect(scrubber.exists()).toBe(true)
@@ -28,7 +28,7 @@ describe('Opus sidebar packet scrubber', () => {
   })
 
   it('zooms with the wheel, fits on double-click, and reports hover timing', async () => {
-    const { pinia } = setup()
+    const { pinia } = await setup()
     const wrapper = mount(OpusSidebar, { global: { plugins: [pinia] } })
     const scrubber = wrapper.find('[data-testid="segment-scrubber"]')
     const before = Number(scrubber.attributes('data-view-visible'))
@@ -50,7 +50,7 @@ describe('Opus sidebar packet scrubber', () => {
   })
 
   it('clicking a packet opens its segment and the size buttons re-open it', async () => {
-    const { pinia, fileStore, timeline } = setup()
+    const { pinia, fileStore, timeline } = await setup()
     fileStore.openOpusPacketAt(0)
     const scope = fileStore.activeOpusScope!
     timeline.goTo(scope.packetStepIndex[0]!)

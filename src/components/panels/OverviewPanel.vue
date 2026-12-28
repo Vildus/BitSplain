@@ -95,7 +95,7 @@ function openVorbisPacket(position: number): void {
 
 // ---- opus packets: the decode-on-demand grid ----
 import { ref } from 'vue'
-import { opusConfig } from '@/lib/opus/decode-packet'
+import { opusConfig } from '@/lib/opus/config'
 
 const PACKETS_PER_PAGE = 150
 const opusPacketPage = ref(0)
