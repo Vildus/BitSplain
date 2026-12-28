@@ -141,7 +141,7 @@ const localColors = computed(
           </template>
           <template v-else>
             the exact bits the current step consumes, in
-            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'flac' ? 'the FLAC bitstream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : scopeKind === 'aac' ? 'the AAC bitstream, MSB first' : scopeKind === 'mp4' ? 'the box stream, big-endian and byte-aligned' : "DEFLATE's read order" }}
+            {{ scopeKind === 'bzip2' || scopeKind === 'jpeg' ? 'the entropy stream, MSB first' : scopeKind === 'vorbis' ? 'the Vorbis bitstream, LSB first' : scopeKind === 'flac' ? 'the FLAC bitstream, MSB first' : scopeKind === 'mp3' ? 'the MPEG bitstream, MSB first' : scopeKind === 'aac' ? 'the AAC bitstream, MSB first' : scopeKind === 'mp4' ? 'the box stream, big-endian and byte-aligned' : "DEFLATE's read order" }}
           </template>
         </span>
         <span

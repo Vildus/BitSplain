@@ -38,6 +38,7 @@ visible with an honest capability chip instead of being guessed at.
 | **MP3** <!-- registry: mp3 --> | `.mp3` | MPEG-1/2/2.5 Layer III: ID3v2/v1, Xing/Info and LAME gapless data, side info, scalefactors, Huffman pairs/quads, stereo, IMDCT and polyphase synthesis; also MP4/MKV tracks | Audio, Spectrum, Blocks & Codes, Bit Reservoir |
 | **AAC-LC** <!-- registry: aac --> | `.aac` `.adts` | ADTS and raw access units, AudioSpecificConfig, ICS/window groups, sections, scalefactors, pulse, TNS, M/S and intensity stereo, PNS, spectral Huffman tuples, IMDCT/overlap; also MP4 `mp4a` and MKV `A_AAC` | Audio, Spectrum, Blocks & Codes |
 | **Ogg Opus** <!-- registry: opus --> | `.opus` | Ogg pages with CRC verification, OpusHead/OpusTags, packet index, SILK, CELT and hybrid packets, EC/PVQ and synthesis; also MP4 `Opus` tracks (configured by `dOps`) | Audio, packet scopes, CELT/SILK/EC views |
+| **Ogg Vorbis** <!-- registry: vorbis --> | `.ogg` `.oga` | Ogg pages with CRC verification, identification/comment/setup headers, stream-defined codebooks, floor 1, residue types 0/1/2, channel coupling, MDCT/window/overlap; also Matroska `A_VORBIS` tracks (three Xiph-laced CodecPrivate headers) | Audio, Spectrum, Setup, Blocks & Codes, packet scopes |
 
 ## Video and containers
 
@@ -51,7 +52,7 @@ visible with an honest capability chip instead of being guessed at.
 
 ### Container codec matrix
 
-<!-- supported-media: aac,avc,flac,mp3,opus,vp8,vp9 -->
+<!-- supported-media: aac,avc,flac,mp3,opus,vorbis,vp8,vp9 -->
 | Codec | MP4 | Matroska / WebM |
 | --- | --- | --- |
 | H.264 / AVC | decoded | decoded |
@@ -61,9 +62,10 @@ visible with an honest capability chip instead of being guessed at.
 | MP3 | decoded | decoded |
 | FLAC | decoded | decoded |
 | Opus | decoded | decoded |
+| Vorbis | — | decoded |
 | HEVC, AV1, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
 | ALAC, AMR | named unsupported | named unsupported |
-| Vorbis, PCM | — | named unsupported |
+| PCM | — | named unsupported |
 | Other / unknown identifiers | named, never guessed | named, never guessed |
 
 Unknown codec identifiers are shown by name and never guessed. AVIF/HEIF
@@ -90,6 +92,16 @@ object type named. The important boundaries:
 - **Opus:** mapping families 1/2 (multistream) are rejected by name instead
   of being decoded as independent channels. SILK, CELT, hybrid and both
   mode-transition redundancy directions are supported.
+- **Vorbis:** Vorbis I with floor 1, residue types 0/1/2 and mapping type 0.
+  Floor 0, nonzero time-domain transforms and MP4 Vorbis are named
+  rejections. Native Ogg and Matroska `A_VORBIS` are decoded; multiplexed
+  Ogg streams are rejected rather than mixed. Packet seeks are exact: the
+  preceding packet supplies the overlap tail, with no approximation.
+  Native Ogg uses the first/last granule for the presented sample range;
+  Matroska uses the raw packet timing minus BlockGroup `DiscardPadding`
+  (never the container Duration, which can include video or rounded
+  milliseconds). The corpus's MKV PCM is sample-for-sample the native
+  Ogg decode.
 - **WebP:** metadata chunks after the image payload (EXIF/XMP/ICCP) are not
   walked. Near-lossless uses the VP8L path but is not part of the verified
   corpus.

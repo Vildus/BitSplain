@@ -489,6 +489,15 @@ export const SAMPLES: SampleInfo[] = [
 
   // ---- audio ----
   {
+    id: 'vorbis-tone',
+    fileName: 'sample-tone.ogg',
+    group: 'audio',
+    title: 'Ogg Vorbis: floor/residue tone',
+    description:
+      'A 3-second 440 + 1320 Hz tone encoded by libvorbis. Open a packet for its floor posts, residue partitions, VQ codebooks and IMDCT synthesis.',
+    tags: ['vorbis', 'floor', 'residue', 'Ogg'],
+  },
+  {
     id: 'opus-tone',
     fileName: 'sample-tone.opus',
     group: 'audio',
@@ -651,6 +660,15 @@ export const SAMPLES: SampleInfo[] = [
     description:
       'Matroska with VP8 video and FLAC audio. VP8 opens in Image/Motion/Playback; the FLAC track reconstructs a native stream from CodecPrivate.',
     tags: ['mkv', 'vp8', 'flac', 'container'],
+  },
+  {
+    id: 'mkv-vp8-vorbis',
+    fileName: 'sample-mkv-vorbis.mkv',
+    group: 'video',
+    title: 'MKV: VP8 + Vorbis',
+    description:
+      'Matroska with VP8 video and Vorbis audio. The Vorbis track opens its own floor/residue/codebook scopes from the Xiph-laced CodecPrivate headers.',
+    tags: ['mkv', 'vp8', 'vorbis', 'container'],
   },
 ]
 

@@ -12,6 +12,7 @@ import BrBlockDetail from '@/components/BrBlockDetail.vue'
 import WebpBlockDetail from '@/components/WebpBlockDetail.vue'
 import Mp3FrameDetail from '@/components/Mp3FrameDetail.vue'
 import AacFrameDetail from '@/components/AacFrameDetail.vue'
+import VorbisPacketDetail from '@/components/VorbisPacketDetail.vue'
 import AvcCabacDetail from './AvcCabacDetail.vue'
 import AvcCavlcDetail from '@/components/panels/AvcCavlcDetail.vue'
 import type { GifFrameModel } from '@/lib/gif/gif-model'
@@ -103,6 +104,7 @@ const deflateBlock = computed<BlockModel | null>(() => {
     <WebpBlockDetail v-else-if="webpGroup" :block="webpGroup" />
     <Mp3FrameDetail v-else-if="mp3Frame" :frame="mp3Frame" />
     <AacFrameDetail v-else-if="aacFrame" :frame="aacFrame" />
+    <VorbisPacketDetail v-else-if="fileStore.scopeKind === 'vorbis'" />
     <AvcCabacDetail v-else-if="avcOpen && fileStore.avcSampleCabac" />
     <AvcCavlcDetail v-else-if="avcOpen" />
     <BlockDetail v-else :block="deflateBlock" />

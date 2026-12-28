@@ -25,6 +25,7 @@ import MkvSidebar from '@/components/MkvSidebar.vue'
 import WebpSidebar from '@/components/WebpSidebar.vue'
 import Mp3Sidebar from '@/components/Mp3Sidebar.vue'
 import AacSidebar from '@/components/AacSidebar.vue'
+import VorbisSidebar from '@/components/VorbisSidebar.vue'
 import BitStreamPanel from '@/components/panels/BitStreamPanel.vue'
 import ImagePanel from '@/components/panels/ImagePanel.vue'
 import LiteralsPanel from '@/components/panels/LiteralsPanel.vue'
@@ -33,6 +34,9 @@ import AudioPanel from '@/components/panels/AudioPanel.vue'
 import OpusAudioPanel from '@/components/panels/OpusAudioPanel.vue'
 import Mp3AudioPanel from '@/components/panels/Mp3AudioPanel.vue'
 import AacAudioPanel from '@/components/panels/AacAudioPanel.vue'
+import VorbisAudioPanel from '@/components/panels/VorbisAudioPanel.vue'
+import VorbisSpectrumPanel from '@/components/panels/VorbisSpectrumPanel.vue'
+import VorbisSetupPanel from '@/components/panels/VorbisSetupPanel.vue'
 import AacSpectrumPanel from '@/components/panels/AacSpectrumPanel.vue'
 import Mp3SpectrumPanel from '@/components/panels/Mp3SpectrumPanel.vue'
 import Mp3ReservoirPanel from '@/components/panels/Mp3ReservoirPanel.vue'
@@ -84,6 +88,7 @@ const panels = {
   silk: SilkPanel,
   ec: EcPanel,
   blocks: BlocksPanel,
+  setup: VorbisSetupPanel,
   lz77: Lz77Panel,
   bwt: BwtPanel,
   mtf: MtfPanel,
@@ -102,6 +107,9 @@ const activePanel = computed(() => {
   if (effectiveTab.value === 'audio' && fileStore.isOpus) return OpusAudioPanel
   if (effectiveTab.value === 'audio' && fileStore.isMp3) return Mp3AudioPanel
   if (effectiveTab.value === 'audio' && fileStore.isAac) return AacAudioPanel
+  if (effectiveTab.value === 'audio' && fileStore.isVorbis) return VorbisAudioPanel
+  if (effectiveTab.value === 'spectrum' && fileStore.isVorbis) return VorbisSpectrumPanel
+  if (effectiveTab.value === 'setup' && fileStore.isVorbis) return VorbisSetupPanel
   if (effectiveTab.value === 'spectrum' && fileStore.isAac) return AacSpectrumPanel
   if (
     effectiveTab.value === 'playback' &&
@@ -157,7 +165,7 @@ const visibleTabs = computed(() =>
           !fileStore.isJpeg &&
           !fileStore.isLz4 &&
           !(fileStore.isLossyWebp && !fileStore.isLossyWebpWithAlpha))) &&
-      (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus || fileStore.isMp3 || fileStore.isAac) &&
+      (tab.id !== 'audio' || fileStore.isFlac || fileStore.isOpus || fileStore.isMp3 || fileStore.isAac || fileStore.isVorbis) &&
       (tab.id !== 'celt' || scopeKind.value === 'opus') &&
       (tab.id !== 'silk' || scopeKind.value === 'opus') &&
       (tab.id !== 'ec' ||
@@ -168,7 +176,8 @@ const visibleTabs = computed(() =>
         fileStore.isLossyWebp ||
         fileStore.vp8SampleOk ||
         fileStore.vp9SampleOk) &&
-      (tab.id !== 'spectrum' || scopeKind.value === 'mp3' || scopeKind.value === 'aac') &&
+      (tab.id !== 'spectrum' || scopeKind.value === 'mp3' || scopeKind.value === 'aac' || scopeKind.value === 'vorbis') &&
+      (tab.id !== 'setup' || scopeKind.value === 'vorbis') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
       (tab.id !== 'lz77' || scopeKind.value !== 'opus') &&
@@ -179,6 +188,7 @@ const visibleTabs = computed(() =>
           scopeKind.value !== 'jpeg' &&
           scopeKind.value !== 'mp3' &&
           scopeKind.value !== 'aac' &&
+          scopeKind.value !== 'vorbis' &&
           scopeKind.value !== 'webp' &&
           scopeKind.value !== 'mp4' &&
           scopeKind.value !== 'mkv')) &&
@@ -331,6 +341,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <OpusSidebar v-else-if="scopeKind === 'opus'" />
         <Mp3Sidebar v-else-if="scopeKind === 'mp3'" />
         <AacSidebar v-else-if="scopeKind === 'aac'" />
+        <VorbisSidebar v-else-if="scopeKind === 'vorbis'" />
         <Mp4Sidebar v-else-if="fileStore.isMp4" />
         <MkvSidebar v-else-if="fileStore.isMkv" />
         <MemberTree

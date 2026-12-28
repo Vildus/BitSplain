@@ -7,6 +7,11 @@
  * (the CELT machinery) works on the frames this layer carves out.
  */
 import type { DecodeStep } from '../steps'
+import {
+  oggPacketBitToFileBit,
+  oggPacketBitToFileBitEnd,
+  type OggPacketLike,
+} from '../ogg/packets'
 import type { OpusPacketInfo } from './decode-opus'
 import { decodeCeltOpening, initialEnergyState } from './celt/opening'
 import { EcDecoder } from './ec'
@@ -53,6 +58,9 @@ export interface OpusPacketToc {
   vbr: boolean
   /** Total audio duration this packet covers, in ms. */
   durationMs: number
+  /** Logical packet bytes when the packet spans Ogg pages. Frame
+   *  offsets in this TOC are local to this buffer. */
+  packetData?: Uint8Array
 }
 
 export interface OpusPacketResult {
@@ -76,7 +84,7 @@ function readFrameLength(
  * Parse one packet's TOC + frame packing, yielding steps. `packet` gives
  * the file byte range; the audio frames are not decoded here.
  */
-export function* parseOpusPacket(
+function* parseOpusPacketLocal(
   bytes: Uint8Array,
   packet: OpusPacketInfo,
 ): Generator<DecodeStep, OpusPacketResult> {
@@ -419,9 +427,17 @@ export function* decodeCeltFrameOpening(
   const lm = lmOf(toc.frameDurationMs)
   if (lm < 0 || !frame.present) return
   const channels = toc.stereo ? 2 : 1
-  const dec = new EcDecoder(bytes, frame.start, frame.end, packet.index - 2)
-  yield* dec.initStep()
-  yield* decodeCeltOpening(dec, initialEnergyState(channels), lm, channels, /*end*/ 21)
+  const data = toc.packetData ?? bytes
+  const dec = new EcDecoder(data, frame.start, frame.end, packet.index - 2)
+  const opening = (function* () {
+    yield* dec.initStep()
+    yield* decodeCeltOpening(dec, initialEnergyState(channels), lm, channels, /*end*/ 21)
+  })()
+  let next = opening.next()
+  while (!next.done) {
+    yield packet.data ? remapOpusStepBits(next.value, packet) : next.value
+    next = opening.next()
+  }
 }
 
 /** LM (the MDCT size selector) from the frame duration. */
@@ -440,4 +456,52 @@ function codeName(code: 0 | 1 | 2 | 3): string {
     case 3:
       return 'signaled frame count'
   }
+}
+
+
+/** Remap a step's packet-local bit anchors to the real Ogg fragments.
+ *  Packet data is only set when the packet spans pages, so ordinary
+ *  contiguous packets never pay for this. */
+export function remapOpusStepBits(step: DecodeStep, packet: OggPacketLike): DecodeStep {
+  const start = (bit: number): number => oggPacketBitToFileBit(packet, bit)
+  const end = (bit: number): number => oggPacketBitToFileBitEnd(packet, bit)
+  const mapped = {
+    ...step,
+    bitStart: start(step.bitStart),
+    bitEnd: end(step.bitEnd),
+  } as DecodeStep
+  if (step.bitFields) {
+    mapped.bitFields = step.bitFields.map((field) => ({
+      ...field,
+      bitStart: start(field.bitStart),
+      bitEnd: end(field.bitEnd),
+    }))
+  }
+  return mapped
+}
+
+/**
+ * Parse one packet's TOC + frame packing. For packets that span Ogg
+ * pages, the logical packet bytes are parsed (page headers are not
+ * audio), and the yielded steps' bit anchors are remapped to the real
+ * file fragments. The TOC keeps packet-local frame offsets plus
+ * `packetData`, so the audio decoders read the same logical bytes.
+ */
+export function* parseOpusPacket(
+  bytes: Uint8Array,
+  packet: OpusPacketInfo,
+): Generator<DecodeStep, OpusPacketResult> {
+  const data = packet.data
+  const localPacket: OpusPacketInfo = data
+    ? { ...packet, start: 0, end: packet.size }
+    : packet
+  const gen = parseOpusPacketLocal(data ?? bytes, localPacket)
+  let next = gen.next()
+  while (!next.done) {
+    yield data ? remapOpusStepBits(next.value, packet) : next.value
+    next = gen.next()
+  }
+  const result = next.value
+  if (result.toc && data) result.toc.packetData = data
+  return result
 }

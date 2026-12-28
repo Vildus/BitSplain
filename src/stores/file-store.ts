@@ -21,7 +21,7 @@ import { openWebpFrame, type WebpFileModel, type WebpGroupModel } from '@/lib/we
 import { avcReferenceClosure, decodeAvcReferenceClosure, ensureAvcPicture, mp4AacModel, mp4OpusModel, openAvcSample } from '@/lib/mp4/mp4-model'
 import type { AvcDecodedFrame } from '@/lib/avc/reconstruct'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
-import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvOpusModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
+import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvOpusModel, mkvVorbisModel, type MkvFileModel } from '@/lib/mkv/mkv-model'
 import { decodeVp8VideoFrame } from '@/lib/webp/vp8/video-frame'
 import { decodeVp9SampleFrames } from '@/lib/vp9/video-frame'
 import { splitVp9Superframe } from '@/lib/vp9/superframe'
@@ -32,6 +32,7 @@ import type { OpusPacketModel } from '@/lib/opus/opus-model'
 import type { Mp3FrameModel, Mp3SegmentModel } from '@/lib/mp3/mp3-model'
 import { mp3StreamFromTrack, openMp3Segment } from '@/lib/mp3/mp3-model'
 import { openAacSegment, type AacFrameModel, type AacSegmentModel } from '@/lib/aac/aac-model'
+import { decodeVorbisSegment, type VorbisSegment, type VorbisPcmPacket } from '@/lib/vorbis/decode-pcm'
 import {
   startOpusStreamDecode,
   decodeOpusSegment,
@@ -293,6 +294,14 @@ export const useFileStore = defineStore('file', () => {
 
   /** Opus only: the segment-scopes cache (steps are ~500/packet). */
   const opusScopeCache = new Map<string, OpusSegmentScope>()
+  /** Vorbis only: packet/segment state. A segment is the timeline scope
+   *  (its steps replace the Ogg/setup steps); the Audio tab reads the
+   *  active segment's PCM. */
+  const vorbisSegmentSize = ref(20)
+  const activeVorbisSegment = ref<VorbisSegment | null>(null)
+  const activeVorbisScope = ref<VorbisSegment | null>(null)
+  const vorbisOpenError = ref<string | null>(null)
+  const vorbisScopeCache = new Map<number, VorbisSegment>()
 
   const isZip = computed(() => model.value?.kind === 'zip')
 
@@ -327,6 +336,16 @@ export const useFileStore = defineStore('file', () => {
 
   /** True when the loaded file is an Ogg Opus stream. */
   const isOpus = computed(() => model.value?.kind === 'opus' || scopeModel.value?.kind === 'opus')
+  /** True when the loaded file is Ogg Vorbis — directly, or an MKV
+   *  audio track opened as its own Vorbis scope. */
+  const isVorbis = computed(
+    () => model.value?.kind === 'vorbis' || scopeModel.value?.kind === 'vorbis',
+  )
+  /** The Vorbis model in scope (direct file or MKV track). */
+  const vorbisScopeModel = computed(() => {
+    const scope = scopeModel.value
+    return scope?.kind === 'vorbis' ? scope : null
+  })
 
   /** Opus only: total decoded samples across segments (the coverage). */
   const opusProgress = computed(() => {
@@ -501,6 +520,11 @@ export const useFileStore = defineStore('file', () => {
         if (scope.kind === 'aac') {
           return activeAacSegment.value ? [...scope.steps, ...activeAacSegment.value.steps] : scope.steps
         }
+        if (scope.kind === 'vorbis') {
+          return activeVorbisScope.value
+            ? [...scope.steps, ...activeVorbisScope.value.steps]
+            : scope.steps
+        }
         return activeOpusScope.value?.steps ?? m.steps
       }
       return m.steps
@@ -517,6 +541,11 @@ export const useFileStore = defineStore('file', () => {
       // clicking past every page and packet step first. The breadcrumb
       // returns to the container scope.
       return activeOpusScope.value ? activeOpusScope.value.steps : m.steps
+    }
+    if (m.kind === 'vorbis') {
+      // Same rule as Opus: opening a packet segment walks THAT
+      // segment's steps, not every Ogg page and header first.
+      return activeVorbisScope.value ? activeVorbisScope.value.steps : m.steps
     }
     return activeZipEntry.value?.decoded?.steps ?? m.steps
   })
@@ -552,11 +581,19 @@ export const useFileStore = defineStore('file', () => {
       if (activeMediaTrackScope.value?.kind === 'aac') {
         return activeAacSegment.value?.pcm ?? new Uint8Array(0)
       }
+      if (activeMediaTrackScope.value?.kind === 'vorbis') {
+        const seg = activeVorbisScope.value
+        return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
+      }
       const seg = activeMediaTrackScope.value ? activeOpusSegment.value : null
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
     }
     if (m.kind === 'opus') {
       const seg = activeOpusSegment.value
+      return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
+    }
+    if (m.kind === 'vorbis') {
+      const seg = activeVorbisScope.value
       return seg ? new Uint8Array(seg.pcm.buffer, seg.pcm.byteOffset, seg.pcm.byteLength) : new Uint8Array(0)
     }
     if (m.kind === 'png') return m.filtered
@@ -577,7 +614,7 @@ export const useFileStore = defineStore('file', () => {
 
   /** Blocks of the current scope (empty for the zip container). */
   const scopeBlocks = computed<
-    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel | Mp3FrameModel | AacFrameModel)[]
+    (BlockModel | ZstdBlockModel | XzChunkModel | FlacFrameModel | BzBlockModel | GifFrameModel | SevenzFolderModel | JpegScanModel | BrMetablockModel | Lz4BlockModel | WebpGroupModel | Mp3FrameModel | AacFrameModel | VorbisPcmPacket)[]
   >(() => {
     const m = model.value
     if (!m) return []
@@ -590,6 +627,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'flac') return activeFlacSegment.value?.frames ?? []
     if (m.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
     if (m.kind === 'aac') return activeAacSegment.value?.frames ?? []
+    if (m.kind === 'vorbis') return activeVorbisScope.value?.packets ?? []
     if (m.kind === 'bzip2') return m.blocks
     if (m.kind === 'brotli') return m.blocks
     if (m.kind === 'lz4') return m.blocks
@@ -606,6 +644,13 @@ export const useFileStore = defineStore('file', () => {
     if (scopeModel.value?.kind === 'mp3') return activeMp3Segment.value?.frames ?? []
     // A container-hosted AAC scope: the access-unit frames.
     if (scopeModel.value?.kind === 'aac') return activeAacSegment.value?.frames ?? []
+    if (scopeModel.value?.kind === 'vorbis') {
+      const packets = activeVorbisScope.value?.packets ?? []
+      const base = m?.kind === 'mkv' || m?.kind === 'mp4' ? scopeModel.value.steps.length : 0
+      return base === 0
+        ? packets
+        : packets.map((p) => ({ ...p, stepStart: p.stepStart + base, stepEnd: p.stepEnd + base }))
+    }
     // Zip: the entry's blocks — the inner codec's own aggregate when the
     // entry uses one (its step ranges line up with the entry scope).
     const inner = activeZipEntry.value?.decoded?.inner
@@ -669,6 +714,10 @@ export const useFileStore = defineStore('file', () => {
     activeOpusSegment.value = null
     activeOpusScope.value = null
     opusScopeCache.clear()
+    activeVorbisSegment.value = null
+    activeVorbisScope.value = null
+    vorbisOpenError.value = null
+    vorbisScopeCache.clear()
     // Late errors and in-flight opens belong to the OLD file: a stale
     // rose box must not greet the new file's sidebar, and a pending
     // async open must not land on it.
@@ -703,6 +752,7 @@ export const useFileStore = defineStore('file', () => {
       format?.id === 'jpeg' ||
       format?.id === 'mp3' ||
       format?.id === 'aac' ||
+      format?.id === 'vorbis' ||
       format?.id === 'mp4' ||
       format?.id === 'mkv' ||
       (format?.id === 'webp' && isAnimatedWebp(input))
@@ -718,7 +768,7 @@ export const useFileStore = defineStore('file', () => {
       error.value =
         `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
         `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
-        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, MP4, MKV, 7z) have no limit.'
+        'the lazily-decoded formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV, 7z) have no limit.'
       return
     }
     if (!format) {
@@ -756,6 +806,21 @@ export const useFileStore = defineStore('file', () => {
     // AAC: eagerly show the first segment (the rest decode on demand).
     if (decoded.kind === 'aac') {
       activeAacSegment.value = openAacSegment(input, decoded, 0, aacSegmentSize.value)
+    }
+    // Vorbis: open segment 0 so the Audio tab and packet timeline are
+    // immediately useful; the setup tab keeps the headers reachable.
+    if (decoded.kind === 'vorbis' && !decoded.error) {
+      try {
+        const segment = decodeVorbisSegment(decoded, 0, vorbisSegmentSize.value)
+        if (!segment) throw new Error('the Vorbis stream has no audio packets')
+        activeVorbisSegment.value = segment
+        activeVorbisScope.value = segment
+        vorbisOpenError.value = null
+      } catch (error) {
+        activeVorbisSegment.value = null
+        activeVorbisScope.value = null
+        vorbisOpenError.value = error instanceof Error ? error.message : String(error)
+      }
     }
 
     // GIF: eagerly decode frame 0 (the rest decode on demand).
@@ -1030,6 +1095,53 @@ export const useFileStore = defineStore('file', () => {
     activeOpusScope.value = null
     opusScopeCache.clear()
     if (wasOpen) ensureOpusAudio()
+  }
+
+  /** Vorbis only: open the segment containing this audio-packet position
+   *  as the timeline scope (its steps replace the container/setup steps). */
+  function openVorbisSegmentAt(packetPosition: number): void {
+    const m = vorbisScopeModel.value
+    if (!m) return
+    try {
+      const size = vorbisSegmentSize.value
+      const index = Math.max(0, Math.floor(packetPosition / size))
+      let segment = vorbisScopeCache.get(index)
+      if (!segment) {
+        segment = decodeVorbisSegment(m, index, size) ?? undefined
+        if (segment) vorbisScopeCache.set(index, segment)
+      }
+      if (!segment) throw new Error('the Vorbis segment could not be decoded')
+      activeVorbisSegment.value = segment
+      activeVorbisScope.value = segment
+      vorbisOpenError.value = null
+    } catch (error) {
+      activeVorbisSegment.value = null
+      activeVorbisScope.value = null
+      vorbisOpenError.value = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /** Vorbis only: open the segment containing a packet, leaving the
+   *  caller to position the timeline via packetStepIndex. */
+  function openVorbisPacketAt(packetIndex: number): void {
+    openVorbisSegmentAt(packetIndex)
+  }
+
+  /** Vorbis only: back to the container/setup steps. */
+  function closeVorbisScope(): void {
+    activeVorbisScope.value = null
+  }
+
+  /** Vorbis only: change the segment size — decode state restarts. */
+  function setVorbisSegmentSize(size: number): void {
+    if (size === vorbisSegmentSize.value) return
+    vorbisSegmentSize.value = size
+    const wasOpen = activeVorbisScope.value !== null
+    const hadAudio = activeVorbisSegment.value !== null
+    activeVorbisSegment.value = null
+    activeVorbisScope.value = null
+    vorbisScopeCache.clear()
+    if (wasOpen || hadAudio) openVorbisSegmentAt(0)
   }
 
   /**
@@ -1417,6 +1529,10 @@ export const useFileStore = defineStore('file', () => {
     activeFlacSegment.value = null
     activeMp3Segment.value = null
     activeAacSegment.value = null
+    activeVorbisSegment.value = null
+    activeVorbisScope.value = null
+    vorbisOpenError.value = null
+    vorbisScopeCache.clear()
     opusDecode.value = null
     activeOpusSegment.value = null
     activeOpusScope.value = null
@@ -1452,6 +1568,14 @@ export const useFileStore = defineStore('file', () => {
         activeMediaTrackScope.value = aacModel
         activeAacSegment.value = openAacSegment(bytes.value!, aacModel, 0, aacSegmentSize.value)
         if (!activeAacSegment.value) throw new Error(aacModel.error ?? 'the AAC track could not be decoded')
+      } else if (track.codec.family === 'vorbis') {
+        const vorbisModel = mkvVorbisModel(m, track, bytes.value!)
+        activeMediaTrackBytes.value = null
+        activeMediaTrackScope.value = vorbisModel
+        const segment = decodeVorbisSegment(vorbisModel, 0, vorbisSegmentSize.value)
+        if (!segment) throw new Error('the Vorbis track has no audio packets')
+        activeVorbisSegment.value = segment
+        activeVorbisScope.value = segment
       } else {
         throw new Error(`the ${track.codec.label} audio track cannot be decoded yet (${track.codecId})`)
       }
@@ -1459,6 +1583,7 @@ export const useFileStore = defineStore('file', () => {
     } catch (error) {
       activeMediaTrackScope.value = null
       activeMediaTrackBytes.value = null
+      activeMkvAudioTrackIndex.value = -1
       avcOpenError.value = error instanceof Error ? error.message : String(error)
     }
   }
@@ -1553,6 +1678,10 @@ export const useFileStore = defineStore('file', () => {
     activeFlacSegment.value = null
     activeMp3Segment.value = null
     activeAacSegment.value = null
+    activeVorbisSegment.value = null
+    activeVorbisScope.value = null
+    vorbisOpenError.value = null
+    vorbisScopeCache.clear()
     opusDecode.value = null
     activeOpusSegment.value = null
     activeOpusScope.value = null
@@ -2382,6 +2511,10 @@ export const useFileStore = defineStore('file', () => {
     activeOpusSegment.value = null
     activeOpusScope.value = null
     opusScopeCache.clear()
+    activeVorbisSegment.value = null
+    activeVorbisScope.value = null
+    vorbisOpenError.value = null
+    vorbisScopeCache.clear()
     avcPlayToken++
     avcPlayRange.value = null
     avcPlayPictures.value = new Map()
@@ -2407,6 +2540,8 @@ export const useFileStore = defineStore('file', () => {
     isXz,
     isFlac,
     isOpus,
+    isVorbis,
+    vorbisScopeModel,
     isMp3,
     isAac,
     aacScopeModel,
@@ -2515,6 +2650,14 @@ export const useFileStore = defineStore('file', () => {
     openSevenzFolderAt,
     activeJpegScan,
     openJpegScanAt,
+    activeVorbisSegment,
+    activeVorbisScope,
+    vorbisOpenError,
+    vorbisSegmentSize,
+    openVorbisSegmentAt,
+    openVorbisPacketAt,
+    closeVorbisScope,
+    setVorbisSegmentSize,
     activeOpusPacket,
     activeOpusScope,
     opusDecode,

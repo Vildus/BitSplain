@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 
 import GzipHeaderCard from '@/components/GzipHeaderCard.vue'
 import { formatDosTime, methodName } from '@/lib/zip/decode-zip'
@@ -61,6 +61,37 @@ const opusModel = computed(() => {
 const opusScopeIsMkvTrack = computed(
   () => opusModel.value !== null && fileStore.model?.kind === 'mkv',
 )
+const vorbisModel = computed(() => {
+  const scope = fileStore.scopeModel
+  if (scope?.kind === 'vorbis') return scope
+  const m = fileStore.model
+  return m?.kind === 'vorbis' ? m : null
+})
+const vorbisPacketPage = ref(0)
+const vorbisPacketsPage = computed(() => {
+  const m = vorbisModel.value
+  if (!m) return []
+  return m.audioPackets.slice(
+    vorbisPacketPage.value * PACKETS_PER_PAGE,
+    (vorbisPacketPage.value + 1) * PACKETS_PER_PAGE,
+  )
+})
+const vorbisPacketPageCount = computed(() =>
+  Math.max(1, Math.ceil((vorbisModel.value?.audioPackets.length ?? 0) / PACKETS_PER_PAGE)),
+)
+watch(vorbisModel, () => {
+  vorbisPacketPage.value = 0
+})
+function openVorbisPacket(position: number): void {
+  fileStore.openVorbisPacketAt(position)
+  const scope = fileStore.activeVorbisScope
+  if (!scope) return
+  const local = Math.max(0, position - scope.packetStart)
+  const base = fileStore.model?.kind === 'mkv' || fileStore.model?.kind === 'mp4'
+    ? fileStore.scopeModel?.steps.length ?? 0
+    : 0
+  timeline.goTo(base + (scope.packetStepIndex[local] ?? 0))
+}
 
 // ---- opus packets: the decode-on-demand grid ----
 import { ref } from 'vue'
@@ -786,7 +817,83 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
       </section>
     </template>
 
-    <!-- ============ gif ============ -->
+    <!-- ============ vorbis ============ -->
+    <template v-else-if="vorbisModel">
+      <p v-if="vorbisModel.error" class="mb-3 rounded-lg border border-red-900 bg-red-950/50 p-3 text-xs text-red-300">
+        {{ vorbisModel.error }}
+      </p>
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">format</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🎵 {{ vorbisModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            {{ vorbisModel.transport === 'ogg' ? 'Ogg Vorbis' : 'Matroska Vorbis track' }} —
+            {{ vorbisModel.identification.channels }} channel{{ vorbisModel.identification.channels === 1 ? '' : 's' }},
+            {{ vorbisModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">stream</p>
+          <p class="mt-1 font-mono text-sm text-emerald-300">
+            {{ (vorbisModel.totalSamples / Math.max(1, vorbisModel.sampleRateHz)).toFixed(2) }} s
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ vorbisModel.audioPackets.length.toLocaleString() }} audio packets ·
+            {{ vorbisModel.sampleRateHz.toLocaleString() }} Hz ·
+            blocks {{ vorbisModel.identification.blocksize0 }}/{{ vorbisModel.identification.blocksize1 }}
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">setup</p>
+          <p class="mt-1 font-mono text-sm text-slate-300">
+            {{ vorbisModel.setup.codebooks.length }} codebooks · {{ vorbisModel.setup.modes.length }} modes
+          </p>
+          <p class="text-xs text-slate-500">
+            {{ vorbisModel.setup.floors.length }} floors · {{ vorbisModel.setup.residues.length }} residues ·
+            vendor "{{ vorbisModel.comments.vendor.slice(0, 30) }}"
+          </p>
+        </div>
+      </section>
+
+      <section class="mt-3" data-testid="vorbis-packet-grid">
+        <div class="mb-2 flex items-baseline justify-between">
+          <h4 class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Audio packets — click to decode
+          </h4>
+          <p v-if="vorbisPacketPageCount > 1" class="flex items-center gap-2 text-[10px] text-slate-500">
+            <button type="button" data-testid="vorbis-packets-prev" class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 disabled:opacity-30" :disabled="vorbisPacketPage === 0" @click="vorbisPacketPage--">←</button>
+            page {{ vorbisPacketPage + 1 }} / {{ vorbisPacketPageCount }}
+            <button type="button" data-testid="vorbis-packets-next" class="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 disabled:opacity-30" :disabled="vorbisPacketPage >= vorbisPacketPageCount - 1" @click="vorbisPacketPage++">→</button>
+          </p>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
+          <button
+            v-for="(packet, i) in vorbisPacketsPage"
+            :key="packet.index"
+            type="button"
+            :data-testid="`vorbis-packet-${vorbisPacketPage * PACKETS_PER_PAGE + i}`"
+            class="rounded-lg border px-2 py-1.5 text-left transition-colors hover:bg-slate-900"
+            :class="[
+              fileStore.activeVorbisScope !== null && fileStore.activeVorbisScope.packetStart <= packet.audioIndex && fileStore.activeVorbisScope.packetStart + fileStore.activeVorbisScope.packetCount > packet.audioIndex
+                ? 'border-amber-500 bg-amber-950/30'
+                : 'border-slate-800 bg-slate-900/60',
+            ]"
+            :title="`audio packet #${packet.audioIndex}: ${packet.source.size.toLocaleString()} bytes`"
+            @click="openVorbisPacket(packet.audioIndex)"
+          >
+            <span class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-slate-300">#{{ packet.audioIndex }}</span>
+              <span class="text-[10px] text-slate-500">{{ packet.source.size.toLocaleString() }} B</span>
+            </span>
+            <span class="mt-0.5 block text-[10px] text-slate-500">
+              {{ packet.source.complete ? 'complete packet' : 'truncated packet' }}
+            </span>
+          </button>
+        </div>
+      </section>
+    </template>
+
+    <!-- ============ opus ============ -->
     <template v-else-if="opusModel">
       <section class="grid gap-3 sm:grid-cols-3">
         <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">

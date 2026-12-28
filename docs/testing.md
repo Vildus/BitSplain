@@ -65,6 +65,7 @@ debugging the app.
 | MP3 | minimp3 and ffmpeg | PCM within ±2 LSB, high bit-exact fraction |
 | AAC-LC | ffmpeg; FAAC fixtures and FAAD2 as secondary references | PCM within ±2 LSB, high bit-exact fraction |
 | Ogg Opus | ffmpeg/libopus, including an instrumented development build | PCM within ±1 LSB, ≥99.8% bit-exact on the corpus |
+| Ogg Vorbis | libvorbisfile (`ov_read`, exact granule trimming); ffmpeg native decoder as a secondary cross-check | PCM within ±1 LSB on the generated corpus; exact sample counts/trimming, sample-exact segment seeks, and byte-identical Matroska-vs-Ogg PCM via DiscardPadding |
 | H.264 / AVC | ffmpeg and JM 19.0 | Byte-exact frames; JM is the reference when the two disagree |
 | VP8 video | ffmpeg raw I420 and `vpxdec --i420` | Byte-identical frames, including hidden alt-ref dependencies |
 | VP9 video | `vpxdec --i420` + ffmpeg raw I420 on constant-size fixtures | Byte-identical profile-0 frames: inter/compound, superframes, show-existing, tiles, segmentation, lossless, odd sizes, dynamic reference scaling, MI-edge token contexts and compressed-header NMV sign updates; VP9 prediction/interpolation traces, panel parity, shared superframe member pin, EC bool strings, and DCT slot-stability layout |
@@ -81,8 +82,8 @@ the committed `scripts/make-*-corpus.py` scripts. A missing reference tool
 
 Depending on the suite, the tools include `zstd`, `7z`, `xz`, `bzip2`, `lz4`,
 `flac`, `lame`, `ffmpeg`/`ffprobe`, `cwebp`/`anim_dump`, `python3` with PIL,
-and `cmake` + `gcc` for the Opus and minimp3 oracles (cloned and built
-automatically). Local debug files are never used by committed tests; a
+`cmake` + `gcc` for the Opus and minimp3 oracles (cloned and built
+automatically), and libvorbisfile (ctypes, for the Vorbis PCM oracle). Local debug files are never used by committed tests; a
 regression is pinned with a committed, generated fixture instead.
 
 ## Frozen samples

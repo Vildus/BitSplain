@@ -27,6 +27,8 @@ export type StepCategory =
   | '7zContainer'
   | 'jpegContainer'
   | 'oggContainer'
+  | 'vorbisContainer'
+  | 'vorbis'
   | 'brContainer'
   | 'lz4Container'
   | 'webpContainer'
@@ -1803,6 +1805,182 @@ export interface Lz4SkippableStep extends StepBase {
   type: 'lz4:skippable'
   frameIndex: number
   size: number
+}
+
+// ---------------------------------------------------------------------------
+// Vorbis (Ogg Vorbis I) container, setup and audio-packet steps
+// ---------------------------------------------------------------------------
+
+export interface VorbisIdentificationStep extends StepBase {
+  type: 'vorbis:identification'
+  field: 'magic' | 'version' | 'channels' | 'sample-rate' | 'bitrate-max' | 'bitrate-nominal' | 'bitrate-min' | 'blocksize-0' | 'blocksize-1' | 'framing'
+  value: number | string
+  raw: number[]
+  meaning: string
+}
+
+export interface VorbisCommentStep extends StepBase {
+  type: 'vorbis:comment'
+  field: 'vendor' | 'comment'
+  commentIndex?: number
+  value: string
+}
+
+export interface VorbisSetupStep extends StepBase {
+  type: 'vorbis:setup'
+  codebooks: number
+  timeDomains: number
+  floors: number
+  residues: number
+  mappings: number
+  modes: number
+}
+
+export interface VorbisCodebookStep extends StepBase {
+  type: 'vorbis:codebook'
+  codebookIndex: number
+  dimensions: number
+  entries: number
+  ordered: boolean
+  sparse: boolean
+  usedEntries: number
+  lookupType: number
+  minLength: number
+  maxLength: number
+}
+
+export interface VorbisTimeDomainTransformStep extends StepBase {
+  type: 'vorbis:time-domain-transform'
+  transformIndex: number
+  transformType: number
+}
+
+export interface VorbisFloorConfigStep extends StepBase {
+  type: 'vorbis:floor-config'
+  floorIndex: number
+  floorType: number
+  details: string
+}
+
+export interface VorbisResidueConfigStep extends StepBase {
+  type: 'vorbis:residue-config'
+  residueIndex: number
+  residueType: number
+  begin: number
+  end: number
+  partitionSize: number
+  classifications: number
+  classbook: number
+}
+
+export interface VorbisMappingStep extends StepBase {
+  type: 'vorbis:mapping'
+  mappingIndex: number
+  mappingType: number
+  submaps: number
+  couplingSteps: number
+  details: string
+}
+
+export interface VorbisModeConfigStep extends StepBase {
+  type: 'vorbis:mode-config'
+  modeIndex: number
+  blockFlag: boolean
+  windowType: number
+  transformType: number
+  mapping: number
+}
+
+export interface VorbisPacketStep extends StepBase {
+  type: 'vorbis:packet'
+  packetIndex: number
+  mode: number
+  /** Width of the mode field (needed when a packet spans Ogg pages). */
+  modeBits?: number
+  /** Fragment-aware anchors for the mode/window fields. */
+  modeBitStart?: number
+  modeBitEnd?: number
+  windowBitStart?: number
+  windowBitEnd?: number
+  blockSize: number
+  longBlock: boolean
+  previousWindowFlag?: boolean
+  nextWindowFlag?: boolean
+  mapping: number
+}
+
+export interface VorbisFloorReadStep extends StepBase {
+  type: 'vorbis:floor-read'
+  packetIndex: number
+  channel: number
+  floorNumber: number
+  partition: number
+  /** True for a floor class's masterbook read (y is the class value). */
+  master?: boolean
+  book: number
+  entry: number
+  code: number
+  codeLen: number
+  x: number
+  y: number
+}
+
+export interface VorbisFloorStep extends StepBase {
+  type: 'vorbis:floor'
+  packetIndex: number
+  channel: number
+  floorNumber: number
+  nonzero: boolean
+  multiplier: number
+  yValues: number[]
+}
+
+export interface VorbisResidueStep extends StepBase {
+  type: 'vorbis:residue'
+  packetIndex: number
+  submap: number
+  stage: 'class' | 'vector'
+  partition?: number
+  classification?: number
+  pass?: number
+  book?: number
+  entry?: number
+  code?: number
+  codeLen?: number
+  channel?: number
+  offset?: number
+  valueCount?: number
+}
+
+export interface VorbisCouplingStep extends StepBase {
+  type: 'vorbis:coupling'
+  packetIndex: number
+  pairIndex: number
+  magnitudeChannel: number
+  angleChannel: number
+  binStart: number
+  binEnd: number
+}
+
+export interface VorbisSynthesisStep extends StepBase {
+  type: 'vorbis:synthesis'
+  packetIndex: number
+  blockSize: number
+  channels: number
+  samplesPerChannel: number
+  sampleRate: number
+  outputStart: number
+  /** Interleaved signed 16-bit PCM for the whole stream position. */
+  pcm: Int16Array
+  /** Per-channel final spectra (post floor/residue/coupling). */
+  spectra: Float64Array[]
+}
+
+export interface VorbisSegmentStep extends StepBase {
+  type: 'vorbis:segment'
+  segmentIndex: number
+  packetStart: number
+  packetCount: number
 }
 
 // ---------------------------------------------------------------------------
@@ -3817,6 +3995,22 @@ export type DecodeStep =
   | OggPageStep
   | OpusHeadFieldStep
   | OpusTagsStep
+  | VorbisIdentificationStep
+  | VorbisCommentStep
+  | VorbisSetupStep
+  | VorbisCodebookStep
+  | VorbisTimeDomainTransformStep
+  | VorbisFloorConfigStep
+  | VorbisResidueConfigStep
+  | VorbisMappingStep
+  | VorbisModeConfigStep
+  | VorbisPacketStep
+  | VorbisFloorReadStep
+  | VorbisFloorStep
+  | VorbisResidueStep
+  | VorbisCouplingStep
+  | VorbisSynthesisStep
+  | VorbisSegmentStep
   | OggPacketStep
   | OpusTocStep
   | OpusFrameSizeStep
@@ -3931,6 +4125,8 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   gifContainer: 'gif container',
   '7zContainer': '7z container',
   oggContainer: 'ogg container',
+  vorbisContainer: 'vorbis container',
+  vorbis: 'vorbis decode',
   celt: 'celt entropy coder',
   silk: 'silk decoder',
   jpegContainer: 'jpeg container',
@@ -4001,6 +4197,8 @@ export function stepOutputRange(step: DecodeStep): [number, number] | null {
       // Int16 PCM written into the byte-oriented output stream.
       return [step.outputStart, step.outputStart + step.pcm.byteLength]
     case 'aac:synthesis':
+      return [step.outputStart, step.outputStart + step.pcm.byteLength]
+    case 'vorbis:synthesis':
       return [step.outputStart, step.outputStart + step.pcm.byteLength]
     case 'bz:bwt-row':
     case 'bz:bwt-inverse':

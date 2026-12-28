@@ -194,6 +194,20 @@ export function stepDescription(step: DecodeStep): string {
           return `Sample ${step.index}: raw residual ${step.residual} + prediction ${step.predicted} = ${step.value}`
       }
       break
+    // ---- Vorbis (hot floor/residue reads derive their descriptions) ----
+    case 'vorbis:floor-read':
+      return step.master
+        ? `Floor partition ${step.partition} master class (book ${step.book}): entry ${step.entry} → class ${step.y}`
+        : step.book < 0
+          ? `Floor post ${step.x}: raw ${step.codeLen}-bit Y = ${step.y}`
+          : `Floor partition ${step.partition} (book ${step.book}): entry ${step.entry} → Y ${step.y} at X ${step.x}`
+    case 'vorbis:residue':
+      return step.stage === 'class'
+        ? `Residue class word (book ${step.book}): entry ${step.entry} → partitions ${step.partition}–${(step.partition ?? 0) + (step.valueCount ?? 1) - 1}`
+        : `Residue partition ${step.partition} pass ${step.pass} (book ${step.book}): entry ${step.entry} → ${step.valueCount} values at offset ${step.offset}`
+    case 'vorbis:synthesis':
+      return `Packet ${step.packetIndex} synthesis: ${step.samplesPerChannel} samples/channel at ${step.sampleRate} Hz (${step.blockSize}-sample block)`
+
     // ---- MP3 ----
     case 'mp3:huffman': {
       const esc = (v: number, e: number | undefined) =>

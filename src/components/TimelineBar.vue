@@ -22,6 +22,8 @@ const categoryColors: Record<StepCategory, string> = {
   gifContainer: 'bg-lime-500',
   '7zContainer': 'bg-indigo-500',
   'oggContainer': 'bg-sky-500',
+  vorbisContainer: 'bg-sky-500',
+  vorbis: 'bg-teal-500',
   'celt': 'bg-teal-500',
   'silk': 'bg-rose-500',
   jpegContainer: 'bg-orange-500',

@@ -32,6 +32,8 @@ describe('codec capability labels', () => {
     expect(mp4SampleEntryCodec('mp4a', 0x6b)).toMatchObject({ family: 'mp3' })
     // No descriptor: the common case stays AAC.
     expect(mp4SampleEntryCodec('mp4a')).toMatchObject({ family: 'aac' })
+    // ffmpeg's Vorbis-in-MP4 object type must not fall through to AAC.
+    expect(mp4SampleEntryCodec('mp4a', 0xdd)).toMatchObject({ family: 'vorbis', supported: false })
   })
 })
 

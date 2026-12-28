@@ -101,7 +101,7 @@ public/samples/        frozen sample files served over HTTP
 
 The format directories under `src/lib/` are `7z`, `aac`, `avc`, `brotli`,
 `bzip2`, `deflate`, `flac`, `gif`, `gzip`, `jpeg`, `lz4`, `lzma`, `mkv`,
-`mp3`, `mp4`, `ogg`, `opus`, `png`, `webp`, `xz`, `zip`, `zlib` and `zstd`.
+`mp3`, `mp4`, `ogg`, `opus`, `vorbis`, `png`, `webp`, `xz`, `zip`, `zlib` and `zstd`.
 
 ## Where the deeper rules live
 

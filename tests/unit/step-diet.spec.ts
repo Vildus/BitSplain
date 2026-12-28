@@ -5,6 +5,8 @@ import { decodeWebp } from '@/lib/webp/webp-model'
 import { stepDescription } from '@/lib/step-description'
 import { getSampleBytes } from '../helpers/sample-bytes'
 import type { DecodeStep } from '@/lib/steps'
+import { decodeVorbis } from '@/lib/vorbis/vorbis-model'
+import { decodeVorbisSegment } from '@/lib/vorbis/decode-pcm'
 
 /**
  * The step-log memory diet: hot per-symbol steps must not materialize a
@@ -40,6 +42,8 @@ const HOT_TYPES = new Set([
   'xz:filter-branch',
   'xz:filter-delta',
   'bz:run',
+  'vorbis:floor-read',
+  'vorbis:residue',
 ])
 
 describe('step-log memory diet', () => {
@@ -47,6 +51,7 @@ describe('step-log memory diet', () => {
     const models: DecodeStep[][] = [
       decodeAll(getSampleBytes('dynamic')!, 's.gz').steps,
       decodeWebp(getSampleBytes('webp-photo')!, 's.webp').steps,
+      decodeVorbisSegment(decodeVorbis(getSampleBytes('vorbis-tone')!, 's.ogg'), 0, 20)?.steps ?? [],
     ]
     let hotChecked = 0
     for (const steps of models) {
@@ -60,7 +65,10 @@ describe('step-log memory diet', () => {
   })
 
   it('every hot step still derives a real description', () => {
-    const steps = decodeWebp(getSampleBytes('webp-photo')!, 's.webp').steps
+    const steps = [
+      ...decodeWebp(getSampleBytes('webp-photo')!, 's.webp').steps,
+      ...(decodeVorbisSegment(decodeVorbis(getSampleBytes('vorbis-tone')!, 's.ogg'), 0, 20)?.steps ?? []),
+    ]
     let derived = 0
     for (const step of steps) {
       if (!HOT_TYPES.has(step.type)) continue

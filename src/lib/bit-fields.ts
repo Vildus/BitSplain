@@ -499,6 +499,39 @@ export function deriveBitFields(step: DecodeStep): StepBitField[] | undefined {
           : []),
       ]
 
+    // ---- Vorbis (LSB-first codewords; setup/packet fields are structural) ----
+    case 'vorbis:packet': {
+      const fields = [
+        field('vorbis', 'structure', step.bitStart, step.bitStart + 1, 'packet type 0 (audio)'),
+      ]
+      const modeBits = step.modeBits ?? Math.max(0, step.bitEnd - step.bitStart - 1 - (step.longBlock ? 2 : 0))
+      if (modeBits > 0) {
+        const start = step.modeBitStart ?? step.bitStart + 1
+        const end = step.modeBitEnd ?? start + modeBits
+        fields.push(field('vorbis', 'argument', start, end, `mode ${step.mode} (${step.blockSize}-sample block)`))
+      }
+      if (step.longBlock) {
+        const start = step.windowBitStart ?? step.bitEnd - 2
+        const end = step.windowBitEnd ?? step.bitEnd
+        fields.push(field('vorbis', 'argument', start, end, `window flags ${step.previousWindowFlag ? 'long' : 'short'}/${step.nextWindowFlag ? 'long' : 'short'}`))
+      }
+      return fields
+    }
+    case 'vorbis:floor-read':
+      return step.book < 0
+        ? [field('floor', 'argument', step.bitStart, step.bitEnd, `raw ${step.codeLen}-bit Y ${step.y}`)]
+        : step.codeLen > 0
+          ? [field('floor', 'code', step.bitStart, step.bitEnd, `code ${binary(step.code, step.codeLen)} → entry ${step.entry}, ${step.master ? `class ${step.y}` : `Y ${step.y}`}`)]
+          : [field('floor', 'argument', step.bitStart, step.bitEnd, `Y ${step.y}`)]
+    case 'vorbis:residue':
+      return step.codeLen
+        ? [field('residue', 'code', step.bitStart, step.bitEnd, `${step.stage} code (${step.codeLen} bits)${step.entry !== undefined ? ` → entry ${step.entry}` : ''}`)]
+        : [field('residue', 'structure', step.bitStart, step.bitEnd, `${step.stage} values`)]
+    case 'vorbis:coupling':
+      return []
+    case 'vorbis:synthesis':
+      return []
+
     default:
       return undefined
   }

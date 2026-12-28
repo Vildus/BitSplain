@@ -56,8 +56,8 @@ current when conventions change** (non-negotiable 8).
 ```
 src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
-                  mp4 + avc, ogg + opus, mp3, aac, flac, lzma, xz, bzip2, gif,
-                  7z, brotli, lz4, zip, deflate [shared], byte-filters,
+                  mp4 + avc, ogg + opus + vorbis, mp3, aac, flac, lzma, xz,
+                  bzip2, gif, 7z, brotli, lz4, zip, deflate [shared], byte-filters,
                   vp9 [profile 0, 8-bit 4:2:0] …)
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
@@ -345,6 +345,7 @@ The rules that were violated and must not be again:
 | An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8 is the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
+| A stream-defined codebook/setup tab | `VorbisSetupPanel.vue` | codebook chips with the shared `HuffmanTree`/`HuffmanTableView`, floor/residue/mapping/mode cards; VQ vector meanings come from `codebookValues`, and the current codebook read highlights the table row |
 | An audio tab | `OpusAudioPanel.vue`, `Mp3AudioPanel.vue` | zoom/pan, play, overview strip, incremental segment decode |
 | A coefficient-spectrum tab | `AacSpectrumPanel.vue` + `aac-spectrum.ts` | the actual dequantized MDCT buffer, scalefactor-band shading, channel/frame selectors, short-window 128-stride rows, timeline-only fill |
 | An MDCT overlap inspector (previous tail A + current head B → A+B) | `MdctOverlapInspector.vue` + `src/lib/audio/overlap-view.ts` | three contribution lanes (windowed A + B = mixed exactly), left-context/TDAC region bands, computed ON DEMAND for the open frame/packet (never stored per step); MP3 has a PCM view (the current-only IMDCT through the same QMF history, mixed = the waveform) and a one-subband IMDCT view, never 32 subbands concatenated as if they were time; AAC/MP3 outline previous/current frames instead of tinting the scope |
@@ -871,6 +872,65 @@ decision like these is made, append it here AND tell the user (§1.8).
     `stepStart` ranges line up; `scopeBlocks` exposes the active
     FLAC/MP3 segment's frames for container-hosted scopes just like
     direct files.
+  - **Vorbis is LSB-first with stream-defined codebooks:** the setup
+    header carries every codebook, floor, residue, mapping and mode;
+    there is no static probability model and no EC/range coder (the
+    entropy UI is the codebook tree/table, not the Opus/VP8 EC tab).
+    Codebook codewords are assigned in ENTRY order with the `_make_words`
+    marker/prune algorithm, not canonical length-sorted order; the
+    packed lengths are stored minus one and type-1 VQ entries index the
+    quantizer table by their base-`lookupValues` digits (libvorbis
+    `_book_unquantize`), never the digit itself. Setup floors, residues
+    and mappings are parsed as type-then-config LOOPS (not type arrays);
+    mapping has a coupling flag before the coupling count, and a 2-bit
+    reserved field. The packet bit reader is LSB-first and packet
+    fragments map local bits back to file offsets.
+    Ogg packet framing is shared (`src/lib/ogg/packets.ts`): packets
+    spanning pages are assembled from payload fragments (page headers
+    are not packet bytes), continuation flags and page sequence numbers
+    are validated, a zero lacing value on a fresh page ends the packet
+    at the previous page's data end, and the selected serial is explicit.
+    A continued page with no open packet, or a page that fails to
+    continue an open one, is a named framing error; the partial packet
+    is kept for inspection instead of being dropped. Bit starts and
+    EXCLUSIVE bit ends map separately (`oggPacketBitToFileBit` /
+    `oggPacketBitToFileBitEnd`) so an end at a fragment boundary never
+    includes the next page's header. Matroska Xiph lacing sizes are
+    255-runs (a 300-byte frame is `ff 2d`, not one byte) through the
+    shared `readXiphLacedSizes`, which also unpacks Vorbis CodecPrivate.
+    MP4 object type 0xDD is labeled Vorbis/unsupported, never AAC.
+    Vorbis codebooks are validated before use: zero-dimension/entry
+    counts, the 24-bit size guard, unordered length-list bounds, VQ
+    multiplicand bounds, the complete-tree Kraft check (with the
+    single-entry length-1 extension), and the ordered final run at
+    length 32. Setup cross-references (floor books, residue classbook
+    and stage books, mapping time transforms) are checked after the
+    codebook table exists.
+    Vorbis packet EOP is nominal after the mode/window header: floor
+    EOP zeroes every channel and skips residue/coupling, residue EOP
+    keeps the vectors decoded so far, and reserved packet types are
+    ignored. Vorbis has no bit reservoir or cross-packet entropy state:
+    a segment seek decodes only the preceding packet's windowed tail
+    and is sample-exact; `warmVorbisTiming` builds the mode/blocksize
+    table at load so a seek reads only its own packets plus that anchor.
+    The first audio page's granule gives the initial PCM offset
+    (libvorbis's `_initial_pcmoffset`, clamped at zero); total samples
+    are the last granule minus that offset, and reserved packet types
+    do not advance the PCM clock. PCM is replayed from
+    `vorbis:synthesis` steps. The primary oracle is libvorbisfile via
+    ctypes (ffmpeg's CLI does not honor granule trimming); ffmpeg's
+    native decoder is a secondary cross-check.
+    Matroska `A_VORBIS` has no granule: raw packet timing gives the
+    decoded length, and the BlockGroup `DiscardPadding` element trims
+    encoder delay/padding to the presented length. Never use the
+    container Duration for this — it can be the video's length or a
+    rounded millisecond value. The corpus fixture's MKV PCM is
+    sample-for-sample identical to its native Ogg source. Page-spanning
+    Opus audio packets decode through the same logical-packet model
+    (`OpusPacketInfo.data` + packet-local frame offsets), with decoder
+    steps remapped to the real file fragments. Opus audio packets are
+    not allowed to decode page headers as payload; multiplexed Ogg is a
+    named rejection.
   - **AAC-LC transport/config scope (the AAC epic):** AAC-LC is the
     only decoded audio object type; ADTS, MP4 `mp4a` and Matroska
     `A_AAC` share ONE `AacFileModel` over access units at their
@@ -1436,3 +1496,13 @@ decision like these is made, append it here AND tell the user (§1.8).
   failed to open. Convert in bounded chunks (and remember other
   tag/comment paths have the same shape). The corpus fixture
   `tags-large-comment.opus` pins it.
+
+- **A container's duration is not a codec's sample count.** The first
+  Matroska Vorbis adapter used `durationMs` as `totalSamples`, so a
+  video's 4.003 s Duration exposed 144 samples of encoder padding and a
+  shorter video could truncate real audio. Matroska's BlockGroup
+  `DiscardPadding` (0x75A2, signed ns) is the sample-accurate trim:
+  raw packet timing minus that padding is byte-identical to the native
+  Ogg decode. The fix parses DiscardPadding into `MkvSample`, keeps
+  `mkv.durationMs` for the container UI only, and pins both a 48 kHz
+  audio-only MKV and a VP8+Vorbis file against their Ogg source.

@@ -68,6 +68,8 @@ describe('stepFields', () => {
         'pngContainer',
         'lzmaHeader',
         'oggContainer',
+        'vorbisContainer',
+        'vorbis',
         'xzContainer',
         'probability',
         'flacContainer',

@@ -64,7 +64,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
   opus: { family: 'opus', label: 'Opus', kind: 'audio', supported: true },
   flac: { family: 'flac', label: 'FLAC', kind: 'audio', supported: true },
   mp3: { family: 'mp3', label: 'MP3', kind: 'audio', supported: true },
-  vorbis: { family: 'vorbis', label: 'Vorbis', kind: 'audio', supported: false, note: 'not decoded yet' },
+  vorbis: { family: 'vorbis', label: 'Vorbis', kind: 'audio', supported: true, note: 'Vorbis I (floor 1, residue 0/1/2, mapping 0)' },
   alac: { family: 'alac', label: 'ALAC', kind: 'audio', supported: false, note: 'not decoded yet' },
   amr: { family: 'amr', label: 'AMR', kind: 'audio', supported: false, note: 'not decoded yet' },
   pcm: { family: 'pcm', label: 'PCM', kind: 'audio', supported: false, note: 'not decoded yet' },
@@ -134,6 +134,11 @@ const MP4_FOURCC: Record<string, MediaCodecFamily> = {
 export function mp4SampleEntryCodec(fourcc: string, objectType?: number): MediaCodec {
   if (fourcc === 'mp4a' && objectType !== undefined) {
     if (objectType === 0x69 || objectType === 0x6b) return INFO.mp3
+    // 0xDD is the ffmpeg-style Vorbis-in-MP4 object type. It must not
+    // fall through to AAC (the old default) and be decoded as such.
+    if (objectType === 0xdd) {
+      return { ...INFO.vorbis, supported: false, note: 'Vorbis-in-MP4 is not decoded yet' }
+    }
     if (objectType === 0x40 || objectType === 0x66 || objectType === 0x67 || objectType === 0x68) {
       return INFO.aac
     }

@@ -10,7 +10,7 @@
 import { computed, ref } from 'vue'
 
 import MkvElementRow from '@/components/MkvElementRow.vue'
-import type { MkvElement, MkvSample, MkvTrack } from '@/lib/mkv/mkv-model'
+import { mkvVorbisDurationSec, type MkvElement, type MkvSample, type MkvTrack } from '@/lib/mkv/mkv-model'
 import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -99,7 +99,17 @@ function trackTooltip(t: MkvTrack): string {
   }
   return `track #${t.trackNumber} — ${t.codec.label}: ${t.codec.note ?? 'not decodable'}`
 }
-function trackDurationSec(t: MkvTrack): number {
+function trackDurationSec(t: MkvTrack, index: number): number {
+  // The open Vorbis scope knows its exact presented sample count
+  // (Matroska's per-block DefaultDuration is not a packet duration).
+  if (index === fileStore.activeMkvAudioTrackIndex && fileStore.vorbisScopeModel) {
+    const model = fileStore.vorbisScopeModel
+    return model.totalSamples / Math.max(1, model.sampleRateHz)
+  }
+  if (t.codecId === 'A_VORBIS' && model.value && fileStore.bytes) {
+    const exact = mkvVorbisDurationSec(model.value, t, fileStore.bytes)
+    if (exact > 0) return exact
+  }
   if (t.samples.length === 0) return 0
   const last = t.samples[t.samples.length - 1]!
   return (last.timeStart + last.duration) / 1000
@@ -288,7 +298,7 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
                 :class="codecChipClass(t)"
               >{{ t.codec.label }}</span>
               <span v-if="trackClickable(t)" class="text-slate-500"> · decodable</span>
-              <span class="text-slate-500"> · {{ trackDurationSec(t).toFixed(2) }} s · {{ t.samples.length.toLocaleString() }} sample{{ t.samples.length === 1 ? '' : 's' }}</span>
+              <span class="text-slate-500"> · {{ trackDurationSec(t, i).toFixed(2) }} s · {{ t.samples.length.toLocaleString() }} sample{{ t.samples.length === 1 ? '' : 's' }}</span>
               <span v-if="t.width"> · {{ t.width }}×{{ t.height }}</span>
               <span v-else-if="t.sampleRate"> · {{ t.sampleRate.toLocaleString() }} Hz · {{ t.channels }} ch</span>
             </button>

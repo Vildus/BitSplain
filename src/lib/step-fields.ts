@@ -1335,6 +1335,131 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('packet', step.packetIndex)
       push('padding', `${step.paddingBytes} B (header ${step.headerBytes} B)`)
       break
+    case 'vorbis:identification':
+      push('field', step.field)
+      push('value', String(step.value))
+      push('meaning', step.meaning)
+      break
+    case 'vorbis:comment':
+      push('field', step.field)
+      if (step.commentIndex !== undefined) push('comment', step.commentIndex)
+      push('value', step.value)
+      break
+    case 'vorbis:setup':
+      push('codebooks', step.codebooks)
+      push('time domains', step.timeDomains)
+      push('floors', step.floors)
+      push('residues', step.residues)
+      push('mappings', step.mappings)
+      push('modes', step.modes)
+      break
+    case 'vorbis:codebook':
+      push('codebook', step.codebookIndex)
+      push('dimensions', step.dimensions)
+      push('entries', `${step.usedEntries} used of ${step.entries}`)
+      push('length packing', step.ordered ? 'ordered' : step.sparse ? 'sparse' : 'flat')
+      push('codeword lengths', `${step.minLength}–${step.maxLength} bits`)
+      push('lookup type', step.lookupType)
+      break
+    case 'vorbis:time-domain-transform':
+      push('transform', step.transformIndex)
+      push('type', step.transformType)
+      break
+    case 'vorbis:floor-config':
+      push('floor', step.floorIndex)
+      push('type', step.floorType)
+      push('details', step.details)
+      break
+    case 'vorbis:residue-config':
+      push('residue', step.residueIndex)
+      push('type', step.residueType)
+      push('range', `${step.begin}–${step.end}`)
+      push('partition size', step.partitionSize)
+      push('classifications', step.classifications)
+      push('classbook', step.classbook)
+      break
+    case 'vorbis:mapping':
+      push('mapping', step.mappingIndex)
+      push('type', step.mappingType)
+      push('submaps', step.submaps)
+      push('coupling steps', step.couplingSteps)
+      push('details', step.details)
+      break
+    case 'vorbis:mode-config':
+      push('mode', step.modeIndex)
+      push('block', step.blockFlag ? 'long' : 'short')
+      push('window type', step.windowType)
+      push('transform type', step.transformType)
+      push('mapping', step.mapping)
+      break
+    case 'vorbis:segment':
+      push('segment', step.segmentIndex)
+      push('packets', `${step.packetStart}–${step.packetStart + step.packetCount - 1}`)
+      push('count', step.packetCount)
+      break
+    case 'vorbis:packet':
+      push('packet', step.packetIndex)
+      push('mode', step.mode)
+      push('block', `${step.blockSize} samples (${step.longBlock ? 'long' : 'short'})`)
+      if (step.previousWindowFlag !== undefined) {
+        push('window flags', `${step.previousWindowFlag ? 'long' : 'short'} / ${step.nextWindowFlag ? 'long' : 'short'}`)
+      }
+      push('mapping', step.mapping)
+      break
+    case 'vorbis:floor-read':
+      push('packet', step.packetIndex)
+      push('channel', step.channel)
+      push('floor', step.floorNumber)
+      push('partition', step.partition)
+      push('book', step.book < 0 ? 'raw post bits' : step.book)
+      push('entry', step.entry)
+      if (step.book < 0) {
+        push('raw Y bits', `${step.y} (${step.codeLen} bits)`)
+      } else {
+        if (step.codeLen > 0) push('code', `${step.code.toString(2).padStart(step.codeLen, '0')} (${step.codeLen} bits)`)
+        if (step.master) push('class value', step.y)
+        else push('X / Y', `${step.x} / ${step.y}`)
+      }
+      break
+    case 'vorbis:floor':
+      push('packet', step.packetIndex)
+      push('channel', step.channel)
+      push('floor', step.floorNumber)
+      push('nonzero', step.nonzero ? 'yes' : 'no (silent floor)')
+      push('multiplier', step.multiplier)
+      push('Y values', step.yValues.length)
+      break
+    case 'vorbis:residue':
+      push('packet', step.packetIndex)
+      push('submap', step.submap)
+      push('stage', step.stage)
+      if (step.partition !== undefined) push('partition', step.partition)
+      if (step.classification !== undefined) push('class', step.classification)
+      if (step.pass !== undefined) push('pass', step.pass)
+      if (step.book !== undefined) push('book', step.book)
+      if (step.entry !== undefined) push('entry', step.entry)
+      if (step.codeLen) push('code', `${(step.code ?? 0).toString(2).padStart(step.codeLen, '0')} (${step.codeLen} bits)`)
+      if (step.channel !== undefined) push('channel', step.channel < 0 ? 'interleaved' : step.channel)
+      if (step.offset !== undefined) push('offset', step.offset)
+      if (step.valueCount !== undefined) push('values', step.valueCount)
+      break
+    case 'vorbis:coupling':
+      push('packet', step.packetIndex)
+      push('pair', step.pairIndex)
+      push('magnitude channel', step.magnitudeChannel)
+      push('angle channel', step.angleChannel)
+      push('bins', `${step.binStart}–${step.binEnd}`)
+      push('bits', 'none — arithmetic on decoded residue')
+      break
+    case 'vorbis:synthesis':
+      push('packet', step.packetIndex)
+      push('block', `${step.blockSize} samples`)
+      push('channels', step.channels)
+      push('samples per channel', step.samplesPerChannel)
+      push('sample rate', `${step.sampleRate} Hz`)
+      push('PCM bytes', `${step.outputStart}–${step.outputStart + step.pcm.byteLength}`)
+      push('spectra', `${step.spectra.length} channels`)
+      break
     case 'jpeg:huffman-count':
       push('table', `${step.tc === 0 ? 'DC' : 'AC'} ${step.th}`)
       push('count', `${step.count} codes of length ${step.length}`)

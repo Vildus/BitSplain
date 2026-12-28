@@ -45,6 +45,10 @@ const GROUP_COLORS: Record<string, string> = {
   'opus-config': '#38bdf8', // sky
   'opus-stereo': '#fbbf24', // amber
   'opus-code': '#a78bfa', // violet
+  // Vorbis
+  vorbis: '#2dd4bf', // teal
+  floor: '#a78bfa', // violet
+  residue: '#fbbf24', // amber
 }
 
 /** group → human name for the legend. */
@@ -83,6 +87,9 @@ const GROUP_LABELS: Record<string, string> = {
   'opus-config': 'config (mode + bandwidth + duration)',
   'opus-stereo': 'stereo flag',
   'opus-code': 'frame count code',
+  vorbis: 'Vorbis packet/header',
+  floor: 'floor curve',
+  residue: 'residue vector',
 }
 
 export const ROLE_LABELS: Record<StepBitField['role'], string> = {

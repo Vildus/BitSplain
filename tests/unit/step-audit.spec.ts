@@ -88,6 +88,29 @@ describe('the step-description audit', () => {
     }
   })
 
+  it('Matroska A_VORBIS: setup steps and the open packet scope', () => {
+    const bytes = getSampleBytes('mkv-vp8-vorbis')!
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const fileStore = useFileStore()
+    fileStore.loadBytes(bytes, 'sample-mkv-vorbis.mkv')
+    const m = fileStore.model
+    if (m?.kind !== 'mkv') throw new Error('expected mkv')
+    const index = m.tracks.findIndex((t) => t.codecId === 'A_VORBIS')
+    expect(index).toBeGreaterThanOrEqual(0)
+    fileStore.openMkvAudioTrack(index)
+    expect(fileStore.scopeKind).toBe('vorbis')
+    const steps = fileStore.timelineSteps
+    expect(steps.some((s) => s.type === 'vorbis:setup')).toBe(true)
+    expect(steps.some((s) => s.type === 'vorbis:codebook')).toBe(true)
+    expect(steps.some((s) => s.type === 'vorbis:synthesis')).toBe(true)
+    for (const step of steps) {
+      const description = stepDescription(step)
+      expect(description, `mkv vorbis: ${step.type}`).not.toBe(step.type)
+      expect(stepFields(step).length, `mkv vorbis: ${step.type} rows`).toBeGreaterThan(2)
+    }
+  })
+
   it('the MP4 corpus fixtures: same bar, container steps included', () => {
     const dir = ensureCorpus('mp4-corpus', () => {
       runScript('make-mp4-corpus.py')

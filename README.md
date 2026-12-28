@@ -53,7 +53,7 @@ scratch and runs locally in your browser.
 | --- | --- | --- |
 | Archives & compression | gzip, ZIP, Zstandard, LZMA, XZ, bzip2, 7z, Brotli, LZ4 | DEFLATE blocks and Huffman tables, FSE state machines, BWT/MTF, adaptive probability models, coder chains, delta/BCJ filters |
 | Images | PNG, JPEG, GIF, WebP | Scanline filters and Adam7, DCT/IDCT and progressive scans, LZW and animation, VP8L transforms and lossy VP8 macroblocks |
-| Audio | FLAC, MP3, AAC-LC, Ogg Opus | LPC/Rice residuals, Huffman and spectral decode, MDCT/IMDCT, SILK/CELT, the MP3 bit reservoir, waveforms and coefficient spectra |
+| Audio | FLAC, MP3, AAC-LC, Ogg Opus, Ogg Vorbis | LPC/Rice residuals, Huffman and spectral decode, MDCT/IMDCT, SILK/CELT, Vorbis floor/residue codebooks, the MP3 bit reservoir, waveforms and coefficient spectra |
 | Video & containers | MP4 / QuickTime, Matroska/WebM, H.264/AVC, VP8, VP9 (profile 0) | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, VP8/VP9 boolean coding, intra/inter prediction, motion compensation, deblocking and playback |
 
 MP4 and Matroska are track-first containers: supported AAC, MP3, FLAC and
@@ -119,7 +119,7 @@ its checks. See [testing](docs/testing.md).
 ## Limits
 
 Formats that decode the whole stream up front refuse input above **10 MiB**.
-Lazy formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, MP4, MKV and 7z) have
+Lazy formats (FLAC, GIF, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV and 7z) have
 no size refusal — only the parts you open decode — and show a dismissible
 note above **64 MiB**. A separate warning appears when decoded output exceeds
 **1 MiB**.

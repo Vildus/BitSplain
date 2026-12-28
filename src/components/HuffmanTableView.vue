@@ -26,6 +26,8 @@ const props = defineProps<{
     | 'aac-scalefactor'
   /** AAC spectral codebook number (1–11) for the vector/tuple meaning. */
   codebook?: number
+  /** Custom per-symbol meaning (Vorbis codebooks, whose entries are VQ vectors). */
+  symbolMeaning?: (symbol: number) => string
   highlightSymbol?: number
 }>()
 
@@ -65,6 +67,7 @@ function symbolText(symbol: number): string {
 }
 
 function meaning(symbol: number): string {
+  if (props.symbolMeaning) return props.symbolMeaning(symbol)
   if (props.alphabet === 'litlen') {
     if (symbol < 256) return `literal ${literalMeaning(symbol)}`
     if (symbol === 256) return 'end of block'

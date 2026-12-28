@@ -1,5 +1,38 @@
 # Known issues & deferred work
 
+## Ogg Vorbis: staged build-out
+
+**Status:** Vorbis I decodes end to end in the browser, from native Ogg
+`.ogg`/`.oga` and Matroska/WebM `A_VORBIS`. The implementation is from
+scratch: Ogg page/packet framing with real packet fragments (a packet
+spanning pages is assembled from its payload parts, never read through
+the intervening page headers), identification/comment/setup headers,
+stream-defined codebooks (ordered/sparse/flat lengths, 32-bit codewords,
+lookup types 0/1/2), floor 1, residue types 0/1/2, channel coupling,
+the inverse MDCT, the Vorbis window and overlap-add. PCM is verified
+against libvorbisfile through ctypes (exact sample count/trimming) over
+a generated corpus; ffmpeg's native decoder is a secondary cross-check.
+Floor 0, nonzero time-domain transforms and MP4 Vorbis are named
+rejections. Multiplexed Ogg streams are rejected rather than mixed.
+
+Vorbis packets have no bit reservoir or cross-packet entropy state, so a
+segment seek decodes exactly the preceding packet for the overlap tail
+and is sample-exact with a sequential decode — no approximation badge.
+`warmVorbisTiming` builds the mode/blocksize table at container
+load so a seek reads only its own packets plus that one-packet anchor.
+The UI has Overview, Audio, Spectrum (floor curve + residue/final
+spectra), Blocks & Codes (packet anatomy), a Setup tab (codebook
+tree/table + floor/residue/mapping/mode cards) and Bit stream (LSB
+first). Matroska CodecPrivate uses the same Xiph-lacing helper as
+Matroska block lacing; the old one-byte Xiph size bug and the Ogg
+page-spanning packet bug were fixed as prerequisites. Matroska's
+BlockGroup DiscardPadding supplies the exact presentation trim (the
+container Duration is never used as a sample count), and a VP8+Vorbis
+fixture proves the MKV PCM is sample-for-sample the native Ogg decode.
+The corpus also covers six-channel/multi-submap/coupling streams;
+unit tests cover ordered/single-entry/depth-32/lookup-2 codebooks,
+residue type 0, and malformed-setup rejection.
+
 ## MP3: accepted scope limits
 
 **Status:** the full Layer III pipeline is complete and verified:

@@ -104,6 +104,10 @@ Spectrum views show codec data, not a PCM FFT:
   scalefactor lane draws the per-band gain staircase; eight-short windows
   use eight 128-slot rows.
 - Opus shows band energies, PVQ pulses and synthesis stages per packet.
+- Vorbis shows the floor curve, the residue vectors and the final
+  post-floor spectrum per packet, with channel and packet selectors. Its
+  Setup tab is the codebook/configuration view: codebook tree and table,
+  floor/residue cards, mappings and modes.
 
 The MP3 Bit Reservoir tab is a ledger: a segment-wide reach map, per-frame
 `main_data_begin`, and strips showing exactly which earlier bytes each frame

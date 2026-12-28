@@ -219,7 +219,7 @@ function oggCrc32(bytes) {
   return crc >>> 0
 }
 
-function normalizeOggSerial(buf) {
+function normalizeOggSerial(buf, serial = 0x4f707573) {
   const out = Buffer.from(buf)
   let pos = 0
   while (pos < out.length) {
@@ -227,7 +227,7 @@ function normalizeOggSerial(buf) {
     const segmentCount = out.readUInt8(pos + 26)
     let headerEnd = pos + 27 + segmentCount
     for (let s = 0; s < segmentCount; s++) headerEnd += out.readUInt8(pos + 27 + s)
-    out.writeUInt32LE(0x4f707573 /* "Opus" */, pos + 14)
+    out.writeUInt32LE(serial, pos + 14)
     out.writeUInt32LE(0, pos + 22) // CRC field must be zero while hashing
     out.writeUInt32LE(oggCrc32(out.subarray(pos, headerEnd)), pos + 22)
     pos = headerEnd
@@ -257,6 +257,27 @@ const opusSamples = {
   'opus-tone': normalizeOggSerial(readFileSync(opusSamplePath)),
   'opus-speech': normalizeOggSerial(readFileSync(opusSpeechPath)),
 }
+
+// --- Vorbis sample (ffmpeg's libvorbis, the reference encoder) ---
+const vorbisSamplePath = join(work, 'vorbis-tone.ogg')
+ensureTmp(vorbisSamplePath, () => {
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t):d=3:s=44100',
+      '-c:a', 'libvorbis',
+      '-q:a', '5',
+      '-f', 'ogg',
+      vorbisSamplePath,
+    ],
+    { stdio: 'pipe', maxBuffer: 1 << 24 },
+  )
+})
+const vorbisSamples = {
+  'vorbis-tone': normalizeOggSerial(readFileSync(vorbisSamplePath), 0x566f7262 /* "Vorb" */),
+}
+if (force || !existsSync(vorbisSamplePath)) writeFileSync(vorbisSamplePath, vorbisSamples['vorbis-tone'])
 
 // The intermediates are committed too — a freshly generated one is
 // rewritten with the normalized serial (recomputing the page CRCs)
@@ -492,6 +513,7 @@ function makeMkvSamples() {
     'webm-vp8-opus': readFileSync(join(tmp, 'webm-vp8-sample.webm')),
     'mkv-avc-opus': readFileSync(join(tmp, 'mkv-avc-sample.mkv')),
     'mkv-vp8-flac': readFileSync(join(tmp, 'mkv-flac-sample.mkv')),
+    'mkv-vp8-vorbis': readFileSync(join(tmp, 'mkv-vorbis-sample.mkv')),
   }
 }
 
@@ -778,7 +800,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...mp3Samples, ...aacSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...vorbisSamples, ...mp3Samples, ...aacSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,

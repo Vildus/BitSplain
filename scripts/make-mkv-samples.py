@@ -45,6 +45,20 @@ def main():
         ],
         check=True,
     )
+    # The Vorbis-in-MKV sample: CodecPrivate carries the three Xiph-
+    # laced header packets, and the blocks are the native packets.
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t", "4",
+            "-c:v", "libvpx", "-b:v", "120k",
+            "-c:a", "libvorbis", "-q:a", "3",
+            f"{OUT}/mkv-vorbis-sample.mkv",
+        ],
+        check=True,
+    )
     # The AVC-in-MKV sample (the container revolution's AVC story:
     # the mp4 machinery serves the Matroska track; the codes tab and
     # the player ride along). Default libx264 = CABAC.

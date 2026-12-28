@@ -22,6 +22,7 @@ import type { Lz4BlockModel } from '@/lib/lz4/lz4-model'
 import type { WebpGroupModel } from '@/lib/webp/webp-model'
 import type { Mp3FrameModel } from '@/lib/mp3/mp3-model'
 import type { AacFrameModel } from '@/lib/aac/aac-model'
+import type { VorbisPcmPacket } from '@/lib/vorbis/decode-pcm'
 import { useFileStore } from './file-store'
 import { useTimelineStore } from './timeline-store'
 
@@ -38,6 +39,7 @@ export type WorkbenchTab =
   | 'silk'
   | 'ec'
   | 'blocks'
+  | 'setup'
   | 'lz77'
   | 'bwt'
   | 'mtf'
@@ -67,6 +69,7 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'silk', label: 'SILK' },
   { id: 'ec', label: 'EC' },
   { id: 'blocks', label: 'Blocks & Codes' },
+  { id: 'setup', label: 'Setup' },
   { id: 'lz77', label: 'LZ77 window' },
   { id: 'bwt', label: 'BWT' },
   { id: 'mtf', label: 'MTF & Runs' },
@@ -104,6 +107,7 @@ export const useViewStore = defineStore('view', () => {
       | WebpGroupModel
       | Mp3FrameModel
       | AacFrameModel
+      | VorbisPcmPacket
     )[]
   >(() => fileStore.scopeBlocks)
 
@@ -122,6 +126,7 @@ export const useViewStore = defineStore('view', () => {
     | WebpGroupModel
     | Mp3FrameModel
     | AacFrameModel
+    | VorbisPcmPacket
     | null
   >(() => {
     const blocks = scopeBlocks.value

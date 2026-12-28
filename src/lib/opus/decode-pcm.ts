@@ -10,7 +10,7 @@
  * families 1/2) is rejected by name rather than decoded as
  * independent channels.
  */
-import { parseOpusPacket, type OpusPacketToc } from './decode-packet'
+import { parseOpusPacket, remapOpusStepBits, type OpusPacketToc } from './decode-packet'
 import type { DecodeStep } from '../steps'
 import { opusMappingSupportError, type OpusContainer, type OpusPacketInfo } from './decode-opus'
 import { decodeCeltFrame, CeltStreamState, type CeltFrameResult, type CeltOverlapTrace } from './celt/frame'
@@ -18,6 +18,15 @@ import { decodeSilkPayload, type SilkFrameResult } from './silk/frame'
 import { decodeHybridPayload } from './silk/hybrid'
 import { SilkStreamState } from './silk/state'
 import { silkPayloadAudio, type SilkAudioCtx } from './silk/audio'
+
+/** Remap decoder steps produced while reading a page-spanning packet's
+ *  logical bytes back to the real Ogg file fragments. */
+function remapPacketSteps(steps: DecodeStep[], from: number, packet: OpusPacketInfo): void {
+  if (!packet.data) return
+  for (let i = from; i < steps.length; i++) {
+    steps[i] = remapOpusStepBits(steps[i]!, packet)
+  }
+}
 
 /** The payload's end bit — where the bitless audio steps anchor. */
 function payloadEndBits(toc: { frames: { end: number }[] }): number {
@@ -220,6 +229,7 @@ export function decodeOpusSegment(
     const packet = packets[p]!
     if (!packet.complete) break
     const { toc } = tocOf(bytes, packet)
+    const packetBytes = toc?.packetData ?? bytes
     const entry: OpusPcmPacket = {
       packetIndex: packet.index,
       sampleOffset: Math.min(container.totalSamples, sampleOffset + raw),
@@ -258,7 +268,7 @@ export function decodeOpusSegment(
         for (const frame of toc.frames) {
           if (!frame.present || frame.end <= frame.start) continue
           const gen = decodeSilkPayload(
-            bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+            packetBytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
             packet.index - 2, silkState,
           )
           let next = gen.next()
@@ -301,7 +311,7 @@ export function decodeOpusSegment(
         const c = toc.stereo ? 2 : 1
         let hybridPcm: Int16Array | null = null
         const gen = decodeHybridPayload(
-          bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+          packetBytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
           toc.bandwidth, packet.index - 2, silkState, state, priorMode, priorRedundancy, resetForMode,
         )
         let next = gen.next()
@@ -327,7 +337,7 @@ export function decodeOpusSegment(
     const lm = lmOf(toc.frameDurationMs)
     for (const frame of toc.frames) {
       if (lm < 0 || !frame.present || frame.end <= frame.start) continue
-      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
+      const gen = decodeCeltFrame(packetBytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
       let next = gen.next()
       while (!next.done) {
         next = gen.next()
@@ -501,6 +511,8 @@ export function decodeOpusSegmentSteps(
       pn = parseGen.next()
     }
     const toc = pn.value.toc
+    const packetBytes = toc?.packetData ?? bytes
+    const decodeStart = steps.length
     if (!toc || toc.frames.length === 0) continue
     const priorMode: 'silk' | 'hybrid' | 'celt' | null = prevMode
     const priorRedundancy: boolean = prevRedundancy
@@ -518,7 +530,7 @@ export function decodeOpusSegmentSteps(
     if (toc.mode === 'hybrid') {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
-        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        packetBytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
         toc.bandwidth, packet.index - 2, silkState, state, priorMode, priorRedundancy, resetForMode,
       )
       let next = gen.next()
@@ -527,6 +539,7 @@ export function decodeOpusSegmentSteps(
         next = gen.next()
       }
       prevRedundancy = next.value.redundancy === 1 && next.value.celtToSilk === 0
+      remapPacketSteps(steps, decodeStart, packet)
       continue
     }
     if (toc.mode === 'silk') {
@@ -538,7 +551,7 @@ export function decodeOpusSegmentSteps(
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
         const gen = decodeSilkPayload(
-          bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+          packetBytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
           packet.index - 2, silkState,
         )
         let next = gen.next()
@@ -558,6 +571,7 @@ export function decodeOpusSegmentSteps(
         steps.push(an.value)
         an = audioGen.next()
       }
+      remapPacketSteps(steps, decodeStart, packet)
       continue
     }
     if (toc.mode !== 'celt') continue
@@ -566,13 +580,14 @@ export function decodeOpusSegmentSteps(
     const lm = lmOf(toc.frameDurationMs)
     for (const frame of toc.frames) {
       if (lm < 0 || !frame.present || frame.end <= frame.start) continue
-      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
+      const gen = decodeCeltFrame(packetBytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2)
       let next = gen.next()
       while (!next.done) {
         steps.push(next.value)
         next = gen.next()
       }
     }
+    remapPacketSteps(steps, decodeStart, packet)
   }
   return { segment, steps, packetStepIndex }
 }
@@ -606,6 +621,8 @@ export function decodeOpusPacketSteps(
   for (let p = segment.packetStart; p <= position; p++) {
     const packet = packets[p]!
     const { toc } = tocOf(bytes, packet)
+    const packetBytes = toc?.packetData ?? bytes
+    const decodeStart = steps.length
     if (!toc || toc.frames.length === 0) continue
     const priorMode: 'silk' | 'hybrid' | 'celt' | null = prevMode
     const priorRedundancy: boolean = prevRedundancy
@@ -623,7 +640,7 @@ export function decodeOpusPacketSteps(
     if (toc.mode === 'hybrid') {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
-        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        packetBytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
         toc.bandwidth, packet.index - 2, silkState, state, priorMode, priorRedundancy, resetForMode,
         p === position ? overlaps : undefined,
       )
@@ -633,6 +650,7 @@ export function decodeOpusPacketSteps(
         next = gen.next()
       }
       prevRedundancy = next.value.redundancy === 1 && next.value.celtToSilk === 0
+      remapPacketSteps(steps, decodeStart, packet)
       continue
     }
     if (toc.mode === 'silk') {
@@ -641,7 +659,7 @@ export function decodeOpusPacketSteps(
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
         const gen = decodeSilkPayload(
-          bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+          packetBytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
           packet.index - 2, silkState,
         )
         let next = gen.next()
@@ -661,6 +679,7 @@ export function decodeOpusPacketSteps(
         if (p === position) steps.push(an.value)
         an = audioGen.next()
       }
+      remapPacketSteps(steps, decodeStart, packet)
       continue
     }
     if (toc.mode !== 'celt') continue
@@ -670,7 +689,7 @@ export function decodeOpusPacketSteps(
     for (const frame of toc.frames) {
       if (lm < 0 || !frame.present || frame.end <= frame.start) continue
       const gen = decodeCeltFrame(
-        bytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2,
+        packetBytes, frame.start, frame.end, lm, c, endBand, state, packet.index - 2,
         { overlapTrace: p === position ? overlaps : undefined },
       )
       let next = gen.next()
@@ -680,6 +699,7 @@ export function decodeOpusPacketSteps(
       }
       if (p === position) frames.push(next.value)
     }
+    remapPacketSteps(steps, decodeStart, packet)
   }
   return { steps, frames, overlaps }
 }
@@ -703,6 +723,7 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
   for (const packet of container.audioPackets) {
     if (!packet.complete) break
     const { toc } = tocOf(bytes, packet)
+    const packetBytes = toc?.packetData ?? bytes
     const entry: OpusPcmPacket = {
       packetIndex: packet.index,
       sampleOffset: totalSamples,
@@ -726,7 +747,7 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
     if (toc && toc.mode === 'hybrid' && toc.frames.length > 0) {
       const c = toc.stereo ? 2 : 1
       const gen = decodeHybridPayload(
-        bytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
+        packetBytes, toc.frames[0]!.start, toc.frames[0]!.end, c, toc.frameDurationMs,
         toc.bandwidth, packet.index - 2, silkState, state, priorMode, priorRedundancy, resetForMode,
       )
       let next = gen.next()
@@ -747,7 +768,7 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
       for (const frame of toc.frames) {
         if (!frame.present || frame.end <= frame.start) continue
         const gen = decodeSilkPayload(
-          bytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
+          packetBytes, frame.start, frame.end, c, toc.frameDurationMs, toc.bandwidth,
           packet.index - 2, silkState,
         )
         let next = gen.next()
@@ -784,7 +805,7 @@ export function decodeOpusPcm(bytes: Uint8Array, container: OpusContainer): Opus
     const lm = lmOf(toc.frameDurationMs)
     for (const frame of toc.frames) {
       if (lm < 0 || !frame.present || frame.end <= frame.start) continue
-      const gen = decodeCeltFrame(bytes, frame.start, frame.end, lm, c, end, state, packet.index - 2)
+      const gen = decodeCeltFrame(packetBytes, frame.start, frame.end, lm, c, end, state, packet.index - 2)
       let next = gen.next()
       while (!next.done) {
         next = gen.next()

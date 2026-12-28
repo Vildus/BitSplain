@@ -107,6 +107,7 @@ export type LoadedFileModel =
   | import('./brotli/brotli-model').BrotliFileModel
   | import('./lz4/lz4-model').Lz4FileModel
   | import('./opus/opus-model').OpusFileModel
+  | import('./vorbis/vorbis-model').VorbisFileModel
   | import('./webp/webp-model').WebpFileModel
   | import('./mp3/mp3-model').Mp3FileModel
   | import('./aac/aac-model').AacFileModel
@@ -338,6 +339,7 @@ export function replayOutput(bytes: Uint8Array, steps: DecodeStep[]): Uint8Array
         break
       }
       case 'mp3:synthesis':
+      case 'vorbis:synthesis':
       case 'aac:synthesis': {
         // The step's Int16 PCM payload, as little-endian bytes (the
         // platform is little-endian; write explicitly to be safe).

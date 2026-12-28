@@ -19,19 +19,24 @@ const codecLabel = computed(() => {
 /** Opus only: the open segment scope, if any. */
 const opusScope = computed(() => fileStore.activeOpusScope)
 
+/** Direct Ogg Vorbis only: an open packet segment (MKV scopes use the
+ *  global ScopeTrail instead). */
+const vorbisScope = computed(() =>
+  fileStore.model?.kind === 'vorbis' ? fileStore.activeVorbisScope : null,
+)
+
 /** Back to the container steps (zip: entry listing, opus: the packet list). */
 function returnToContainer(): void {
   if (fileStore.isZip) fileStore.closeEntry()
-  else {
-    fileStore.closeOpusPacket()
-    timeline.goTo(0)
-  }
+  else if (fileStore.model?.kind === 'vorbis') fileStore.closeVorbisScope()
+  else fileStore.closeOpusPacket()
+  timeline.goTo(0)
 }
 </script>
 
 <template>
   <nav
-    v-if="fileStore.isZip || opusScope !== null"
+    v-if="fileStore.isZip || opusScope !== null || vorbisScope !== null"
     data-testid="scope-breadcrumb"
     class="flex items-center gap-2 border-b border-slate-800 bg-slate-950 px-4 py-1.5 text-xs"
     aria-label="Timeline scope"
@@ -66,6 +71,22 @@ function returnToContainer(): void {
       <span class="truncate font-semibold text-amber-300">
         🎵 segment {{ opusScope.segment.index }} — packets
         {{ opusScope.segment.packetStart }}–{{ opusScope.segment.packetEnd - 1 }}
+      </span>
+      <span class="text-slate-600">— walk the decode, packet by packet</span>
+    </template>
+    <template v-else-if="vorbisScope">
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+        data-testid="breadcrumb-container"
+        @click="returnToContainer"
+      >
+        📦 container / setup
+      </button>
+      <span class="text-slate-600">›</span>
+      <span class="truncate font-semibold text-amber-300">
+        🎵 segment {{ vorbisScope.index }} — packets
+        {{ vorbisScope.packetStart }}–{{ vorbisScope.packetStart + vorbisScope.packetCount - 1 }}
       </span>
       <span class="text-slate-600">— walk the decode, packet by packet</span>
     </template>

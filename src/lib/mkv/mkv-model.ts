@@ -21,6 +21,11 @@ import { decodeFlac, type FlacFileModel } from '../flac/flac-model'
 import { aacConfigStep, aacModelFromUnits, type AacFileModel } from '../aac/aac-model'
 import { parseAudioSpecificConfig } from '../aac/config'
 import { peekVp9Sample } from '../vp9/peek'
+import { readXiphLacedSizes } from '../ogg/xiph-lacing'
+import { parseVorbisHeaders } from '../vorbis/vorbis-model'
+import { sourceFromRange } from '../vorbis/source'
+import type { VorbisFileModel, VorbisPacketInfo } from '../vorbis/vorbis-model'
+import { rawVorbisSampleCount, warmVorbisTiming } from '../vorbis/decode-pcm'
 
 export interface MkvSample {
   index: number
@@ -34,6 +39,9 @@ export interface MkvSample {
   /** Duration in ms where derivable (the track's DefaultDuration);
    *  else 0. */
   duration: number
+  /** Matroska DiscardPadding (signed ns) attached to this block, if
+   *  present. Audio decoders trim these samples from the packet end. */
+  discardPaddingNs?: number
   /** The SimpleBlock's keyframe bit (the sync-sample analog). */
   sync: boolean
   /** The picture's slice kind for video tracks (from the first
@@ -172,6 +180,14 @@ function readUint(bytes: Uint8Array, at: number, len: number): number {
   return v
 }
 
+/** Signed big-endian integer of any length (1..8). */
+function readSint(bytes: Uint8Array, at: number, len: number): number {
+  let v = 0
+  for (let i = 0; i < len; i++) v = v * 256 + bytes[at + i]!
+  const range = 2 ** (len * 8)
+  return v >= range / 2 ? v - range : v
+}
+
 /** IEEE-754 float, big-endian (4 or 8 bytes). */
 function readFloat(bytes: Uint8Array, at: number, len: number): number {
   const view = new DataView(bytes.buffer, bytes.byteOffset + at, len)
@@ -205,6 +221,7 @@ const CLUSTER_TIMECODE = 0xe7
 const SIMPLE_BLOCK = 0xa3
 const BLOCK_GROUP = 0xa0
 const BLOCK = 0xa1
+const DISCARD_PADDING = 0x75a2
 /** A NonSimpleBlock's relative timecode is int16. */
 const TIMESTAMP_SCALE = 0x2ad7b1
 const DURATION = 0x4489
@@ -256,6 +273,7 @@ function elementName(id: number): string {
     case SIMPLE_BLOCK: return 'SimpleBlock'
     case BLOCK_GROUP: return 'BlockGroup'
     case BLOCK: return 'Block'
+    case DISCARD_PADDING: return 'DiscardPadding'
     case TIMESTAMP_SCALE: return 'TimestampScale'
     case DURATION: return 'Duration'
     case TITLE: return 'Title'
@@ -319,18 +337,19 @@ function laceFrames(
   let at = payloadStart + 1
   const frames: { byteStart: number; size: number }[] = []
   if (laceType === 1) {
-    // Xiph lacing: N−1 size bytes (each a byte), the remainder the
-    // last frame.
-    if (at + count - 1 > payloadEnd) return [{ byteStart: payloadStart, size: payloadEnd - payloadStart }]
-    const sizes: number[] = []
+    // Xiph lacing: N−1 sizes, each a 255-run + remainder (NOT one
+    // byte — a 255-byte frame is `ff 00`, a 300-byte one `ff 2d`).
+    // The last frame takes the remainder of the payload.
+    const parsed = readXiphLacedSizes(bytes, at, count - 1, payloadEnd)
+    if (!parsed) return [{ byteStart: payloadStart, size: payloadEnd - payloadStart }]
+    let cursor = parsed.at
     for (let i = 0; i < count - 1; i++) {
-      sizes.push(bytes[at]!)
-      at++
-    }
-    let cursor = at
-    for (let i = 0; i < count - 1; i++) {
-      frames.push({ byteStart: cursor, size: sizes[i]! })
-      cursor += sizes[i]!
+      const size = parsed.sizes[i]!
+      if (cursor + size > payloadEnd) {
+        return [{ byteStart: payloadStart, size: payloadEnd - payloadStart }]
+      }
+      frames.push({ byteStart: cursor, size })
+      cursor += size
     }
     frames.push({ byteStart: cursor, size: payloadEnd - cursor })
   } else if (laceType === 2) {
@@ -510,11 +529,17 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
             }
           } else if (f.id === BLOCK_GROUP) {
             let blockPayload: { start: number; end: number } | null = null
-            for (const g of f.children) if (g.id === BLOCK) blockPayload = { start: g.byteStart, end: g.byteStart + g.size }
+            let discardPaddingNs = 0
+            for (const g of f.children) {
+              if (g.id === BLOCK) blockPayload = { start: g.byteStart, end: g.byteStart + g.size }
+              else if (g.id === DISCARD_PADDING) {
+                discardPaddingNs = readSint(bytes, g.byteStart, Math.min(g.size, 8))
+              }
+            }
             if (blockPayload) {
               const block = parseBlockPayload(bytes, blockPayload.start, blockPayload.end)
               if (block && trackDrafts.has(block.trackNumber)) {
-                pushBlock(block.trackNumber, block, clusterTc, bytes)
+                pushBlock(block.trackNumber, block, clusterTc, bytes, discardPaddingNs)
               }
             }
           }
@@ -529,6 +554,7 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
     block: { trackNumber: number; relTimecode: number; keyframe: boolean; frames: { byteStart: number; size: number }[] },
     clusterTc: number,
     bytesArg: Uint8Array,
+    discardPaddingNs = 0,
   ): void => {
     const draft = trackDrafts.get(trackNumber)!
     let list = samplesByTrack.get(trackNumber)
@@ -538,7 +564,7 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
     }
     const timeStartMs = ((clusterTc + block.relTimecode) * timestampScaleNs) / 1e6
     const durationMs = draft.defaultDurationNs ? draft.defaultDurationNs / 1e6 : 0
-    for (const frame of block.frames) {
+    for (const [frameIndex, frame] of block.frames.entries()) {
       const index = list.length
       const sample: MkvSample = {
         index,
@@ -549,6 +575,11 @@ export function decodeMkv(bytes: Uint8Array, fileName: string): MkvFileModel {
         sync: block.keyframe,
         idr: block.keyframe,
         frames: [{ byteStart: frame.byteStart, size: frame.size }],
+        // DiscardPadding belongs to the block; for a laced block it is
+        // the trailing frame that carries the padding.
+        ...(discardPaddingNs !== 0 && frameIndex === block.frames.length - 1
+          ? { discardPaddingNs }
+          : {}),
       }
       // The picture kind for AVC video tracks: the same 24-byte peek
       // mp4 does, over the frame's bytes (a length-prefixed NAL run).
@@ -853,6 +884,87 @@ export function mkvOpusModel(
   )
 }
 
+/** An MKV Vorbis track AS a VorbisFileModel: the CodecPrivate holds
+ *  the three Xiph-laced header packets, and each block/frame is one
+ *  audio packet at its real file range (no Ogg page layer). */
+export function mkvVorbisModel(
+  mkv: MkvFileModel,
+  track: MkvTrack,
+  bytes: Uint8Array,
+): VorbisFileModel {
+  const priv = track.codecPrivate
+  if (!priv || priv.length < 2) {
+    throw new Error('the Vorbis track carries no CodecPrivate (the three headers)')
+  }
+  const base = track.codecPrivateOffset ?? 0
+  const packetCount = priv[0]! + 1
+  if (packetCount !== 3) {
+    throw new Error(`unsupported Vorbis CodecPrivate packet count ${packetCount} (expected 3)`)
+  }
+  const sizes = readXiphLacedSizes(priv, 1, packetCount - 1, priv.length)
+  if (!sizes) throw new Error('the Vorbis CodecPrivate header lacing is truncated')
+  let cursor = sizes.at
+  const headerSources = []
+  for (let i = 0; i < packetCount; i++) {
+    const size = i < packetCount - 1 ? sizes.sizes[i]! : priv.length - cursor
+    if (size < 0 || cursor + size > priv.length) {
+      throw new Error('the Vorbis CodecPrivate header sizes exceed the private data')
+    }
+    headerSources.push(sourceFromRange(bytes, base + cursor, base + cursor + size, i))
+    cursor += size
+  }
+  const headers = parseVorbisHeaders(headerSources)
+  const packets: VorbisPacketInfo[] = headerSources.map((source, index) => ({
+    index,
+    audioIndex: -1,
+    source,
+  }))
+  let index = packetCount
+  let audioOrdinal = 0
+  for (const sample of track.samples) {
+    const frames = sample.frames.length > 0 ? sample.frames : [{ byteStart: sample.byteStart, size: sample.size }]
+    for (const frame of frames) {
+      const isAudio = frame.size > 0 && (bytes[frame.byteStart]! & 1) === 0
+      packets.push({
+        index,
+        audioIndex: isAudio ? audioOrdinal++ : -1,
+        source: sourceFromRange(bytes, frame.byteStart, frame.byteStart + frame.size, index),
+      })
+      index++
+    }
+  }
+  const audioPackets = packets.slice(packetCount).filter((info) => info.audioIndex >= 0)
+  const model: VorbisFileModel = {
+    kind: 'vorbis',
+    fileName: mkv.fileName,
+    fileSize: mkv.fileSize,
+    transport: 'mkv',
+    initialSampleOffset: 0,
+    steps: headers.steps,
+    pages: [],
+    packets,
+    audioPackets,
+    identification: headers.identification,
+    comments: headers.comments,
+    setup: headers.setup,
+    sampleRateHz: headers.identification.sampleRate,
+    totalSamples: 0,
+  }
+  warmVorbisTiming(model)
+  // Matroska has no Ogg granule. The raw packet timing gives the full
+  // decoded length; DiscardPadding on the final block(s) trims the
+  // encoder's delay/padding. The container Duration is NOT a sample
+  // count (it may be the video's length or a rounded millisecond
+  // value), so it must never truncate or extend the PCM.
+  const discardSamples = track.samples.reduce(
+    (sum, sample) =>
+      sum + Math.round(((sample.discardPaddingNs ?? 0) * headers.identification.sampleRate) / 1e9),
+    0,
+  )
+  model.totalSamples = Math.max(0, rawVorbisSampleCount(model) - discardSamples)
+  return model
+}
+
 /** An MKV FLAC track AS a FlacFileModel: the CodecPrivate IS the
  *  FLAC metadata blocks (STREAMINFO first), so the native stream is
  *  `'fLaC' + metadata + frames` — the frames are the track's block
@@ -941,4 +1053,27 @@ export function flacStreamFromTrack(
   }
   const model = decodeFlac(out, label)
   return { model, bytes: out }
+}
+
+const vorbisDurationCache = new WeakMap<MkvTrack, number>()
+
+/** Exact presented duration of a Matroska Vorbis track in seconds.
+ *  Cached per track so the sidebar does not re-scan packet headers on
+ *  every render. Falls back to 0 (unknown) on a malformed track. */
+export function mkvVorbisDurationSec(
+  mkv: MkvFileModel,
+  track: MkvTrack,
+  bytes: Uint8Array,
+): number {
+  const cached = vorbisDurationCache.get(track)
+  if (cached !== undefined) return cached
+  try {
+    const model = mkvVorbisModel(mkv, track, bytes)
+    const seconds = model.totalSamples / Math.max(1, model.sampleRateHz)
+    vorbisDurationCache.set(track, seconds)
+    return seconds
+  } catch {
+    vorbisDurationCache.set(track, 0)
+    return 0
+  }
 }

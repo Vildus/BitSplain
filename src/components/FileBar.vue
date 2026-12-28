@@ -154,6 +154,17 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'vorbis') {
+    const packets = model.audioPackets.length
+    return {
+      compressed: model.fileSize,
+      output: model.totalSamples * model.identification.channels * 2,
+      members: packets,
+      membersLabel: packets === 1 ? '1 packet' : `${packets.toLocaleString()} packets`,
+      blocks: model.pages.length,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   if (model.kind === 'mp4') {
     const samples = model.videoTrack?.samples.length ?? 0
     return {

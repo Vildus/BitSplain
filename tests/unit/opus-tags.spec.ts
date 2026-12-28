@@ -20,5 +20,8 @@ describe('OpusTags with a large comment', () => {
     expect(model.container.comments).toHaveLength(1)
     expect(model.container.comments[0]).toHaveLength(300000)
     expect(model.container.comments[0]!.startsWith('AAAA')).toBe(true)
+    // A packet spanning pages is assembled from its payload fragments;
+    // the intervening Ogg page headers are not comment bytes.
+    expect(model.container.comments[0]).toBe('A'.repeat(300000))
   })
 })

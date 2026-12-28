@@ -31,6 +31,7 @@ import { id3v2PrefixLength, isAdtsTrailingMetadata, probeAdif, probeAdtsHeader, 
 import { hdrValid } from '@/lib/mp3/decode-mp3-container'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
 import { decodeMkv } from '@/lib/mkv/mkv-model'
+import { decodeVorbis } from '@/lib/vorbis/vorbis-model'
 
 const fourCCAt = (bytes: Uint8Array, at: number): string =>
   String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
@@ -267,6 +268,37 @@ export const opusFormat: FormatPlugin = {
   },
   decode(bytes, fileName) {
     return decodeOpus(bytes, fileName)
+  },
+}
+
+export const vorbisFormat: FormatPlugin = {
+  id: 'vorbis',
+  name: 'Ogg Vorbis (Vorbis I)',
+  extensions: ['ogg', 'oga'],
+  detect(bytes) {
+    // "OggS" + the first packet starts with 0x01 "vorbis" (the
+    // identification header). Compute the payload offset from the
+    // segment count rather than assuming a one-segment first page.
+    if (bytes.length < 27 + 1 + 7) return false
+    if (bytes[0] !== 0x4f || bytes[1] !== 0x67 || bytes[2] !== 0x67 || bytes[3] !== 0x53) {
+      return false
+    }
+    const segmentCount = bytes[26]!
+    if (bytes[27]! < 7) return false
+    const payload = 27 + segmentCount
+    return (
+      bytes.length >= payload + 7 &&
+      bytes[payload] === 0x01 &&
+      bytes[payload + 1] === 0x76 &&
+      bytes[payload + 2] === 0x6f &&
+      bytes[payload + 3] === 0x72 &&
+      bytes[payload + 4] === 0x62 &&
+      bytes[payload + 5] === 0x69 &&
+      bytes[payload + 6] === 0x73
+    )
+  },
+  decode(bytes, fileName) {
+    return decodeVorbis(bytes, fileName)
   },
 }
 
@@ -530,6 +562,7 @@ export const registry: FormatPlugin[] = [
   brotliFormat,
   lz4Format,
   opusFormat,
+  vorbisFormat,
   aacFormat,
   mp3Format,
   mp4Format,
