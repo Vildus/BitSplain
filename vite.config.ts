@@ -60,11 +60,115 @@ function serveSamplesRaw(): Plugin {
   }
 }
 
+/** Codec chunk groups. The dynamic imports in lazy-codecs.ts and
+ *  lazyPanel() keep these out of the startup graph; manualChunks only
+ *  consolidates each format's many small modules into one decoder file
+ *  and one UI file. */
+const OPUS_UI = [
+  '/src/components/OpusSidebar.vue',
+  '/src/components/panels/OpusAudioPanel.vue',
+  '/src/components/panels/CeltPanel.vue',
+  '/src/components/panels/SilkPanel.vue',
+  '/src/components/panels/OpusEcPanel.vue',
+]
+const VP9_CORE_METADATA = new Set(['peek.ts', 'superframe.ts'])
+const VP9_UI_HELPERS = new Set(['colors.ts', 'pipeline-views.ts', 'ec-replay.ts'])
+/** Shared UI components the codec panels import. They belong to a
+ *  Workbench-side shared chunk, not to whichever codec happened to
+ *  import them first (otherwise a format UI chunk absorbs the whole
+ *  app) and not to the loader's core (otherwise the initial route
+ *  downloads the workbench's canvas stack). */
+const WORKBENCH_SHARED_COMPONENTS = [
+  '/src/components/PixelCanvas.vue',
+  '/src/components/ZoomableCanvas.vue',
+  '/src/components/AutoFollowChip.vue',
+  '/src/components/SubstepScrubber.vue',
+  '/src/components/RgbaThumb.vue',
+  '/src/components/panels/MdctOverlapInspector.vue',
+]
+
+interface ChunkMeta {
+  getModuleInfo(id: string): { importedIds: readonly string[] } | null
+}
+
+/** The modules reachable by STATIC imports from the registry/store
+ *  roots. This is the loader's core: the decoder registry, the stores,
+ *  and every non-lazy format. Computing it from the module graph keeps
+ *  Workbench-only helpers (step descriptions, spectra, replay views)
+ *  out of the loader, while preventing Rollup from assigning a shared
+ *  core module to a codec UI chunk. */
+const CORE_ROOTS = [
+  fileURLToPath(new URL('./src/stores/file-store.ts', import.meta.url)),
+  fileURLToPath(new URL('./src/formats/registry.ts', import.meta.url)),
+  fileURLToPath(new URL('./src/formats/lazy-codecs.ts', import.meta.url)),
+  fileURLToPath(new URL('./src/samples.ts', import.meta.url)),
+]
+let coreModules: Set<string> | null = null
+function coreGraph(meta: ChunkMeta): Set<string> {
+  if (coreModules) return coreModules
+  const seen = new Set<string>()
+  const stack = [...CORE_ROOTS]
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    const info = meta.getModuleInfo(id)
+    if (!info) continue
+    seen.add(id)
+    for (const imported of info.importedIds ?? []) {
+      if (!seen.has(imported)) stack.push(imported)
+    }
+  }
+  coreModules = seen
+  return seen
+}
+
+function codecChunks(id: string, meta: ChunkMeta): string | undefined {
+  const path = id.replace(/\\/g, '/').split('?')[0]!
+
+  if (OPUS_UI.some((suffix) => path.endsWith(suffix))) return 'opus-ui'
+  if (/\/src\/components\/panels\/Vp9[^/]*\.vue$/.test(path)) return 'vp9-ui'
+  if (WORKBENCH_SHARED_COMPONENTS.some((suffix) => path.endsWith(suffix))) {
+    return 'workbench-shared'
+  }
+
+  // Tiny metadata shared by a decoder and the Workbench UI. Keep it in
+  // the core so it belongs to neither codec's chunk (and each codec
+  // stays exactly one decoder + one UI file).
+  if (path.endsWith('/src/lib/opus/config.ts')) return 'core'
+  if (path.endsWith('/src/lib/vp9/names.ts')) return 'core'
+
+  if (path.includes('/src/lib/opus/')) return 'opus-decoder'
+  if (path.includes('/src/lib/vp9/')) {
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    if (VP9_CORE_METADATA.has(name)) return 'core'
+    if (VP9_UI_HELPERS.has(name)) return 'vp9-ui'
+    return 'vp9-decoder'
+  }
+
+  if (coreGraph(meta).has(id)) return 'core'
+  // The stores are shared by the loader, workbench and codec panels;
+  // they must never fall into a codec UI chunk.
+  if (path.includes('/src/stores/') || path.includes('/src/formats/')) return 'core'
+
+  // A lib module the loader does not need (panel-only replay/spectrum/
+  // waveform helpers). Keep it on the Workbench side so a codec UI
+  // chunk cannot absorb it, and the loader does not download it.
+  if (path.includes('/src/lib/')) return 'workbench-shared'
+  return undefined
+}
+
 export default defineConfig({
   plugins: [serveSamplesRaw(), vue(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: codecChunks,
+      },
     },
   },
 })

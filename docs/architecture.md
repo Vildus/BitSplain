@@ -77,15 +77,23 @@ would dominate the bundle (Opus and VP9 today) is reached through
 chunks. The format's sidebar and panels are async components too, so the
 first Opus/VP9 open fetches the decoder and the visible view fetches its UI.
 
-Two details make the split real rather than cosmetic:
+Three details make the split real rather than cosmetic:
 
 - The static core never imports a codec entry or decoder module. Container
   adapters live in the codec entry (MP4 `dOps`, MKV Opus CodecPrivate), and
   lightweight metadata is separated from decoder tables (Opus `config.ts`,
   VP9 `names.ts`).
+- `vite.config.ts` consolidates each codec into exactly one decoder chunk
+  and one UI chunk (`opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`). The
+  core set is computed from the registry/store roots' static import graph,
+  so Rollup cannot absorb a shared module into a codec chunk. Panel-only
+  helpers go to `workbench-shared`; the tiny shared metadata (Opus's
+  `config.ts`, VP9's `names.ts`) rides in core, leaving each codec with
+  exactly two files.
 - `npm run check:chunks` builds with a manifest and sourcemaps, walks only
-  static imports from the loader/workbench, and fails if a decoder module is
-  in that startup graph or a required dynamic entry is missing.
+  static imports from the loader/workbench, and fails if a decoder or codec
+  UI module is in that startup graph, if either codec is not exactly one
+  decoder + one UI chunk, or if those chunks lack their expected modules.
 
 `file-store` owns the async boundary: `loadBytes` accepts the registry's
 sync-or-Promise decode, and generation/track tokens keep a slow chunk from

@@ -402,14 +402,26 @@ startup. The rules:
   metadata helper (Opus's `config.ts` TOC table, VP9's `names.ts`) —
   never its decoder. Splitting names from tables is what keeps the
   initial bundle free of the 53 KB VP9 constants module.
+- **One decoder file + one UI file per codec.** `vite.config.ts` uses
+  `manualChunks` only to CONSOLIDATE the lazy modules:
+  `opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`. The core set is
+  computed from the registry/store roots' STATIC import graph
+  (`getModuleInfo`), so a shared module cannot be absorbed into a
+  codec chunk; Workbench-only panel helpers go to `workbench-shared`.
+  The tiny shared metadata (Opus's `config.ts`, VP9's `names.ts`) rides
+  in core so each codec is exactly two files. VP9's
+  `peek.ts`/`superframe.ts` stay core because the MKV parser needs
+  them at container-decode time.
 - **Track opens that may need a codec are async and token-guarded.**
   `openMkvAudioTrack`/`openMp4AudioTrack` await the Opus chunk; VP9
   sample opens and `decodeVp9FrameAt` await the VP9 chunk. A stale
   load/open checks `audioTrackOpenToken` before touching the scope.
 - **`npm run check:chunks` is the proof.** It builds with a manifest +
   sourcemaps, walks STATIC imports from the loader/workbench, and fails
-  if a decoder module appears there or a required dynamic entry is
-  missing. Run it after touching a codec boundary.
+  if a decoder or codec UI module appears there, if a codec's modules
+  are not exactly one decoder + one UI chunk, or if those chunks do
+  not contain the expected modules. Run it after touching a codec
+  boundary.
 
 ---
 
