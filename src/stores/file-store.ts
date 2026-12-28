@@ -27,7 +27,7 @@ import { decodeVp9SampleFrames } from '@/lib/vp9/video-frame'
 import { splitVp9Superframe } from '@/lib/vp9/superframe'
 import type { Mp4FileModel } from '@/lib/mp4/mp4-model'
 import { openGifFrame, type GifFrameModel } from '@/lib/gif/gif-model'
-import { isApng, openApngDefaultFrame, openApngFrame } from '@/lib/png/apng'
+import { openApngDefaultFrame, openApngFrame } from '@/lib/png/apng'
 import type { PngFrameModel } from '@/lib/png/apng-types'
 import { openSevenzFolder, type SevenzFolderModel } from '@/lib/7z/7z-model'
 import type { OpusPacketModel } from '@/lib/opus/opus-model'
@@ -47,23 +47,7 @@ import {
 } from '@/lib/opus/decode-pcm'
 import { openJpegScan, type JpegScanModel } from '@/lib/jpeg/jpeg-model'
 import { buildOutputMeta, type LoadedFileModel } from '@/lib/model'
-import { MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
-
-/** FLAC & GIF decode lazily per segment/frame — same generous limit. */
-const FLAC_MAX_BYTES = 64 * 1024 * 1024
-const GIF_MAX_BYTES = FLAC_MAX_BYTES
-
-/** Whether a WebP is an animation (VP8X with the animation flag) —
- *  its frames then decode lazily, so no size refusal applies. */
-function isAnimatedWebp(bytes: Uint8Array): boolean {
-  // RIFF....WEBP then the VP8X chunk (animated files always carry it
-  // first): type at 12+4, flags at its payload start (20).
-  return (
-    bytes.length >= 21 &&
-    bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58 &&
-    (bytes[20]! & 0x02) !== 0
-  )
-}
+import { LAZY_NOTE_BYTES, MAX_COMPRESSED_BYTES, WARN_UNCOMPRESSED_BYTES } from '@/lib/limits'
 import type { DecodeStep } from '@/lib/steps'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
@@ -759,42 +743,35 @@ export const useFileStore = defineStore('file', () => {
       return
     }
     const format = detectFormat(input)
-    // FLAC decodes lazily per segment, GIF/WebP-animations per frame,
-    // MP3 per segment, 7z per folder, JPEG per scan, MP4 per sample —
-    // for these the eager part (metadata + index scan) is cheap, so
-    // there is NO size refusal: only what you open decodes. Everything
-    // else decodes the whole stream up front, and stays guarded.
-    const lazy =
-      format?.id === 'flac' ||
-      format?.id === 'gif' ||
-      format?.id === '7z' ||
-      format?.id === 'jpeg' ||
-      format?.id === 'mp3' ||
-      format?.id === 'aac' ||
-      format?.id === 'vorbis' ||
-      format?.id === 'mp4' ||
-      format?.id === 'mkv' ||
-      (format?.id === 'png' && isApng(input)) ||
-      (format?.id === 'webp' && isAnimatedWebp(input))
-    if (lazy && input.length > GIF_MAX_BYTES) {
-      // Big but fine — the decode cost is what you open, not the file.
-      // A dismissible note says so.
-      warning.value =
-        `Large file (${(input.length / (1024 * 1024)).toFixed(1)} MiB) — decoding is lazy: ` +
-        'only the parts you open (frames, samples, scans) decode; the rest is just bytes.'
-    }
-    if (!lazy && input.length > MAX_COMPRESSED_BYTES) {
-      status.value = 'error'
-      error.value =
-        `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
-        `This format decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
-        'the lazily-decoded formats (FLAC, GIF, APNG, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV, 7z) have no limit.'
-      return
-    }
     if (!format) {
       const tried = registry.map((p) => p.name.split(' (')[0]!).join(', ')
       status.value = 'error'
       error.value = `This does not look like a supported compressed file — no format matched (tried ${tried}). Detected first bytes: ${[...input.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`
+      return
+    }
+
+    // The size refusal is OPT-IN: only formats that decode the whole
+    // stream up front declare `eagerLimit`. Everything else is lazy by
+    // default (Opus, ZIP, FLAC, GIF, APNG, animated WebP, JPEG, MP3,
+    // AAC, Vorbis, MP4, MKV, 7z) — a new lazy format cannot be caught by
+    // a forgotten allowlist entry.
+    const eagerLimit =
+      typeof format.eagerLimit === 'function'
+        ? format.eagerLimit(input)
+        : format.eagerLimit === true
+    if (!eagerLimit && input.length > LAZY_NOTE_BYTES) {
+      // Big but fine — the decode cost is what you open, not the file.
+      // A dismissible note says so.
+      warning.value =
+        `Large file (${(input.length / (1024 * 1024)).toFixed(1)} MiB) — decoding is lazy: ` +
+        'only the parts you open (entries, frames, samples, scans) decode; the rest is just bytes.'
+    }
+    if (eagerLimit && input.length > MAX_COMPRESSED_BYTES) {
+      status.value = 'error'
+      error.value =
+        `File is too large for this visualizer (${(input.length / (1024 * 1024)).toFixed(1)} MiB compressed). ` +
+        `${format.name} decodes the whole stream up front, so the limit stays at ${MAX_COMPRESSED_BYTES / (1024 * 1024)} MiB — ` +
+        'formats that decode lazily have no limit.'
       return
     }
 

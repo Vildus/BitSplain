@@ -118,11 +118,12 @@ its checks. See [testing](docs/testing.md).
 
 ## Limits
 
-Formats that decode the whole stream up front refuse input above **10 MiB**.
-Lazy formats (FLAC, GIF, APNG, animated WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV and 7z) have
-no size refusal — only the parts you open decode — and show a dismissible
-note above **64 MiB**. A separate warning appears when decoded output exceeds
-**1 MiB**.
+Formats that decode the whole stream up front **opt into** a **10 MiB**
+refusal (gzip, zstd, LZMA, xz, bzip2, Brotli, LZ4, static PNG and static
+WebP). Everything else — Opus, ZIP, FLAC, GIF, APNG, animated WebP, JPEG,
+MP3, AAC, Vorbis, MP4, MKV and 7z — has no size refusal because only the
+parts you open decode, and shows a dismissible note above **64 MiB**. A
+separate warning appears when decoded output exceeds **1 MiB**.
 
 Unsupported variants are named, never silently mis-decoded: for example
 HE-AAC/SBR, PPMd, Deflate64, BCJ2, JPEG arithmetic/SOF3, and AVC field/MBAFF

@@ -66,7 +66,7 @@ src/
     step-description.ts  lazy descriptions for hot per-symbol steps
     step-fields.ts       lazy bit-field annotations (same reason)
     bit-fields.ts        derives per-field coloring for hot steps
-    limits.ts     size guards (10 MiB eager refusal etc.)
+    limits.ts     size guards (opt-in 10 MiB eager refusal etc.)
   formats/registry.ts  format detection
   stores/         Pinia: file-store (model + scopes), timeline-store
                   (cursor, playback, category filter), view-store (tabs,
@@ -1444,10 +1444,14 @@ decision like these is made, append it here AND tell the user (§1.8).
 
 ## 7. Policies with history behind them
 
-- **File sizes:** eager-decoding formats refuse > 10 MiB input
-  (`MAX_COMPRESSED_BYTES`). LAZILY-decoded formats (FLAC, GIF, animated
-  WebP, JPEG, MP3, AAC, MP4, 7z) have NO size refusal — a dismissible note
-  above 64 MiB explaining decoding is lazy (7e20dd6).
+- **File sizes:** the compressed-input refusal is OPT-IN. A format
+  declares `eagerLimit` only when opening it decodes the whole stream up
+  front — gzip, zstd, LZMA, xz, bzip2, Brotli, LZ4, static PNG and static
+  WebP — and those refuse > 10 MiB (`MAX_COMPRESSED_BYTES`). Everything
+  else is unbounded by default: Opus, ZIP, FLAC, GIF, APNG, animated
+  WebP, JPEG, MP3, AAC, Vorbis, MP4, MKV and 7z show a dismissible note
+  above 64 MiB (`LAZY_NOTE_BYTES`) instead. A new lazy format must NOT
+  need an allowlist entry; the registry test pins the exact opt-in set.
 - **Output honesty:** decoded output is replayed from the step log itself
   (doubles as a consistency check).
 - **Rejections are named:** unsupported variants are rejected with a clear

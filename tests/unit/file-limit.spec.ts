@@ -1,14 +1,16 @@
 /**
- * The file-size limit policy: lazily-decoded formats (MP4, animated
- * WebP, FLAC, GIF, JPEG, MP3, 7z) have NO refusal — their decode cost
- * is what you open, not the file; big ones get a dismissible note.
- * Eagerly-decoded formats keep the refusal (their whole decode runs
- * up front).
+ * The file-size limit policy is OPT-IN: a format declares `eagerLimit`
+ * only when opening it decodes the whole stream up front. Everything
+ * else (MP4, animated WebP/APNG, FLAC, GIF, JPEG, MP3, AAC, Opus,
+ * Vorbis, ZIP, MKV, 7z) has NO refusal — big files get a dismissible
+ * note instead. A registry test pins the exact opt-in set so a new
+ * lazy format cannot be caught by a forgotten allowlist entry.
  */
 import { describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { useFileStore } from '@/stores/file-store'
+import { pngFormat, registry, webpFormat } from '@/formats/registry'
 import { getSampleBytes } from '../helpers/sample-bytes'
 
 function store() {
@@ -37,7 +39,54 @@ function bigMp4(): Uint8Array {
   return out
 }
 
+/** A >10 MiB Opus file: the real sample plus trailing bytes. The limit
+ *  check runs before decode, so this proves the format is not refused;
+ *  the Ogg walk may still complain about the trailing garbage. */
+function bigOpus(): Uint8Array {
+  const src = getSampleBytes('opus-tone')!
+  const out = new Uint8Array(12 * 1024 * 1024)
+  out.set(src)
+  return out
+}
+
+/** A >10 MiB APNG: the real sample plus trailing bytes after IEND. */
+function bigApng(): Uint8Array {
+  const src = getSampleBytes('png-apng')!
+  const out = new Uint8Array(11 * 1024 * 1024)
+  out.set(src)
+  return out
+}
+
 describe('the file-size limit policy', () => {
+  it('only whole-file formats opt into the eager limit', () => {
+    const eager = registry
+      .filter((format) => format.eagerLimit === true)
+      .map((format) => format.id)
+      .sort()
+    expect(eager).toEqual(['brotli', 'bzip2', 'gzip', 'lz4', 'lzma', 'xz', 'zstd'])
+
+    const pngEager = pngFormat.eagerLimit as (bytes: Uint8Array) => boolean
+    expect(pngEager(getSampleBytes('png-photo')!)).toBe(true)
+    expect(pngEager(getSampleBytes('png-apng')!)).toBe(false)
+
+    const webpEager = webpFormat.eagerLimit as (bytes: Uint8Array) => boolean
+    expect(webpEager(getSampleBytes('webp-photo')!)).toBe(true)
+    expect(webpEager(getSampleBytes('webp-anim')!)).toBe(false)
+  })
+
+  it('an Opus file above 10 MiB is not refused (packet/segment decode is lazy)', () => {
+    const s = store()
+    s.loadBytes(bigOpus(), 'big.opus')
+    expect(s.error ?? '').not.toMatch(/too large/i)
+    expect(s.model?.kind).toBe('opus')
+  })
+
+  it('an APNG above 10 MiB is not refused (frames decode lazily)', () => {
+    const s = store()
+    s.loadBytes(bigApng(), 'big-apng.png')
+    expect(s.error ?? '').not.toMatch(/too large/i)
+    expect(s.model?.kind).toBe('png')
+  })
   it('a 32 MiB MP4 loads — no refusal for lazily-decoded formats', () => {
     const s = store()
     s.loadBytes(bigMp4(), 'big.mp4')
@@ -97,7 +146,10 @@ describe('the file-size limit policy', () => {
 
   it('eager formats keep the refusal', () => {
     const s = store()
-    const huge = new Uint8Array(10 * 1024 * 1024 + 1).fill(0x1f)
+    const huge = new Uint8Array(10 * 1024 * 1024 + 1)
+    // A valid gzip magic + compression method: the format is detected,
+    // so its opt-in eagerLimit applies before the decode starts.
+    huge.set([0x1f, 0x8b, 8])
     s.loadBytes(huge, 'huge.gz')
     expect(s.status).toBe('error')
     expect(s.error).toMatch(/too large/i)

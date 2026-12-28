@@ -9,6 +9,7 @@ import { LOCAL_HEADER_SIG, findEocd } from '@/lib/zip/decode-zip'
 import { decodeZstd } from '@/lib/zstd/zstd-model'
 import { decodePng } from '@/lib/png/png-model'
 import { PNG_SIGNATURE } from '@/lib/png/decode-png'
+import { isApng } from '@/lib/png/apng'
 import { decodeLzma } from '@/lib/lzma/lzma-model'
 import { decodeXz } from '@/lib/xz/xz-model'
 import { XZ_HEADER_MAGIC } from '@/lib/xz/decode-xz'
@@ -24,7 +25,7 @@ import { decodeJpeg } from '@/lib/jpeg/jpeg-model'
 import { decodeBrotli, type BrotliFileModel } from '@/lib/brotli/brotli-model'
 import { decodeLz4 } from '@/lib/lz4/lz4-model'
 import { LZ4_MAGIC } from '@/lib/lz4/decode-lz4'
-import { decodeWebp } from '@/lib/webp/webp-model'
+import { decodeWebp, isAnimatedWebp } from '@/lib/webp/webp-model'
 import { decodeMp3 } from '@/lib/mp3/mp3-model'
 import { decodeAac } from '@/lib/aac/aac-model'
 import { id3v2PrefixLength, isAdtsTrailingMetadata, probeAdif, probeAdtsHeader, probeLatm } from '@/lib/aac/adts'
@@ -44,12 +45,21 @@ export interface FormatPlugin {
   /** Cheap structural detection on the first bytes. */
   detect(bytes: Uint8Array): boolean
   decode(bytes: Uint8Array, fileName: string, options?: DecodeOptions): LoadedFileModel
+  /**
+   * Opt in to the 10 MiB whole-file refusal. Omit it (the default) for
+   * formats that decode lazily — the limit is opt-in so a new lazy
+   * format is never caught by a forgotten allowlist entry. A function
+   * handles formats with both eager and lazy variants (PNG/APNG,
+   * static/animated WebP).
+   */
+  eagerLimit?: boolean | ((bytes: Uint8Array) => boolean)
 }
 
 export const gzipFormat: FormatPlugin = {
   id: 'gzip',
   name: 'gzip (RFC 1952 / DEFLATE, RFC 1951)',
   extensions: ['gz', 'gzip'],
+  eagerLimit: true,
   detect(bytes) {
     return bytes.length >= 3 && bytes[0] === 0x1f && bytes[1] === 0x8b && bytes[2] === 8
   },
@@ -87,6 +97,7 @@ export const zstdFormat: FormatPlugin = {
   id: 'zstd',
   name: 'Zstandard (RFC 8878)',
   extensions: ['zst', 'zstd'],
+  eagerLimit: true,
   detect(bytes) {
     return (
       bytes.length >= 4 &&
@@ -105,6 +116,7 @@ export const pngFormat: FormatPlugin = {
   id: 'png',
   name: 'PNG / APNG (W3C PNG 3rd edition / zlib + DEFLATE + filters)',
   extensions: ['png'],
+  eagerLimit: (bytes) => !isApng(bytes),
   detect(bytes) {
     return bytes.length >= 8 && PNG_SIGNATURE.every((b, i) => bytes[i] === b)
   },
@@ -117,6 +129,7 @@ export const lzmaFormat: FormatPlugin = {
   id: 'lzma',
   name: 'LZMA-alone (.lzma / LZMA SDK)',
   extensions: ['lzma'],
+  eagerLimit: true,
   detect(bytes) {
     // The properties byte must be <= 0xE0, and the range coder's ignored
     // initialization byte (file offset 13) must be zero in any valid stream.
@@ -206,6 +219,7 @@ export const xzFormat: FormatPlugin = {
   id: 'xz',
   name: 'XZ (LZMA2 / xz file format 1.2)',
   extensions: ['xz'],
+  eagerLimit: true,
   detect(bytes) {
     return (
       bytes.length >= 6 &&
@@ -306,6 +320,7 @@ export const bzip2Format: FormatPlugin = {
   id: 'bzip2',
   name: 'bzip2 (RLE1 + BWT + MTF + RLE2 + Huffman)',
   extensions: ['bz2', 'bz'],
+  eagerLimit: true,
   detect(bytes) {
     return (
       bytes.length >= 4 &&
@@ -382,6 +397,7 @@ export const brotliFormat: FormatPlugin = {
   id: 'brotli',
   name: 'Brotli (RFC 7932)',
   extensions: ['br'],
+  eagerLimit: true,
   detect(bytes) {
     const model = decodeBrotli(bytes, 'detect.br')
     if (model.error) return false
@@ -407,6 +423,7 @@ export const lz4Format: FormatPlugin = {
   id: 'lz4',
   name: 'LZ4 (frame format v1.6 — tokens, literal runs, 16-bit offset matches)',
   extensions: ['lz4'],
+  eagerLimit: true,
   detect(bytes) {
     if (bytes.length < 7) return false
     // The frame magic (or a skippable-frame magic) starts the file.
@@ -426,6 +443,7 @@ export const webpFormat: FormatPlugin = {
   id: 'webp',
   name: 'WebP (RIFF/VP8L — lossless)',
   extensions: ['webp'],
+  eagerLimit: (bytes) => !isAnimatedWebp(bytes),
   detect(bytes) {
     // "RIFF" + any size + "WEBP" form type. WAV/AVI files carry other
     // form types, so this is unambiguous. Lossy/animated WebPs are

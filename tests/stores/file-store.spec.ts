@@ -47,9 +47,10 @@ describe('fileStore', () => {
     expect(store.error).toMatch(/empty/i)
   })
 
-  it('rejects files above the hard cap', () => {
+  it('rejects files above the hard cap when the format opts in', () => {
     const store = useFileStore()
-    const huge = new Uint8Array(MAX_COMPRESSED_BYTES + 1).fill(0x1f)
+    const huge = new Uint8Array(MAX_COMPRESSED_BYTES + 1)
+    huge.set([0x1f, 0x8b, 8])
     store.loadBytes(huge, 'huge.gz')
     expect(store.status).toBe('error')
     expect(store.error).toMatch(/too large/i)

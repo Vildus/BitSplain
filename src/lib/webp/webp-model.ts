@@ -22,6 +22,19 @@ import type { Vp8MbData } from './vp8/tokens'
 import type { Vp8Planes } from './vp8/reconstruct'
 import { applyInverseTransforms, argbToRgba, type TransformRecord } from './transforms'
 
+/** Whether a WebP is an animation (VP8X with the animation flag) — a
+ *  bounded header peek. Its frames decode lazily, so it does not opt
+ *  into the eager size limit. */
+export function isAnimatedWebp(bytes: Uint8Array): boolean {
+  // RIFF....WEBP then the VP8X chunk (animated files always carry it
+  // first): type at 12+4, flags at its payload start (20).
+  return (
+    bytes.length >= 21 &&
+    bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58 &&
+    (bytes[20]! & 0x02) !== 0
+  )
+}
+
 /** One macroblock with its step indices (lossy WebP): the mode
  *  read, the coefficient tokens, and its row's reconstruction. */
 export interface WebpVp8MbModel extends Vp8Mb {

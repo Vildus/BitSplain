@@ -428,6 +428,13 @@ clear error naming the filter ID.
 
 ## Resolved (kept for history)
 
+- **Opus files above 10 MiB were refused** — the size policy was an
+  opt-out allowlist and Opus (plus ZIP) had been forgotten, so a 12.8 MiB
+  `.opus` hit the eager refusal. The policy is now opt-IN: formats
+  declare `eagerLimit` only when they decode the whole stream up front
+  (gzip, zstd, LZMA, xz, bzip2, Brotli, LZ4, static PNG/WebP); every
+  other format, including Opus and ZIP, is unbounded by default with the
+  64 MiB lazy note. A registry test pins the opt-in set.
 - **Interlaced PNG future-pixel leak** — fixed by the PixelCanvas rework:
   painting composes strictly from completed scanlines (interlace-aware),
   no full-image `putImageData` remains.

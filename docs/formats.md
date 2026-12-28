@@ -149,8 +149,9 @@ object type named. The important boundaries:
 
 ## Size limits
 
-Formats that decode the whole stream up front refuse input above **10 MiB**.
-The lazy formats — FLAC, GIF, animated WebP, JPEG, MP3, AAC, MP4, MKV and 7z —
-have no size refusal because only the opened payload decodes; above
-**64 MiB** they show a dismissible note. A separate warning appears when
-decoded output exceeds **1 MiB**.
+Formats that decode the whole stream up front **opt into** a **10 MiB**
+refusal: gzip, zstd, LZMA, xz, bzip2, Brotli, LZ4, static PNG and static
+WebP. Everything else — Opus, ZIP, FLAC, GIF, APNG, animated WebP, JPEG,
+MP3, AAC, Vorbis, MP4, MKV and 7z — has no size refusal because only the
+opened payload decodes; above **64 MiB** those formats show a dismissible
+note. A separate warning appears when decoded output exceeds **1 MiB**.
