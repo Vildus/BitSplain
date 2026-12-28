@@ -1,5 +1,29 @@
 # Known issues & deferred work
 
+## AV1: staged build-out
+
+**Status:** S1 container metadata is landed (`a0ce06f`): `av1C`, the
+OBU walk, the full sequence header, MP4 `av01` and Matroska/WebM
+`V_AV1` sample labels, and the oracle corpus generator. The S2/S3
+keyframe decoder lives in `src/lib/av1/`: a literal
+frame-header parser, the multi-symbol arithmetic decoder with libaom
+ICDF CDFs, generated tables and inverse transforms, a 4×4-MI partition
+walk, all intra modes (including CFL and directional), DCT/ADST/
+FLIPADST/identity transforms, and a single-tile keyframe reconstructor.
+It is byte-exact against aomdec for all 10 frames of `av1-keyframe`
+and for the keyframe that starts `av1-inter`; the frame-header and
+entropy tests pin the literal syntax and a libaom C arithmetic trace.
+The decoder rejects inter, palette, filter-intra/edge filtering,
+CDEF, loop restoration, deblocking, segmentation, delta-Q, multi-tile,
+super-res, film grain and non-8-bit/non-4:2:0 inputs by name.
+
+**Next:** inter prediction (references/order hints/motion), then loop
+filter/CDEF/restoration, the lazy codec entry + store scopes, the
+Image/Modes/DCT/EC/Motion/Playback UI, sample/docs flip and the
+`av1.supported` switch. The keyframe decoder's transform and CDF
+tables are generated from the pinned libaom source; normal tests do
+not need it.
+
 ## Ogg Vorbis: staged build-out
 
 **Status:** Vorbis I decodes end to end in the browser, from native Ogg

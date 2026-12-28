@@ -91,6 +91,8 @@ describe('stepFields', () => {
         'mkvContainer',
         'avcHeader',
         'avc',
+        'av1Header',
+        'av1',
         'literal',
         'sequence',
       ]

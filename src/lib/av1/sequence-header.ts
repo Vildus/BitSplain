@@ -137,10 +137,6 @@ export function parseAv1SequenceHeader(
   }
   const flag = (name: string, describe: (v: number) => string): boolean =>
     read(name, 1, describe) === 1
-  const derived = (name: string, value: number | string, description: string): void => {
-    add(name, value, reader.position, reader.position, description)
-  }
-
   const seqProfile = read('seq_profile', 3, (v) => `AV1 sequence profile ${v}`)
   const stillPicture = flag('still_picture', (v) => (v ? 'still picture' : 'not a still picture'))
   const reducedStillPictureHeader = flag('reduced_still_picture_header', (v) =>
@@ -160,8 +156,7 @@ export function parseAv1SequenceHeader(
   const initialDisplayDelayMinusOne: number[] = []
 
   if (reducedStillPictureHeader) {
-    derived('seq_level_idx[0]', 0, 'reduced still-picture header implies level index 0')
-    seqLevelIdx.push(0)
+    seqLevelIdx.push(read('seq_level_idx[0]', 5, (v) => `operating point 0 level index ${v}`))
     seqTier.push(0)
     decoderModelPresentForOp.push(false)
     initialDisplayDelayPresentForOp.push(false)

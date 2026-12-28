@@ -58,7 +58,8 @@ src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
                   mp4 + avc, ogg + opus + vorbis, mp3, aac, flac, lzma, xz,
                   bzip2, gif, 7z, brotli, lz4, zip, deflate [shared], byte-filters,
-                  vp9 [profile 0, 8-bit 4:2:0] …)
+                  vp9 [profile 0, 8-bit 4:2:0], av1 [keyframe decoder;
+                  container/config core-safe, decoder + tables lazy-bound])
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
     model.ts      FileModel: the aggregated structural tree (blocks,
@@ -86,7 +87,8 @@ src/
     *Sidebar.vue  per-format sidebar (block/member tree)
 tests/
   unit/  components/  stores/  e2e/  helpers/corpus.ts
-scripts/  corpus + sample generators, table generators,
+scripts/  corpus + sample generators, table generators (AV1 CDFs,
+            inverse transforms, VP9 transforms), av1-entropy-oracle.c,
             check-lazy-chunks.mjs (the bundle-boundary audit)
 public/samples/  real committed files fetched over HTTP on demand
 ```
@@ -459,6 +461,27 @@ lives at a path negotiated per session (`h264-spec/`), not in the repo.
 
 Durable user-decided design choices a new stage must respect. When a new
 decision like these is made, append it here AND tell the user (§1.8).
+
+- **AV1 is its own model and its own arithmetic decoder:** the MI grid is
+  4×4 units, superblocks can be 128×128, and there are eight reference
+  slots and seven reference types — never reuse VP9's 8×8-MI model.
+  `config.ts`, `obu.ts` and `peek.ts` are the only core-safe pieces;
+  the decoder, CDF tables and UI belong behind the `lazy-codecs.ts`
+  boundary. CDFs are stored in libaom's ICDF representation (the last
+  real entry is zero, one extra slot is the adaptation count) and the
+  arithmetic decoder must preserve libaom's exact normalization and
+  update rate. Default CDFs, scan orders, quant tables, transform
+  tables and the inverse DCT/ADST/identity butterflies are GENERATED
+  from the pinned libaom source (`scripts/gen-av1-tables.py`,
+  `scripts/gen-av1-inv-transforms.py`), never hand-transcribed. The
+  first decoder stage is keyframe-only and verifies byte-exact against
+  aomdec over every frame of the generated keyframe corpus and the
+  keyframe that starts the inter corpus; inter prediction, palette,
+  filter-intra/edge filtering, CDEF, loop restoration, deblocking,
+  segmentation, delta-Q, multi-tile, super-res, film grain and
+  monochrome/high-bit-depth variants must be NAMED rejections, never
+  silent fallbacks. Full CDF traces are re-derived on demand for the
+  EC view rather than stored per step (the step-log diet).
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past
@@ -1618,6 +1641,21 @@ decision like these is made, append it here AND tell the user (§1.8).
   one) — map trace sections to frames accordingly, and never trust a
   comparison probe without re-checking its own oracle offsets (an
   offset bug once manufactured a whole phantom Cr mismatch).
+- **AV1's partition enum order is HORZ_A=4, HORZ_B=5, VERT_A=6,
+  VERT_B=7** — HORZ_B and VERT_A are NOT the numeric order the names
+  suggest. The boundary `partition_gather_*` CDFs are raw
+  `aom_read_cdf` reads (no adaptive update), so a wrong gathered CDF
+  desynchronizes every later symbol while the partition symbols
+  themselves still look plausible. Pin both the enum values and the
+  no-update behavior.
+- **AV1 chroma destination origins round DOWN for a one-MI block at
+  an odd MI coordinate** (`setup_pred_plane`): the 4×4 chroma block
+  for the pair of 4×4 luma blocks at columns 0 and 1 is written at
+  chroma x=0, not x=2. The entropy-context origin has the same
+  adjustment, but the prediction/reconstruction origin must apply it
+  independently — the inter fixture's keyframe exposed this as "luma
+  exact, chroma everywhere wrong".
+
 - **A flattened decoded-packet index is not a global packet position
   after a sparse seek.** The Opus panel looked up the open packet by
   indexing the flattened decoded-segment packets; once segments 0 and
