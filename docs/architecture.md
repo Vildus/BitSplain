@@ -66,16 +66,18 @@ auto returns to following.
 - Per-cursor-move work walks raw step objects, not Vue deep proxies. Large
   per-step structures are flattened once into typed arrays and cached
   (the CABAC timeline pattern).
-- Async opens (far AVC frames, VP8/VP9 state-chain walks) run chunked with a
-  visible progress state; a newer request supersedes an in-flight one.
+- Async opens (far AVC frames, VP8/VP9 state-chain walks, AV1 sample/chunk
+  loads) run chunked or token-guarded with a visible error/progress state;
+  a newer request supersedes an in-flight one.
 
 ## Lazy codec bundles
 
 The decoder core is not one startup download. A codec whose decoder and UI
-would dominate the bundle (Opus and VP9 today) is reached through
+would dominate the bundle (Opus, VP9 and AV1 today) is reached through
 `src/formats/lazy-codecs.ts`, whose dynamic imports make Vite emit separate
 chunks. The format's sidebar and panels are async components too, so the
-first Opus/VP9 open fetches the decoder and the visible view fetches its UI.
+first Opus/VP9/AV1 open fetches the decoder and the visible view fetches
+its UI.
 
 Three details make the split real rather than cosmetic:
 
@@ -84,15 +86,16 @@ Three details make the split real rather than cosmetic:
   lightweight metadata is separated from decoder tables (Opus `config.ts`,
   VP9 `names.ts`).
 - `vite.config.ts` consolidates each codec into exactly one decoder chunk
-  and one UI chunk (`opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`). The
-  core set is computed from the registry/store roots' static import graph,
-  so Rollup cannot absorb a shared module into a codec chunk. Panel-only
-  helpers go to `workbench-shared`; the tiny shared metadata (Opus's
-  `config.ts`, VP9's `names.ts`) rides in core, leaving each codec with
+  and one UI chunk (`opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`,
+  `av1-decoder`/`av1-ui`). The core set is computed from the
+  registry/store roots' static import graph, so Rollup cannot absorb a
+  shared module into a codec chunk. Panel-only helpers go to
+  `workbench-shared`; the tiny shared metadata (Opus's `config.ts`, VP9's
+  `names.ts`, AV1's core metadata) rides in core, leaving each codec with
   exactly two files.
 - `npm run check:chunks` builds with a manifest and sourcemaps, walks only
   static imports from the loader/workbench, and fails if a decoder or codec
-  UI module is in that startup graph, if either codec is not exactly one
+  UI module is in that startup graph, if a codec is not exactly one
   decoder + one UI chunk, or if those chunks lack their expected modules.
 
 `file-store` owns the async boundary: `loadBytes` accepts the registry's

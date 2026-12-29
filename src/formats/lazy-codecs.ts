@@ -15,11 +15,14 @@
  */
 export type OpusCodecModule = typeof import('@/lib/opus/opus-codec-entry')
 export type Vp9CodecModule = typeof import('@/lib/vp9/vp9-codec-entry')
+export type Av1CodecModule = typeof import('@/lib/av1/av1-codec-entry')
 
 let opusModule: OpusCodecModule | null = null
 let opusPromise: Promise<OpusCodecModule> | null = null
 let vp9Module: Vp9CodecModule | null = null
 let vp9Promise: Promise<Vp9CodecModule> | null = null
+let av1Module: Av1CodecModule | null = null
+let av1Promise: Promise<Av1CodecModule> | null = null
 
 /** Fetch (once) and return the Opus decoder chunk. */
 export function loadOpusCodec(): Promise<OpusCodecModule> {
@@ -49,4 +52,19 @@ export function loadVp9Codec(): Promise<Vp9CodecModule> {
 /** The already-fetched VP9 module, or null before the first load. */
 export function loadedVp9Codec(): Vp9CodecModule | null {
   return vp9Module
+}
+
+/** Fetch (once) and return the AV1 decoder chunk. */
+export function loadAv1Codec(): Promise<Av1CodecModule> {
+  if (av1Module) return Promise.resolve(av1Module)
+  av1Promise ??= import('@/lib/av1/av1-codec-entry').then((module) => {
+    av1Module = module
+    return module
+  })
+  return av1Promise
+}
+
+/** The already-fetched AV1 module, or null before the first load. */
+export function loadedAv1Codec(): Av1CodecModule | null {
+  return av1Module
 }

@@ -72,6 +72,9 @@ function isVideoActive(i: number, t: MkvTrack): boolean {
   if (t.codecId === 'V_VP9') {
     return fileStore.activeVideoKind === 'vp9' && fileStore.activeVp9VideoTrack?.index === i
   }
+  if (t.codecId === 'V_AV1') {
+    return fileStore.activeVideoKind === 'av1' && fileStore.activeAv1VideoTrack?.index === i
+  }
   return fileStore.activeVideoKind === 'avc' && fileStore.activeAvcVideoTrack?.index === i
 }
 /** Click behavior per track kind: a supported VIDEO track selects
@@ -142,6 +145,9 @@ async function selectTrack(i: number): Promise<void> {
   } else if (t.codecId === 'V_VP9') {
     // The VP9 video scope (profile 0).
     fileStore.selectVp9Track(i)
+  } else if (t.codecId === 'V_AV1') {
+    // The AV1 keyframe scope (inter frames are named rejections).
+    fileStore.selectAv1Track(i)
   } else {
     fileStore.selectAvcTrack(i)
   }
@@ -164,6 +170,11 @@ async function openSample(index: number): Promise<void> {
     if (ok) timeline.goTo(fileStore.activeVp9SampleModel?.stepStart ?? 0)
     return
   }
+  if (fileStore.activeVideoKind === 'av1') {
+    const ok = await fileStore.openAv1SampleAt(index)
+    if (ok) timeline.goTo(0)
+    return
+  }
   fileStore.openAvcSampleAt(index)
   // Jump to the sample's first step — only if the open succeeded
   // (a failure keeps the timeline where it is; the error banner says why).
@@ -179,19 +190,23 @@ const videoSamples = computed<MkvSample[]>(() => {
   if (fileStore.activeVideoKind === 'vp9') {
     return (fileStore.activeVp9VideoTrack?.track.samples as MkvSample[] | undefined) ?? []
   }
+  if (fileStore.activeVideoKind === 'av1') {
+    return (fileStore.activeAv1VideoTrack?.track.samples as MkvSample[] | undefined) ?? []
+  }
   return (fileStore.activeAvcVideoTrack?.track.samples as MkvSample[] | undefined) ?? []
 })
 /** The active sample's index, of the active kind. */
 const activeSampleIndex = computed(() => {
   if (fileStore.activeVideoKind === 'vp8') return fileStore.activeVp8SampleIndex
   if (fileStore.activeVideoKind === 'vp9') return fileStore.activeVp9SampleIndex
+  if (fileStore.activeVideoKind === 'av1') return fileStore.activeAv1SampleIndex
   return fileStore.activeAvcSampleIndex
 })
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 const referenceOnlyCount = computed(
   () =>
     videoSamples.value.filter(
-      (s) => s.vp8ShowFrame === false || s.vp9ShowFrame === false,
+      (s) => s.vp8ShowFrame === false || s.vp9ShowFrame === false || s.av1ShowFrame === false,
     ).length,
 )
 
@@ -204,20 +219,36 @@ function fmtTime(ms: number): string {
  *  reference-only. */
 function sampleTitle(s: MkvSample): string {
   const kind = fileStore.activeVideoKind
-  const codec = kind === 'vp8' ? 'VP8' : kind === 'vp9' ? 'VP9' : 'AVC'
+  const codec = kind === 'vp8' ? 'VP8' : kind === 'vp9' ? 'VP9' : kind === 'av1' ? 'AV1' : 'AVC'
   const hidden =
-    s.vp8ShowFrame === false || s.vp9ShowFrame === false
+    s.vp8ShowFrame === false || s.vp9ShowFrame === false || s.av1ShowFrame === false
       ? ' · reference-only (never displayed)'
       : s.vp9ShowExisting
         ? ` · shows reference slot ${s.vp9ShowExistingIndex} (show_existing_frame)`
-        : ''
-  return `sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${
-    s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'
-  }${keyframeNote(s)}${hidden}; click to open its ${codec} decode`
+        : s.av1ShowExisting
+          ? ` · shows reference slot ${s.av1ShowExistingIndex} (show_existing_frame)`
+          : ''
+  const kindLabel = s.av1ShowExisting
+    ? `AV1 show_existing_frame (reference slot ${s.av1ShowExistingIndex})`
+    : s.av1FrameType
+      ? `AV1 ${s.av1FrameType === 'key' ? 'key frame' : s.av1FrameType === 'intra-only' ? 'intra-only frame' : s.av1FrameType === 'switch' ? 'switch frame' : 'inter frame'}`
+      : s.sliceKind
+        ? SLICE_KIND_LABELS[s.sliceKind]
+        : 'an inter-coded sample'
+  return `sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${kindLabel}${keyframeNote(s)}${hidden}; click to open its ${codec} decode`
 }
 
 /** The keyframe commentary for a sample row's tooltip. */
-function keyframeNote(s: { idr: boolean; sync: boolean }): string {
+function keyframeNote(s: MkvSample): string {
+  if (s.av1FrameType) {
+    if (s.av1FrameType === 'key') {
+      return s.sync
+        ? ' · a keyframe SimpleBlock — an AV1 key frame, a clean random-access point'
+        : ' · an AV1 key frame not marked keyframe by the muxer'
+    }
+    if (s.sync) return ' · marked keyframe by the muxer, but the AV1 frame header is not a key frame'
+    return ''
+  }
   if (s.idr && s.sync) return ' · a keyframe SimpleBlock — an IDR, a clean random-access point'
   if (s.idr) return ' · an IDR not marked keyframe by the muxer'
   if (s.sync) return ' · marked keyframe by the muxer, but the bitstream slice is not an IDR'
@@ -234,6 +265,20 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
 }
 /** "5 I · 1471 P · 595 B" for the header line. */
 const kindSummary = computed(() => {
+  if (fileStore.activeVideoKind === 'av1') {
+    const counts = new Map<string, number>()
+    for (const s of videoSamples.value) {
+      const k = s.av1ShowExisting
+        ? 'show existing'
+        : s.av1FrameType === 'key'
+          ? 'key'
+          : s.av1FrameType === 'intra-only'
+            ? 'intra'
+            : 'inter'
+      counts.set(k, (counts.get(k) ?? 0) + 1)
+    }
+    return [...counts].map(([k, n]) => `${n.toLocaleString()} ${k}`).join(' · ')
+  }
   const counts = new Map<AvcSliceKind, number>()
   let unknown = 0
   for (const s of videoSamples.value) {
@@ -251,7 +296,7 @@ const kindSummary = computed(() => {
 
 /** The open/container error: the STORE's ref carries errors set after
  *  the model loaded; the model's own field carries parse-time errors. */
-const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ?? null)
+const openError = computed(() => fileStore.av1OpenError ?? fileStore.avcOpenError ?? model.value?.error ?? null)
 </script>
 
 <template>
@@ -354,7 +399,9 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
                 class="mr-0.5 inline-block w-3 text-center text-amber-400"
                 :class="s.index === activeSampleIndex ? '' : 'opacity-0'"
               >▸</span>{{ s.index + 1 }}
-              <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
+              <span v-if="s.av1ShowExisting" class="text-slate-300">· shows ref {{ s.av1ShowExistingIndex }}</span>
+              <span v-else-if="s.av1FrameType" class="text-slate-300">· {{ s.av1FrameType === 'key' ? 'key' : s.av1FrameType === 'intra-only' ? 'intra' : 'inter' }}</span>
+              <span v-else-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
               <span v-else-if="s.sync" class="text-sky-400">· I</span>
               <span v-else class="text-slate-500">· inter</span>
               · {{ fmtTime(s.timeStart) }}s ·

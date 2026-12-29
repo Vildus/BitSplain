@@ -76,4 +76,33 @@ describe('AV1 keyframe decoder', () => {
       expect(stepFields(step).length).toBeGreaterThan(0)
     }
   })
+
+  it('rejects unsupported profiles, scalability and HDR/BT.2020 color by name', () => {
+    const bytes = corpus('av1-keyframe.webm')
+    const model = decodeMkv(bytes, 'av1-keyframe.webm')
+    const track = model.tracks.find((t) => t.codecId === 'V_AV1')!
+    const sample = track.samples[0]!
+    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
+    const frame = obus.find((o) => o.type === AV1_OBU.FRAME)!
+    const base = findAv1SequenceHeader(bytes, track.av1C!.configObusStart, track.av1C!.configObusEnd)!.header
+    const attempt = (seq: typeof base) => () =>
+      decodeAv1IntraFrame(bytes, frame.payloadStart, frame.payloadEnd, seq)
+
+    expect(attempt({ ...base, seqProfile: 1 })).toThrow(/profile 1/)
+    expect(
+      attempt({ ...base, operatingPointsCount: 2, operatingPointIdc: [0, 1] }),
+    ).toThrow(/operating points/)
+    expect(
+      attempt({ ...base, color: { ...base.color, colorPrimaries: 9 } }),
+    ).toThrow(/HDR \/ BT\.2020/)
+    expect(
+      attempt({ ...base, color: { ...base.color, transferCharacteristics: 16 } }),
+    ).toThrow(/HDR \/ BT\.2020/)
+    expect(
+      attempt({ ...base, color: { ...base.color, bitDepth: 10, highBitDepth: true } }),
+    ).toThrow(/8-bit 4:2:0/)
+    expect(
+      attempt({ ...base, color: { ...base.color, monoChrome: true } }),
+    ).toThrow(/8-bit 4:2:0/)
+  })
 })

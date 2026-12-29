@@ -13,6 +13,7 @@
  * decode-time context that is not on the step.
  */
 import { runDigits } from './bzip2/mtf'
+import { av1SymbolFieldName } from './av1/field-names'
 import { DISTANCE_MAP } from './webp/constants'
 import { K_ZIGZAG } from './webp/vp8/tokens'
 import type { DecodeStep } from './steps'
@@ -173,7 +174,7 @@ export function stepDescription(step: DecodeStep): string {
     case 'av1:frame-header':
       return step.description ?? `${step.field}: ${step.value}`
     case 'av1:symbol':
-      return `AV1 symbol field ${step.field}: value ${step.value} (context ${step.context}, probability ${step.cdf}, range ${step.range})`
+      return `AV1 ${av1SymbolFieldName(step.field)} = ${step.value} (context ${step.context}, probability ${step.cdf}, range ${step.range})`
     case 'av1:partition':
       return `AV1 partition ${step.partition} at MI (${step.miRow},${step.miCol}) of bsize ${step.bsize} (context ${step.context})`
     case 'av1:block': {
@@ -198,7 +199,7 @@ export function stepDescription(step: DecodeStep): string {
     case 'av1:tile':
       return step.description ?? `AV1 tile (${step.tileRow},${step.tileCol}) MI rows ${step.miRowStart}–${step.miRowEnd}, columns ${step.miColStart}–${step.miColEnd}`
     case 'av1:row':
-      return step.description ?? `AV1 superblock row ${step.miRow >> 5} reconstructed`
+      return step.description ?? `AV1 superblock row ${step.miRow >> (step.sbSize === 128 ? 5 : 4)} reconstructed`
     case 'av1:show-existing':
       return step.description ?? `AV1 show-existing-frame: display reference slot ${step.slot}`
     case 'jpeg:eob-run':

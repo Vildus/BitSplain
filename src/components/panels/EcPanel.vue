@@ -15,6 +15,7 @@ import { useFileStore } from '@/stores/file-store'
 // their own chunks; the dispatcher itself stays in the core bundle.
 const OpusEcPanel = lazyPanel(() => import('@/components/panels/OpusEcPanel.vue'))
 const Vp9EcPanel = lazyPanel(() => import('@/components/panels/Vp9EcPanel.vue'))
+const Av1EcPanel = lazyPanel(() => import('@/components/panels/Av1EcPanel.vue'))
 
 const fileStore = useFileStore()
 
@@ -25,11 +26,13 @@ const lzmaFamily = computed(() => {
 
 const vp8 = computed(() => fileStore.isLossyWebp || fileStore.vp8SampleOk)
 const vp9 = computed(() => fileStore.vp9SampleOk)
+const av1 = computed(() => fileStore.av1SampleOk)
 </script>
 
 <template>
   <LzmaEcPanel v-if="lzmaFamily" />
   <Vp9EcPanel v-else-if="vp9" />
+  <Av1EcPanel v-else-if="av1" />
   <Vp8EcPanel v-else-if="vp8" />
   <OpusEcPanel v-else />
 </template>

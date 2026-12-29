@@ -11,6 +11,7 @@ import { av1InverseTransformAdd } from './inverse-transform'
 import { markAv1Decoded, predictAv1Intra, type Av1Plane } from './intra-predict'
 import { Av1ArithmeticDecoder } from './entropy'
 import { av1ReadSymbol, makeAv1FrameCdf, type Av1FrameCdf, type Cdf } from './decoder-cdf'
+import { av1SymbolFieldId } from './field-names'
 import { parseAv1FrameHeader, type Av1FrameHeader } from './frame-header'
 import type { Av1SequenceHeader } from './sequence-header'
 import {
@@ -111,6 +112,13 @@ const PLANE_TYPE_UV = 1
 export interface Av1BlockInfo {
   miRow: number
   miCol: number
+  /** Pixel geometry (luma plane) for the Image tab's hit-testing. */
+  x: number
+  y: number
+  width: number
+  height: number
+  /** Index of this block's av1:block step in the sample timeline. */
+  stepIndex: number
   bsize: number
   mode: number
   uvMode: number
@@ -132,7 +140,6 @@ export interface Av1IntraFrame {
   v: Uint8Array
   header: Av1FrameHeader
   steps: DecodeStep[]
-  fieldNames: string[]
   blocks: Av1BlockInfo[]
 }
 
@@ -210,12 +217,7 @@ function readGatheredSymbol(
 ): number {
   const beforeTell = sink.decoder.tell()
   const value = sink.decoder.decodeCdf(cdf, 2)
-  let fieldId = sink.fieldIds.get(field)
-  if (fieldId === undefined) {
-    fieldId = sink.fieldNames.length
-    sink.fieldNames.push(field)
-    sink.fieldIds.set(field, fieldId)
-  }
+  const fieldId = av1SymbolFieldId(field)
   const startBit = sink.tileStartByte * 8 + Math.max(0, Math.floor(beforeTell))
   const endBit = Math.max(startBit + 1, sink.tileStartByte * 8 + Math.ceil(sink.decoder.tell()))
   sink.steps.push({
@@ -303,7 +305,6 @@ interface TileDecoder {
   cdf: Av1FrameCdf
   sink: Parameters<typeof av1ReadSymbol>[0]
   steps: DecodeStep[]
-  fieldNames: string[]
   blocks: Av1BlockInfo[]
   miRows: number
   miCols: number
@@ -715,6 +716,9 @@ function readIntraBlockMode(tile: TileDecoder, bsize: number, miRow: number, miC
   updateTxfmContexts(tile, txSize, bsize, miRow, miCol)
   return {
     miRow, miCol, bsize, mode, uvMode, angleY, angleUv, skip, txSize,
+    x: miCol * 4, y: miRow * 4,
+    width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
+    stepIndex: 0,
     paletteY: 0, paletteUv: 0, cflAlphaIdx, cflSigns,
   }
 }
@@ -729,6 +733,7 @@ function av1BlockHeight(bsize: number): number {
 
 function decodeLeafBlock(tile: TileDecoder, bsize: number, miRow: number, miCol: number): void {
   const block = readIntraBlockMode(tile, bsize, miRow, miCol)
+  block.stepIndex = tile.steps.length
   const blockIndex = tile.blocks.length
   tile.blocks.push(block)
   tile.sink.blockIndex = blockIndex
@@ -1008,9 +1013,13 @@ export function decodeAv1IntraFrame(
 ): Av1IntraFrame {
   const parsed = parseAv1FrameHeader(bytes, payloadStart, payloadEnd, seq)
   const header = parsed.header
-  if (header.showExistingFrame) throw new Error('show_existing_frame is not a coded frame')
+  if (header.showExistingFrame) {
+    throw new Error('AV1 show_existing_frame is not a coded frame (named rejection)')
+  }
   if (header.frameType !== 'key' && header.frameType !== 'intra-only') {
-    throw new Error(`AV1 frame type ${header.frameType} is not an intra frame`)
+    throw new Error(
+      `AV1 frame type ${header.frameType} is not an intra frame (named rejection: inter decoding is not implemented yet)`,
+    )
   }
   if (header.filmGrainApply) throw new Error('AV1 film grain is not implemented (named rejection)')
   if (header.tileInfo.tileCols !== 1 || header.tileInfo.tileRows !== 1) {
@@ -1048,6 +1057,20 @@ export function decodeAv1IntraFrame(
   if (seq.enableFilterIntra || seq.enableIntraEdgeFilter) {
     throw new Error('AV1 filter-intra / intra-edge filtering is not implemented yet (named rejection)')
   }
+  if (seq.seqProfile !== 0) {
+    throw new Error(`AV1 profile ${seq.seqProfile} is not implemented yet (named rejection: profile 0 only)`)
+  }
+  if (seq.operatingPointsCount !== 1 || (seq.operatingPointIdc[0] ?? 0) !== 0) {
+    throw new Error('AV1 scalability / multiple operating points are not implemented yet (named rejection)')
+  }
+  if (
+    seq.color.colorPrimaries === 9 ||
+    seq.color.transferCharacteristics === 16 ||
+    seq.color.transferCharacteristics === 18 ||
+    seq.color.matrixCoefficients === 9
+  ) {
+    throw new Error('AV1 HDR / BT.2020 color is not implemented yet (named rejection)')
+  }
   if (seq.color.bitDepth !== 8 || seq.color.monoChrome || seq.color.subsamplingX !== 1 || seq.color.subsamplingY !== 1) {
     throw new Error('AV1 decoder currently requires 8-bit 4:2:0 color (named rejection)')
   }
@@ -1068,18 +1091,16 @@ export function decodeAv1IntraFrame(
   }
   const decoder = new Av1ArithmeticDecoder(bytes, tileStart, tileEnd)
   const steps: DecodeStep[] = [...parsed.steps]
-  const fieldNames: string[] = []
-  const fieldIds = new Map<string, number>()
   const cdf = makeAv1FrameCdf(header.quant.baseQIdx)
   const miRows = 2 * ((height + 7) >> 3)
   const miCols = 2 * ((width + 7) >> 3)
   const tile: TileDecoder = {
     bytes, header, seq, cdf,
     sink: {
-      steps, fieldNames, fieldIds, decoder, tileStartByte: tileStart, tileEndByte: tileEnd,
+      steps, decoder, tileStartByte: tileStart, tileEndByte: tileEnd,
       tileIndex: 0, blockIndex: 0, disableCdfUpdate: header.disableCdfUpdate,
     },
-    steps, fieldNames, blocks: [], miRows, miCols,
+    steps, blocks: [], miRows, miCols,
     miGrid: new Array(miRows * miCols).fill(null),
     y: makePlane(yDim.width, yDim.height),
     u: makePlane(uDim.width, uDim.height),
@@ -1105,6 +1126,7 @@ export function decodeAv1IntraFrame(
     steps.push({
       type: 'av1:row', category: 'av1',
       bitStart: tileStart * 8, bitEnd: tileEnd * 8, miRow,
+      sbSize: seq.use128x128Superblock ? 128 : 64,
     })
   }
   const crop = (plane: Av1Plane): Uint8Array => {
@@ -1117,6 +1139,6 @@ export function decodeAv1IntraFrame(
   return {
     width, height,
     y: crop(tile.y), u: crop(tile.u), v: crop(tile.v),
-    header, steps, fieldNames, blocks: tile.blocks,
+    header, steps, blocks: tile.blocks,
   }
 }

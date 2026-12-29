@@ -373,8 +373,8 @@ The rules that were violated and must not be again:
 
 ### 5.1 Lazy codec chunks — the bundle boundary
 
-A codec whose decoder + UI would dominate the bundle (Opus and VP9 are
-the pilots; AV1 and JPEG XL are the reason) lives behind a dynamic
+A codec whose decoder + UI would dominate the bundle (Opus, VP9 and
+AV1 are the pilots; JPEG XL is the reason) lives behind a dynamic
 `import()` and is downloaded only when its format/track/tab opens.
 `manualChunks` alone is NOT enough: a static import anywhere in the
 core graph still forces the browser to fetch the "separate" file at
@@ -406,18 +406,23 @@ startup. The rules:
   initial bundle free of the 53 KB VP9 constants module.
 - **One decoder file + one UI file per codec.** `vite.config.ts` uses
   `manualChunks` only to CONSOLIDATE the lazy modules:
-  `opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`. The core set is
-  computed from the registry/store roots' STATIC import graph
-  (`getModuleInfo`), so a shared module cannot be absorbed into a
-  codec chunk; Workbench-only panel helpers go to `workbench-shared`.
-  The tiny shared metadata (Opus's `config.ts`, VP9's `names.ts`) rides
-  in core so each codec is exactly two files. VP9's
+  `opus-decoder`/`opus-ui`, `vp9-decoder`/`vp9-ui`,
+  `av1-decoder`/`av1-ui`. The core set is computed from the
+  registry/store roots' STATIC import graph (`getModuleInfo`), so a
+  shared module cannot be absorbed into a codec chunk;
+  Workbench-only panel helpers go to `workbench-shared`. The tiny
+  shared metadata (Opus's `config.ts`, VP9's `names.ts`, AV1's
+  `config.ts`/`obu.ts`/`peek.ts`/`sequence-header.ts`/`field-names.ts`)
+  rides in core so each codec is exactly two files; AV1's
+  `display.ts` (YUV→RGBA) is a UI-chunk helper, not decoder work. VP9's
   `peek.ts`/`superframe.ts` stay core because the MKV parser needs
   them at container-decode time.
 - **Track opens that may need a codec are async and token-guarded.**
   `openMkvAudioTrack`/`openMp4AudioTrack` await the Opus chunk; VP9
-  sample opens and `decodeVp9FrameAt` await the VP9 chunk. A stale
-  load/open checks `audioTrackOpenToken` before touching the scope.
+  sample opens and `decodeVp9FrameAt` await the VP9 chunk; AV1 sample
+  opens await the AV1 chunk. A stale load/open checks
+  `audioTrackOpenToken` (and, for AV1, `av1DecodeToken` plus the
+  loaded-bytes identity) before touching the scope.
 - **`npm run check:chunks` is the proof.** It builds with a manifest +
   sourcemaps, walks STATIC imports from the loader/workbench, and fails
   if a decoder or codec UI module appears there, if a codec's modules
@@ -465,9 +470,11 @@ decision like these is made, append it here AND tell the user (§1.8).
 - **AV1 is its own model and its own arithmetic decoder:** the MI grid is
   4×4 units, superblocks can be 128×128, and there are eight reference
   slots and seven reference types — never reuse VP9's 8×8-MI model.
-  `config.ts`, `obu.ts` and `peek.ts` are the only core-safe pieces;
-  the decoder, CDF tables and UI belong behind the `lazy-codecs.ts`
-  boundary. CDFs are stored in libaom's ICDF representation (the last
+  `config.ts`, `obu.ts`, `peek.ts`, `sequence-header.ts` (container
+  metadata) and `field-names.ts` (the step log's display vocabulary)
+  are core-safe; the decoder, CDF tables and UI live behind the
+  `lazy-codecs.ts` boundary. CDFs are stored in libaom's ICDF
+  representation (the last
   real entry is zero, one extra slot is the adaptation count) and the
   arithmetic decoder must preserve libaom's exact normalization and
   update rate. Default CDFs, scan orders, quant tables, transform
@@ -482,6 +489,27 @@ decision like these is made, append it here AND tell the user (§1.8).
   monochrome/high-bit-depth variants must be NAMED rejections, never
   silent fallbacks. Full CDF traces are re-derived on demand for the
   EC view rather than stored per step (the step-log diet).
+  The UI stage is a KEYFRAME PREVIEW, not an inter decoder: an
+  `av1-codec-entry.ts` builds an `Av1VideoSampleModel` (tight visible
+  Y/U/V planes, sequence color metadata, blocks with pixel geometry +
+  mode-step indices, steps) and `openAv1SampleAt` loads the chunk
+  lazily. The UI chunk's `display.ts` converts those planes to RGBA
+  (cached per model) — presentation never rides in the decoder.
+  replaces the container timeline, and fails inter/unsupported samples
+  with the decoder's named error in the sidebar. MP4 and MKV
+  sidebars share the AV1 track/sample selection, the global
+  `ScopeTrail` pops the scope, and `av1:symbol` steps carry a stable
+  index into the core `AV1_SYMBOL_FIELDS` table (never per-sample
+  numeric field ids, and never a decoder-chunk import from the step
+  inspector). The Image tab is the single-image template: final
+  YUV→RGB by default (matrix/range from the sequence header, honestly
+  labelled), raw Y/Cb/Cr views at their real resolution, a
+  right-aligned switcher, superblock-row reveal, raw-sample hover and
+  pixel-click jumps to the block's mode step. Blocks & Codes lists the
+  leaf coding blocks; EC shows the selected symbol's context/
+  probability/range and its neighbours. The track chip says
+  "keyframe decode preview" so a clickable AV1 row never claims inter
+  support.
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past

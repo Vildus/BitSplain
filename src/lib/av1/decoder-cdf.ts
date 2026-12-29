@@ -33,6 +33,7 @@ import {
 } from './tables'
 import { Av1ArithmeticDecoder, av1SymbolProbability, av1UpdateCdf } from './entropy'
 import type { DecodeStep } from '../steps'
+import { av1SymbolFieldId } from './field-names'
 
 export type Cdf = Uint16Array
 export type CdfRow = Cdf[]
@@ -102,8 +103,6 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
 
 export interface Av1SymbolSink {
   steps: DecodeStep[]
-  fieldNames: string[]
-  fieldIds: Map<string, number>
   decoder: Av1ArithmeticDecoder
   tileStartByte: number
   tileEndByte: number
@@ -127,12 +126,7 @@ export function av1ReadSymbol(
   const count = cdf[nsyms] ?? 0
   const value = sink.decoder.decodeCdf(cdf, nsyms)
   const selected = av1SymbolProbability(cdf, value)
-  let fieldId = sink.fieldIds.get(field)
-  if (fieldId === undefined) {
-    fieldId = sink.fieldNames.length
-    sink.fieldNames.push(field)
-    sink.fieldIds.set(field, fieldId)
-  }
+  const fieldId = av1SymbolFieldId(field)
   const afterTell = sink.decoder.tell()
   const startBit = sink.tileStartByte * 8 + Math.max(0, Math.floor(beforeTell))
   const endBit = Math.max(startBit + 1, sink.tileStartByte * 8 + Math.ceil(afterTell))

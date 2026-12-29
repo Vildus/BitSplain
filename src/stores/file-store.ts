@@ -25,6 +25,8 @@ import { flacStreamFromTrack, mkvAacModel, mkvFlacModel, mkvVorbisModel, type Mk
 import {
   loadOpusCodec,
   loadedOpusCodec,
+  loadAv1Codec,
+  loadedAv1Codec,
   loadVp9Codec,
   loadedVp9Codec,
 } from '@/formats/lazy-codecs'
@@ -228,7 +230,7 @@ export const useFileStore = defineStore('file', () => {
   /** Which kind of video track the sample section reads: the AVC,
    *  VP8 or VP9 list (a mixed container can have all three; the
    *  sidebar's track clicks move it). Null = the derived default. */
-  const videoKindOverride = ref<'avc' | 'vp8' | 'vp9' | null>(null)
+  const videoKindOverride = ref<'avc' | 'vp8' | 'vp9' | 'av1' | null>(null)
 
   // ---- The VP9 video scope (profile 0, 8-bit 4:2:0). Same lazy
   //      state-walk shape as VP8, with its own prefixed state. ----
@@ -264,6 +266,36 @@ export const useFileStore = defineStore('file', () => {
     vp9MemberPin.value = null
   })
   const activeVp9TrackIndex = ref(0)
+
+  // ---- The AV1 video scope (keyframe stage). The decoder is lazy;
+  //      the container track/sample metadata is already parsed. ----
+  const activeAv1Sample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
+  const activeAv1SampleModel =
+    shallowRef<import('@/lib/av1/model').Av1VideoSampleModel | null>(null)
+  const activeAv1SampleIndex = ref(-1)
+  /** Position in the filtered AV1 track list (its `.index` is the
+   *  container track index the sidebar row carries). */
+  const activeAv1TrackIndex = ref(0)
+  /** A failed open is a real ref so the sidebar can show it (the
+   *  shallow-model mutation lesson). */
+  const av1OpenError = ref<string | null>(null)
+  let av1DecodeToken = 0
+
+  function clearAv1Sample(): void {
+    activeAv1Sample.value = null
+    activeAv1SampleModel.value = null
+    activeAv1SampleIndex.value = -1
+    // A stale AV1 error must not outlive the scope it described (the
+    // other video opens call this too).
+    av1OpenError.value = null
+  }
+
+  /** Clear the scope AND invalidate an in-flight open, so a slow AV1
+   *  chunk cannot land after the user chose another codec/track. */
+  function cancelAv1Sample(): void {
+    av1DecodeToken++
+    clearAv1Sample()
+  }
 
   /** 7z only: the currently decoded folder (null = none yet). */
   const activeSevenzFolder = ref<SevenzFolderModel | null>(null)
@@ -506,6 +538,7 @@ export const useFileStore = defineStore('file', () => {
         }
         return activeFlacSegment.value ? [...m.steps, ...activeFlacSegment.value.steps] : m.steps
       }
+      if (activeAv1Sample.value) return activeAv1Sample.value
       return activeAvcSample.value ?? m.steps
     }
     if (m.kind === 'mkv') {
@@ -514,6 +547,7 @@ export const useFileStore = defineStore('file', () => {
       // walk replaces them too (the opus segment scope, or the flac
       // segment — the track scope presents as its format).
       if (activeAvcSample.value) return activeAvcSample.value
+      if (activeAv1Sample.value) return activeAv1Sample.value
       if (activeVp8Sample.value) return activeVp8Sample.value
       if (activeVp9Sample.value) return activeVp9Sample.value
       if (activeMediaTrackScope.value) {
@@ -711,11 +745,13 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    clearAv1Sample()
     activeVp9TrackIndex.value = 0
     vp9StateCache.clear()
     vp9DecodeToken++
-    vp9DecodeProgress.value = null
     vp9RefView.value = null
+    activeAv1TrackIndex.value = 0
+    av1DecodeToken++
     videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
     // would decode the new bytes against the old container's state
@@ -1271,6 +1307,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9RefView.value = null
     videoKindOverride.value = 'avc'
     // The sample list is the ACTIVE track's: a track switch that
@@ -1503,6 +1540,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9RefView.value = null
     activeVp8Sample.value = null
     activeVp8SampleModel.value = null
@@ -1531,6 +1569,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9RefView.value = null
     activeAvcSample.value = null
     activeAvcFrame.value = null
@@ -1574,6 +1613,7 @@ export const useFileStore = defineStore('file', () => {
     avcPlayFrame.value = -1
     closeVp8Sample()
     closeVp9Sample()
+    cancelAv1Sample()
     activeMkvAudioTrackIndex.value = trackIndex
     // A different track's codec machinery must not leak into this
     // scope: the stream decode is bound to ONE container.
@@ -1664,6 +1704,7 @@ export const useFileStore = defineStore('file', () => {
     avcPlayPlaying.value = false
     avcPlayFrame.value = -1
     closeVp8Sample()
+    cancelAv1Sample()
     activeFlacSegment.value = null
     activeMp3Segment.value = null
     activeAacSegment.value = null
@@ -1890,6 +1931,7 @@ export const useFileStore = defineStore('file', () => {
       activeVp9Sample.value = null
       activeVp9SampleModel.value = null
       activeVp9SampleIndex.value = -1
+      cancelAv1Sample()
       vp9RefView.value = null
       avcOpenError.value = null
     } catch (error) {
@@ -2121,6 +2163,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9StateCache.clear()
     vp9DecodeToken++
     vp9DecodeProgress.value = null
@@ -2131,6 +2174,7 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9RefView.value = null
     vp9DecodeProgress.value = null
     avcOpenError.value = error instanceof Error ? error.message : String(error)
@@ -2155,6 +2199,7 @@ export const useFileStore = defineStore('file', () => {
       activeVp9Sample.value = null
       activeVp9SampleModel.value = null
       activeVp9SampleIndex.value = -1
+      cancelAv1Sample()
       vp9RefView.value = null
       vp9StateCache.clear()
       vp9DecodeToken++
@@ -2276,7 +2321,122 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    cancelAv1Sample()
     vp9StateCache.clear()
+  }
+
+  // ---- The AV1 video scope (keyframe stage; inter frames and the
+  //      remaining tools are named rejections in the decoder). ----
+
+  /** AV1 video tracks in either container. The codec registry's
+   *  keyframe-preview note is what makes the rows clickable; the
+   *  decoder itself rejects inter samples visibly. */
+  const av1VideoTracks = computed(() => {
+    const m = model.value
+    if (m?.kind === 'mp4') {
+      return m.tracks
+        .map((track, index) => ({ track, index, container: m }))
+        .filter(({ track }) => track.handler === 'vide' && track.sampleType === 'av01')
+    }
+    if (m?.kind === 'mkv') {
+      return m.tracks
+        .map((track, index) => ({ track, index, container: m }))
+        .filter(({ track }) => track.trackType === 'video' && track.codecId === 'V_AV1')
+    }
+    return []
+  })
+  const activeAv1VideoTrack = computed(() => {
+    const tracks = av1VideoTracks.value
+    if (tracks.length === 0) return null
+    return tracks[Math.min(activeAv1TrackIndex.value, tracks.length - 1)]!
+  })
+  const av1TrackPresent = computed(() => av1VideoTracks.value.length > 0)
+  const av1SampleOk = computed(() => activeAv1SampleIndex.value >= 0)
+
+  function closeOtherVideoForAv1(): void {
+    activeVp8Sample.value = null
+    activeVp8SampleModel.value = null
+    activeVp8SampleIndex.value = -1
+    vp8RefView.value = null
+    activeVp9Sample.value = null
+    activeVp9SampleModel.value = null
+    activeVp9SampleIndex.value = -1
+    clearAv1Sample()
+    vp9RefView.value = null
+    activeAvcSample.value = null
+    activeAvcFrame.value = null
+    activeAvcSampleIndex.value = -1
+    avcRefView.value = null
+    avcOpenError.value = null
+    avcPlayPlaying.value = false
+    avcPlayFrame.value = -1
+  }
+
+  /** Select an AV1 track by its CONTAINER track index (the sidebar
+   *  row); the filtered-list position is what the samples use. */
+  function selectAv1Track(trackIndex: number): void {
+    const pos = av1VideoTracks.value.findIndex((e) => e.index === trackIndex)
+    if (pos < 0) return
+    videoKindOverride.value = 'av1'
+    closeMkvAudioTrack()
+    closeOtherVideoForAv1()
+    av1DecodeToken++
+    activeAv1TrackIndex.value = pos
+  }
+
+  function closeAv1Sample(): void {
+    av1DecodeToken++
+    clearAv1Sample()
+    av1OpenError.value = null
+  }
+
+  /** Open one AV1 sample. The decoder chunk loads on the first open;
+   *  the generation token makes a late load a no-op if the user moved
+   *  to another file/track. Keyframes open; inter/other unsupported
+   *  samples fail VISIBLY (the error is the decoder's named one). */
+  async function openAv1SampleAt(
+    sampleIndex: number,
+    trackIndex = activeAv1TrackIndex.value,
+  ): Promise<boolean> {
+    const raw = bytes.value
+    const entry = av1VideoTracks.value[trackIndex]
+    if (!entry || !raw) return false
+    const sample = entry.track.samples[sampleIndex]
+    if (!sample) return false
+    audioTrackOpenToken++
+    const token = ++av1DecodeToken
+    av1OpenError.value = null
+    // The scopes are exclusive: leave the previous video/audio scope
+    // NOW, so a failed open cannot leave an unrelated decode (and its
+    // timeline) under an AV1 error. The sample itself is only set
+    // after a successful decode.
+    closeMkvAudioTrack()
+    closeOtherVideoForAv1()
+    activeAv1TrackIndex.value = trackIndex
+    videoKindOverride.value = 'av1'
+    try {
+      await loadAv1Codec()
+      if (token !== av1DecodeToken || bytes.value !== raw) return false
+      const codec = loadedAv1Codec()
+      if (!codec) throw new Error('the AV1 decoder is not loaded')
+      const decoded = codec.decodeAv1Sample(
+        raw,
+        sample.byteStart,
+        sample.byteStart + sample.size,
+        entry.track.av1Sequence ?? null,
+        sampleIndex,
+      )
+      activeAv1Sample.value = decoded.steps
+      activeAv1SampleModel.value = decoded
+      activeAv1SampleIndex.value = sampleIndex
+      return true
+    } catch (error) {
+      if (token === av1DecodeToken) {
+        clearAv1Sample()
+        av1OpenError.value = error instanceof Error ? error.message : String(error)
+      }
+      return false
+    }
   }
 
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
@@ -2318,6 +2478,18 @@ export const useFileStore = defineStore('file', () => {
       // one — a mixed container has both; the sidebar's clicks move
       // the kind, the trail follows it).
       const kind = activeVideoKind.value
+      const av1Entry = kind === 'av1' ? activeAv1VideoTrack.value : null
+      if (av1Entry) {
+        const track = av1Entry.track
+        const label = 'sampleType' in track
+          ? `Video track #${track.id} (${mp4SampleEntryCodec(track.sampleType).label})`
+          : `Video track #${track.trackNumber} (${track.codec.label})`
+        crumbs.push({ label, level: 'track', sampleIndex: -1 })
+        if (activeAv1SampleIndex.value >= 0) {
+          crumbs.push({ label: `sample ${activeAv1SampleIndex.value + 1}`, level: 'sample', sampleIndex: activeAv1SampleIndex.value })
+        }
+        return crumbs
+      }
       const vp8Entry = kind === 'vp8' ? activeVp8VideoTrack.value : null
       if (vp8Entry) {
         crumbs.push({
@@ -2408,11 +2580,13 @@ export const useFileStore = defineStore('file', () => {
   /** Which video kind the sample section reads (the sidebar's clicks
    *  move it; the derived default prefers AVC — the historical single
    *  kind — and falls to VP8 when the container has no AVC track). */
-  const activeVideoKind = computed<'avc' | 'vp8' | 'vp9'>(() => {
+  const activeVideoKind = computed<'avc' | 'vp8' | 'vp9' | 'av1'>(() => {
     if (videoKindOverride.value) return videoKindOverride.value
     if (avcVideoTracks.value.length > 0) return 'avc'
     if (vp8VideoTracks.value.length > 0) return 'vp8'
-    return 'vp9'
+    if (vp9VideoTracks.value.length > 0) return 'vp9'
+    if (av1VideoTracks.value.length > 0) return 'av1'
+    return 'avc'
   })
   /** True when a VP8 sample scope is open (the Image tab's gate and
    *  the VP8 codes tabs'). */
@@ -2624,11 +2798,13 @@ export const useFileStore = defineStore('file', () => {
     activeVp9Sample.value = null
     activeVp9SampleModel.value = null
     activeVp9SampleIndex.value = -1
+    clearAv1Sample()
     activeVp9TrackIndex.value = 0
     vp9StateCache.clear()
     vp9DecodeToken++
-    vp9DecodeProgress.value = null
     vp9RefView.value = null
+    activeAv1TrackIndex.value = 0
+    av1DecodeToken++
     videoKindOverride.value = null
     activeFlacSegment.value = null
     flacOpenError.value = null
@@ -2773,6 +2949,17 @@ export const useFileStore = defineStore('file', () => {
     vp9SampleOk,
     vp9SampleInter,
     vp9TrackPresent,
+    av1VideoTracks,
+    activeAv1VideoTrack,
+    activeAv1SampleModel,
+    activeAv1SampleIndex,
+    activeAv1TrackIndex,
+    av1TrackPresent,
+    av1SampleOk,
+    av1OpenError,
+    selectAv1Track,
+    openAv1SampleAt,
+    closeAv1Sample,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

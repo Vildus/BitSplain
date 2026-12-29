@@ -3318,7 +3318,7 @@ export interface Av1FrameHeaderStep extends StepBase {
  *  selected symbol's probability/range facts. */
 export interface Av1SymbolStep extends StepBase {
   type: 'av1:symbol'
-  /** Index into the sample model's field-name table. */
+  /** Index into the core AV1_SYMBOL_FIELDS table (field-names.ts). */
   field: number
   value: number
   context: number
@@ -3394,6 +3394,8 @@ export interface Av1TileStep extends StepBase {
 export interface Av1RowStep extends StepBase {
   type: 'av1:row'
   miRow: number
+  /** Superblock edge in pixels (64 or 128) for the row reveal. */
+  sbSize?: number
 }
 
 /** A show_existing_frame display event: the sample shows a reference

@@ -76,6 +76,7 @@ const Vp9ModesPanel = lazyPanel(() => import('@/components/panels/Vp9ModesPanel.
 const Vp9DctPanel = lazyPanel(() => import('@/components/panels/Vp9DctPanel.vue'))
 const Vp9MotionPanel = lazyPanel(() => import('@/components/panels/Vp9MotionPanel.vue'))
 const Vp9PlaybackPanel = lazyPanel(() => import('@/components/panels/Vp9PlaybackPanel.vue'))
+const Av1CodesPanel = lazyPanel(() => import('@/components/panels/Av1CodesPanel.vue'))
 
 const router = useRouter()
 const fileStore = useFileStore()
@@ -129,6 +130,7 @@ const activePanel = computed(() => {
   )
     return Vp8PlaybackPanel
   if (effectiveTab.value === 'playback') return AvcPlaybackPanel
+  if (effectiveTab.value === 'blocks' && fileStore.av1SampleOk) return Av1CodesPanel
   if (effectiveTab.value === 'modes' && fileStore.vp9SampleOk) return Vp9ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
   if (effectiveTab.value === 'motion' && fileStore.vp9SampleOk) return Vp9MotionPanel
@@ -157,7 +159,7 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk) &&
       (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent || fileStore.vp9TrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
@@ -165,7 +167,7 @@ const visibleTabs = computed(() =>
           // An mkv scope hides the generic blocks view — EXCEPT while
           // an AVC sample is open: the AVC codes tab (the CAVLC/CABAC
           // detail with the inline EC view) lives there.
-          !(scopeKind.value === 'mkv' && !fileStore.avcSampleOk) &&
+          !(scopeKind.value === 'mkv' && !fileStore.avcSampleOk && !fileStore.av1SampleOk) &&
           !fileStore.isJpeg &&
           !fileStore.isLz4 &&
           !(fileStore.isLossyWebp && !fileStore.isLossyWebpWithAlpha))) &&
@@ -179,7 +181,8 @@ const visibleTabs = computed(() =>
         scopeKind.value === '7z' ||
         fileStore.isLossyWebp ||
         fileStore.vp8SampleOk ||
-        fileStore.vp9SampleOk) &&
+        fileStore.vp9SampleOk ||
+        fileStore.av1SampleOk) &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3' || scopeKind.value === 'aac' || scopeKind.value === 'vorbis') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&

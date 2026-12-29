@@ -73,6 +73,20 @@ const OPUS_UI = [
 ]
 const VP9_CORE_METADATA = new Set(['peek.ts', 'superframe.ts'])
 const VP9_UI_HELPERS = new Set(['colors.ts', 'pipeline-views.ts', 'ec-replay.ts'])
+/** AV1 modules the container parsers and step inspector need before
+ *  the decoder chunk loads. The sequence-header parser is metadata
+ *  (MP4/MKV read dimensions and frame-id widths from it), and the
+ *  symbol field-name table is the step log's display vocabulary. */
+const AV1_CORE_METADATA = new Set([
+  'config.ts',
+  'obu.ts',
+  'peek.ts',
+  'sequence-header.ts',
+  'field-names.ts',
+])
+/** AV1 presentation helpers that belong to the UI chunk, never the
+ *  decoder (YUV→RGBA is a canvas concern, not a decode step). */
+const AV1_UI_HELPERS = new Set(['display.ts'])
 /** Shared UI components the codec panels import. They belong to a
  *  Workbench-side shared chunk, not to whichever codec happened to
  *  import them first (otherwise a format UI chunk absorbs the whole
@@ -127,6 +141,7 @@ function codecChunks(id: string, meta: ChunkMeta): string | undefined {
 
   if (OPUS_UI.some((suffix) => path.endsWith(suffix))) return 'opus-ui'
   if (/\/src\/components\/panels\/Vp9[^/]*\.vue$/.test(path)) return 'vp9-ui'
+  if (/\/src\/components\/panels\/Av1[^/]*\.vue$/.test(path)) return 'av1-ui'
   if (WORKBENCH_SHARED_COMPONENTS.some((suffix) => path.endsWith(suffix))) {
     return 'workbench-shared'
   }
@@ -138,6 +153,12 @@ function codecChunks(id: string, meta: ChunkMeta): string | undefined {
   if (path.endsWith('/src/lib/vp9/names.ts')) return 'core'
 
   if (path.includes('/src/lib/opus/')) return 'opus-decoder'
+  if (path.includes('/src/lib/av1/')) {
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    if (AV1_CORE_METADATA.has(name)) return 'core'
+    if (AV1_UI_HELPERS.has(name)) return 'av1-ui'
+    return 'av1-decoder'
+  }
   if (path.includes('/src/lib/vp9/')) {
     const name = path.slice(path.lastIndexOf('/') + 1)
     if (VP9_CORE_METADATA.has(name)) return 'core'

@@ -17,12 +17,25 @@ The decoder rejects inter, palette, filter-intra/edge filtering,
 CDEF, loop restoration, deblocking, segmentation, delta-Q, multi-tile,
 super-res, film grain and non-8-bit/non-4:2:0 inputs by name.
 
+The UI/lazy stage is landed: `av1-codec-entry.ts` builds the sample
+model, `loadAv1Codec()`/`loadedAv1Codec()` fetch it on demand, MP4 and
+MKV/WebM sidebars select AV1 tracks and open samples, the sample
+replaces the container timeline (the `ScopeTrail` pops it), and the
+Image (final/Y/Cb/Cr, row reveal, raw-sample hover, pixel-click block
+jumps), Blocks & Codes and EC tabs are live. `av1.supported` is true
+with an explicit "keyframe decode preview" note; an inter sample opens
+the decoder's named rejection in the sidebar, never a partial picture.
+The lazy bundle boundary is `av1-decoder` + `av1-ui`, and
+`check:chunks` proves both stay out of startup. Symbol steps use the
+core `AV1_SYMBOL_FIELDS` table, so inspector text never loads the
+decoder. Profile, multi-operating-point/scalability and HDR/BT.2020
+color are named rejections alongside the coding tools above.
+
 **Next:** inter prediction (references/order hints/motion), then loop
-filter/CDEF/restoration, the lazy codec entry + store scopes, the
-Image/Modes/DCT/EC/Motion/Playback UI, sample/docs flip and the
-`av1.supported` switch. The keyframe decoder's transform and CDF
-tables are generated from the pinned libaom source; normal tests do
-not need it.
+filter/CDEF/restoration, the remaining Modes/DCT/Motion/Playback UI,
+and corpus/docs expansion for the decoded inter subset. The keyframe
+decoder's transform and CDF tables are generated from the pinned
+libaom source; normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out
 
@@ -1120,8 +1133,8 @@ its own scope; an unsupported one carries an honest badge and becomes
 clickable the moment its decoder lands. Containers and formats are
 separate things, navigated via a GLOBAL breadcrumb bar
 (`file › container › track › sample`). MKV/WebM is the next container:
-a WebM with AV1 video (unsupported chip) and Opus audio (supported —
-clickable into the existing Opus decoder) is the headline demo.
+a WebM with AV1 video (the keyframe-preview chip) and Opus audio
+(supported — clickable into the existing Opus decoder) is the headline demo.
 
 The decisions behind it: WebM demo first (Matroska container + Opus
 decodable; H.264-in-MKV and FLAC-in-MKV wire as v2 steps); a global

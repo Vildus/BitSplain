@@ -7,6 +7,7 @@ import { planeOffsetOf } from '@/lib/webp/constants'
 import { BMODE_NAMES, UV_MODE_NAMES, YMODE_NAMES } from '@/lib/webp/vp8/tables'
 import { K_ZIGZAG } from '@/lib/webp/vp8/tokens'
 import type { DecodeStep } from '@/lib/steps'
+import { av1SymbolFieldName } from '@/lib/av1/field-names'
 
 const INTRA_16x16 = ['DC', 'vertical', 'horizontal', 'plane'] as const
 const INTRA_CHROMA = ['DC', 'horizontal', 'vertical', 'plane'] as const
@@ -1340,7 +1341,7 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('value', step.value)
       break
     case 'av1:symbol':
-      push('field', `${step.field}`)
+      push('field', av1SymbolFieldName(step.field))
       push('value', `${step.value}`)
       push('CDF context', `${step.context}`)
       push('symbol probability', `${step.cdf}`)
@@ -1400,11 +1401,13 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('MI columns', `${step.miColStart}–${step.miColEnd}`)
       push('byte range', `${Math.floor(step.bitStart / 8)}–${Math.ceil(step.bitEnd / 8)}`)
       break
-    case 'av1:row':
+    case 'av1:row': {
+      const sb = step.sbSize ?? 128
       push('MI row', `${step.miRow}`)
-      push('superblock row', `${step.miRow >> 5}`)
-      push('reconstructs pixel rows', `${step.miRow * 4}–${step.miRow * 4 + 127}`)
+      push('superblock row', `${step.miRow >> (sb === 128 ? 5 : 4)}`)
+      push('reconstructs pixel rows', `${step.miRow * 4}–${step.miRow * 4 + sb - 1}`)
       break
+    }
     case 'av1:show-existing':
       push('reference slot', `${step.slot}`)
       break

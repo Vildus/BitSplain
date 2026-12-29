@@ -22,8 +22,10 @@ const props = withDefaults(
     rowHeight?: number
     /** Extra rows rendered above/below the viewport. */
     overscan?: number
+    /** Which decoder the tooltip names (AVC or AV1). */
+    codecLabel?: string
   }>(),
-  { rowHeight: 28, overscan: 8 },
+  { rowHeight: 28, overscan: 8, codecLabel: 'AVC' },
 )
 
 const emit = defineEmits<{ open: [index: number] }>()
@@ -86,7 +88,16 @@ function fmtTime(ticks: number, timescale: number): string {
  *  BITSTREAM's IDR is the truth the highlight keys on (the row's sky
  *  tint); the container's sync table is a muxer's hint that can
  *  legitimately list only a subset of the IDRs. */
-function keyframeNote(s: { idr: boolean; sync: boolean }): string {
+function keyframeNote(s: Mp4Sample, codec: string): string {
+  if (codec === 'AV1') {
+    if (s.av1FrameType === 'key') {
+      return s.sync
+        ? ' · a sync sample — an AV1 key frame, a clean random-access point'
+        : ' · an AV1 key frame the container\'s sync table does not list'
+    }
+    if (s.sync) return ' · a sync sample whose AV1 frame header is not a key frame'
+    return ''
+  }
   if (s.idr && s.sync) return ' · a sync sample — an IDR, a clean random-access point'
   if (s.idr) return ' · an IDR — a random-access point the container\'s sync table does not list'
   if (s.sync) return ' · a sync sample that is not an IDR (the container marks it; the bitstream is not a clean random-access point)'
@@ -126,7 +137,7 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
           :style="{ height: `${rowHeight}px`, lineHeight: `${rowHeight - 2}px` }"
           :data-testid="`mp4-sample-${s.index}`"
           :data-sample-row="s.index"
-          :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, timescale)}s — ${s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s)}; click to open its AVC decode`"
+          :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, timescale)}s — ${s.av1ShowExisting ? `AV1 show_existing_frame (slot ${s.av1ShowExistingIndex})` : s.av1FrameType ? `AV1 ${s.av1FrameType}` : s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s, codecLabel)}; click to open its ${codecLabel} decode`"
           @click="emit('open', s.index)"
         >
           <!-- A PERMANENT marker slot (never appears/disappears —
@@ -135,7 +146,9 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
             class="mr-0.5 inline-block w-3 text-center text-amber-400"
             :class="s.index === activeIndex ? '' : 'opacity-0'"
           >▸</span>{{ s.index + 1 }}
-          <span v-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
+          <span v-if="s.av1ShowExisting" class="text-slate-300">· shows ref {{ s.av1ShowExistingIndex }}</span>
+          <span v-else-if="s.av1FrameType" class="text-slate-300">· {{ s.av1FrameType === 'key' ? 'key' : s.av1FrameType === 'intra-only' ? 'intra' : 'inter' }}</span>
+          <span v-else-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
           <span v-else-if="s.sync" class="text-sky-400">· I</span>
           <span v-else-if="timescale > 0" class="text-slate-500">· inter</span>
           · {{ fmtTime(s.timeStart, timescale) }}s ·

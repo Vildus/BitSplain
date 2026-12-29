@@ -67,7 +67,9 @@ function trackRowClass(t: { handler: string; sampleType: string; audioObjectType
   // tracks carry their own active index.
   const active = t.handler === 'soun'
     ? i === fileStore.activeFlacAudioTrackIndex
-    : i === fileStore.activeAvcVideoTrack?.index
+    : fileStore.activeVideoKind === 'av1'
+      ? i === fileStore.activeAv1VideoTrack?.index
+      : fileStore.activeVideoKind === 'avc' && i === fileStore.activeAvcVideoTrack?.index
   if (trackClickable(t)) {
     return active
       ? 'border-sky-500 bg-sky-950/40 text-sky-200'
@@ -128,14 +130,21 @@ async function selectTrack(i: number): Promise<void> {
     ) {
       viewStore.setTab('audio')
     }
+  } else if (t.sampleType === 'av01') {
+    fileStore.selectAv1Track(i)
   } else {
     fileStore.selectAvcTrack(i)
   }
   timeline.goTo(0)
 }
 
-function openSample(index: number): void {
+async function openSample(index: number): Promise<void> {
   timeline.pause()
+  if (fileStore.activeVideoKind === 'av1') {
+    const ok = await fileStore.openAv1SampleAt(index)
+    if (ok) timeline.goTo(0)
+    return
+  }
   fileStore.openAvcSampleAt(index)
   // Jump to the sample's first step — only if the open succeeded
   // (a CABAC/inter failure keeps the timeline where it is and the
@@ -145,12 +154,38 @@ function openSample(index: number): void {
 
 // The Mp4Sidebar serves MP4 files: the active track's samples are
 // Mp4Samples (the mkv tracks get their own sidebar).
-const videoSamples = computed(() => (fileStore.activeAvcVideoTrack?.track.samples as import('@/lib/mp4/decode-mp4').Mp4Sample[] | undefined) ?? [])
-const activeTimescale = computed(() => (fileStore.activeAvcVideoTrack?.track as import('@/lib/mp4/decode-mp4').Mp4Track | undefined)?.timescale ?? 0)
+const videoSamples = computed(() => {
+  const track = fileStore.activeVideoKind === 'av1'
+    ? fileStore.activeAv1VideoTrack?.track
+    : fileStore.activeAvcVideoTrack?.track
+  return (track?.samples as import('@/lib/mp4/decode-mp4').Mp4Sample[] | undefined) ?? []
+})
+const activeTimescale = computed(() => {
+  const track = fileStore.activeVideoKind === 'av1'
+    ? fileStore.activeAv1VideoTrack?.track
+    : fileStore.activeAvcVideoTrack?.track
+  return (track as import('@/lib/mp4/decode-mp4').Mp4Track | undefined)?.timescale ?? 0
+})
+const activeSampleIndex = computed(() =>
+  fileStore.activeVideoKind === 'av1' ? fileStore.activeAv1SampleIndex : fileStore.activeAvcSampleIndex)
 const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length)
 
 /** "5 I · 1471 P · 595 B" for the header line. */
 const kindSummary = computed(() => {
+  if (fileStore.activeVideoKind === 'av1') {
+    const counts = new Map<string, number>()
+    for (const s of videoSamples.value) {
+      const k = s.av1ShowExisting
+        ? 'show existing'
+        : s.av1FrameType === 'key'
+          ? 'key'
+          : s.av1FrameType === 'intra-only'
+            ? 'intra'
+            : 'inter'
+      counts.set(k, (counts.get(k) ?? 0) + 1)
+    }
+    return [...counts].map(([k, n]) => `${n.toLocaleString()} ${k}`).join(' · ')
+  }
   const counts = new Map<AvcSliceKind, number>()
   let unknown = 0
   for (const s of videoSamples.value) {
@@ -170,7 +205,7 @@ const kindSummary = computed(() => {
  *  never re-renders — the sidebar's computed returns the same
  *  object identity, so Vue skips the update), the model's own
  *  field carries parse-time errors (present at first render). */
-const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ?? null)
+const openError = computed(() => fileStore.av1OpenError ?? fileStore.avcOpenError ?? model.value?.error ?? null)
 </script>
 
 <template>
@@ -251,8 +286,9 @@ const openError = computed(() => fileStore.avcOpenError ?? model.value?.error ??
              only the visible window exists as DOM. -->
         <Mp4SampleList
           :samples="videoSamples"
-          :active-index="fileStore.activeAvcSampleIndex"
+          :active-index="activeSampleIndex"
           :timescale="activeTimescale"
+          :codec-label="fileStore.activeVideoKind === 'av1' ? 'AV1' : 'AVC'"
           @open="openSample"
         />
       </section>

@@ -1,7 +1,8 @@
 /** AV1 container metadata: the av1C record (MP4 av01 box / MKV
  *  CodecPrivate), its config-OBU sequence header, and the cheap
- *  per-sample frame-header peek. No pixel decode yet — the chip stays
- *  honestly unsupported until the decoder lands. */
+ *  per-sample frame-header peek. Pixel decode lives in
+ *  av1-frame-decoder.spec.ts; this suite pins the metadata that makes
+ *  the AV1 tracks/samples clickable. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'

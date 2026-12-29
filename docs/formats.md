@@ -49,21 +49,23 @@ visible with an honest capability chip instead of being guessed at.
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
 | **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
+| **AV1 video (profile 0, keyframe preview)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch keyframe decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL and directional), DCT/ADST/identity transforms, and byte-exact reconstruction. Inter frames, palette, CDEF, loop restoration, deblocking, segmentation, multi-tile, super-res, film grain, HDR/BT.2020 and other profiles are named rejections | Image, Blocks & Codes, EC; the track/sample scope replaces the container timeline |
 
 ### Container codec matrix
 
-<!-- supported-media: aac,avc,flac,mp3,opus,vorbis,vp8,vp9 -->
+<!-- supported-media: aac,av1,avc,flac,mp3,opus,vorbis,vp8,vp9 -->
 | Codec | MP4 | Matroska / WebM |
 | --- | --- | --- |
 | H.264 / AVC | decoded | decoded |
 | VP8 | — | decoded |
 | VP9 (profile 0) | — | decoded |
+| AV1 (profile 0, keyframes) | decoded | decoded |
 | AAC-LC | decoded | decoded |
 | MP3 | decoded | decoded |
 | FLAC | decoded | decoded |
 | Opus | decoded | decoded |
 | Vorbis | — | decoded |
-| HEVC, AV1, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
+| HEVC, AV1 profiles 1–2, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
 | ALAC, AMR | named unsupported | named unsupported |
 | PCM | — | named unsupported |
 | Other / unknown identifiers | named, never guessed | named, never guessed |
@@ -85,6 +87,14 @@ object type named. The important boundaries:
   frame's filterbank tail; PNS noise bands use a freshly seeded generator at
   a seek, and the UI marks such segments as approximate (PNS-free seeks are
   byte-exact with a sequential decode).
+- **AV1:** the first decoder stage is profile 0, 8-bit 4:2:0 keyframes
+  only. Inter frames and the coding tools the keyframe reconstructor does
+  not implement yet (palette, filter-intra/edge filtering, CDEF, loop
+  restoration, deblocking, segmentation, delta-Q, multi-tile,
+  super-resolution, film grain) are named rejections, as are
+  scalability/multiple operating points and HDR/BT.2020 color. The
+  container chips say "keyframe decode preview" — an inter sample opens
+  the named error, never a half-decoded picture.
 - **MP3:** Layer III only; Layers I/II are rejected. Free-format streams and
   CRC-protected frames are supported. PCM is reference-tolerance, not
   bit-exact, because the implementation uses float64 where the references
