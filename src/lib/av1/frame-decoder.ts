@@ -10,8 +10,11 @@ import type { DecodeStep } from '../steps'
 import { av1InverseTransformAdd } from './inverse-transform'
 import { markAv1Decoded, predictAv1Intra, type Av1Plane } from './intra-predict'
 import { Av1ArithmeticDecoder } from './entropy'
-import { av1ReadSymbol, makeAv1FrameCdf, type Av1FrameCdf, type Cdf } from './decoder-cdf'
+import { av1ReadSymbol, cloneAv1FrameCdf, makeAv1FrameCdf, resetAv1FrameCdfCounters, type Av1FrameCdf, type Cdf } from './decoder-cdf'
 import { av1SymbolFieldId } from './field-names'
+import { findSingleRefMvRefs, lowerMvPrecision, readDrlIndex, readInterMode, type Mv } from './mv-refs'
+import { predictInterPlane } from './inter-predict'
+import { createAv1DecoderState, type Av1DecoderState, type Av1ReferenceFrame } from './reference'
 import { parseAv1FrameHeader, type Av1FrameHeader } from './frame-header'
 import type { Av1SequenceHeader } from './sequence-header'
 import {
@@ -28,6 +31,7 @@ import {
   av1KTxbCtxDcSignContexts,
   av1KTxbCtxSigns,
   av1KTxbCtxSkipContexts,
+  av1MaxTxsizeLookup,
   av1MaxTxsizeRectLookup,
   av1MiSizeHigh,
   av1MiSizeWide,
@@ -46,6 +50,7 @@ import {
   av1NzMapCtxOffset8x16,
   av1NzMapCtxOffset8x8,
   av1NzMapCtxOffset8x32,
+  av1SizeGroupLookup,
   av1SsSizeLookup,
   av1SubsizeLookup,
   av1SubTxSizeMap,
@@ -55,6 +60,7 @@ import {
   av1TxSizeHighUnit,
   av1TxSizeWide,
   av1TxSizeWideUnit,
+  av1TxModeToBiggestTxSize,
   av1TxsizeLog2Minus4,
   av1TxsizeSqrMap,
   av1TxsizeToBsize,
@@ -117,6 +123,9 @@ export interface Av1BlockInfo {
   y: number
   width: number
   height: number
+  /** MI-grid geometry for neighbour/MV-candidate scans. */
+  widthMi: number
+  heightMi: number
   /** Index of this block's av1:block step in the sample timeline. */
   stepIndex: number
   bsize: number
@@ -130,6 +139,12 @@ export interface Av1BlockInfo {
   paletteUv: number
   cflAlphaIdx: number
   cflSigns: number
+  isInter: boolean
+  /** 0 = INTRA_FRAME, 1..7 = LAST..ALTREF, -1 = NONE. */
+  refFrame: number
+  mv: Mv
+  partition: number
+  skipMode: boolean
 }
 
 export interface Av1IntraFrame {
@@ -322,6 +337,10 @@ interface TileDecoder {
   tileMiRowEnd: number
   tileMiColStart: number
   tileMiColEnd: number
+  state: Av1DecoderState
+  frameIsIntra: boolean
+  /** Per reference type (1..7): true when the reference is in the future. */
+  refFrameSignBias: boolean[]
 }
 
 function neighborInfo(tile: TileDecoder, miRow: number, miCol: number): {
@@ -391,11 +410,19 @@ function readTxSize(tile: TileDecoder, bsize: number, miRow: number, miCol: numb
   return tx
 }
 
-function updateTxfmContexts(tile: TileDecoder, txSize: number, bsize: number, miRow: number, miCol: number): void {
-  const bw = av1TxSizeWide[txSize]!
-  const bh = av1TxSizeHigh[txSize]!
+function updateTxfmContexts(
+  tile: TileDecoder,
+  txSize: number,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  skip = false,
+  isInter = false,
+): void {
   const n4w = av1MiSizeWide[bsize]!
   const n4h = av1MiSizeHigh[bsize]!
+  const bw = skip && isInter ? n4w * 4 : av1TxSizeWide[txSize]!
+  const bh = skip && isInter ? n4h * 4 : av1TxSizeHigh[txSize]!
   for (let i = 0; i < n4w; i++) tile.aboveTxfm[miCol + i] = bw
   for (let i = 0; i < n4h; i++) tile.leftTxfm[(miRow + i) & MAX_MIB_MASK] = bh
 }
@@ -459,8 +486,19 @@ function writeEntropyContext(
 ): void {
   const wUnits = av1TxSizeWideUnit[txSize]!
   const hUnits = av1TxSizeHighUnit[txSize]!
-  for (let i = 0; i < wUnits; i++) tile.aboveEntropy[plane]![entropyCol + i] = culLevel
-  for (let i = 0; i < hUnits; i++) tile.leftEntropy[plane]![entropyRow + i] = culLevel
+  // libaom's av1_set_entropy_contexts clips context writes at the
+  // frame's right/bottom edge: entries beyond the visible MI grid are
+  // zero, never the block's cul_level (a bottom-edge 32x32 luma block
+  // writes only six of its eight left-context slots). Chroma context
+  // grids are ceil(mi/2) in 4:2:0.
+  const contextCols = plane === 0 ? tile.miCols : (tile.miCols + 1) >> 1
+  const contextRows = plane === 0 ? tile.miRows : (tile.miRows + 1) >> 1
+  for (let i = 0; i < wUnits; i++) {
+    tile.aboveEntropy[plane]![entropyCol + i] = entropyCol + i < contextCols ? culLevel : 0
+  }
+  for (let i = 0; i < hUnits; i++) {
+    tile.leftEntropy[plane]![entropyRow + i] = entropyRow + i < contextRows ? culLevel : 0
+  }
 }
 
 function extTxSetType(txSize: number, isInter: boolean, reduced: boolean): number {
@@ -482,6 +520,23 @@ function readLumaTxType(tile: TileDecoder, txSize: number, mode: number): number
   if (!cdf) throw new Error(`AV1 missing intra transform CDF for set ${setType} tx ${txSize} mode ${mode}`)
   const symbol = av1ReadSymbol(tile.sink, cdf, count, 'tx_type', mode)
   return av1ExtTxInv[setType]![symbol]!
+}
+
+function readInterTxType(tile: TileDecoder, txSize: number): number {
+  const setType = extTxSetType(txSize, true, tile.header.reducedTxSet)
+  const count = av1NumExtTxSet[setType]!
+  if (count <= 1) return 0
+  const eset = av1ExtTxSetIndex[1]![setType]!
+  const square = av1TxsizeSqrMap[txSize]!
+  const cdf = tile.cdf.interExtTx[eset]?.[square]
+  if (!cdf) throw new Error(`AV1 missing inter transform CDF for set ${setType} tx ${txSize}`)
+  const symbol = av1ReadSymbol(tile.sink, cdf, count, 'tx_type', 0)
+  return av1ExtTxInv[setType]![symbol]!
+}
+
+function interChromaTxType(lumaTxType: number, txSize: number, reduced: boolean): number {
+  const setType = extTxSetType(txSize, true, reduced)
+  return av1ExtTxUsed[setType]![lumaTxType] ? lumaTxType : 0
 }
 
 function chromaTxType(uvMode: number, txSize: number): number {
@@ -507,6 +562,7 @@ function decodeCoefficients(
   entropyRow: number,
   entropyCol: number,
   blockIndex: number,
+  opts: { txType?: number; isInter?: boolean } = {},
 ): Coefficients {
   const coeffTxSize = getAdjustedTxSize(txSize)
   const w = av1TxSizeWide[coeffTxSize]!
@@ -521,7 +577,18 @@ function decodeCoefficients(
     return { culLevel: 0, eob: 0, txType: 0, values: new Int32Array(w * h) }
   }
 
-  const txType = plane === 0 ? readLumaTxType(tile, txSize, block.mode) : chromaTxType(block.uvMode, txSize)
+  const txType = opts.txType !== undefined
+    ? opts.txType
+    : plane === 0
+      ? opts.isInter
+        ? readInterTxType(tile, txSize)
+        : readLumaTxType(tile, txSize, block.mode)
+      : opts.isInter
+        ? interChromaTxType(0, txSize, tile.header.reducedTxSet)
+        : chromaTxType(block.uvMode, txSize)
+  if (opts.isInter && txType !== TX_TYPE_DCT_DCT) {
+    throw new Error('AV1 non-DCT inter transforms are not implemented yet (named rejection)')
+  }
   const txClass = av1TxTypeToClass[txType]!
   const eobMultiSize = av1TxsizeLog2Minus4[txSize]!
   const eobCdf = eobMultiSize === 0 ? tile.cdf.eobMulti16
@@ -656,15 +723,23 @@ function acQuant(qindex: number): number {
   return av1AcQlookupQTX[clamp(qindex, 0, 255)]!
 }
 
-function readIntraBlockMode(tile: TileDecoder, bsize: number, miRow: number, miCol: number): Av1BlockInfo {
+function readIntraBlockMode(
+  tile: TileDecoder,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  opts: { skip?: boolean; interFrame?: boolean; partition?: number } = {},
+): Av1BlockInfo {
   const { above, left } = neighborInfo(tile, miRow, miCol)
   const skipCtx = (above?.skip ? 1 : 0) + (left?.skip ? 1 : 0)
-  const skip = av1ReadSymbol(tile.sink, tile.cdf.skipTxfm[skipCtx]!, 2, 'skip_txfm', skipCtx) !== 0
+  const skip = opts.skip ?? (av1ReadSymbol(tile.sink, tile.cdf.skipTxfm[skipCtx]!, 2, 'skip_txfm', skipCtx) !== 0)
   const aboveMode = above?.mode ?? 0
   const leftMode = left?.mode ?? 0
   const modeCtx = av1IntraModeContext[aboveMode]! * 5 + av1IntraModeContext[leftMode]!
   void modeCtx
-  const yCdf = tile.cdf.kfYMode[av1IntraModeContext[aboveMode]!]![av1IntraModeContext[leftMode]!]!
+  const yCdf = opts.interFrame
+    ? tile.cdf.ifYMode[av1SizeGroupLookup[bsize]!]!
+    : tile.cdf.kfYMode[av1IntraModeContext[aboveMode]!]![av1IntraModeContext[leftMode]!]!
   const mode = av1ReadSymbol(tile.sink, yCdf, 13, 'y_mode', modeCtx)
   let angleY = 0
   if (bsize >= BLOCK_8X8 && mode >= 1 && mode <= 8) {
@@ -712,14 +787,19 @@ function readIntraBlockMode(tile: TileDecoder, bsize: number, miRow: number, miC
       if (hasPalette) throw new Error('AV1 palette chroma prediction is not implemented yet (named rejection)')
     }
   }
-  const txSize = readTxSize(tile, bsize, miRow, miCol)
+  const txSize = tile.header.txMode === 2
+    ? readTxSize(tile, bsize, miRow, miCol)
+    : txSizeFromTxMode(bsize, tile.header.txMode)
   updateTxfmContexts(tile, txSize, bsize, miRow, miCol)
   return {
     miRow, miCol, bsize, mode, uvMode, angleY, angleUv, skip, txSize,
     x: miCol * 4, y: miRow * 4,
     width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
+    widthMi: av1MiSizeWide[bsize]!, heightMi: av1MiSizeHigh[bsize]!,
     stepIndex: 0,
     paletteY: 0, paletteUv: 0, cflAlphaIdx, cflSigns,
+    isInter: false, refFrame: 0, mv: { row: 0, col: 0 },
+    partition: opts.partition ?? 0, skipMode: false,
   }
 }
 
@@ -731,8 +811,233 @@ function av1BlockHeight(bsize: number): number {
   return av1MiSizeHigh[bsize]! * 4
 }
 
-function decodeLeafBlock(tile: TileDecoder, bsize: number, miRow: number, miCol: number): void {
-  const block = readIntraBlockMode(tile, bsize, miRow, miCol)
+
+function txSizeFromTxMode(bsize: number, txMode: number): number {
+  const largest = av1TxModeToBiggestTxSize[txMode]!
+  const maxRect = av1MaxTxsizeRectLookup[bsize]!
+  if (bsize === 0) return Math.min(av1MaxTxsizeLookup[bsize]!, largest)
+  if (av1TxsizeSqrMap[maxRect]! <= largest) return maxRect
+  return largest
+}
+
+function readSkipTxfm(tile: TileDecoder, miRow: number, miCol: number): boolean {
+  const hasAbove = miRow > tile.tileMiRowStart
+  const hasLeft = miCol > tile.tileMiColStart
+  const above = hasAbove ? tile.miGrid[(miRow - 1) * tile.miCols + miCol] : null
+  const left = hasLeft ? tile.miGrid[miRow * tile.miCols + miCol - 1] : null
+  const ctx = (above?.skip ? 1 : 0) + (left?.skip ? 1 : 0)
+  return av1ReadSymbol(tile.sink, tile.cdf.skipTxfm[ctx]!, 2, 'skip_txfm', ctx) !== 0
+}
+
+function readIsInInter(tile: TileDecoder, miRow: number, miCol: number): boolean {
+  const hasAbove = miRow > tile.tileMiRowStart
+  const hasLeft = miCol > tile.tileMiColStart
+  const above = hasAbove ? tile.miGrid[(miRow - 1) * tile.miCols + miCol] : null
+  const left = hasLeft ? tile.miGrid[miRow * tile.miCols + miCol - 1] : null
+  let ctx: number
+  if (hasAbove && hasLeft) {
+    const aboveIntra = !above?.isInter
+    const leftIntra = !left?.isInter
+    ctx = aboveIntra && leftIntra ? 3 : aboveIntra || leftIntra ? 1 : 0
+  } else if (hasAbove || hasLeft) {
+    const edge = hasAbove ? above : left
+    ctx = 2 * (!edge?.isInter ? 1 : 0)
+  } else {
+    ctx = 0
+  }
+  return av1ReadSymbol(tile.sink, tile.cdf.intraInter[ctx]!, 2, 'is_inter', ctx) !== 0
+}
+
+function refCountContext(a: number, b: number): number {
+  return a === b ? 1 : a < b ? 0 : 2
+}
+
+/** The single-reference tree (libaom read_ref_frames for
+ *  SINGLE_REFERENCE): six binary decisions select one of the seven
+ *  non-intra reference types. */
+function readSingleRefFrame(tile: TileDecoder, miRow: number, miCol: number): number {
+  const counts = new Array<number>(8).fill(0)
+  const hasAbove = miRow > tile.tileMiRowStart
+  const hasLeft = miCol > tile.tileMiColStart
+  const above = hasAbove ? tile.miGrid[(miRow - 1) * tile.miCols + miCol] : null
+  const left = hasLeft ? tile.miGrid[miRow * tile.miCols + miCol - 1] : null
+  if (above?.isInter) counts[above.refFrame]!++
+  if (left?.isInter) counts[left.refFrame]!++
+
+  const p1 = refCountContext(
+    counts[1]! + counts[2]! + counts[3]! + counts[4]!,
+    counts[5]! + counts[6]! + counts[7]!,
+  )
+  const readRef = (ctx: number, index: number): number =>
+    av1ReadSymbol(tile.sink, tile.cdf.singleRef[ctx]![index]!, 2, 'ref_frame', ctx)
+  const bit0 = readRef(p1, 0)
+  if (bit0) {
+    const p2 = refCountContext(counts[5]! + counts[6]!, counts[7]!)
+    const bit1 = readRef(p2, 1)
+    if (!bit1) {
+      const p6 = refCountContext(counts[5]!, counts[6]!)
+      return readRef(p6, 5) ? 6 : 5
+    }
+    return 7
+  }
+  const p3 = refCountContext(counts[1]! + counts[2]!, counts[3]! + counts[4]!)
+  const bit2 = readRef(p3, 2)
+  if (bit2) {
+    const p5 = refCountContext(counts[3]!, counts[4]!)
+    return readRef(p5, 4) ? 4 : 3
+  }
+  const p4 = refCountContext(counts[1]!, counts[2]!)
+  return readRef(p4, 3) ? 2 : 1
+}
+
+function readMvComponent(
+  tile: TileDecoder,
+  component: number,
+  precision: number,
+): number {
+  const comp = tile.cdf.nmv.comps[component]!
+  const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
+    av1ReadSymbol(tile.sink, cdf, n, field, ctx)
+  const sign = read(comp.sign, 2, 'mv_sign', component)
+  const mvClass = read(comp.classes, 11, 'mv_class', component)
+  const class0 = mvClass === 0
+  let d: number
+  let mag: number
+  if (class0) {
+    d = read(comp.class0, 2, 'mv_class0_bit', component)
+    mag = 0
+  } else {
+    const n = mvClass
+    d = 0
+    for (let i = 0; i < n; i++) {
+      d |= read(comp.bits[i]!, 2, 'mv_class_bit', i) << i
+    }
+    mag = 2 << (mvClass + 2)
+  }
+  const useSubpel = precision > -1
+  const useHp = precision > 0
+  let fr = 3
+  let hp = 1
+  if (useSubpel) {
+    fr = read(class0 ? comp.class0Fp[d]! : comp.fp, 4, 'mv_fraction', d)
+    hp = useHp ? read(class0 ? comp.class0Hp : comp.hp, 2, 'mv_hp', component) : 1
+  }
+  mag += ((d << 3) | (fr << 1) | hp) + 1
+  return sign ? -mag : mag
+}
+
+function readMv(tile: TileDecoder, ref: Mv, precision: number): Mv {
+  const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
+    av1ReadSymbol(tile.sink, cdf, n, field, ctx)
+  const joint = read(tile.cdf.nmv.joints, 4, 'mv_joint', 0)
+  let row = 0
+  let col = 0
+  if (joint === 2 || joint === 3) row = readMvComponent(tile, 0, precision)
+  if (joint === 1 || joint === 3) col = readMvComponent(tile, 1, precision)
+  return { row: ref.row + row, col: ref.col + col }
+}
+
+function readInterBlockModeInfo(
+  tile: TileDecoder,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  partition: number,
+  skip: boolean,
+): Av1BlockInfo {
+  if (av1MiSizeWide[bsize]! < 2 || av1MiSizeHigh[bsize]! < 2) {
+    throw new Error('AV1 sub-8×8 inter blocks (sub-8×8 chroma) are not implemented yet (named rejection)')
+  }
+  if (av1MiSizeWide[bsize] !== av1MiSizeHigh[bsize]) {
+    throw new Error('AV1 rectangular inter partitions are not implemented yet (named rejection)')
+  }
+  const refFrame = readSingleRefFrame(tile, miRow, miCol)
+  const mvCtx = {
+    miRows: tile.miRows,
+    miCols: tile.miCols,
+    tileMiRowStart: tile.tileMiRowStart,
+    tileMiRowEnd: tile.tileMiRowEnd,
+    tileMiColStart: tile.tileMiColStart,
+    tileMiColEnd: tile.tileMiColEnd,
+    sbMiSize: tile.seq.use128x128Superblock ? 32 : 16,
+    miGrid: tile.miGrid,
+    refFrameSignBias: tile.refFrameSignBias,
+  }
+  const widthMi = av1MiSizeWide[bsize]!
+  const heightMi = av1MiSizeHigh[bsize]!
+  const refs = findSingleRefMvRefs(
+    mvCtx,
+    { miRow, miCol, bsize, widthMi, heightMi, partition },
+    refFrame,
+  )
+  const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
+    av1ReadSymbol(tile.sink, cdf, n, field, ctx)
+  const mode = readInterMode(refs.modeContext, read, tile.cdf)
+  if (mode === 15) {
+    throw new Error('AV1 GLOBALMV inter prediction is not implemented yet (named rejection)')
+  }
+  const refMvIdx = readDrlIndex(mode, refs.refMvCount, refs.weights, read, tile.cdf.drl)
+  const allowHp = tile.header.allowHighPrecisionMv && !tile.header.forceIntegerMv
+  const forceInteger = tile.header.forceIntegerMv
+  const nearest = lowerMvPrecision(refs.mvRefList[0], allowHp, forceInteger)
+  let near = lowerMvPrecision(refs.mvRefList[1], allowHp, forceInteger)
+  if (mode === 14 && refMvIdx > 0) {
+    const candidate = refs.stack[1 + refMvIdx]
+    if (candidate) near = { row: candidate.row, col: candidate.col }
+  }
+  let mv: Mv
+  if (mode === 13) {
+    mv = nearest
+  } else if (mode === 14) {
+    mv = near
+  } else {
+    const refMv = refs.refMvCount > 1 ? refs.stack[refMvIdx]! : nearest
+    const precision = forceInteger ? -1 : allowHp ? 1 : 0
+    mv = readMv(tile, refMv, precision)
+  }
+
+  let txSize: number
+  if (tile.header.txMode === 2 && !skip) {
+    throw new Error('AV1 inter TX_MODE_SELECT is not implemented yet (named rejection)')
+  }
+  txSize = txSizeFromTxMode(bsize, tile.header.txMode)
+  updateTxfmContexts(tile, txSize, bsize, miRow, miCol, skip, true)
+
+  return {
+    miRow, miCol, bsize, mode, uvMode: 0, angleY: 0, angleUv: 0,
+    skip, txSize,
+    x: miCol * 4, y: miRow * 4,
+    width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
+    widthMi: av1MiSizeWide[bsize]!, heightMi: av1MiSizeHigh[bsize]!,
+    stepIndex: 0,
+    paletteY: 0, paletteUv: 0, cflAlphaIdx: 0, cflSigns: 0,
+    isInter: true, refFrame, mv, partition, skipMode: false,
+  }
+}
+
+function readInterFrameModeInfo(
+  tile: TileDecoder,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  partition: number,
+): Av1BlockInfo {
+  const skip = readSkipTxfm(tile, miRow, miCol)
+  const isInter = readIsInInter(tile, miRow, miCol)
+  if (isInter) return readInterBlockModeInfo(tile, bsize, miRow, miCol, partition, skip)
+  return readIntraBlockMode(tile, bsize, miRow, miCol, { skip, interFrame: true, partition })
+}
+
+function decodeLeafBlock(
+  tile: TileDecoder,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  partition: number,
+): void {
+  const block = tile.frameIsIntra
+    ? readIntraBlockMode(tile, bsize, miRow, miCol, { partition })
+    : readInterFrameModeInfo(tile, bsize, miRow, miCol, partition)
   block.stepIndex = tile.steps.length
   const blockIndex = tile.blocks.length
   tile.blocks.push(block)
@@ -748,7 +1053,9 @@ function decodeLeafBlock(tile: TileDecoder, bsize: number, miRow: number, miCol:
     type: 'av1:block', category: 'av1',
     bitStart: tile.sink.tileStartByte * 8, bitEnd: tile.sink.tileStartByte * 8,
     miRow, miCol, bsize, segmentId: 0, skip: block.skip, txSize: block.txSize,
-    txType: TX_TYPE_DCT_DCT, isInter: false, refFrame: 0, mode: block.mode, uvMode: block.uvMode,
+    txType: TX_TYPE_DCT_DCT, isInter: block.isInter, refFrame: block.refFrame,
+    mode: block.mode, uvMode: block.uvMode,
+    mv: block.isInter ? block.mv : undefined,
   })
   if (block.skip) {
     for (let plane = 0; plane < 3; plane++) {
@@ -760,7 +1067,8 @@ function decodeLeafBlock(tile: TileDecoder, bsize: number, miRow: number, miCol:
       resetEntropyForBlock(tile, plane, planeBsize, origin.row, origin.col)
     }
   }
-  reconstructBlock(tile, block, bsize, miRow, miCol)
+  if (block.isInter) reconstructInterBlock(tile, block)
+  else reconstructBlock(tile, block, bsize, miRow, miCol)
 }
 
 function cflAlpha(alphaIdx: number, jointSign: number, plane: number): number {
@@ -874,6 +1182,114 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
   }
 }
 
+
+function referenceFor(tile: TileDecoder, refFrame: number): Av1ReferenceFrame {
+  const slot = tile.header.refFrameIdx[refFrame - 1]
+  if (slot === undefined) throw new Error(`AV1 reference type ${refFrame} has no slot`)
+  const ref = tile.state.refs[slot]
+  if (!ref) {
+    throw new Error(`AV1 reference slot ${slot} is empty (named rejection: reference state unavailable)`)
+  }
+  return ref
+}
+
+function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
+  const { bsize, miRow, miCol } = block
+  const ref = referenceFor(tile, block.refFrame)
+  if (ref.width !== tile.header.frameWidth || ref.height !== tile.header.frameHeight) {
+    throw new Error('AV1 scaled reference frames are not implemented yet (named rejection)')
+  }
+  const chromaRef = isChromaRef(miRow, miCol, bsize)
+  const txTypeMap = new Map<number, number>()
+  const key = (row: number, col: number) => row * 64 + col
+
+  // Prediction is whole-block per plane; residual TUs are then added.
+  for (let plane = 0; plane < 3; plane++) {
+    if (plane > 0 && !chromaRef) break
+    const ssX = plane === 0 ? 0 : 1
+    const ssY = plane === 0 ? 0 : 1
+    const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
+    if (planeBsize === 255) throw new Error(`AV1 block size ${bsize} has no plane ${plane} size`)
+    const planeWidth = av1BlockWidth(planeBsize)
+    const planeHeight = av1BlockHeight(planeBsize)
+    const planeX = (miCol * 4) >> ssX
+    const planeY = (miRow * 4) >> ssY
+    const refPlane = plane === 0 ? ref.y : plane === 1 ? ref.u : ref.v
+    const outPlane = plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v
+    predictInterPlane(
+      refPlane,
+      plane === 0 ? ref.width : (ref.width + 1) >> 1,
+      plane === 0 ? ref.height : (ref.height + 1) >> 1,
+      outPlane.data,
+      outPlane.stride,
+      planeX,
+      planeY,
+      planeWidth,
+      planeHeight,
+      block.mv,
+      ssX,
+      ssY,
+      tile.header.interpFilter,
+    )
+    if (block.skip) {
+      // Skip blocks have no residual TUs, but their prediction is
+      // still reconstructed and available to later intra predictors.
+      markAv1Decoded(outPlane, planeX, planeY, planeWidth, planeHeight)
+      continue
+    }
+
+    const txSize = plane === 0 ? block.txSize : maxUvTxSize(planeBsize)
+    const stepR = av1TxSizeHighUnit[txSize]!
+    const stepC = av1TxSizeWideUnit[txSize]!
+    const origin = entropyOrigin(miRow, miCol, bsize, plane)
+    const maxBlocksWide = Math.min(av1MiSizeWide[bsize]!, tile.miCols - miCol)
+    const maxBlocksHigh = Math.min(av1MiSizeHigh[bsize]!, tile.miRows - miRow)
+    const unitH = roundPow2(maxBlocksHigh, ssY)
+    const unitW = roundPow2(maxBlocksWide, ssX)
+    for (let blkRow = 0; blkRow < unitH; blkRow += stepR) {
+      for (let blkCol = 0; blkCol < unitW; blkCol += stepC) {
+        const txX = planeX + blkCol * 4
+        const txY = planeY + blkRow * 4
+        let txType: number
+        let coeffs: Coefficients
+        if (plane === 0) {
+          coeffs = decodeCoefficients(
+            tile, block, plane, planeBsize, txSize,
+            origin.row + blkRow, origin.col + blkCol,
+            tile.blocks.length - 1,
+            { isInter: true },
+          )
+          txType = coeffs.txType
+          txTypeMap.set(key(blkRow, blkCol), txType)
+        } else {
+          const lumaTx = txTypeMap.get(key(blkRow << ssY, blkCol << ssX)) ?? 0
+          txType = interChromaTxType(lumaTx, txSize, tile.header.reducedTxSet)
+          coeffs = decodeCoefficients(
+            tile, block, plane, planeBsize, txSize,
+            origin.row + blkRow, origin.col + blkCol,
+            tile.blocks.length - 1,
+            { txType, isInter: true },
+          )
+        }
+        if (coeffs.eob > 0) {
+          av1InverseTransformAdd(coeffs.values, txSize, txType, outPlane.data, outPlane.stride, txX, txY)
+        }
+        markAv1Decoded(outPlane, txX, txY, av1TxSizeWide[txSize]!, av1TxSizeHigh[txSize]!)
+      }
+    }
+  }
+  if (block.skip) {
+    for (let plane = 0; plane < 3; plane++) {
+      if (plane > 0 && !chromaRef) break
+      const ssX = plane === 0 ? 0 : 1
+      const ssY = plane === 0 ? 0 : 1
+      const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
+      const origin = entropyOrigin(miRow, miCol, bsize, plane)
+      resetEntropyForBlock(tile, plane, planeBsize, origin.row, origin.col)
+    }
+  }
+}
+
 function updateOnePartitionContext(
   tile: TileDecoder,
   miRow: number,
@@ -957,47 +1373,47 @@ function decodePartition(tile: TileDecoder, miRow: number, miCol: number, bsize:
   }
   const bsize2 = av1SubsizeLookup[PARTITION_SPLIT]?.[squareIndex]
   if (partition === PARTITION_NONE) {
-    decodeLeafBlock(tile, subsize, miRow, miCol)
+    decodeLeafBlock(tile, subsize, miRow, miCol, partition)
   } else if (partition === PARTITION_SPLIT) {
     decodePartition(tile, miRow, miCol, subsize)
     decodePartition(tile, miRow, miCol + hbs, subsize)
     decodePartition(tile, miRow + hbs, miCol, subsize)
     decodePartition(tile, miRow + hbs, miCol + hbs, subsize)
   } else if (partition === PARTITION_HORZ) {
-    decodeLeafBlock(tile, subsize, miRow, miCol)
-    if (hasRows) decodeLeafBlock(tile, subsize, miRow + hbs, miCol)
+    decodeLeafBlock(tile, subsize, miRow, miCol, partition)
+    if (hasRows) decodeLeafBlock(tile, subsize, miRow + hbs, miCol, partition)
   } else if (partition === PARTITION_VERT) {
-    decodeLeafBlock(tile, subsize, miRow, miCol)
-    if (hasCols) decodeLeafBlock(tile, subsize, miRow, miCol + hbs)
+    decodeLeafBlock(tile, subsize, miRow, miCol, partition)
+    if (hasCols) decodeLeafBlock(tile, subsize, miRow, miCol + hbs, partition)
   } else if (partition === PARTITION_HORZ_A) {
-    decodeLeafBlock(tile, bsize2!, miRow, miCol)
-    decodeLeafBlock(tile, bsize2!, miRow, miCol + hbs)
-    decodeLeafBlock(tile, subsize, miRow + hbs, miCol)
+    decodeLeafBlock(tile, bsize2!, miRow, miCol, partition)
+    decodeLeafBlock(tile, bsize2!, miRow, miCol + hbs, partition)
+    decodeLeafBlock(tile, subsize, miRow + hbs, miCol, partition)
   } else if (partition === PARTITION_HORZ_B) {
-    decodeLeafBlock(tile, subsize, miRow, miCol)
-    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol)
-    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol + hbs)
+    decodeLeafBlock(tile, subsize, miRow, miCol, partition)
+    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol, partition)
+    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol + hbs, partition)
   } else if (partition === PARTITION_VERT_A) {
-    decodeLeafBlock(tile, bsize2!, miRow, miCol)
-    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol)
-    decodeLeafBlock(tile, subsize, miRow, miCol + hbs)
+    decodeLeafBlock(tile, bsize2!, miRow, miCol, partition)
+    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol, partition)
+    decodeLeafBlock(tile, subsize, miRow, miCol + hbs, partition)
   } else if (partition === PARTITION_VERT_B) {
-    decodeLeafBlock(tile, subsize, miRow, miCol)
-    decodeLeafBlock(tile, bsize2!, miRow, miCol + hbs)
-    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol + hbs)
+    decodeLeafBlock(tile, subsize, miRow, miCol, partition)
+    decodeLeafBlock(tile, bsize2!, miRow, miCol + hbs, partition)
+    decodeLeafBlock(tile, bsize2!, miRow + hbs, miCol + hbs, partition)
   } else if (partition === PARTITION_HORZ_4) {
     const quarter = bw >> 2
     for (let i = 0; i < 4; i++) {
       const row = miRow + i * quarter
       if (i > 0 && row >= tile.miRows) break
-      decodeLeafBlock(tile, subsize, row, miCol)
+      decodeLeafBlock(tile, subsize, row, miCol, partition)
     }
   } else if (partition === PARTITION_VERT_4) {
     const quarter = bw >> 2
     for (let i = 0; i < 4; i++) {
       const col = miCol + i * quarter
       if (i > 0 && col >= tile.miCols) break
-      decodeLeafBlock(tile, subsize, miRow, col)
+      decodeLeafBlock(tile, subsize, miRow, col, partition)
     }
   } else {
     throw new Error(`AV1 partition type ${partition} is not implemented yet (named rejection)`)
@@ -1005,21 +1421,28 @@ function decodePartition(tile: TileDecoder, miRow: number, miCol: number, bsize:
   updateExtPartitionContext(tile, miRow, miCol, subsize, bsize, partition)
 }
 
-export function decodeAv1IntraFrame(
-  bytes: Uint8Array,
-  payloadStart: number,
-  payloadEnd: number,
-  seq: Av1SequenceHeader,
-): Av1IntraFrame {
-  const parsed = parseAv1FrameHeader(bytes, payloadStart, payloadEnd, seq)
-  const header = parsed.header
+export interface Av1FrameDecode {
+  frame: Av1IntraFrame
+  state: Av1DecoderState
+}
+
+function getRelativeDist(seq: Av1SequenceHeader, a: number, b: number): number {
+  if (!seq.enableOrderHint) return 0
+  const bits = seq.orderHintBits
+  const m = 1 << (bits - 1)
+  const diff = a - b
+  return (diff & (m - 1)) - (diff & m)
+}
+
+function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, allowInter: boolean): void {
   if (header.showExistingFrame) {
     throw new Error(
       `AV1 show_existing_frame displays reference slot ${header.frameToShowMapIdx} ` +
-        '(no coded picture); AV1 reference state is not implemented yet (named rejection)',
+        '(a display event, not a coded picture); it is not implemented yet (named rejection)',
     )
   }
-  if (header.frameType !== 'key' && header.frameType !== 'intra-only') {
+  const frameIsIntra = header.frameType === 'key' || header.frameType === 'intra-only'
+  if (!allowInter && !frameIsIntra) {
     throw new Error(
       `AV1 frame type ${header.frameType} is not an intra frame (named rejection: inter decoding is not implemented yet)`,
     )
@@ -1060,6 +1483,12 @@ export function decodeAv1IntraFrame(
   if (seq.enableFilterIntra || seq.enableIntraEdgeFilter) {
     throw new Error('AV1 filter-intra / intra-edge filtering is not implemented yet (named rejection)')
   }
+  if (seq.enableInterintraCompound) {
+    throw new Error('AV1 inter-intra compound prediction is not implemented yet (named rejection)')
+  }
+  if (seq.enableDualFilter) {
+    throw new Error('AV1 per-block dual interpolation filters are not implemented yet (named rejection)')
+  }
   if (seq.seqProfile !== 0) {
     throw new Error(`AV1 profile ${seq.seqProfile} is not implemented yet (named rejection: profile 0 only)`)
   }
@@ -1077,6 +1506,85 @@ export function decodeAv1IntraFrame(
   if (seq.color.bitDepth !== 8 || seq.color.monoChrome || seq.color.subsamplingX !== 1 || seq.color.subsamplingY !== 1) {
     throw new Error('AV1 decoder currently requires 8-bit 4:2:0 color (named rejection)')
   }
+  if (!frameIsIntra) {
+    if (header.referenceSelect) {
+      throw new Error('AV1 compound-reference inter prediction is not implemented yet (named rejection)')
+    }
+    if (header.skipModePresent) {
+      throw new Error('AV1 skip-mode inter prediction is not implemented yet (named rejection)')
+    }
+    if (header.frameRefsShortSignaling) {
+      throw new Error('AV1 frame_refs_short_signaling is not implemented yet (named rejection)')
+    }
+    if (header.isFilterSwitchable) {
+      throw new Error('AV1 switchable interpolation filters are not implemented yet (named rejection)')
+    }
+    if (header.isMotionModeSwitchable) {
+      throw new Error('AV1 switchable motion modes are not implemented yet (named rejection)')
+    }
+    if (header.useRefFrameMvs) {
+      throw new Error('AV1 reference-frame motion vectors are not implemented yet (named rejection)')
+    }
+    if (header.allowWarpedMotion) {
+      throw new Error('AV1 warped motion is not implemented yet (named rejection)')
+    }
+    if (header.gmType.some((type) => type !== 0)) {
+      throw new Error('AV1 global-motion models are not implemented yet (named rejection)')
+    }
+    if (header.txMode !== 1) {
+      throw new Error('AV1 inter tx mode is not TX_MODE_LARGEST (named rejection)')
+    }
+  }
+}
+
+function initialFrameContext(
+  header: Av1FrameHeader,
+  state: Av1DecoderState,
+): Av1FrameCdf {
+  const fallback = makeAv1FrameCdf(header.quant.baseQIdx)
+  if (header.primaryRefFrame === 7) return fallback
+  const slot = header.refFrameIdx[header.primaryRefFrame]
+  if (slot === undefined) return fallback
+  const ref = state.refs[slot]
+  if (!ref) {
+    throw new Error(`AV1 primary reference slot ${slot} is empty (named rejection)`)
+  }
+  return cloneAv1FrameCdf(ref.context)
+}
+
+/** Decode one coded frame and return the updated reference state. The
+ *  keyframe path is the original decoder; the inter path is the
+ *  restricted single-reference/simple-translation subset. */
+export function decodeAv1FrameWithState(
+  bytes: Uint8Array,
+  payloadStart: number,
+  payloadEnd: number,
+  seq: Av1SequenceHeader,
+  state: Av1DecoderState,
+): Av1FrameDecode {
+  const refFrames = state.refs.map((ref) =>
+    ref
+      ? {
+          width: ref.width,
+          height: ref.height,
+          renderWidth: ref.renderWidth,
+          renderHeight: ref.renderHeight,
+        }
+      : undefined,
+  )
+  const parsed = parseAv1FrameHeader(bytes, payloadStart, payloadEnd, seq, {
+    refFrames: refFrames as { width: number; height: number; renderWidth: number; renderHeight: number }[],
+  })
+  const header = parsed.header
+  validateFrameSupport(header, seq, true)
+  const frameIsIntra = header.frameType === 'key' || header.frameType === 'intra-only'
+  const cdf = initialFrameContext(header, state)
+  // A frame with disable_frame_end_update_cdf keeps the context it
+  // started with as its reference context; only the backward-adapted
+  // case saves the tile's adapted CDFs. The counters are reset either
+  // way (libaom's av1_reset_cdf_symbol_counters).
+  const initialCdf = cloneAv1FrameCdf(cdf)
+
   const tileStart = payloadStart + header.headerBytes
   const tileEnd = payloadEnd
   if (tileStart >= tileEnd) throw new Error('the AV1 frame has no tile data')
@@ -1094,9 +1602,16 @@ export function decodeAv1IntraFrame(
   }
   const decoder = new Av1ArithmeticDecoder(bytes, tileStart, tileEnd)
   const steps: DecodeStep[] = [...parsed.steps]
-  const cdf = makeAv1FrameCdf(header.quant.baseQIdx)
   const miRows = 2 * ((height + 7) >> 3)
   const miCols = 2 * ((width + 7) >> 3)
+  const refFrameSignBias: boolean[] = [false]
+  for (let refType = 1; refType <= 7; refType++) {
+    const slot = header.refFrameIdx[refType - 1]
+    const ref = slot === undefined ? null : state.refs[slot]
+    refFrameSignBias[refType] = ref
+      ? getRelativeDist(seq, ref.orderHint, header.orderHint) > 0
+      : false
+  }
   const tile: TileDecoder = {
     bytes, header, seq, cdf,
     sink: {
@@ -1108,12 +1623,21 @@ export function decodeAv1IntraFrame(
     y: makePlane(yDim.width, yDim.height),
     u: makePlane(uDim.width, uDim.height),
     v: makePlane(vDim.width, vDim.height),
-    aboveEntropy: [new Uint8Array(miCols + 64), new Uint8Array((miCols >> 1) + 64), new Uint8Array((miCols >> 1) + 64)],
-    leftEntropy: [new Uint8Array(miRows + 64), new Uint8Array((miRows >> 1) + 64), new Uint8Array((miRows >> 1) + 64)],
+    aboveEntropy: [
+      new Uint8Array(miCols + 64),
+      new Uint8Array(((miCols + 1) >> 1) + 64),
+      new Uint8Array(((miCols + 1) >> 1) + 64),
+    ],
+    leftEntropy: [
+      new Uint8Array(miRows + 64),
+      new Uint8Array(((miRows + 1) >> 1) + 64),
+      new Uint8Array(((miRows + 1) >> 1) + 64),
+    ],
     aboveTxfm: new Uint8Array(miCols + 64).fill(av1TxSizeWide[4]!),
     leftTxfm: new Uint8Array(MAX_MIB_MASK + 1).fill(av1TxSizeHigh[4]!),
     abovePartition: new Uint8Array(miCols + 64), leftPartition: new Uint8Array(MAX_MIB_MASK + 1),
     tileMiRowStart: 0, tileMiRowEnd: miRows, tileMiColStart: 0, tileMiColEnd: miCols,
+    state, frameIsIntra, refFrameSignBias,
   }
   steps.push({
     type: 'av1:tile', category: 'av1', bitStart: tileStart * 8, bitEnd: tileEnd * 8,
@@ -1139,9 +1663,45 @@ export function decodeAv1IntraFrame(
     }
     return out
   }
-  return {
+  const frame: Av1IntraFrame = {
     width, height,
     y: crop(tile.y), u: crop(tile.u), v: crop(tile.v),
     header, steps, blocks: tile.blocks,
   }
+  const currentRef: Av1ReferenceFrame = {
+    width,
+    height,
+    renderWidth: header.renderWidth,
+    renderHeight: header.renderHeight,
+    y: frame.y,
+    u: frame.u,
+    v: frame.v,
+    orderHint: header.orderHint,
+    frameType: header.frameType,
+    context: (() => {
+      const saved = header.disableFrameEndUpdateCdf ? initialCdf : cloneAv1FrameCdf(cdf)
+      resetAv1FrameCdfCounters(saved)
+      return saved
+    })(),
+  }
+  const refs = state.refs.slice()
+  for (let slot = 0; slot < 8; slot++) {
+    if ((header.refreshFrameFlags >> slot) & 1) refs[slot] = currentRef
+  }
+  return { frame, state: { refs } }
+}
+
+export function decodeAv1IntraFrame(
+  bytes: Uint8Array,
+  payloadStart: number,
+  payloadEnd: number,
+  seq: Av1SequenceHeader,
+): Av1IntraFrame {
+  const parsed = parseAv1FrameHeader(bytes, payloadStart, payloadEnd, seq)
+  if (parsed.header.frameType !== 'key' && parsed.header.frameType !== 'intra-only') {
+    throw new Error(
+      `AV1 frame type ${parsed.header.frameType} is not an intra frame (named rejection: inter decoding is not implemented yet)`,
+    )
+  }
+  return decodeAv1FrameWithState(bytes, payloadStart, payloadEnd, seq, createAv1DecoderState()).frame
 }

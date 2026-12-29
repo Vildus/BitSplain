@@ -104,5 +104,11 @@ describe('AV1 keyframe decoder', () => {
     expect(
       attempt({ ...base, color: { ...base.color, monoChrome: true } }),
     ).toThrow(/8-bit 4:2:0/)
+    expect(
+      attempt({ ...base, enableInterintraCompound: true }),
+    ).toThrow(/inter-intra compound/)
+    expect(
+      attempt({ ...base, enableDualFilter: true }),
+    ).toThrow(/dual interpolation filters/)
   })
 })

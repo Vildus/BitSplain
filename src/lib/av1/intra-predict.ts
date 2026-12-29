@@ -49,15 +49,15 @@ const roundPow2 = (v: number, bits: number): number =>
   Math.floor((v + 2 ** (bits - 1)) / 2 ** bits)
 
 function dxForAngle(angle: number): number {
-  if (angle < 90) return av1DrIntraDerivative[angle]!
-  if (angle < 180) return av1DrIntraDerivative[180 - angle]!
-  return 0
+  if (angle > 0 && angle < 90) return av1DrIntraDerivative[angle]!
+  if (angle > 90 && angle < 180) return av1DrIntraDerivative[180 - angle]!
+  return 1
 }
 
 function dyForAngle(angle: number): number {
-  if (angle > 180) return av1DrIntraDerivative[angle - 90]!
-  if (angle > 90) return av1DrIntraDerivative[270 - angle]!
-  return 0
+  if (angle > 90 && angle < 180) return av1DrIntraDerivative[angle - 90]!
+  if (angle > 180 && angle < 270) return av1DrIntraDerivative[270 - angle]!
+  return 1
 }
 
 function readPx(plane: Av1Plane, x: number, y: number): number {

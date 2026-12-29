@@ -6,7 +6,7 @@ import { ensureCorpus, runScript } from '../helpers/corpus'
 
 const corpus = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
 
-test.describe('AV1 keyframe preview', () => {
+test.describe('AV1 decode preview', () => {
   test('WebM: track/sample scope, image views, codes, EC and breadcrumb', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-keyframe.webm'))
@@ -41,15 +41,17 @@ test.describe('AV1 keyframe preview', () => {
     await expect(page.getByTestId('av1-image-panel')).toHaveCount(0)
   })
 
-  test('WebM: an inter sample fails visibly with the named rejection', async ({ page }) => {
+  test('WebM: an inter sample opens through the reference chain', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-inter.webm'))
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('mkv-sample-0')).toContainText('· I')
     await expect(page.getByTestId('mkv-sample-1')).toContainText('· P')
     await page.getByTestId('mkv-sample-1').click()
-    await expect(page.getByTestId('mkv-open-error')).toBeVisible({ timeout: 30000 })
-    await expect(page.getByTestId('mkv-open-error')).toContainText(/inter/i)
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('reconstructed')
+    await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
   })
 
   test('MP4: an av01 keyframe opens the same Image tab', async ({ page }) => {

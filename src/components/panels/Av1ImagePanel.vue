@@ -1,8 +1,8 @@
 <script setup lang="ts">
-/** AV1 Image tab (keyframe stage): the final reconstructed picture by
- *  default, with raw Y/Cb/Cr plane views, a progressive superblock-row
- *  reveal, honest raw-sample hover and pixel-click jumps to the block's
- *  own mode step. Inter frames are a named decoder rejection for now. */
+/** AV1 Image tab (keyframes + restricted inter): the final
+ *  reconstructed picture by default, with raw Y/Cb/Cr plane views, a
+ *  progressive superblock-row reveal, honest raw-sample hover and
+ *  pixel-click jumps to the block's own mode step. */
 import { computed, ref } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'

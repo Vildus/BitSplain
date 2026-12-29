@@ -54,7 +54,7 @@ scratch and runs locally in your browser.
 | Archives & compression | gzip, ZIP, Zstandard, LZMA, XZ, bzip2, 7z, Brotli, LZ4 | DEFLATE blocks and Huffman tables, FSE state machines, BWT/MTF, adaptive probability models, coder chains, delta/BCJ filters |
 | Images | PNG / APNG, JPEG, GIF, WebP | Scanline filters and Adam7, APNG frame compositing/disposal, DCT/IDCT and progressive scans, LZW and animation, VP8L transforms and lossy VP8 macroblocks |
 | Audio | FLAC, MP3, AAC-LC, Ogg Opus, Ogg Vorbis | LPC/Rice residuals, Huffman and spectral decode, MDCT/IMDCT, SILK/CELT, Vorbis floor/residue codebooks, the MP3 bit reservoir, waveforms, coefficient spectra and exact overlap inspectors |
-| Video & containers | MP4 / QuickTime, Matroska/WebM, H.264/AVC, VP8, VP9 (profile 0), AV1 (profile 0 keyframe preview) | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, VP8/VP9/AV1 boolean/arithmetic coding, intra/inter prediction, motion compensation, deblocking and playback |
+| Video & containers | MP4 / QuickTime, Matroska/WebM, H.264/AVC, VP8, VP9 (profile 0), AV1 (profile 0 keyframes + restricted inter) | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, VP8/VP9/AV1 boolean/arithmetic coding, intra/inter prediction, motion compensation, deblocking and playback |
 
 MP4 and Matroska are track-first containers: supported AAC, MP3, FLAC and
 Opus audio tracks open in the same native scopes as their standalone files.
@@ -133,7 +133,7 @@ lists the details.
 ## Roadmap
 
 - Streaming decode and a virtualized step log for very large files.
-- AV1 inter prediction and the remaining coding tools; more containers: ZIP64, MP2/ALAC.
+- AV1 inter coding tools (compound/global/warped motion, sub-8×8 chroma, TX_MODE_SELECT) and the remaining loop filter/CDEF/restoration stages; more containers: ZIP64, MP2/ALAC.
 - JPEG arithmetic/lossless/12-bit paths, more 7z coder chains, GIF plain-text
   extensions, FLAC whole-file MD5 and Ogg FLAC.
 - Per-step documentation cards linking decisions to specification sections.

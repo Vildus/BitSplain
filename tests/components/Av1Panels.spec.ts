@@ -1,5 +1,5 @@
 /** AV1 keyframe UI: the lazy sample model drives the Image, Codes and
- *  EC panels; inter samples fail visibly in the store. */
+ *  EC panels; inter samples open through the reference chain. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -99,10 +99,13 @@ describe('AV1 panels', () => {
     expect(wrapper.find('[data-testid="av1-ec-field"]').text()).toContain(`= ${step.value}`)
   })
 
-  it('an inter sample fails visibly and leaves no half-open scope', async () => {
+  it('an inter sample opens the lazy decoder with inter blocks', async () => {
     const { store, ok } = await setup('av1-inter', 1)
-    expect(ok).toBe(false)
-    expect(store.activeAv1SampleModel).toBeNull()
-    expect(store.av1OpenError).toMatch(/inter/i)
+    expect(ok).toBe(true)
+    expect(store.av1OpenError).toBeNull()
+    const model = store.activeAv1SampleModel!
+    expect(model.header.frameType).toBe('inter')
+    expect(model.blocks.some((block) => block.isInter)).toBe(true)
+    expect(model.blocks.some((block) => block.isInter && (block.mv.row !== 0 || block.mv.col !== 0))).toBe(true)
   })
 })

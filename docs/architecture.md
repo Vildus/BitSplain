@@ -66,9 +66,10 @@ auto returns to following.
 - Per-cursor-move work walks raw step objects, not Vue deep proxies. Large
   per-step structures are flattened once into typed arrays and cached
   (the CABAC timeline pattern).
-- Async opens (far AVC frames, VP8/VP9 state-chain walks, AV1 sample/chunk
-  loads) run chunked or token-guarded with a visible error/progress state;
-  a newer request supersedes an in-flight one.
+- Async opens (far AVC frames, VP8/VP9 state-chain walks, AV1 sample
+  reference-chain decodes and chunk loads) run chunked or token-guarded
+  with a visible error/progress state; a newer request supersedes an
+  in-flight one.
 
 ## Lazy codec bundles
 

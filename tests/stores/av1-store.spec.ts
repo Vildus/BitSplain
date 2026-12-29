@@ -1,6 +1,7 @@
 /** AV1 sample scopes: the lazy codec entry is the only path to the
  *  decoder; the container timeline is replaced by the sample's steps,
- *  inter samples fail visibly, and a new file clears the scope. */
+ *  inter samples decode through the reference chain, and a new file
+ *  clears the scope. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -58,16 +59,18 @@ describe('AV1 sample scope', () => {
     expect(store.activeAv1SampleModel?.width).toBe(160)
   })
 
-  it('an inter sample fails visibly and leaves no half-open scope', async () => {
+  it('opens an inter sample through the sequential reference chain', async () => {
     const store = useFileStore()
     await store.loadBytes(corpus('av1-inter.webm'), 'av1-inter.webm')
     const ok = await store.openAv1SampleAt(1)
-    expect(ok).toBe(false)
-    expect(store.activeAv1SampleModel).toBeNull()
-    expect(store.activeAv1SampleIndex).toBe(-1)
-    expect(store.av1OpenError).toMatch(/inter/i)
-    const containerSteps = store.model?.kind === 'mkv' ? store.model.steps.length : -1
-    expect(store.timelineSteps.length).toBe(containerSteps)
+    expect(ok).toBe(true)
+    expect(store.av1OpenError).toBeNull()
+    expect(store.activeAv1SampleIndex).toBe(1)
+    const sample = store.activeAv1SampleModel!
+    expect(sample.header.frameType).toBe('inter')
+    expect(sample.blocks.some((block) => block.isInter)).toBe(true)
+    expect(sample.blocks.some((block) => block.isInter && (block.mv.row !== 0 || block.mv.col !== 0))).toBe(true)
+    expect(store.timelineSteps.length).toBe(sample.steps.length)
   })
 
   it('closing the scope and loading another file clear the AV1 state', async () => {

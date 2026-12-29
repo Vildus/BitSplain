@@ -49,7 +49,7 @@ visible with an honest capability chip instead of being guessed at.
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
 | **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
-| **AV1 video (profile 0, keyframe preview)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch keyframe decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL and directional), DCT/ADST/identity transforms, and byte-exact reconstruction. Inter frames, palette, CDEF, loop restoration, deblocking, segmentation, multi-tile, super-res, film grain, HDR/BT.2020 and other profiles are named rejections | Image, Blocks & Codes, EC; the track/sample scope replaces the container timeline |
+| **AV1 video (profile 0, 8-bit 4:2:0)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch keyframe + restricted inter decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL and directional), single-reference/simple-translation motion with eight reference slots and saved frame contexts, DCT/ADST/identity transforms, and byte-exact reconstruction. Compound/global/warped motion, sub-8×8 or rectangular inter partitions, palette, CDEF, loop restoration, deblocking, segmentation, multi-tile, super-res, film grain, HDR/BT.2020 and other profiles are named rejections | Image, Blocks & Codes, EC; the track/sample scope replaces the container timeline |
 
 ### Container codec matrix
 
@@ -59,7 +59,7 @@ visible with an honest capability chip instead of being guessed at.
 | H.264 / AVC | decoded | decoded |
 | VP8 | — | decoded |
 | VP9 (profile 0) | — | decoded |
-| AV1 (profile 0, keyframes) | decoded | decoded |
+| AV1 (profile 0, keyframes + restricted inter) | decoded | decoded |
 | AAC-LC | decoded | decoded |
 | MP3 | decoded | decoded |
 | FLAC | decoded | decoded |
@@ -87,16 +87,20 @@ object type named. The important boundaries:
   frame's filterbank tail; PNS noise bands use a freshly seeded generator at
   a seek, and the UI marks such segments as approximate (PNS-free seeks are
   byte-exact with a sequential decode).
-- **AV1:** the first decoder stage is profile 0, 8-bit 4:2:0 keyframes
-  only. Inter frames and the coding tools the keyframe reconstructor does
-  not implement yet (palette, filter-intra/edge filtering, CDEF, loop
+- **AV1:** profile 0, 8-bit 4:2:0 keyframes and a restricted inter
+  subset: one reference per block, no compound/skip-mode/global/warped
+  motion, identity-scale references, a fixed interpolation filter,
+  TX_MODE_LARGEST with DCT_DCT residuals and no sub-8×8 or rectangular
+  inter partitions. A sample decodes from the nearest keyframe through
+  the target with reference slots and frame contexts. The remaining
+  coding tools (palette, filter-intra/edge filtering, CDEF, loop
   restoration, deblocking, segmentation, delta-Q, multi-tile,
   super-resolution, film grain) are named rejections, as are
   scalability/multiple operating points, HDR/BT.2020 color and
-  `show_existing_frame` display events (they carry no coded picture
-  and need reference state). The
-  container chips say "keyframe decode preview" — an inter sample opens
-  the named error, never a half-decoded picture.
+  `show_existing_frame` display events (they carry no coded picture).
+  The container chips name the profile/bit-depth and restricted inter
+  support — an unsupported sample opens the named error, never a
+  half-decoded picture.
 - **MP3:** Layer III only; Layers I/II are rejected. Free-format streams and
   CRC-protected frames are supported. PCM is reference-tolerance, not
   bit-exact, because the implementation uses float64 where the references

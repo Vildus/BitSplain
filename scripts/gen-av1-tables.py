@@ -156,6 +156,8 @@ reconintra_h = strip_comments((SRC / 'av1' / 'common' / 'reconintra.h').read_tex
 intrapred_common_h = strip_comments((SRC / 'aom_dsp' / 'intrapred_common.h').read_text())
 entropymode = strip_comments((SRC / 'av1' / 'common' / 'entropymode.c').read_text())
 entropymode_h = strip_comments((SRC / 'av1' / 'common' / 'entropymode.h').read_text())
+entropymv = strip_comments((SRC / 'av1' / 'common' / 'entropymv.c').read_text())
+filter_h = strip_comments((SRC / 'av1' / 'common' / 'filter.h').read_text())
 token_cdfs = strip_comments((SRC / 'av1' / 'common' / 'token_cdfs.h').read_text())
 scan_c = strip_comments((SRC / 'av1' / 'common' / 'scan.c').read_text())
 
@@ -206,6 +208,8 @@ for name in [
     'default_partition_cdf', 'default_kf_y_mode_cdf', 'default_if_y_mode_cdf',
     'default_uv_mode_cdf', 'default_tx_size_cdf', 'default_intra_ext_tx_cdf',
     'default_inter_ext_tx_cdf', 'default_skip_txfm_cdfs',
+    'default_newmv_cdf', 'default_zeromv_cdf', 'default_refmv_cdf',
+    'default_drl_cdf', 'default_intra_inter_cdf', 'default_single_ref_cdf',
     'default_delta_q_cdf', 'default_delta_lf_cdf', 'default_delta_lf_multi_cdf',
     'default_angle_delta_cdf', 'default_palette_y_mode_cdf',
     'default_palette_uv_mode_cdf', 'default_palette_y_size_cdf',
@@ -213,6 +217,13 @@ for name in [
     'default_cfl_alpha_cdf',
 ]:
     ARRAYS.append(('entropymode', name, name))
+ARRAYS.append(('entropymv', 'default_nmv_context', 'default_nmv_context'))
+for name in [
+    'av1_sub_pel_filters_8', 'av1_sub_pel_filters_8smooth',
+    'av1_sub_pel_filters_8sharp', 'av1_sub_pel_filters_4',
+    'av1_sub_pel_filters_4smooth', 'av1_bilinear_filters',
+]:
+    ARRAYS.append(('filter_h', name, name))
 for name in [
     'av1_default_txb_skip_cdfs', 'av1_default_eob_extra_cdfs',
     'av1_default_dc_sign_cdfs', 'av1_default_eob_multi16_cdfs',
@@ -238,6 +249,8 @@ sources = {
     'reconintra_h': reconintra_h,
     'intrapred_common_h': intrapred_common_h,
     'entropymode': entropymode,
+    'entropymv': entropymv,
+    'filter_h': filter_h,
     'token_cdfs': token_cdfs,
     'scan': scan_c,
 }
@@ -258,9 +271,18 @@ lines = [
     ' */',
     '',
 ]
+lines.append('export type Av1NmvComponent = [')
+lines.append('  number[], number[][], number[], number[], number[], number[],')
+lines.append('  number[], number[][],')
+lines.append(']')
+lines.append('export type Av1NmvContext = [number[], Av1NmvComponent[]]')
+lines.append('')
 for source, name, _ in ARRAYS:
     value = load_array(sources[source], name)
-    lines.append(f'export const {camel(name)}: {ts_type(value)} = {ts_value(value)}')
+    if name == 'default_nmv_context':
+        lines.append(f'export const {camel(name)}: Av1NmvContext = {ts_value(value)}')
+    else:
+        lines.append(f'export const {camel(name)}: {ts_type(value)} = {ts_value(value)}')
     lines.append('')
 
 # The scan order is selected by (tx_size, tx_type), so keep the full

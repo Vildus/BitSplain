@@ -10,7 +10,7 @@ describe('AV1 codec entry', () => {
     // frame_to_show_map_idx=6.
     const bytes = new Uint8Array([0x1a, 0x01, 0xe8])
     expect(() => decodeAv1Sample(bytes, 0, bytes.length, null, 0)).toThrow(
-      /show_existing_frame displays reference slot 6.*reference state is not implemented/,
+      /show_existing_frame displays reference slot 6.*not implemented/,
     )
   })
 })

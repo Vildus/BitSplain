@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** AV1 Blocks & Codes (keyframe stage): every leaf coding block in
+/** AV1 Blocks & Codes: every leaf coding block in
  *  decode order, with its mode/transform/skip and a click-jump to the
  *  block's mode step. The list is VIRTUALIZED — a 1080p keyframe can
  *  have six-figure block counts, and the timeline must not repaint a

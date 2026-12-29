@@ -267,8 +267,9 @@ export const useFileStore = defineStore('file', () => {
   })
   const activeVp9TrackIndex = ref(0)
 
-  // ---- The AV1 video scope (keyframe stage). The decoder is lazy;
-  //      the container track/sample metadata is already parsed. ----
+  // ---- The AV1 video scope (keyframes + restricted inter). The
+  //      decoder is lazy; container track/sample metadata is already
+  //      parsed. ----
   const activeAv1Sample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
   const activeAv1SampleModel =
     shallowRef<import('@/lib/av1/model').Av1VideoSampleModel | null>(null)
@@ -2325,12 +2326,13 @@ export const useFileStore = defineStore('file', () => {
     vp9StateCache.clear()
   }
 
-  // ---- The AV1 video scope (keyframe stage; inter frames and the
-  //      remaining tools are named rejections in the decoder). ----
+  // ---- The AV1 video scope (keyframes and the restricted
+  //      single-reference inter stage; the remaining tools are named
+  //      rejections in the decoder). ----
 
   /** AV1 video tracks in either container. The codec registry's
-   *  keyframe-preview note is what makes the rows clickable; the
-   *  decoder itself rejects inter samples visibly. */
+   *  profile note is what makes the rows clickable; inter samples
+   *  decode through their reference chain. */
   const av1VideoTracks = computed(() => {
     const m = model.value
     if (m?.kind === 'mp4') {
@@ -2419,10 +2421,15 @@ export const useFileStore = defineStore('file', () => {
       if (token !== av1DecodeToken || bytes.value !== raw) return false
       const codec = loadedAv1Codec()
       if (!codec) throw new Error('the AV1 decoder is not loaded')
-      const decoded = codec.decodeAv1Sample(
+      const decoded = codec.decodeAv1TrackSample(
         raw,
-        sample.byteStart,
-        sample.byteStart + sample.size,
+        entry.track.samples.map((s) => ({
+          byteStart: s.byteStart,
+          size: s.size,
+          frameType: s.av1FrameType,
+          showExisting: s.av1ShowExisting,
+          showExistingIndex: s.av1ShowExistingIndex,
+        })),
         entry.track.av1Sequence ?? null,
         sampleIndex,
       )

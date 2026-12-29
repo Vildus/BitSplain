@@ -51,7 +51,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
     label: 'AV1',
     kind: 'video',
     supported: true,
-    note: 'keyframe decode preview — inter frames are not implemented yet',
+    note: 'profile 0, 8-bit 4:2:0; keyframe and restricted inter decode',
   },
   vp9: { family: 'vp9', label: 'VP9', kind: 'video', supported: true, note: 'profile 0, 8-bit 4:2:0' },
   vp8: {

@@ -170,10 +170,29 @@ build(
     ["--usage=2"],
     0,
 )
+INTER_EXTRA = [
+    # The first inter stage: single-reference/simple-translation
+    # blocks with the largest transform per block (no vartx) and no
+    # 4x4 partitions (no sub-8x8 chroma prediction).
+    "--enable-tx-size-search=0",
+    "--min-partition-size=8",
+]
 build(
     "av1-inter",
     "testsrc2=size=160x120:rate=10:duration=1",
-    [],
+    INTER_EXTRA,
     10,
+)
+build(
+    "av1-inter-motion",
+    "mandelbrot=size=160x120:rate=10",
+    INTER_EXTRA,
+    10,
+)
+build(
+    "av1-inter-bars",
+    "smptebars=size=160x120:rate=10:duration=1",
+    INTER_EXTRA,
+    5,
 )
 print("done")

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** AV1 arithmetic-coder inspector (keyframe stage). The timeline's
+/** AV1 arithmetic-coder inspector. The timeline's
  *  av1:symbol steps carry the selected symbol's context/probability/
  *  range; full CDF-row replay is a later stage and is named here. */
 import { computed, toRaw } from 'vue'

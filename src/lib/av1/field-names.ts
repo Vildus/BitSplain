@@ -28,6 +28,19 @@ export const AV1_SYMBOL_FIELDS = [
   'coeff_base',
   'coeff_br',
   'dc_sign',
+  'is_inter',
+  'ref_frame',
+  'newmv',
+  'zeromv',
+  'refmv',
+  'drl_index',
+  'mv_sign',
+  'mv_class',
+  'mv_class0_bit',
+  'mv_class_bit',
+  'mv_fraction',
+  'mv_hp',
+  'mv_joint',
 ] as const
 
 const IDS = new Map<string, number>(AV1_SYMBOL_FIELDS.map((name, i) => [name, i]))

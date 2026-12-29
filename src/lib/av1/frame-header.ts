@@ -93,6 +93,15 @@ export interface Av1FrameHeader {
   primaryRefFrame: number
   refreshFrameFlags: number
   refOrderHint: number[]
+  /** Slot index for each of the seven inter reference types. */
+  refFrameIdx: number[]
+  frameRefsShortSignaling: boolean
+  allowHighPrecisionMv: boolean
+  /** 0=8-tap, 1=smooth, 2=sharp, 3=bilinear, 4=switchable. */
+  interpFilter: number
+  isFilterSwitchable: boolean
+  isMotionModeSwitchable: boolean
+  useRefFrameMvs: boolean
   frameWidth: number
   frameHeight: number
   upscaledWidth: number
@@ -797,6 +806,12 @@ export function parseAv1FrameHeader(
   let allowHighPrecisionMv = false
   let allowIntrabc = false
   let disableFrameEndUpdateCdf = false
+  let refFrameIdx: number[] = []
+  let frameRefsShortSignaling = false
+  let interpFilter = 0
+  let isFilterSwitchable = false
+  let isMotionModeSwitchable = false
+  let useRefFrameMvs = false
   let frameWidth = seq.maxFrameWidth
   let frameHeight = seq.maxFrameHeight
   let upscaledWidth = frameWidth
@@ -845,6 +860,13 @@ export function parseAv1FrameHeader(
         primaryRefFrame: PRIMARY_REF_NONE,
         refreshFrameFlags,
         refOrderHint,
+        refFrameIdx,
+        frameRefsShortSignaling,
+        allowHighPrecisionMv,
+        interpFilter,
+        isFilterSwitchable,
+        isMotionModeSwitchable,
+        useRefFrameMvs,
         frameWidth: seq.maxFrameWidth,
         frameHeight: seq.maxFrameHeight,
         upscaledWidth: seq.maxFrameWidth,
@@ -976,8 +998,6 @@ export function parseAv1FrameHeader(
     }
   }
 
-  let refFrameIdx: number[] = []
-  let frameRefsShortSignaling = false
   if (!frameIsIntra) {
     if (seq.enableOrderHint) {
       frameRefsShortSignaling = flag('frame_refs_short_signaling', (v) =>
@@ -1052,14 +1072,18 @@ export function parseAv1FrameHeader(
     allowHighPrecisionMv = forceIntegerMv
       ? false
       : flag('allow_high_precision_mv', (v) => (v ? 'high-precision motion vectors' : 'normal motion-vector precision'))
-    const filterSwitchable = flag('is_filter_switchable', (v) =>
+    isFilterSwitchable = flag('is_filter_switchable', (v) =>
       v ? 'switchable interpolation filter' : 'fixed interpolation filter')
-    if (!filterSwitchable) {
-      read('interpolation_filter', 2, (v) => `interpolation filter ${v}`)
+    if (isFilterSwitchable) {
+      interpFilter = 4
+    } else {
+      interpFilter = read('interpolation_filter', 2, (v) => `interpolation filter ${v}`)
     }
-    flag('is_motion_mode_switchable', (v) => (v ? 'motion mode is switchable' : 'motion mode is fixed'))
+    isMotionModeSwitchable = flag('is_motion_mode_switchable', (v) =>
+      v ? 'motion mode is switchable' : 'motion mode is fixed') !== false
     if (!errorResilientMode && seq.enableRefFrameMvs) {
-      flag('use_ref_frame_mvs', (v) => (v ? 'reference-frame motion vectors enabled' : 'reference-frame motion vectors disabled'))
+      useRefFrameMvs = flag('use_ref_frame_mvs', (v) =>
+        v ? 'reference-frame motion vectors enabled' : 'reference-frame motion vectors disabled') !== false
     }
   } else {
     frameWidth = frameSizeOverrideFlag
@@ -1194,6 +1218,13 @@ export function parseAv1FrameHeader(
       primaryRefFrame,
       refreshFrameFlags,
       refOrderHint,
+      refFrameIdx,
+      frameRefsShortSignaling,
+      allowHighPrecisionMv,
+      interpFilter,
+      isFilterSwitchable,
+      isMotionModeSwitchable,
+      useRefFrameMvs,
       frameWidth,
       frameHeight,
       upscaledWidth,
