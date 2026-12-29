@@ -20,6 +20,26 @@ import {
   av1DefaultEobMulti64Cdfs,
   av1DefaultAngleDeltaCdf,
   av1DefaultCflAlphaCdf,
+  av1DefaultFilterIntraModeCdf,
+  av1DefaultFilterIntraCdfs,
+  av1DefaultSwitchableInterpCdf,
+  av1DefaultInterCompoundModeCdf,
+  av1DefaultInterintraCdf,
+  av1DefaultInterintraModeCdf,
+  av1DefaultWedgeInterintraCdf,
+  av1DefaultCompoundTypeCdf,
+  av1DefaultWedgeIdxCdf,
+  av1DefaultMotionModeCdf,
+  av1DefaultObmcCdf,
+  av1DefaultCompInterCdf,
+  av1DefaultCompRefTypeCdf,
+  av1DefaultUniCompRefCdf,
+  av1DefaultCompRefCdf,
+  av1DefaultCompBwdrefCdf,
+  av1DefaultSkipModeCdfs,
+  av1DefaultCompoundIdxCdfs,
+  av1DefaultCompGroupIdxCdfs,
+  av1DefaultTxfmPartitionCdf,
   av1DefaultCflSignCdf,
   av1DefaultIntraExtTxCdf,
   av1DefaultInterExtTxCdf,
@@ -31,6 +51,12 @@ import {
   av1DefaultRefmvCdf,
   av1DefaultDrlCdf,
   av1DefaultNmvContext,
+  av1DefaultDeltaQCdf,
+  av1DefaultDeltaLfCdf,
+  av1DefaultDeltaLfMultiCdf,
+  av1DefaultSwitchableRestoreCdf,
+  av1DefaultWienerRestoreCdf,
+  av1DefaultSgrprojRestoreCdf,
   av1DefaultKfYModeCdf,
   av1DefaultPaletteUvModeCdf,
   av1DefaultPaletteYModeCdf,
@@ -78,6 +104,12 @@ export interface Av1FrameCdf {
   zeromv: CdfRow
   refmv: CdfRow
   drl: CdfRow
+  deltaQ: Cdf
+  deltaLf: Cdf
+  deltaLfMulti: CdfRow
+  switchableRestore: Cdf
+  wienerRestore: Cdf
+  sgrprojRestore: Cdf
   nmv: Av1NmvState
   txSize: CdfRow[]
   intraExtTx: CdfRow[][]
@@ -85,6 +117,26 @@ export interface Av1FrameCdf {
   angleDelta: CdfRow
   cflSign: Cdf
   cflAlpha: CdfRow
+  filterIntra: CdfRow
+  filterIntraMode: Cdf
+  switchableInterp: CdfRow
+  interCompoundMode: CdfRow
+  interintra: CdfRow
+  interintraMode: CdfRow
+  wedgeInterintra: CdfRow
+  compoundType: CdfRow
+  wedgeIdx: CdfRow
+  motionMode: CdfRow
+  obmc: CdfRow
+  compInter: CdfRow
+  compRefType: CdfRow
+  uniCompRef: CdfRow[]
+  compRef: CdfRow[]
+  compBwdRef: CdfRow[]
+  skipMode: CdfRow
+  compoundIdx: CdfRow
+  compGroupIdx: CdfRow
+  txfmPartition: CdfRow
   paletteYMode: CdfRow[]
   paletteUvMode: CdfRow
   skipTxfm: CdfRow
@@ -135,6 +187,12 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
     zeromv: rows(av1DefaultZeromvCdf),
     refmv: rows(av1DefaultRefmvCdf),
     drl: rows(av1DefaultDrlCdf),
+    deltaQ: Uint16Array.from(av1DefaultDeltaQCdf),
+    deltaLf: Uint16Array.from(av1DefaultDeltaLfCdf),
+    deltaLfMulti: rows(av1DefaultDeltaLfMultiCdf),
+    switchableRestore: Uint16Array.from(av1DefaultSwitchableRestoreCdf),
+    wienerRestore: Uint16Array.from(av1DefaultWienerRestoreCdf),
+    sgrprojRestore: Uint16Array.from(av1DefaultSgrprojRestoreCdf),
     nmv: makeNmv(),
     txSize: rows2(av1DefaultTxSizeCdf),
     intraExtTx: rows3(av1DefaultIntraExtTxCdf),
@@ -142,6 +200,26 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
     angleDelta: rows(av1DefaultAngleDeltaCdf),
     cflSign: Uint16Array.from(av1DefaultCflSignCdf),
     cflAlpha: rows(av1DefaultCflAlphaCdf),
+    filterIntra: rows(av1DefaultFilterIntraCdfs),
+    filterIntraMode: Uint16Array.from(av1DefaultFilterIntraModeCdf),
+    switchableInterp: rows(av1DefaultSwitchableInterpCdf),
+    interCompoundMode: rows(av1DefaultInterCompoundModeCdf),
+    interintra: rows(av1DefaultInterintraCdf),
+    interintraMode: rows(av1DefaultInterintraModeCdf),
+    wedgeInterintra: rows(av1DefaultWedgeInterintraCdf),
+    compoundType: rows(av1DefaultCompoundTypeCdf),
+    wedgeIdx: rows(av1DefaultWedgeIdxCdf),
+    motionMode: rows(av1DefaultMotionModeCdf),
+    obmc: rows(av1DefaultObmcCdf),
+    compInter: rows(av1DefaultCompInterCdf),
+    compRefType: rows(av1DefaultCompRefTypeCdf),
+    uniCompRef: rows2(av1DefaultUniCompRefCdf),
+    compRef: rows2(av1DefaultCompRefCdf),
+    compBwdRef: rows2(av1DefaultCompBwdrefCdf),
+    skipMode: rows(av1DefaultSkipModeCdfs),
+    compoundIdx: rows(av1DefaultCompoundIdxCdfs),
+    compGroupIdx: rows(av1DefaultCompGroupIdxCdfs),
+    txfmPartition: rows(av1DefaultTxfmPartitionCdf),
     paletteYMode: rows2(av1DefaultPaletteYModeCdf),
     paletteUvMode: rows(av1DefaultPaletteUvModeCdf),
     skipTxfm: rows(av1DefaultSkipTxfmCdfs),
@@ -183,14 +261,20 @@ export function av1ReadSymbol(
   context: number,
 ): number {
   const beforeTell = sink.decoder.tell()
+  const beforeFrac = sink.decoder.tellFrac()
+  const dbgBefore = sink.decoder as unknown as { rng: number; dif: number; cnt: number }
+  const stateBefore = [dbgBefore.rng, dbgBefore.dif, dbgBefore.cnt]
   const count = cdf[nsyms] ?? 0
   const value = sink.decoder.decodeCdf(cdf, nsyms)
+  const dbgAfter = sink.decoder as unknown as { rng: number; dif: number; cnt: number }
+  const stateAfter = [dbgAfter.rng, dbgAfter.dif, dbgAfter.cnt]
   const selected = av1SymbolProbability(cdf, value)
   const fieldId = av1SymbolFieldId(field)
   const afterTell = sink.decoder.tell()
+  const cost = (sink.decoder.tellFrac() - beforeFrac) / 8
   const startBit = sink.tileStartByte * 8 + Math.max(0, Math.floor(beforeTell))
   const endBit = Math.max(startBit + 1, sink.tileStartByte * 8 + Math.ceil(afterTell))
-  sink.steps.push({
+  const step = {
     type: 'av1:symbol',
     category: 'av1',
     bitStart: startBit,
@@ -203,7 +287,10 @@ export function av1ReadSymbol(
     count,
     tileIndex: sink.tileIndex,
     blockIndex: sink.blockIndex,
-  })
+    cost,
+    dbg: { before: stateBefore, after: stateAfter },
+  } as unknown as DecodeStep
+  sink.steps.push(step)
   if (!sink.disableCdfUpdate) av1UpdateCdf(cdf, value, nsyms)
   return value
 }
@@ -252,6 +339,12 @@ export function cloneAv1FrameCdf(cdf: Av1FrameCdf): Av1FrameCdf {
     zeromv: cloneRows(cdf.zeromv),
     refmv: cloneRows(cdf.refmv),
     drl: cloneRows(cdf.drl),
+    deltaQ: cloneCdf(cdf.deltaQ),
+    deltaLf: cloneCdf(cdf.deltaLf),
+    deltaLfMulti: cloneRows(cdf.deltaLfMulti),
+    switchableRestore: cloneCdf(cdf.switchableRestore),
+    wienerRestore: cloneCdf(cdf.wienerRestore),
+    sgrprojRestore: cloneCdf(cdf.sgrprojRestore),
     nmv: cloneNmv(cdf.nmv),
     txSize: cloneRows2(cdf.txSize),
     intraExtTx: cloneRows3(cdf.intraExtTx),
@@ -259,6 +352,26 @@ export function cloneAv1FrameCdf(cdf: Av1FrameCdf): Av1FrameCdf {
     angleDelta: cloneRows(cdf.angleDelta),
     cflSign: cloneCdf(cdf.cflSign),
     cflAlpha: cloneRows(cdf.cflAlpha),
+    filterIntra: cloneRows(cdf.filterIntra),
+    filterIntraMode: cloneCdf(cdf.filterIntraMode),
+    switchableInterp: cloneRows(cdf.switchableInterp),
+    interCompoundMode: cloneRows(cdf.interCompoundMode),
+    interintra: cloneRows(cdf.interintra),
+    interintraMode: cloneRows(cdf.interintraMode),
+    wedgeInterintra: cloneRows(cdf.wedgeInterintra),
+    compoundType: cloneRows(cdf.compoundType),
+    wedgeIdx: cloneRows(cdf.wedgeIdx),
+    motionMode: cloneRows(cdf.motionMode),
+    obmc: cloneRows(cdf.obmc),
+    compInter: cloneRows(cdf.compInter),
+    compRefType: cloneRows(cdf.compRefType),
+    uniCompRef: cloneRows2(cdf.uniCompRef),
+    compRef: cloneRows2(cdf.compRef),
+    compBwdRef: cloneRows2(cdf.compBwdRef),
+    skipMode: cloneRows(cdf.skipMode),
+    compoundIdx: cloneRows(cdf.compoundIdx),
+    compGroupIdx: cloneRows(cdf.compGroupIdx),
+    txfmPartition: cloneRows(cdf.txfmPartition),
     paletteYMode: cloneRows2(cdf.paletteYMode),
     paletteUvMode: cloneRows(cdf.paletteUvMode),
     skipTxfm: cloneRows(cdf.skipTxfm),

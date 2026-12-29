@@ -118,6 +118,20 @@ export class Av1ArithmeticDecoder {
   tell(): number {
     return (this.bptr - this.bufStart) * 8 - this.cnt + this.tellOffs
   }
+
+  /** Bits used, scaled by 8 (libaom's od_ec_dec_tell_frac). */
+  tellFrac(): number {
+    let nbits = this.tell() << 3
+    let rng = this.rng
+    let l = 0
+    for (let i = 3; i-- > 0;) {
+      rng = Math.floor(rng * rng / 32768)
+      const b = rng >>> 16
+      l = (l << 1) | b
+      rng = Math.floor(rng / 2 ** b)
+    }
+    return nbits - l
+  }
 }
 
 /** The adaptive CDF update (libaom update_cdf, ICDF representation). */

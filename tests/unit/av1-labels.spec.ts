@@ -78,3 +78,32 @@ describe('AV1 sample labels', () => {
     }).badge).toBe('ref 6')
   })
 })
+
+describe('AV1 temporal-unit peeks', () => {
+  it('lets a trailing show-existing display event win over the coded frame', () => {
+    // OBU_FRAME_HEADER: show_existing=0, frame_type=INTER, show_frame=0,
+    // showable=0, error_resilient=0, then a show-existing OBU for slot 6.
+    const bytes = new Uint8Array([0x1a, 0x01, 0x20, 0x1a, 0x01, 0xe8])
+    const peek = peekAv1Sample(bytes, 0, bytes.length, null)
+    expect(peek).toMatchObject({
+      frameType: 'inter',
+      showFrame: true,
+      showExisting: true,
+      showExistingIndex: 6,
+      multipleFrames: true,
+    })
+  })
+
+  it('lets a later shown coded frame win over an earlier show-existing', () => {
+    // show-existing slot 6 first, then INTER with show_frame=1.
+    const bytes = new Uint8Array([0x1a, 0x01, 0xe8, 0x1a, 0x01, 0x30])
+    const peek = peekAv1Sample(bytes, 0, bytes.length, null)
+    expect(peek).toMatchObject({
+      frameType: 'inter',
+      showFrame: true,
+      showExisting: false,
+      showExistingIndex: -1,
+      multipleFrames: true,
+    })
+  })
+})

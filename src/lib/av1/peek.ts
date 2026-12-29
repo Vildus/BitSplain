@@ -43,38 +43,21 @@ export function peekAv1Sample(
 ): Av1SamplePeek {
   let seq = sequence
   let frameObus = 0
-  let result: Av1SamplePeek = {
-    frameType: null,
-    showFrame: false,
-    showExisting: false,
-    showExistingIndex: -1,
-    errorResilient: false,
-    sequence: seq,
-    multipleFrames: false,
-  }
+  let firstCoded: { frameType: Av1FrameKind | null; errorResilient: boolean } | null = null
+  let lastDisplay: { showExisting: boolean; index: number } | null = null
   for (const obu of walkAv1Obus(bytes, start, end)) {
     if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
       const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
-      if (parsed) {
-        seq = parsed.header
-        result = { ...result, sequence: seq }
-      }
+      if (parsed) seq = parsed.header
       continue
     }
     if (obu.type !== AV1_OBU.FRAME && obu.type !== AV1_OBU.FRAME_HEADER) continue
     frameObus++
-    if (frameObus > 1) {
-      result = { ...result, multipleFrames: true }
-      continue
-    }
     const reader = new MsbBitReader(bytes, obu.payloadStart, obu.payloadEnd, 'AV1 frame header')
     if (seq?.reducedStillPictureHeader) {
-      result = {
-        ...result,
-        frameType: 'key',
-        showFrame: true,
-        errorResilient: true,
-      }
+      // A reduced-still-picture header is an implicitly shown key frame.
+      if (!firstCoded) firstCoded = { frameType: 'key', errorResilient: true }
+      lastDisplay = { showExisting: false, index: -1 }
       continue
     }
     if (seq?.frameIdNumbersPresent) {
@@ -84,36 +67,31 @@ export function peekAv1Sample(
     const showExisting = reader.readBit() === 1
     if (showExisting) {
       const index = reader.readBits(3)
-      result = {
-        ...result,
-        frameType: null,
-        showFrame: true,
-        showExisting: true,
-        showExistingIndex: index,
-        errorResilient: false,
-      }
+      // show_existing_frame is a display event, not a coded picture. A
+      // temporal unit may end with one, so the last display event wins
+      // even when an earlier OBU carried the coded frame.
+      lastDisplay = { showExisting: true, index }
       continue
     }
     const frameType = reader.readBits(2)
     const showFrame = reader.readBit() === 1
-    if (showFrame) {
-      // showable_frame is derived: key frames are shown once, other
-      // frame types may be shown again through show_existing_frame.
-    } else {
-      reader.readBit() // showable_frame
-    }
+    if (!showFrame) reader.readBit() // showable_frame
     const errorResilient =
       frameType === 3 || (frameType === 0 && showFrame) ? true : reader.readBit() === 1
-    result = {
-      ...result,
-      frameType: FRAME_TYPE_NAMES[frameType] ?? null,
-      showFrame,
-      showExisting: false,
-      showExistingIndex: -1,
-      errorResilient,
+    if (!firstCoded) {
+      firstCoded = { frameType: FRAME_TYPE_NAMES[frameType] ?? null, errorResilient }
     }
+    if (showFrame) lastDisplay = { showExisting: false, index: -1 }
   }
-  return result
+  return {
+    frameType: firstCoded?.frameType ?? null,
+    showFrame: lastDisplay !== null,
+    showExisting: lastDisplay?.showExisting ?? false,
+    showExistingIndex: lastDisplay?.showExisting ? lastDisplay.index : -1,
+    errorResilient: firstCoded?.errorResilient ?? false,
+    sequence: seq,
+    multipleFrames: frameObus > 1,
+  }
 }
 
 /** The sequence header from a track's config OBUs, if present. */

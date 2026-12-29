@@ -87,14 +87,15 @@ def raw_source(name, source):
     return path
 
 
-def encode(name, src, extra, keyframe_interval):
+def encode(name, src, extra, keyframe_interval, restricted=None):
     ivf = OUT / f"{name}.ivf"
     cmd = [
         "aomenc", "--codec=av1", "--profile=0", "--ivf",
         f"--width={WIDTH}", f"--height={HEIGHT}", f"--fps={FPS}",
         f"--limit={FRAMES}", "--cpu-used=8", "--end-usage=q", "--cq-level=32",
         f"--kf-min-dist={keyframe_interval}", f"--kf-max-dist={keyframe_interval}",
-        "--lag-in-frames=0", "--auto-alt-ref=0", *RESTRICTED, *extra,
+        "--lag-in-frames=0", "--auto-alt-ref=0",
+        *(RESTRICTED if restricted is None else restricted), *extra,
         "-o", str(ivf), str(src),
     ]
     run(cmd)
@@ -154,9 +155,9 @@ def make_oracle(name, ivf):
     (OUT / f"{name}.oracle.json").write_text(json.dumps(oracle, indent=2))
 
 
-def build(name, source, extra, keyframe_interval):
+def build(name, source, extra, keyframe_interval, restricted=None):
     src = raw_source(name, source)
-    ivf = encode(name, src, extra, keyframe_interval)
+    ivf = encode(name, src, extra, keyframe_interval, restricted)
     mux(name, ivf)
     make_oracle(name, ivf)
     src.unlink()
@@ -195,4 +196,61 @@ build(
     INTER_EXTRA,
     5,
 )
+# Post-filter fixtures: the restricted set disables the loop filter and
+# delta-Q, so build keyframe variants with those two tools enabled and
+# CDEF/restoration still off. These pin the deblocker and the delta-Q
+# state machine independently of the inter work.
+POSTFILTER_RESTRICTED = [
+    flag for flag in RESTRICTED
+    if flag not in ("--loopfilter-control=0", "--deltaq-mode=0")
+]
+build(
+    "av1-loopfilter-key",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    ["--loopfilter-control=1"],
+    0,
+    POSTFILTER_RESTRICTED,
+)
+build(
+    "av1-deltaq-key",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    ["--loopfilter-control=1", "--deltaq-mode=2"],
+    0,
+    POSTFILTER_RESTRICTED,
+)
+# Modern profile-0 fixtures: enable the tools the decoder now handles
+# (CDEF/restoration, loop filter/delta-Q, all intra modes, compound,
+# inter-intra, OBMC/warp, global motion, dual filters and ref-frame
+# MVs) while keeping the features that are still named rejections off.
+MODERN_REMOVE = {
+    "--enable-cdef=0",
+    "--enable-restoration=0",
+    "--enable-global-motion=0",
+    "--enable-warped-motion=0",
+    "--enable-interintra-comp=0",
+    "--enable-masked-comp=0",
+    "--enable-obmc=0",
+    "--enable-filter-intra=0",
+    "--enable-smooth-intra=0",
+    "--enable-paeth-intra=0",
+    "--enable-cfl-intra=0",
+    "--enable-angle-delta=0",
+    "--enable-dual-filter=0",
+    "--enable-ref-frame-mvs=0",
+    "--enable-intra-edge-filter=0",
+    "--enable-tx64=0",
+    "--enable-rect-tx=0",
+    "--enable-rect-partitions=0",
+    "--enable-ab-partitions=0",
+    "--enable-directional-intra=0",
+    "--enable-chroma-deltaq=0",
+    "--use-intra-dct-only=1",
+    "--use-inter-dct-only=1",
+    "--loopfilter-control=0",
+    "--deltaq-mode=0",
+}
+MODERN = [flag for flag in RESTRICTED if flag not in MODERN_REMOVE]
+build("av1-modern-key", "testsrc2=size=160x120:rate=10:duration=1", [], 0, MODERN)
+build("av1-modern-inter", "mandelbrot=size=160x120:rate=10", [], 5, MODERN)
+build("av1-modern-bars", "smptebars=size=160x120:rate=10:duration=1", [], 5, MODERN)
 print("done")

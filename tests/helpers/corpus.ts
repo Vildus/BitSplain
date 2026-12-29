@@ -27,10 +27,10 @@ export function corpusPath(name: string): string {
  * `.sh`). The scripts default their output to the same `.corpus/`
  * location, so no arguments are needed.
  */
-export function runScript(name: string): void {
+export function runScript(name: string, args: string[] = []): void {
   const path = join(repoRoot, 'scripts', name)
   const cmd = name.endsWith('.py') ? 'python3' : 'bash'
-  execFileSync(cmd, [path], { stdio: 'inherit', maxBuffer: 1 << 28 })
+  execFileSync(cmd, [path, ...args], { stdio: 'inherit', maxBuffer: 1 << 28 })
 }
 
 function sleep(ms: number): void {

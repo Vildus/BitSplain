@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** AV1 Image tab (keyframes + restricted inter): the final
+/** AV1 Image tab (keyframes, inter and post-filter tools): the final
  *  reconstructed picture by default, with raw Y/Cb/Cr plane views, a
  *  progressive superblock-row reveal, honest raw-sample hover and
  *  pixel-click jumps to the block's own mode step. */

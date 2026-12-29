@@ -2,49 +2,49 @@
 
 ## AV1: staged build-out
 
-**Status:** S1 container metadata is landed (`a0ce06f`): `av1C`, the
-OBU walk, the full sequence header, MP4 `av01` and Matroska/WebM
-`V_AV1` sample labels, and the oracle corpus generator. The S2/S3
-keyframe decoder lives in `src/lib/av1/`: a literal frame-header parser,
-the multi-symbol arithmetic decoder with libaom ICDF CDFs, generated
-tables and inverse transforms, a 4×4-MI partition walk, all intra modes
-(including CFL and directional), DCT/ADST/FLIPADST/identity transforms,
-and a single-tile reconstructor. It is byte-exact against aomdec for all
-10 frames of `av1-keyframe`. The first inter stage is landed on top:
-single-reference/simple-translation blocks with identity-scale
-references, fixed interpolation and the largest transform per block
-(DCT_DCT residuals), with the eight reference slots and their saved
-frame contexts threaded from the nearest keyframe. All 10 frames of
-`av1-inter`, `av1-inter-motion` and `av1-inter-bars` are byte-exact
-against aomdec in both WebM and MP4. The inter corpus uses
-`--enable-tx-size-search=0` and `--min-partition-size=8` to stay inside
-that subset.
+**Status:** S1 container metadata, the S2/S3 keyframe decoder, and a
+broad S4 inter/post-filter decoder are landed in `src/lib/av1/`. The
+decoder is byte-exact against aomdec over the generated keyframe,
+restricted-inter, post-filter and modern-tool corpora, and over all
+11,353 coded frames of a real 1080p WebM, including temporal units
+with multiple coded frames and hidden/show-existing display events.
+Covered tools: the full intra mode set
+(CFL, directional, filter-intra, intra-edge), delta-Q/delta-LF,
+deblocking, CDEF, Wiener/SGRPROJ loop restoration, single/compound
+references, skip mode, DRL, switchable interpolation, compound
+average/distance/wedge/diff-weighted masks, inter-intra, local/global
+warped motion, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT,
+non-DCT transforms, sub-8×8 and rectangular partitions, and
+multi-frame temporal units. A container sample may hold several coded
+frame OBUs and show-existing display events; the last display event
+wins, and show-existing re-decodes the referenced sample's exact coded
+frame (tracked by sample and frame ordinal) with its steps, followed by
+an `av1:show-existing` step rather than inventing an inter frame.
 
 The UI/lazy stage is landed: `av1-codec-entry.ts` builds the sample
 model (decoding the sample's reference chain through the target),
 `loadAv1Codec()`/`loadedAv1Codec()` fetch it on demand, MP4 and
-MKV/WebM sidebars select AV1 tracks and open keyframe and restricted
-inter samples, the sample replaces the container timeline (the
-`ScopeTrail` pops it), and the Image (final/Y/Cb/Cr, row reveal,
-raw-sample hover, pixel-click block jumps), Blocks & Codes and EC tabs
-are live. `av1.supported` is true with the profile/bit-depth note; an
-unsupported sample opens the decoder's named rejection in the sidebar,
-never a partial picture. The lazy bundle boundary is `av1-decoder` +
-`av1-ui`, and `check:chunks` proves both stay out of startup. Symbol
-steps use the core `AV1_SYMBOL_FIELDS` table, so inspector text never
-loads the decoder. The sidebars use the other video formats' compact
-I/P row badges (key/intra-only = I, inter/switch = P) plus a distinct
-`ref N` badge for `show_existing_frame`; the summary and tooltip keep
-the exact AV1 categories through the core `av1/labels.ts` helper.
-Profile, multi-operating-point/scalability and HDR/BT.2020 color are
-named rejections alongside the coding tools below.
+MKV/WebM sidebars select AV1 tracks and open samples, the sample
+replaces the container timeline (the `ScopeTrail` pops it), and the
+Image (final/Y/Cb/Cr, row reveal, raw-sample hover, pixel-click block
+jumps), Blocks & Codes and EC tabs are live. `av1.supported` is true
+with the profile/bit-depth note; an unsupported sample opens the
+decoder's named rejection in the sidebar, never a partial picture. The
+lazy bundle boundary is `av1-decoder` + `av1-ui`, and `check:chunks`
+proves both stay out of startup. Symbol steps use the core
+`AV1_SYMBOL_FIELDS` table, so inspector text never loads the decoder.
+The sidebars use the other video formats' compact I/P row badges plus a
+distinct `ref N` badge for `show_existing_frame`; `av1/labels.ts` is
+the core-safe helper. Profile, multi-operating-point/scalability and
+HDR/BT.2020 color are named rejections alongside palette, film grain,
+multi-tile, super-res, segmentation, quantization matrices,
+lossless/WHT, intra block copy, separate tile-group OBUs and scaled
+references.
 
-**Next:** inter prediction breadth (compound/skip-mode/global/warped
-motion, sub-8×8 or rectangular inter partitions, TX_MODE_SELECT),
-then loop filter/CDEF/restoration, the remaining
-Modes/DCT/Motion/Playback UI, and corpus/docs expansion for the
-decoded inter subset. The decoder's transform, CDF, NMV and
-subpel-filter tables are generated from the pinned libaom source;
+**Next:** AV1 UI depth (Modes/DCT/Motion/Playback parity with VP9/AVC)
+and corpus coverage for the remaining modern tool combinations
+(inter-intra/wedge/OBMC). The decoder's CDF, transform, mask and
+MV-projection tables are generated from the pinned libaom source;
 normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out

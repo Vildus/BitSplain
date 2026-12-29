@@ -58,7 +58,7 @@ src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
                   mp4 + avc, ogg + opus + vorbis, mp3, aac, flac, lzma, xz,
                   bzip2, gif, 7z, brotli, lz4, zip, deflate [shared], byte-filters,
-                  vp9 [profile 0, 8-bit 4:2:0], av1 [keyframe + restricted inter;
+                  vp9 [profile 0, 8-bit 4:2:0], av1 [profile 0, 8-bit 4:2:0;
                   container/config core-safe, decoder + tables lazy-bound])
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
@@ -477,42 +477,70 @@ are core-safe; the decoder, CDF tables and UI live behind the
 representation (the last real entry is zero, one extra slot is the
 adaptation count) and the arithmetic decoder must preserve libaom's
 exact normalization and update rate. Default CDFs, scan orders, quant
-tables, transform tables and the inverse DCT/ADST/identity butterflies
-are GENERATED from the pinned libaom source
-(`scripts/gen-av1-tables.py`, `scripts/gen-av1-inv-transforms.py`),
-never hand-transcribed. The keyframe decoder and the first
-single-reference inter stage verify byte-exact against aomdec over
-every frame of the generated keyframe and inter corpora (testsrc2,
-mandelbrot and SMPTE bars). Full CDF traces are re-derived on demand
-for the EC view rather than stored per step (the step-log diet).
-The inter stage is deliberately narrow: one reference per block (no
-compound/skip-mode/global/warped motion), identity-scale references,
-a fixed interpolation filter, TX_MODE_LARGEST with DCT_DCT inter
-residuals and no sub-8×8 or rectangular inter partitions.
-`av1-codec-entry.ts` decodes a requested sample from the nearest
-keyframe through the target, threading the eight reference slots and
-their frame contexts; a saved context keeps the adapted CDF values
-but resets the adaptation counters (libaom's
-`av1_reset_cdf_symbol_counters`), and a frame with
-`disable_frame_end_update_cdf` saves the context it started with
-instead. The inter corpus uses `--enable-tx-size-search=0` and
-`--min-partition-size=8` to stay inside that subset. Palette,
-filter-intra/edge filtering, CDEF, loop restoration, deblocking,
-segmentation, delta-Q, multi-tile, super-res, film grain,
-compound/global/warped motion, sub-8×8 or rectangular inter partitions,
-monochrome/high-bit-depth variants, scalability and HDR must be NAMED
-rejections, never silent fallbacks.
-The UI stage is a DECODE PREVIEW (keyframes + the restricted inter
-stage): `av1-codec-entry.ts` builds an `Av1VideoSampleModel` (tight
-visible Y/U/V planes, sequence color metadata, blocks with pixel
-geometry + mode-step indices, steps) and `openAv1SampleAt` loads the
-chunk lazily. The UI chunk's `display.ts` converts those planes to
-RGBA (cached per model) — presentation never rides in the decoder.
-The sample scope replaces the container timeline, and fails
-unsupported samples with the decoder's named error in the sidebar.
-MP4 and MKV sidebars share the AV1 track/sample selection, the global
-`ScopeTrail` pops the scope, and `av1:symbol` steps carry a stable
-index into the core `AV1_SYMBOL_FIELDS` table (never per-sample
+tables, transform tables, inverse transforms, wedge/inter-intra masks
+and the MV-projection multiplier are GENERATED from the pinned libaom
+source (`scripts/gen-av1-tables.py`,
+`scripts/gen-av1-inv-transforms.py`), never hand-transcribed. Full CDF
+traces are re-derived on demand for the EC view rather than stored per
+step (the step-log diet). The decoder now covers the profile-0 8-bit
+4:2:0 tool set real files use, byte-exact against aomdec:
+  - Post filters, in pipeline order: delta-Q/delta-LF, deblocking,
+    CDEF, loop restoration (Wiener and SGRPROJ; restoration type values
+    are remapped 0=none, 1=switchable, 2=wiener, 3=SGRPROJ), filter-intra
+    and intra-edge filtering. CDEF's enable gate tests the first PACKED
+    strength entry (primary * CDEF_SEC_STRENGTHS + secondary), so a
+    non-zero secondary in the sole entry runs CDEF even with a zero
+    primary, and `cdef_bits > 0` enables it. SGRPROJ's intermediate
+    `p * s` is uint32_t in libaom: wrap it with `>>> 0` and shift
+    LOGICALLY; a signed 32-bit shift turns high-variance products into
+    a negative table index.
+  - Inter: single and compound references, skip mode, DRL, switchable
+    interpolation, compound average/distance-weighted/wedge/diff-weighted
+    masks, inter-intra (including wedge), local and global warped motion,
+    OBMC, reference-frame motion vectors, translation/ROTZOOM/AFFINE
+    global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and
+    rectangular partitions, and chroma prediction from neighbouring luma
+    MVs. A plane only uses warp when its own block is at least 8×8
+    (`av1_init_warp_params`); chroma of 32×8/8×32 blocks stays
+    translational.
+  - Motion-field state: references carry order hints, saved per-8×8
+    motion fields and global-motion parameters. Saved MVs follow
+    `av1_copy_frame_mvs` — every coded block (including an intra block)
+    clears its cells, then the last usable reference wins — and
+    projection uses libaom's `MFMV_STACK_SIZE = 3`. Motion-mode syntax
+    is gated by `is_motion_mode_switchable` and
+    `motion_mode_allowed`: the overlappable-neighbour scan steps over a
+    4-pixel neighbour's chroma pair (libaom's OBMC representative), and
+    non-translational global-MV blocks read no motion mode.
+  - `set_inter_tx_size` fills the whole split region at the finest TU
+    resolution (an 8×8 split to 4×4 writes all four cells); recursive
+    reconstruction stops at the selected size.
+  - A container sample is a temporal unit that may hold several coded
+    frame OBUs and show-existing display events, decoded in order; the
+    last display event wins. `show_existing_frame` is a display event,
+    not a coded picture: the state tracks each reference slot's source
+    sample and the coded-frame ordinal within that temporal unit, and
+    the target re-decodes that exact frame's model (with its steps,
+    followed by an `av1:show-existing` step) instead of inventing an
+    inter frame. An empty slot or an
+    unknown source is a named rejection. The container peek walks
+    EVERY frame OBU in the temporal unit: the sample's frame type comes
+    from its first coded picture, while the display facts (shown at
+    all, show-existing badge and slot) come from the LAST display
+    event, so a coded picture followed by show-existing is labelled as
+    the reference display it actually presents. Opening a temporal unit
+    with no display event at all still previews its last coded picture;
+    a hidden frame never replaces an earlier real display.
+The UI stage is a DECODE PREVIEW: `av1-codec-entry.ts` builds an
+`Av1VideoSampleModel` (tight visible Y/U/V planes, sequence color
+metadata, blocks with pixel geometry + mode-step indices, steps) and
+`openAv1SampleAt` loads the chunk lazily. The UI chunk's `display.ts`
+converts those planes to RGBA (cached per model) — presentation never
+rides in the decoder. The sample scope replaces the container timeline,
+and fails unsupported samples with the decoder's named error in the
+sidebar. MP4 and MKV sidebars share the AV1 track/sample selection, the
+global `ScopeTrail` pops the scope, and `av1:symbol` steps carry a
+stable index into the core `AV1_SYMBOL_FIELDS` table (never per-sample
 numeric field ids, and never a decoder-chunk import from the step
 inspector). The Image tab is the single-image template: final
 YUV→RGB by default (matrix/range from the sequence header, honestly
@@ -521,8 +549,8 @@ right-aligned switcher, superblock-row reveal, raw-sample hover and
 pixel-click jumps to the block's mode step. Blocks & Codes lists the
 leaf coding blocks; EC shows the selected symbol's context/
 probability/range and its neighbours. The track chip names the
-profile/bit-depth and the restricted inter support, so a clickable
-AV1 row never claims more than the decoder handles.
+profile/bit-depth and the decoded tool set, so a clickable AV1 row
+never claims more than the decoder handles.
 AV1 sample labels use the other video formats' compact row badges:
 key/intra-only are `I` (only a key frame gets the sky keyframe
 border — the AVC IDR/non-IDR distinction), inter/switch are `P`,
@@ -534,8 +562,12 @@ core-safe helper shared by both sidebars and the virtualized MP4
 sample list. A show-existing sample is a DISPLAY EVENT, not a
 coded frame: its OBU_FRAME_HEADER can be three bytes (header + a
 one-byte payload: show_existing_frame=1, frame_to_show_map_idx=N),
-and it is rejected by name with the slot — never shown as an
-"inter" row or a generic tile-group error.
+and it displays the referenced slot's picture — never an "inter" row
+or a generic tile-group error. Palette, film grain, multi-tile,
+super-res, segmentation, quantization matrices, lossless/WHT,
+intra block copy, separate tile-group OBUs, scaled references,
+profiles 1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth
+variants remain NAMED rejections, never silent fallbacks.
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past

@@ -267,7 +267,7 @@ export const useFileStore = defineStore('file', () => {
   })
   const activeVp9TrackIndex = ref(0)
 
-  // ---- The AV1 video scope (keyframes + restricted inter). The
+  // ---- The AV1 video scope (keyframes, inter and post-filter tools). The
   //      decoder is lazy; container track/sample metadata is already
   //      parsed. ----
   const activeAv1Sample = ref<import('@/lib/steps').DecodeStep[] | null>(null)
@@ -2326,9 +2326,8 @@ export const useFileStore = defineStore('file', () => {
     vp9StateCache.clear()
   }
 
-  // ---- The AV1 video scope (keyframes and the restricted
-  //      single-reference inter stage; the remaining tools are named
-  //      rejections in the decoder). ----
+  // ---- The AV1 video scope (keyframes, inter and post-filter
+  //      tools; the remaining unsupported tools are named rejections). ----
 
   /** AV1 video tracks in either container. The codec registry's
    *  profile note is what makes the rows clickable; inter samples

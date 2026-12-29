@@ -115,4 +115,73 @@ describe('AV1 inter decoder', () => {
     expect(row[0]).toBe(first)
     expect(row[row.length - 1]).toBe(0)
   })
+
+  it('displays the referenced picture for a show_existing_frame sample', () => {
+    const bytes = corpus('av1-inter.webm')
+    const track = trackFor(bytes, 'av1-inter.webm')
+    const refs = sampleRefs(track)
+    const key = decodeAv1TrackSample(bytes, refs, track.av1Sequence!, 0)
+    // A keyframe refreshes every reference slot; pick the lowest one.
+    const slot = Math.max(0, key.header.refreshFrameFlags.toString(2).length -
+      key.header.refreshFrameFlags.toString(2).lastIndexOf('1') - 1)
+    const show = new Uint8Array(bytes.length + 3)
+    show.set(bytes)
+    // OBU_FRAME_HEADER, one payload byte: show_existing_frame=1 and
+    // frame_to_show_map_idx=slot in the first four bits.
+    show.set([0x1a, 0x01, 0x80 | (slot << 4)], bytes.length)
+    const withShow = [
+      refs[0]!,
+      {
+        byteStart: bytes.length,
+        size: 3,
+        frameType: undefined,
+        showExisting: true,
+        showExistingIndex: slot,
+      },
+    ]
+    const displayed = decodeAv1TrackSample(show, withShow, track.av1Sequence!, 1)
+    expect(frameHash(displayed)).toBe(frameHash(key))
+    expect(displayed.sampleIndex).toBe(1)
+    const showStep = displayed.steps[displayed.steps.length - 1]!
+    expect(showStep.type).toBe('av1:show-existing')
+    expect(stepDescription(showStep)).toContain('reference slot')
+    expect(stepFields(showStep).length).toBeGreaterThan(0)
+  })
+
+  it('resolves a show-existing slot to the exact frame of a multi-frame temporal unit', () => {
+    const bytes = corpus('av1-inter.webm')
+    const track = trackFor(bytes, 'av1-inter.webm')
+    const refs = sampleRefs(track)
+    const key = decodeAv1TrackSample(bytes, refs, track.av1Sequence!, 0)
+    const second = decodeAv1TrackSample(bytes, refs, track.av1Sequence!, 1)
+    // Pick a slot the first frame refreshes but the second does not, so
+    // a sample-level (rather than frame-level) source would be wrong.
+    const firstOnly = key.header.refreshFrameFlags & ~second.header.refreshFrameFlags & 0xff
+    expect(firstOnly).not.toBe(0)
+    const slot = Math.log2(firstOnly & -firstOnly)
+    const s0 = track.samples[0]!
+    const s1 = track.samples[1]!
+    const combined = new Uint8Array(bytes.length + s0.size + s1.size + 3)
+    combined.set(bytes)
+    combined.set(bytes.subarray(s0.byteStart, s0.byteStart + s0.size), bytes.length)
+    combined.set(bytes.subarray(s1.byteStart, s1.byteStart + s1.size), bytes.length + s0.size)
+    combined.set([0x1a, 0x01, 0x80 | (slot << 4)], bytes.length + s0.size + s1.size)
+    const multi = [
+      { byteStart: bytes.length, size: s0.size + s1.size, frameType: 'key' as const },
+      {
+        byteStart: bytes.length + s0.size + s1.size,
+        size: 3,
+        frameType: undefined,
+        showExisting: true,
+        showExistingIndex: slot,
+      },
+    ]
+    const displayed = decodeAv1TrackSample(combined, multi, track.av1Sequence!, 1)
+    expect(frameHash(displayed)).toBe(frameHash(key))
+    expect(frameHash(displayed)).not.toBe(frameHash(second))
+    const showStep = displayed.steps[displayed.steps.length - 1]!
+    expect(showStep.type).toBe('av1:show-existing')
+    expect(stepDescription(showStep)).toContain('reference slot')
+    expect(stepFields(showStep).length).toBeGreaterThan(0)
+  })
 })

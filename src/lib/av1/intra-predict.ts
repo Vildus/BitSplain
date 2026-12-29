@@ -10,6 +10,7 @@ import {
   av1BlockSizeHigh,
   av1BlockSizeWide,
   av1DrIntraDerivative,
+  av1FilterIntraTaps,
   av1SmoothWeights,
   av1TxSizeHigh,
   av1TxSizeWide,
@@ -73,6 +74,16 @@ function decodedRun(plane: Av1Plane, x: number, y: number, length: number): bool
     if (!plane.decoded[y * plane.width + at]) return false
   }
   return end === x + length
+}
+
+function decodedRunVertical(plane: Av1Plane, x: number, y: number, length: number): boolean {
+  if (length <= 0) return true
+  if (x < 0 || y < 0 || x >= plane.width || y >= plane.height) return false
+  const end = Math.min(plane.height, y + length)
+  for (let at = y; at < end; at++) {
+    if (!plane.decoded[at * plane.width + x]) return false
+  }
+  return end === y + length
 }
 
 /** The top row and left column used by the non-directional predictors. */
@@ -176,6 +187,189 @@ function predictNonDirectional(
   }
 }
 
+export interface Av1IntraEdgeOptions {
+  /** seq.enable_intra_edge_filter: enables edge filtering/upsampling. */
+  enabled: boolean
+  /** 1 when an above/left neighbour uses a smooth intra mode. */
+  type: number
+}
+
+const INTRA_EDGE_TAPS = [
+  [0, 4, 8, 4, 0],
+  [0, 5, 6, 5, 0],
+  [2, 4, 4, 4, 2],
+]
+
+function intraEdgeStrength(bs0: number, bs1: number, delta: number, type: number): number {
+  const d = Math.abs(delta)
+  const blkWh = bs0 + bs1
+  let strength = 0
+  if (type === 0) {
+    if (blkWh <= 8) {
+      if (d >= 56) strength = 1
+    } else if (blkWh <= 12) {
+      if (d >= 40) strength = 1
+    } else if (blkWh <= 16) {
+      if (d >= 40) strength = 1
+    } else if (blkWh <= 24) {
+      if (d >= 8) strength = 1
+      if (d >= 16) strength = 2
+      if (d >= 32) strength = 3
+    } else if (blkWh <= 32) {
+      if (d >= 1) strength = 1
+      if (d >= 4) strength = 2
+      if (d >= 32) strength = 3
+    } else {
+      if (d >= 1) strength = 3
+    }
+  } else {
+    if (blkWh <= 8) {
+      if (d >= 40) strength = 1
+      if (d >= 64) strength = 2
+    } else if (blkWh <= 16) {
+      if (d >= 20) strength = 1
+      if (d >= 48) strength = 2
+    } else if (blkWh <= 24) {
+      if (d >= 4) strength = 3
+    } else {
+      if (d >= 1) strength = 3
+    }
+  }
+  return strength
+}
+
+function useIntraEdgeUpsample(bs0: number, bs1: number, delta: number, type: number): number {
+  const d = Math.abs(delta)
+  if (d === 0 || d >= 40) return 0
+  return type ? (bs0 + bs1 <= 8 ? 1 : 0) : (bs0 + bs1 <= 16 ? 1 : 0)
+}
+
+function filterIntraEdgeAt(
+  get: (i: number) => number,
+  set: (i: number, v: number) => void,
+  start: number,
+  size: number,
+  strength: number,
+): void {
+  if (!strength) return
+  const kernel = INTRA_EDGE_TAPS[strength - 1]!
+  const edge = new Array<number>(size)
+  for (let i = 0; i < size; i++) edge[i] = get(start + i)
+  for (let i = 1; i < size; i++) {
+    let sum = 0
+    for (let j = 0; j < 5; j++) {
+      const k = Math.max(0, Math.min(size - 1, i - 2 + j))
+      sum += edge[k]! * kernel[j]!
+    }
+    set(start + i, (sum + 8) >> 4)
+  }
+}
+
+function upsampleIntraEdgeAt(
+  get: (i: number) => number,
+  set: (i: number, v: number) => void,
+  size: number,
+): void {
+  const input = new Array<number>(size + 3)
+  input[0] = get(-1)
+  input[1] = get(-1)
+  for (let i = 0; i < size; i++) input[i + 2] = get(i)
+  input[size + 2] = get(size - 1)
+  set(-2, input[0]!)
+  for (let i = 0; i < size; i++) {
+    const s = -input[i]! + 9 * input[i + 1]! + 9 * input[i + 2]! - input[i + 3]!
+    set(2 * i - 1, clip8((s + 8) >> 4))
+    set(2 * i, input[i + 2]!)
+  }
+}
+
+function filterIntraEdges(
+  plane: Av1Plane,
+  txX: number,
+  txY: number,
+  w: number,
+  h: number,
+): { above: (i: number) => number; left: (i: number) => number; setAbove: (i: number, v: number) => void; setLeft: (i: number, v: number) => void } {
+  const hasTop = txY > 0
+  const hasLeft = txX > 0
+  const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
+  const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
+  const above = new Array<number>(w + 2).fill(127)
+  const left = new Array<number>(h + 2).fill(129)
+  const A = (i: number): number => above[i + 1]!
+  const L = (i: number): number => left[i + 1]!
+  const setA = (i: number, v: number): void => { above[i + 1] = v }
+  const setL = (i: number, v: number): void => { left[i + 1] = v }
+
+  if (nLeft > 0) {
+    for (let i = 0; i < nLeft; i++) setL(i, readPx(plane, txX - 1, txY + i))
+    for (let i = nLeft; i < h; i++) setL(i, L(i - 1))
+  } else if (nTop > 0) {
+    const value = readPx(plane, txX, txY - 1)
+    for (let i = 0; i < h; i++) setL(i, value)
+  }
+  if (nTop > 0) {
+    for (let i = 0; i < nTop; i++) setA(i, readPx(plane, txX + i, txY - 1))
+    for (let i = nTop; i < w; i++) setA(i, A(i - 1))
+  } else if (nLeft > 0) {
+    const value = readPx(plane, txX - 1, txY)
+    for (let i = 0; i < w; i++) setA(i, value)
+  }
+  let topLeft: number
+  if (nTop > 0 && nLeft > 0) topLeft = readPx(plane, txX - 1, txY - 1)
+  else if (nTop > 0) topLeft = readPx(plane, txX, txY - 1)
+  else if (nLeft > 0) topLeft = readPx(plane, txX - 1, txY)
+  else topLeft = 128
+  setA(-1, topLeft)
+  setL(-1, topLeft)
+  return { above: A, left: L, setAbove: setA, setLeft: setL }
+}
+
+/** libaom's av1_filter_intra_predictor: two rows by four columns are
+ *  produced per 7-tap filter, recursively reading the already-filtered
+ *  samples in the same buffer. */
+export function predictAv1FilterIntra(
+  plane: Av1Plane,
+  out: Uint8Array,
+  txX: number,
+  txY: number,
+  txSize: number,
+  mode: number,
+): void {
+  const w = av1TxSizeWide[txSize]!
+  const h = av1TxSizeHigh[txSize]!
+  const { above, left } = filterIntraEdges(plane, txX, txY, w, h)
+  const buffer = new Uint8Array((h + 2) * (w + 2))
+  const at = (r: number, c: number): number => buffer[r * (w + 2) + c]!
+  const set = (r: number, c: number, v: number): void => { buffer[r * (w + 2) + c] = v }
+  set(0, 0, above(-1))
+  for (let c = 0; c < w; c++) set(0, c + 1, above(c))
+  for (let r = 0; r < h; r++) set(r + 1, 0, left(r))
+  const taps = av1FilterIntraTaps[mode]!
+  for (let r = 1; r < h + 1; r += 2) {
+    for (let c = 1; c < w + 1; c += 4) {
+      const p0 = at(r - 1, c - 1)
+      const p1 = at(r - 1, c)
+      const p2 = at(r - 1, c + 1)
+      const p3 = at(r - 1, c + 2)
+      const p4 = at(r - 1, c + 3)
+      const p5 = at(r, c - 1)
+      const p6 = at(r + 1, c - 1)
+      for (let k = 0; k < 8; k++) {
+        const row = k >> 2
+        const col = k & 3
+        const t = taps[k]!
+        const pr = t[0]! * p0 + t[1]! * p1 + t[2]! * p2 + t[3]! * p3 +
+          t[4]! * p4 + t[5]! * p5 + t[6]! * p6
+        set(r + row, c + col, clip8((pr + 8) >> 4))
+      }
+    }
+  }
+  for (let r = 0; r < h; r++) {
+    for (let c = 0; c < w; c++) out[r * w + c] = at(r + 1, c + 1)
+  }
+}
+
 function predictDirectional(
   plane: Av1Plane,
   out: Uint8Array,
@@ -184,6 +378,7 @@ function predictDirectional(
   txSize: number,
   mode: number,
   angleDelta: number,
+  edge: Av1IntraEdgeOptions,
 ): void {
   const w = av1TxSizeWide[txSize]!
   const h = av1TxSizeHigh[txSize]!
@@ -200,8 +395,9 @@ function predictDirectional(
   const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
   const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
   const OFF = 8
-  const above = new Array<number>(w + h + 2 * OFF + 8).fill(127)
-  const left = new Array<number>(w + h + 2 * OFF + 8).fill(129)
+  const size = 2 * (w + h + OFF) + 16
+  const above = new Array<number>(size).fill(127)
+  const left = new Array<number>(size).fill(129)
   const A = (i: number): number => above[i + OFF]!
   const L = (i: number): number => left[i + OFF]!
   const setA = (i: number, v: number): void => { above[i + OFF] = v }
@@ -219,7 +415,7 @@ function predictDirectional(
   if (needBottomLeft) {
     const available = Math.min(h, plane.height - (txY + h))
     bottomLeftCount = 0
-    if (hasLeft && available > 0 && decodedRun(plane, txX - 1, txY + h, available)) {
+    if (hasLeft && available > 0 && decodedRunVertical(plane, txX - 1, txY + h, available)) {
       bottomLeftCount = available
     }
   }
@@ -260,54 +456,90 @@ function predictDirectional(
   setA(-1, topLeft)
   setL(-1, topLeft)
 
+  let upsampleAbove = 0
+  let upsampleLeft = 0
+  if (edge.enabled) {
+    const needRight = angle < 90
+    const needBottom = angle > 180
+    if (needAbove && needLeft && w + h >= 24) {
+      const s = L(0) * 5 + A(-1) * 6 + A(0) * 5
+      const corner = (s + 8) >> 4
+      setA(-1, corner)
+      setL(-1, corner)
+    }
+    if (needAbove && nTop > 0) {
+      const strength = intraEdgeStrength(w, h, angle - 90, edge.type)
+      const nPx = nTop + 1 + (needRight ? h : 0)
+      filterIntraEdgeAt(A, setA, -1, nPx, strength)
+    }
+    if (needLeft && nLeft > 0) {
+      const strength = intraEdgeStrength(h, w, angle - 180, edge.type)
+      const nPx = nLeft + 1 + (needBottom ? w : 0)
+      filterIntraEdgeAt(L, setL, -1, nPx, strength)
+    }
+    upsampleAbove = useIntraEdgeUpsample(w, h, angle - 90, edge.type)
+    if (needAbove && upsampleAbove) {
+      upsampleIntraEdgeAt(A, setA, w + (needRight ? h : 0))
+    }
+    upsampleLeft = useIntraEdgeUpsample(h, w, angle - 180, edge.type)
+    if (needLeft && upsampleLeft) {
+      upsampleIntraEdgeAt(L, setL, h + (needBottom ? w : 0))
+    }
+  }
+
   const dx = dxForAngle(angle)
   const dy = dyForAngle(angle)
-  const maxBaseX = w + h - 1
-  const maxBaseY = w + h - 1
   if (angle < 90) {
+    const maxBaseX = (w + h - 1) << upsampleAbove
+    const fracBits = 6 - upsampleAbove
+    const baseInc = 1 << upsampleAbove
     let x = dx
     for (let r = 0; r < h; r++, x += dx) {
-      const base = x >> 6
-      const shift = (x & 0x3f) >> 1
+      let base = x >> fracBits
+      const shift = ((x << upsampleAbove) & 0x3f) >> 1
       if (base >= maxBaseX) {
         for (let rr = r; rr < h; rr++) {
           for (let c = 0; c < w; c++) out[rr * w + c] = A(maxBaseX)
         }
         return
       }
-      for (let c = 0; c < w; c++) {
-        const b = base + c
-        out[r * w + c] = b < maxBaseX
-          ? round5(A(b) * (32 - shift) + A(b + 1) * shift)
+      for (let c = 0; c < w; c++, base += baseInc) {
+        out[r * w + c] = base < maxBaseX
+          ? round5(A(base) * (32 - shift) + A(base + 1) * shift)
           : A(maxBaseX)
       }
     }
   } else if (angle < 180) {
+    const minBaseX = -(1 << upsampleAbove)
+    const fracBitsX = 6 - upsampleAbove
+    const fracBitsY = 6 - upsampleLeft
     for (let r = 0; r < h; r++) {
       for (let c = 0; c < w; c++) {
         const y = r + 1
         const x = (c << 6) - y * dx
-        const baseX = x >> 6
-        if (baseX >= -1) {
-          const shift = (x & 0x3f) >> 1
+        const baseX = x >> fracBitsX
+        if (baseX >= minBaseX) {
+          const shift = ((x * (1 << upsampleAbove)) & 0x3f) >> 1
           out[r * w + c] = round5(A(baseX) * (32 - shift) + A(baseX + 1) * shift)
         } else {
           const yy = (r << 6) - (c + 1) * dy
-          const baseY = yy >> 6
-          const shift = (yy & 0x3f) >> 1
+          const baseY = yy >> fracBitsY
+          const shift = ((yy * (1 << upsampleLeft)) & 0x3f) >> 1
           out[r * w + c] = round5(L(baseY) * (32 - shift) + L(baseY + 1) * shift)
         }
       }
     }
   } else {
+    const maxBaseY = (w + h - 1) << upsampleLeft
+    const fracBits = 6 - upsampleLeft
+    const baseInc = 1 << upsampleLeft
     let y = dy
     for (let c = 0; c < w; c++, y += dy) {
-      const base = y >> 6
-      const shift = (y & 0x3f) >> 1
-      for (let r = 0; r < h; r++) {
-        const b = base + r
-        if (b < maxBaseY) {
-          out[r * w + c] = round5(L(b) * (32 - shift) + L(b + 1) * shift)
+      let base = y >> fracBits
+      const shift = ((y << upsampleLeft) & 0x3f) >> 1
+      for (let r = 0; r < h; r++, base += baseInc) {
+        if (base < maxBaseY) {
+          out[r * w + c] = round5(L(base) * (32 - shift) + L(base + 1) * shift)
         } else {
           for (let rr = r; rr < h; rr++) out[rr * w + c] = L(maxBaseY)
           break
@@ -326,12 +558,15 @@ export function predictAv1Intra(
   txSize: number,
   mode: number,
   angleDelta: number,
+  edge: Av1IntraEdgeOptions = { enabled: false, type: 0 },
 ): void {
-  if (mode === AV1_INTRA_MODE.DC || mode === AV1_INTRA_MODE.V || mode === AV1_INTRA_MODE.H ||
-      mode >= AV1_INTRA_MODE.SMOOTH) {
-    predictNonDirectional(plane, out, txX, txY, txSize, mode)
+  // V_PRED and H_PRED become directional as soon as an angle delta
+  // moves them off 90/180 degrees (libaom's av1_is_directional_mode
+  // covers V..D67, not just the diagonal modes).
+  if (mode >= AV1_INTRA_MODE.V && mode <= AV1_INTRA_MODE.D67) {
+    predictDirectional(plane, out, txX, txY, txSize, mode, angleDelta, edge)
   } else {
-    predictDirectional(plane, out, txX, txY, txSize, mode, angleDelta)
+    predictNonDirectional(plane, out, txX, txY, txSize, mode)
   }
 }
 

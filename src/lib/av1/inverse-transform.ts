@@ -1446,7 +1446,7 @@ const bit = INV_COS_BIT;
   let x3 = input[3];
 
   if (!(x0 | x1 | x2 | x3)) {
-    output[0] = output[1] = output[2] = output[3] = 0;
+    out[0] = out[1] = out[2] = out[3] = 0;
     return;
   }
 

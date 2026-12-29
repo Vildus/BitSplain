@@ -126,6 +126,11 @@ export interface Av1FrameHeader {
   txMode: number
   referenceSelect: boolean
   skipModePresent: boolean
+  /** Skip-mode availability and its reference pair, derived from the
+   *  reference order hints before the skip_mode_present bit is read. */
+  skipModeAllowed: boolean
+  skipModeRef0: number
+  skipModeRef1: number
   allowWarpedMotion: boolean
   reducedTxSet: boolean
   gmType: number[]
@@ -159,6 +164,152 @@ const SEG_FEATURE_MAX = [255, 63, 63, 63, 63, 7, 0, 0]
 const NUM_REF_FRAMES = 8
 const REFS_PER_FRAME = 7
 const TOTAL_REFS_PER_FRAME = 8
+
+function relativeDist(seq: Av1SequenceHeader, a: number, b: number): number {
+  if (!seq.enableOrderHint) return 0
+  const bits = seq.orderHintBits
+  const m = 1 << (bits - 1)
+  const diff = a - b
+  return (diff & (m - 1)) - (diff & m)
+}
+
+/** libaom's av1_set_frame_refs: short signaling names LAST and GOLDEN
+ *  slots explicitly, then fills the remaining five reference types from
+ *  the reference map in anti-chronological order. */
+function deriveShortRefFrameIndices(
+  seq: Av1SequenceHeader,
+  orderHint: number,
+  lstMapIdx: number,
+  gldMapIdx: number,
+  refs: NonNullable<Av1FrameHeaderOptions['refFrames']>,
+): number[] {
+  const curSort = 1 << (seq.orderHintBits - 1)
+  const infos = Array.from({ length: 8 }, (_, mapIdx) => {
+    const ref = refs[mapIdx]
+    const sortIdx = !ref || ref.orderHint === undefined
+      ? -1
+      : curSort + relativeDist(seq, ref.orderHint, orderHint)
+    return { mapIdx, sortIdx }
+  })
+  const lstSort = infos[lstMapIdx]?.sortIdx ?? -1
+  const gldSort = infos[gldMapIdx]?.sortIdx ?? -1
+  if (lstSort === -1 || lstSort >= curSort) {
+    throw new Error('AV1 inter frame requests a look-ahead frame as LAST (named rejection: invalid reference)')
+  }
+  if (gldSort === -1 || gldSort >= curSort) {
+    throw new Error('AV1 inter frame requests a look-ahead frame as GOLDEN (named rejection: invalid reference)')
+  }
+  infos.sort((a, b) => a.sortIdx - b.sortIdx || a.mapIdx - b.mapIdx)
+  const remapped = new Array<number>(7).fill(0)
+  const flag = new Array<boolean>(7).fill(false)
+  let fwdStart = 0
+  let fwdEnd = 7
+  for (let i = 0; i < 8; i++) {
+    if (infos[i]!.sortIdx === -1) {
+      fwdStart++
+      continue
+    }
+    if (infos[i]!.sortIdx >= curSort) {
+      fwdEnd = i - 1
+      break
+    }
+  }
+  let bwdStart = fwdEnd + 1
+  let bwdEnd = 7
+  const setRef = (refType: number, info: { mapIdx: number }): void => {
+    remapped[refType - 1] = info.mapIdx
+    flag[refType - 1] = true
+  }
+  if (bwdStart <= bwdEnd) setRef(7, infos[bwdEnd--]!) // ALTREF
+  if (bwdStart <= bwdEnd) setRef(5, infos[bwdStart++]!) // BWDREF
+  if (bwdStart <= bwdEnd) setRef(6, infos[bwdStart]!) // ALTREF2
+  for (let i = fwdStart; i <= fwdEnd; i++) {
+    if (infos[i]!.mapIdx === lstMapIdx) setRef(1, infos[i]!) // LAST
+    if (infos[i]!.mapIdx === gldMapIdx) setRef(4, infos[i]!) // GOLDEN
+  }
+  const order = [2, 3, 5, 6, 7] // LAST2, LAST3, BWDREF, ALTREF2, ALTREF
+  let refIdx = 0
+  for (; refIdx < order.length; refIdx++) {
+    const refType = order[refIdx]!
+    if (flag[refType - 1]) continue
+    while (fwdStart <= fwdEnd &&
+      (infos[fwdEnd]!.mapIdx === lstMapIdx || infos[fwdEnd]!.mapIdx === gldMapIdx)) {
+      fwdEnd--
+    }
+    if (fwdStart > fwdEnd) break
+    setRef(refType, infos[fwdEnd--]!)
+  }
+  for (; refIdx < order.length; refIdx++) {
+    const refType = order[refIdx]!
+    if (flag[refType - 1]) continue
+    setRef(refType, infos[fwdStart]!)
+  }
+  return remapped
+}
+
+/** libaom's av1_setup_skip_mode_allowed: skip mode names the nearest
+ *  forward/backward pair (or the two nearest forward references). */
+function deriveSkipMode(
+  seq: Av1SequenceHeader,
+  orderHint: number,
+  referenceSelect: boolean,
+  frameIsIntra: boolean,
+  refFrameIdx: number[],
+  refs: NonNullable<Av1FrameHeaderOptions['refFrames']>,
+): { allowed: boolean; ref0: number; ref1: number } {
+  if (!seq.enableOrderHint || frameIsIntra || !referenceSelect) {
+    return { allowed: false, ref0: -1, ref1: -1 }
+  }
+  let forwardHint = -1
+  let backwardHint = 0x7fffffff
+  let forwardIdx = -1
+  let backwardIdx = -1
+  const hints = refFrameIdx.map((slot) => refs[slot]?.orderHint)
+  for (let i = 0; i < 7; i++) {
+    const refHint = hints[i]
+    if (refHint === undefined) continue
+    const dist = relativeDist(seq, refHint, orderHint)
+    if (dist < 0) {
+      if (forwardHint === -1 || relativeDist(seq, refHint, forwardHint) > 0) {
+        forwardHint = refHint
+        forwardIdx = i
+      }
+    } else if (dist > 0) {
+      if (backwardHint === 0x7fffffff || relativeDist(seq, refHint, backwardHint) < 0) {
+        backwardHint = refHint
+        backwardIdx = i
+      }
+    }
+  }
+  if (forwardIdx >= 0 && backwardIdx >= 0) {
+    return {
+      allowed: true,
+      ref0: Math.min(forwardIdx, backwardIdx),
+      ref1: Math.max(forwardIdx, backwardIdx),
+    }
+  }
+  if (forwardIdx >= 0) {
+    let secondHint = -1
+    let secondIdx = -1
+    for (let i = 0; i < 7; i++) {
+      const refHint = hints[i]
+      if (refHint === undefined) continue
+      if (relativeDist(seq, refHint, forwardHint) < 0 &&
+        (secondHint === -1 || relativeDist(seq, refHint, secondHint) > 0)) {
+        secondHint = refHint
+        secondIdx = i
+      }
+    }
+    if (secondIdx >= 0) {
+      return {
+        allowed: true,
+        ref0: Math.min(forwardIdx, secondIdx),
+        ref1: Math.max(forwardIdx, secondIdx),
+      }
+    }
+  }
+  return { allowed: false, ref0: -1, ref1: -1 }
+}
 
 const floorLog2 = (n: number): number => Math.floor(Math.log2(n))
 const tileLog2 = (blkSize: number, target: number): number => {
@@ -643,6 +794,52 @@ function readRestorationParams(
   return { type, usesLr, usesChromaLr, unitShift, uvShift, unitSize }
 }
 
+function readPrimitiveQUniform(reader: MsbBitReader, n: number): number {
+  if (n <= 1) return 0
+  const l = Math.floor(Math.log2(n)) + 1
+  const m = (1 << l) - n
+  const v = reader.readBits(l - 1)
+  return v < m ? v : (v << 1) - m + reader.readBit()
+}
+
+function readPrimitiveSubexpfin(reader: MsbBitReader, n: number, k: number): number {
+  let i = 0
+  let mk = 0
+  for (;;) {
+    const b = i ? k + i - 1 : k
+    const a = 1 << b
+    if (n <= mk + 3 * a) return readPrimitiveQUniform(reader, n - mk) + mk
+    if (reader.readBit() === 0) return reader.readBits(b) + mk
+    i++
+    mk += a
+  }
+}
+
+function invRecenterNonneg(r: number, v: number): number {
+  if (v > (r << 1)) return v
+  if ((v & 1) === 0) return (v >> 1) + r
+  return r - ((v + 1) >> 1)
+}
+
+function invRecenterFiniteNonneg(n: number, r: number, v: number): number {
+  if ((r << 1) <= n) return invRecenterNonneg(r, v)
+  return n - 1 - invRecenterNonneg(n - 1 - r, v)
+}
+
+function readSignedPrimitiveRefSubexpfin(
+  reader: MsbBitReader,
+  n: number,
+  k: number,
+  ref: number,
+): number {
+  // libaom's signed wrapper maps the signed range onto a finite
+  // non-negative range, recenters, then shifts back.
+  ref += n - 1
+  const scaledN = (n << 1) - 1
+  const v = readPrimitiveSubexpfin(reader, scaledN, k)
+  return invRecenterFiniteNonneg(scaledN, ref, v) - (n - 1)
+}
+
 function readGlobalParam(
   reader: MsbBitReader,
   type: number,
@@ -650,56 +847,24 @@ function readGlobalParam(
   allowHighPrecisionMv: boolean,
   prevGm: number[],
 ): number {
-  let absBits = 12 // GM_ABS_ALPHA_BITS
-  let precBits = 15 // GM_ALPHA_PREC_BITS
   if (idx < 2) {
     if (type === 1) {
-      // TRANSLATION
-      absBits = 12 - (allowHighPrecisionMv ? 0 : 1) // GM_ABS_TRANS_ONLY_BITS = 12
-      precBits = 6 - (allowHighPrecisionMv ? 0 : 1) // GM_TRANS_ONLY_PREC_BITS = 6
-    } else {
-      absBits = 12 // GM_ABS_TRANS_BITS
-      precBits = 6 // GM_TRANS_PREC_BITS
+      // TRANSLATION: the translation-only precision/range rules.
+      const absBits = 9 - (allowHighPrecisionMv ? 0 : 1)
+      const decFactor = 8192 * (allowHighPrecisionMv ? 1 : 2)
+      const precDiff = 13 + (allowHighPrecisionMv ? 0 : 1)
+      const ref = prevGm[idx]! >> precDiff
+      return readSignedPrimitiveRefSubexpfin(
+        reader, (1 << absBits) + 1, 3, ref,
+      ) * decFactor
     }
+    // ROTZOOM/AFFINE translation components use the general precision.
+    const ref = prevGm[idx]! >> 10
+    return readSignedPrimitiveRefSubexpfin(reader, (1 << 12) + 1, 3, ref) * 1024
   }
-  const precDiff = 16 - precBits // WARPEDMODEL_PREC_BITS = 16
-  const round = idx % 3 === 2 ? 1 << 16 : 0
-  const sub = idx % 3 === 2 ? 1 << precBits : 0
-  const mx = 1 << absBits
-  const r = (prevGm[idx]! >> precDiff) - sub
-  const value = decodeUnsignedSubexpWithRef(reader, mx, r)
-  return (value << precDiff) + round
-}
-
-function decodeUnsignedSubexpWithRef(reader: MsbBitReader, mx: number, r: number): number {
-  const v = decodeSubexp(reader, mx)
-  const recenter = (a: number, b: number): number => {
-    if (b > 2 * a) return b
-    if (b & 1) return a - ((b + 1) >> 1)
-    return a + (b >> 1)
-  }
-  if ((r << 1) <= mx) return recenter(r, v)
-  return mx - 1 - recenter(mx - 1 - r, v)
-}
-
-function decodeSubexp(reader: MsbBitReader, numSyms: number): number {
-  let i = 0
-  let mk = 0
-  const k = 3
-  for (;;) {
-    const b2 = i ? k + i - 1 : k
-    const a = 1 << b2
-    if (numSyms <= mk + 3 * a) {
-      return readNs(reader, numSyms - mk) + mk
-    }
-    const more = reader.readBit() === 1
-    if (more) {
-      i++
-      mk += a
-    } else {
-      return reader.readBits(b2) + mk
-    }
-  }
+  const ref = (prevGm[idx]! >> 1) - (idx === 2 || idx === 5 ? 1 << 15 : 0)
+  const round = idx === 2 || idx === 5 ? 1 << 16 : 0
+  return readSignedPrimitiveRefSubexpfin(reader, (1 << 12) + 1, 3, ref) * 2 + round
 }
 
 function readGlobalMotionParams(
@@ -749,8 +914,15 @@ function readGlobalMotionParams(
 }
 
 export interface Av1FrameHeaderOptions {
-  /** Reference frame dimensions for frame_size_with_refs (inter only). */
-  refFrames?: { width: number; height: number; renderWidth: number; renderHeight: number }[]
+  /** Reference state for frame_size_with_refs, short-signaled reference
+   *  indices and skip-mode derivation (inter only). */
+  refFrames?: {
+    width: number
+    height: number
+    renderWidth: number
+    renderHeight: number
+    orderHint?: number
+  }[]
   /** Previous global-motion params for inter global motion. */
   prevGmParams?: number[][]
 }
@@ -896,6 +1068,9 @@ export function parseAv1FrameHeader(
         txMode: 1,
         referenceSelect: false,
         skipModePresent: false,
+        skipModeAllowed: false,
+        skipModeRef0: -1,
+        skipModeRef1: -1,
         allowWarpedMotion: false,
         reducedTxSet: false,
         gmType: Array(8).fill(0),
@@ -1003,10 +1178,14 @@ export function parseAv1FrameHeader(
       frameRefsShortSignaling = flag('frame_refs_short_signaling', (v) =>
         v ? 'reference indices are derived from last/gold' : 'reference indices are explicit')
       if (frameRefsShortSignaling) {
-        read('last_frame_idx', 3, (v) => `last reference index ${v}`)
-        read('gold_frame_idx', 3, (v) => `gold reference index ${v}`)
-        // set_frame_refs is derived from order hints/reference state.
-        refFrameIdx = [0, 1, 2, 3, 4, 5, 6]
+        const lastIdx = read('last_frame_idx', 3, (v) => `last reference index ${v}`)
+        const goldIdx = read('gold_frame_idx', 3, (v) => `gold reference index ${v}`)
+        if (!options.refFrames) {
+          throw new Error('AV1 short-signaled references need decoder reference state (named rejection)')
+        }
+        refFrameIdx = deriveShortRefFrameIndices(seq, orderHint, lastIdx, goldIdx, options.refFrames)
+        add('derived_ref_frame_idx', refFrameIdx.join(','), reader.position, reader.position,
+          `derived reference slots ${refFrameIdx.join(', ')}`)
       }
     }
     for (let i = 0; i < REFS_PER_FRAME; i++) {
@@ -1080,10 +1259,10 @@ export function parseAv1FrameHeader(
       interpFilter = read('interpolation_filter', 2, (v) => `interpolation filter ${v}`)
     }
     isMotionModeSwitchable = flag('is_motion_mode_switchable', (v) =>
-      v ? 'motion mode is switchable' : 'motion mode is fixed') !== false
+      v ? 'motion mode is switchable' : 'motion mode is fixed')
     if (!errorResilientMode && seq.enableRefFrameMvs) {
       useRefFrameMvs = flag('use_ref_frame_mvs', (v) =>
-        v ? 'reference-frame motion vectors enabled' : 'reference-frame motion vectors disabled') !== false
+        v ? 'reference-frame motion vectors enabled' : 'reference-frame motion vectors disabled')
     }
   } else {
     frameWidth = frameSizeOverrideFlag
@@ -1125,7 +1304,7 @@ export function parseAv1FrameHeader(
     deltaQPresent = flag('delta_q_present', (v) => (v ? 'per-block quantizer deltas present' : 'no per-block quantizer deltas'))
   }
   if (deltaQPresent) {
-    deltaQRes = read('delta_q_res', 2, (v) => `quantizer delta resolution ${v}`)
+    deltaQRes = 1 << read('delta_q_res', 2, (v) => `quantizer delta resolution ${1 << v}`)
   }
   let deltaLfPresent = false
   let deltaLfRes = 0
@@ -1135,7 +1314,7 @@ export function parseAv1FrameHeader(
       deltaLfPresent = flag('delta_lf_present', (v) => (v ? 'per-block loop-filter deltas present' : 'no loop-filter deltas'))
     }
     if (deltaLfPresent) {
-      deltaLfRes = read('delta_lf_res', 2, (v) => `loop-filter delta resolution ${v}`)
+      deltaLfRes = 1 << read('delta_lf_res', 2, (v) => `loop-filter delta resolution ${1 << v}`)
       deltaLfMulti = flag('delta_lf_multi', (v) => (v ? 'per-plane loop-filter deltas' : 'shared loop-filter delta'))
     }
   }
@@ -1170,12 +1349,22 @@ export function parseAv1FrameHeader(
   } else {
     referenceSelect = flag('reference_select', (v) => (v ? 'compound references selectable' : 'single references only'))
   }
-  if (frameIsIntra || !referenceSelect || !seq.enableOrderHint) {
-    skipModePresent = false
-  } else {
-    // skip_mode_params derives skipModeAllowed from reference order
-    // hints; the bit is only present when it is allowed.
+  const skipMode = deriveSkipMode(
+    seq,
+    orderHint,
+    referenceSelect,
+    frameIsIntra,
+    refFrameIdx,
+    options.refFrames ?? [],
+  )
+  const skipModeAllowed = skipMode.allowed
+  const skipModeRef0 = skipMode.ref0
+  const skipModeRef1 = skipMode.ref1
+  if (!frameIsIntra && skipModeAllowed) {
     skipModePresent = flag('skip_mode_present', (v) => (v ? 'skip mode present' : 'no skip mode'))
+  } else {
+    // The bit is present only when skip mode is allowed for this frame.
+    skipModePresent = false
   }
   if (frameIsIntra || errorResilientMode || !seq.enableWarpedMotion) {
     allowWarpedMotion = false
@@ -1249,6 +1438,9 @@ export function parseAv1FrameHeader(
       txMode,
       referenceSelect,
       skipModePresent,
+      skipModeAllowed,
+      skipModeRef0,
+      skipModeRef1,
       allowWarpedMotion,
       reducedTxSet,
       gmType,

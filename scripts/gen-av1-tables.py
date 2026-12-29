@@ -9,6 +9,7 @@ so normal builds and tests do not need the source tree.
 Usage: python3 scripts/gen-av1-tables.py [libaom-source-dir]
 Default source dir: .corpus/av1-src (a pinned libaom checkout).
 """
+import ast
 import json
 import re
 import sys
@@ -70,6 +71,8 @@ for source, first in [
     (txfm_h, 'EXT_TX_SET_DCTONLY'),
     (entropy_h, 'TX_CLASS_2D'),
     (enums_h, 'DCT_1D'),
+    (enums_h, 'DC_PRED'),
+    (strip_comments((SRC / 'av1' / 'common' / 'reconinter.h').read_text()), 'WEDGE_HORIZONTAL'),
 ]:
     IDENTIFIERS.update(parse_enum(source, first))
 
@@ -112,6 +115,7 @@ def parse_initializer(init: str) -> list:
     init = re.sub(r'AOM_CDF\d+\s*\(([^)]*)\)', eval_cdf_macro, init)
     init = init.replace('{', '[').replace('}', ']')
     init = re.sub(r',\s*\]', ']', init)
+    init = re.sub(r'-\s+(?=\d)', '-', init)
     init = re.sub(
         r'\b[A-Za-z_]\w*\b',
         lambda m: str(IDENTIFIERS[m.group(0)]) if m.group(0) in IDENTIFIERS else m.group(0),
@@ -153,13 +157,20 @@ txb_common_c = strip_comments((SRC / 'av1' / 'common' / 'txb_common.c').read_tex
 txb_common_h = strip_comments((SRC / 'av1' / 'common' / 'txb_common.h').read_text())
 quant_common_c = strip_comments((SRC / 'av1' / 'common' / 'quant_common.c').read_text())
 reconintra_h = strip_comments((SRC / 'av1' / 'common' / 'reconintra.h').read_text())
+reconintra_c = strip_comments((SRC / 'av1' / 'common' / 'reconintra.c').read_text())
 intrapred_common_h = strip_comments((SRC / 'aom_dsp' / 'intrapred_common.h').read_text())
 entropymode = strip_comments((SRC / 'av1' / 'common' / 'entropymode.c').read_text())
 entropymode_h = strip_comments((SRC / 'av1' / 'common' / 'entropymode.h').read_text())
+restoration_c = strip_comments((SRC / 'av1' / 'common' / 'restoration.c').read_text())
 entropymv = strip_comments((SRC / 'av1' / 'common' / 'entropymv.c').read_text())
 filter_h = strip_comments((SRC / 'av1' / 'common' / 'filter.h').read_text())
 token_cdfs = strip_comments((SRC / 'av1' / 'common' / 'token_cdfs.h').read_text())
 scan_c = strip_comments((SRC / 'av1' / 'common' / 'scan.c').read_text())
+warped_motion_c = strip_comments((SRC / 'av1' / 'common' / 'warped_motion.c').read_text())
+reconinter_c = strip_comments((SRC / 'av1' / 'common' / 'reconinter.c').read_text())
+mvref_common_c = strip_comments((SRC / 'av1' / 'common' / 'mvref_common.c').read_text())
+wedge_masks_inc = strip_comments((SRC / 'av1' / 'common' / 'wedge_masks_data.inc').read_text())
+wedge_tool_py = (SRC / 'tools' / 'gen_wedge_masks_data.py').read_text()
 
 ARRAYS: list[tuple[str, str, str]] = []
 for name in [
@@ -203,21 +214,42 @@ for name in [
 ]:
     ARRAYS.append(('quant_common_c', name, name))
 ARRAYS.append(('reconintra_h', 'dr_intra_derivative', 'dr_intra_derivative'))
+ARRAYS.append(('mvref_common_c', 'div_mult', 'div_mult'))
+ARRAYS.append(('reconintra_c', 'av1_filter_intra_taps', 'av1_filter_intra_taps'))
+ARRAYS.append(('blockd', 'fimode_to_intradir', 'fimode_to_intradir'))
 ARRAYS.append(('intrapred_common_h', 'smooth_weights', 'smooth_weights'))
+ARRAYS.append(('warped_motion_c', 'av1_warped_filter', 'av1_warped_filter'))
+ARRAYS.append(('warped_motion_c', 'div_lut', 'av1_div_lut'))
+for name in ['obmc_mask_1', 'obmc_mask_2', 'obmc_mask_4', 'obmc_mask_8', 'obmc_mask_16', 'obmc_mask_32', 'obmc_mask_64']:
+    ARRAYS.append(('reconinter_c', name, name))
 for name in [
     'default_partition_cdf', 'default_kf_y_mode_cdf', 'default_if_y_mode_cdf',
     'default_uv_mode_cdf', 'default_tx_size_cdf', 'default_intra_ext_tx_cdf',
     'default_inter_ext_tx_cdf', 'default_skip_txfm_cdfs',
     'default_newmv_cdf', 'default_zeromv_cdf', 'default_refmv_cdf',
     'default_drl_cdf', 'default_intra_inter_cdf', 'default_single_ref_cdf',
+    'default_switchable_restore_cdf', 'default_wiener_restore_cdf',
+    'default_sgrproj_restore_cdf',
     'default_delta_q_cdf', 'default_delta_lf_cdf', 'default_delta_lf_multi_cdf',
     'default_angle_delta_cdf', 'default_palette_y_mode_cdf',
     'default_palette_uv_mode_cdf', 'default_palette_y_size_cdf',
     'default_palette_uv_size_cdf', 'default_cfl_sign_cdf',
-    'default_cfl_alpha_cdf',
+    'default_cfl_alpha_cdf', 'default_filter_intra_mode_cdf',
+    'default_filter_intra_cdfs', 'default_switchable_interp_cdf',
+    'default_inter_compound_mode_cdf', 'default_interintra_cdf',
+    'default_interintra_mode_cdf', 'default_wedge_interintra_cdf',
+    'default_compound_type_cdf', 'default_wedge_idx_cdf',
+    'default_motion_mode_cdf', 'default_obmc_cdf',
+    'default_comp_inter_cdf', 'default_comp_ref_type_cdf',
+    'default_uni_comp_ref_cdf', 'default_comp_ref_cdf',
+    'default_comp_bwdref_cdf', 'default_skip_mode_cdfs',
+    'default_compound_idx_cdfs', 'default_comp_group_idx_cdfs',
+    'default_txfm_partition_cdf',
 ]:
     ARRAYS.append(('entropymode', name, name))
 ARRAYS.append(('entropymv', 'default_nmv_context', 'default_nmv_context'))
+for name in ['av1_sgr_params', 'av1_x_by_xplus1', 'av1_one_by_x']:
+    ARRAYS.append(('restoration_c', name, name))
 for name in [
     'av1_sub_pel_filters_8', 'av1_sub_pel_filters_8smooth',
     'av1_sub_pel_filters_8sharp', 'av1_sub_pel_filters_4',
@@ -247,12 +279,17 @@ sources = {
     'txb_common_h': txb_common_h,
     'quant_common_c': quant_common_c,
     'reconintra_h': reconintra_h,
+    'reconintra_c': reconintra_c,
     'intrapred_common_h': intrapred_common_h,
     'entropymode': entropymode,
     'entropymv': entropymv,
+    'restoration_c': restoration_c,
     'filter_h': filter_h,
     'token_cdfs': token_cdfs,
     'scan': scan_c,
+    'warped_motion_c': warped_motion_c,
+    'reconinter_c': reconinter_c,
+    'mvref_common_c': mvref_common_c,
 }
 
 
@@ -298,3 +335,84 @@ lines.append('export const av1ScanOrders: number[][][] = ' + ts_value(scan_order
 lines.append('')
 OUT.write_text('\n'.join(lines))
 print(f'wrote {OUT} ({OUT.stat().st_size:,} bytes, {len(ARRAYS) + 1} tables)')
+
+# --- compound masks -------------------------------------------------------
+# The master masks and codebooks are the source of truth for both the
+# wedge masks and the inter-intra smooth masks; generate them beside the
+# main tables so a normal build needs no libaom checkout.
+def tool_assignment(name: str):
+    tree = ast.parse(wedge_tool_py)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return node.value
+    raise SystemExit(f'{name} not found in gen_wedge_masks_data.py')
+
+
+def tool_literal(name: str):
+    return ast.literal_eval(tool_assignment(name))
+
+
+master_odd = tool_literal('WEDGE_MASTER_OBLIQUE_ODD')
+master_even = tool_literal('WEDGE_MASTER_OBLIQUE_EVEN')
+master_vertical = tool_literal('WEDGE_MASTER_VERTICAL')
+wedge_signflip = load_array(reconinter_c, 'wedge_signflip_lookup')
+wedge_hgtw = load_array(reconinter_c, 'wedge_codebook_16_hgtw')
+wedge_hltw = load_array(reconinter_c, 'wedge_codebook_16_hltw')
+wedge_heqw = load_array(reconinter_c, 'wedge_codebook_16_heqw')
+wedge_params_env = {
+    'MAX_WEDGE_TYPES': 16,
+    'WEDGE_CODEBOOK_16_HGTW': 1,
+    'WEDGE_CODEBOOK_16_HLTW': 2,
+    'WEDGE_CODEBOOK_16_HEQW': 3,
+    'None': None,
+}
+wedge_params = [
+    [bsize, wtypes, 0 if codebook is None else codebook]
+    for bsize, (wtypes, codebook) in enumerate(
+        eval(compile(ast.Expression(tool_assignment('WEDGE_PARAMS_LOOKUP')), '<wedge>', 'eval'),
+             {'__builtins__': {}}, wedge_params_env)
+    )
+]
+compound_lines = [
+    '/** GENERATED by scripts/gen-av1-tables.py from the pinned libaom source.',
+    ' *  Wedge master masks, codebooks and sign-flip table. Do not edit by hand. */',
+    f'export const av1WedgeMasterObliqueOdd = {ts_value(master_odd)}',
+    f'export const av1WedgeMasterObliqueEven = {ts_value(master_even)}',
+    f'export const av1WedgeMasterVertical = {ts_value(master_vertical)}',
+    f'export const av1WedgeSignFlip = {ts_value(wedge_signflip)}',
+    f'export const av1WedgeCodebookHgtw = {ts_value(wedge_hgtw)}',
+    f'export const av1WedgeCodebookHltw = {ts_value(wedge_hltw)}',
+    f'export const av1WedgeCodebookHeqw = {ts_value(wedge_heqw)}',
+    '/** [bsize, wedge-type count, codebook] (codebook: 0=none, 1=hgtw, 2=hltw, 3=heqw). */',
+    'export const av1WedgeParams: [number, number, number][] = ' + ts_value(wedge_params),
+    '',
+]
+(OUT.parent / 'compound-mask-tables.ts').write_text('\n'.join(compound_lines))
+
+# Smooth inter-intra masks: the source stores a fixed 16x16 region per
+# mode/bsize; pack the real block width x height rows into tight arrays.
+smooth = load_array(wedge_masks_inc, 'smooth_interintra_mask_buf')
+block_w = load_array(common_data, 'block_size_wide')
+block_h = load_array(common_data, 'block_size_high')
+interintra = []
+for mode in range(4):
+    per_mode = []
+    for bsize in range(10):  # inter-intra is only defined through 32x32
+        w, h = block_w[bsize], block_h[bsize]
+        src = smooth[mode][bsize]
+        per_mode.append([
+            src[y * w + x]
+            for y in range(h)
+            for x in range(w)
+        ])
+    interintra.append(per_mode)
+inter_lines = [
+    '/** GENERATED by scripts/gen-av1-tables.py from the pinned libaom source.',
+    ' *  Smooth inter-intra blend masks, packed rows (0..64 alpha). Do not edit. */',
+    'export const av1InterIntraMasks: number[][][] = ' + ts_value(interintra),
+    '',
+]
+(OUT.parent / 'interintra-tables.ts').write_text('\n'.join(inter_lines))
+print('wrote compound-mask-tables.ts and interintra-tables.ts')

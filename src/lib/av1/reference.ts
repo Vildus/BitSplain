@@ -4,6 +4,15 @@
  *  primary-reference mechanism restores the context. */
 import type { Av1FrameCdf } from './decoder-cdf'
 import type { Av1FrameKind } from './peek'
+import type { Mv } from './mv-refs'
+
+export interface Av1ReferenceMvField {
+  rows: number
+  cols: number
+  stride: number
+  /** One entry per 8x8 cell: the frame's first past reference/MV. */
+  values: { refFrame: number; mv: Mv }[]
+}
 
 export interface Av1ReferenceFrame {
   width: number
@@ -17,6 +26,12 @@ export interface Av1ReferenceFrame {
   frameType: Av1FrameKind
   /** The adapted CDF context saved with this reference. */
   context: Av1FrameCdf
+  /** Order hints of this frame's seven reference types at decode time. */
+  refOrderHints: number[]
+  /** Per-8x8 motion field, saved when the sequence enables ref-frame MVs. */
+  mvField: Av1ReferenceMvField | null
+  /** Global-motion models signaled for this frame (8 refs × 6 params). */
+  gmParams: number[][]
 }
 
 export interface Av1DecoderState {

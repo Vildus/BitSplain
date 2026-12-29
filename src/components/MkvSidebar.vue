@@ -147,7 +147,7 @@ async function selectTrack(i: number): Promise<void> {
     // The VP9 video scope (profile 0).
     fileStore.selectVp9Track(i)
   } else if (t.codecId === 'V_AV1') {
-    // The AV1 scope (keyframes and the restricted inter stage).
+    // The AV1 scope (keyframes, inter and post-filter tools).
     fileStore.selectAv1Track(i)
   } else {
     fileStore.selectAvcTrack(i)
