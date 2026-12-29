@@ -12,6 +12,7 @@ import { computed, ref } from 'vue'
 import MkvElementRow from '@/components/MkvElementRow.vue'
 import { mkvVorbisDurationSec, type MkvElement, type MkvSample, type MkvTrack } from '@/lib/mkv/mkv-model'
 import { SLICE_KIND_LABELS, type AvcSliceKind } from '@/lib/avc/nal'
+import { av1SampleBadgeClass, av1SampleKind, av1SampleSummary } from '@/lib/av1/labels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -225,26 +226,23 @@ function sampleTitle(s: MkvSample): string {
       ? ' · reference-only (never displayed)'
       : s.vp9ShowExisting
         ? ` · shows reference slot ${s.vp9ShowExistingIndex} (show_existing_frame)`
-        : s.av1ShowExisting
-          ? ` · shows reference slot ${s.av1ShowExistingIndex} (show_existing_frame)`
-          : ''
-  const kindLabel = s.av1ShowExisting
-    ? `AV1 show_existing_frame (reference slot ${s.av1ShowExistingIndex})`
-    : s.av1FrameType
-      ? `AV1 ${s.av1FrameType === 'key' ? 'key frame' : s.av1FrameType === 'intra-only' ? 'intra-only frame' : s.av1FrameType === 'switch' ? 'switch frame' : 'inter frame'}`
-      : s.sliceKind
-        ? SLICE_KIND_LABELS[s.sliceKind]
-        : 'an inter-coded sample'
+        : ''
+  const kindLabel = kind === 'av1'
+    ? av1SampleKind(s).description
+    : s.sliceKind
+      ? SLICE_KIND_LABELS[s.sliceKind]
+      : 'an inter-coded sample'
   return `sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, t=${fmtTime(s.timeStart)}s — ${kindLabel}${keyframeNote(s)}${hidden}; click to open its ${codec} decode`
 }
 
 /** The keyframe commentary for a sample row's tooltip. */
 function keyframeNote(s: MkvSample): string {
-  if (s.av1FrameType) {
+  if (fileStore.activeVideoKind === 'av1') {
+    if (s.av1ShowExisting) return ''
     if (s.av1FrameType === 'key') {
       return s.sync
-        ? ' · a keyframe SimpleBlock — an AV1 key frame, a clean random-access point'
-        : ' · an AV1 key frame not marked keyframe by the muxer'
+        ? ' · a keyframe SimpleBlock — the muxer marks it sync too'
+        : ' · a key frame not marked keyframe by the muxer'
     }
     if (s.sync) return ' · marked keyframe by the muxer, but the AV1 frame header is not a key frame'
     return ''
@@ -265,20 +263,7 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
 }
 /** "5 I · 1471 P · 595 B" for the header line. */
 const kindSummary = computed(() => {
-  if (fileStore.activeVideoKind === 'av1') {
-    const counts = new Map<string, number>()
-    for (const s of videoSamples.value) {
-      const k = s.av1ShowExisting
-        ? 'show existing'
-        : s.av1FrameType === 'key'
-          ? 'key'
-          : s.av1FrameType === 'intra-only'
-            ? 'intra'
-            : 'inter'
-      counts.set(k, (counts.get(k) ?? 0) + 1)
-    }
-    return [...counts].map(([k, n]) => `${n.toLocaleString()} ${k}`).join(' · ')
-  }
+  if (fileStore.activeVideoKind === 'av1') return av1SampleSummary(videoSamples.value)
   const counts = new Map<AvcSliceKind, number>()
   let unknown = 0
   for (const s of videoSamples.value) {
@@ -399,8 +384,7 @@ const openError = computed(() => fileStore.av1OpenError ?? fileStore.avcOpenErro
                 class="mr-0.5 inline-block w-3 text-center text-amber-400"
                 :class="s.index === activeSampleIndex ? '' : 'opacity-0'"
               >▸</span>{{ s.index + 1 }}
-              <span v-if="s.av1ShowExisting" class="text-slate-300">· shows ref {{ s.av1ShowExistingIndex }}</span>
-              <span v-else-if="s.av1FrameType" class="text-slate-300">· {{ s.av1FrameType === 'key' ? 'key' : s.av1FrameType === 'intra-only' ? 'intra' : 'inter' }}</span>
+              <span v-if="fileStore.activeVideoKind === 'av1'" :class="av1SampleBadgeClass(s)">· {{ av1SampleKind(s).badge }}</span>
               <span v-else-if="s.sliceKind" :class="KIND_COLORS[s.sliceKind]">· {{ s.sliceKind }}</span>
               <span v-else-if="s.sync" class="text-sky-400">· I</span>
               <span v-else class="text-slate-500">· inter</span>

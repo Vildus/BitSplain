@@ -83,6 +83,7 @@ const AV1_CORE_METADATA = new Set([
   'peek.ts',
   'sequence-header.ts',
   'field-names.ts',
+  'labels.ts',
 ])
 /** AV1 presentation helpers that belong to the UI chunk, never the
  *  decoder (YUV→RGBA is a canvas concern, not a decode step). */

@@ -28,8 +28,12 @@ the decoder's named rejection in the sidebar, never a partial picture.
 The lazy bundle boundary is `av1-decoder` + `av1-ui`, and
 `check:chunks` proves both stay out of startup. Symbol steps use the
 core `AV1_SYMBOL_FIELDS` table, so inspector text never loads the
-decoder. Profile, multi-operating-point/scalability and HDR/BT.2020
-color are named rejections alongside the coding tools above.
+decoder. The sidebars use the other video formats' compact I/P row
+badges (key/intra-only = I, inter/switch = P) plus a distinct
+`ref N` badge for `show_existing_frame`; the summary and tooltip keep
+the exact AV1 categories through the core `av1/labels.ts` helper.
+Profile, multi-operating-point/scalability and HDR/BT.2020 color are
+named rejections alongside the coding tools above.
 
 **Next:** inter prediction (references/order hints/motion), then loop
 filter/CDEF/restoration, the remaining Modes/DCT/Motion/Playback UI,

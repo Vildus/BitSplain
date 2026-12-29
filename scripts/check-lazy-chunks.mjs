@@ -32,6 +32,7 @@ const AV1_ALLOWED_IN_CORE = new Set([
   '/src/lib/av1/peek.ts',
   '/src/lib/av1/sequence-header.ts',
   '/src/lib/av1/field-names.ts',
+  '/src/lib/av1/labels.ts',
 ])
 const AV1_UI_HELPERS = new Set(['/src/lib/av1/display.ts'])
 const VP9_UI_HELPERS = new Set([

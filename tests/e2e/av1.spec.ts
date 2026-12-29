@@ -13,6 +13,8 @@ test.describe('AV1 keyframe preview', () => {
     await expect(page.getByTestId('workbench')).toBeVisible()
     await expect(page.getByTestId('mkv-track-0')).toContainText('AV1')
     await expect(page.getByTestId('mkv-track-0')).toContainText('decodable')
+    // Compact I/P badges, the same row vocabulary as the other codecs.
+    await expect(page.getByTestId('mkv-sample-0')).toContainText('· I')
 
     await page.getByTestId('mkv-sample-0').click()
     await page.getByTestId('tab-image').click()
@@ -43,6 +45,8 @@ test.describe('AV1 keyframe preview', () => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-inter.webm'))
     await expect(page.getByTestId('workbench')).toBeVisible()
+    await expect(page.getByTestId('mkv-sample-0')).toContainText('· I')
+    await expect(page.getByTestId('mkv-sample-1')).toContainText('· P')
     await page.getByTestId('mkv-sample-1').click()
     await expect(page.getByTestId('mkv-open-error')).toBeVisible({ timeout: 30000 })
     await expect(page.getByTestId('mkv-open-error')).toContainText(/inter/i)

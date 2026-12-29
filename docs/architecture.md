@@ -91,7 +91,8 @@ Three details make the split real rather than cosmetic:
   registry/store roots' static import graph, so Rollup cannot absorb a
   shared module into a codec chunk. Panel-only helpers go to
   `workbench-shared`; the tiny shared metadata (Opus's `config.ts`, VP9's
-  `names.ts`, AV1's core metadata) rides in core, leaving each codec with
+  `names.ts`, AV1's `config.ts`/`obu.ts`/`peek.ts`/`sequence-header.ts`/
+  `field-names.ts`/`labels.ts`) rides in core, leaving each codec with
   exactly two files.
 - `npm run check:chunks` builds with a manifest and sourcemaps, walks only
   static imports from the loader/workbench, and fails if a decoder or codec

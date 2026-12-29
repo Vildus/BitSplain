@@ -92,7 +92,9 @@ object type named. The important boundaries:
   not implement yet (palette, filter-intra/edge filtering, CDEF, loop
   restoration, deblocking, segmentation, delta-Q, multi-tile,
   super-resolution, film grain) are named rejections, as are
-  scalability/multiple operating points and HDR/BT.2020 color. The
+  scalability/multiple operating points, HDR/BT.2020 color and
+  `show_existing_frame` display events (they carry no coded picture
+  and need reference state). The
   container chips say "keyframe decode preview" — an inter sample opens
   the named error, never a half-decoded picture.
 - **MP3:** Layer III only; Layers I/II are rejected. Free-format streams and

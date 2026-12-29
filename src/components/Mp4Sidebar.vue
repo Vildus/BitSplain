@@ -12,6 +12,7 @@ import Mp4SampleList from '@/components/Mp4SampleList.vue'
 import type { Mp4BoxNode } from '@/lib/mp4/decode-mp4'
 import type { AvcSliceKind } from '@/lib/avc/nal'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
+import { av1SampleSummary } from '@/lib/av1/labels'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
@@ -172,20 +173,7 @@ const syncCount = computed(() => videoSamples.value.filter((s) => s.sync).length
 
 /** "5 I · 1471 P · 595 B" for the header line. */
 const kindSummary = computed(() => {
-  if (fileStore.activeVideoKind === 'av1') {
-    const counts = new Map<string, number>()
-    for (const s of videoSamples.value) {
-      const k = s.av1ShowExisting
-        ? 'show existing'
-        : s.av1FrameType === 'key'
-          ? 'key'
-          : s.av1FrameType === 'intra-only'
-            ? 'intra'
-            : 'inter'
-      counts.set(k, (counts.get(k) ?? 0) + 1)
-    }
-    return [...counts].map(([k, n]) => `${n.toLocaleString()} ${k}`).join(' · ')
-  }
+  if (fileStore.activeVideoKind === 'av1') return av1SampleSummary(videoSamples.value)
   const counts = new Map<AvcSliceKind, number>()
   let unknown = 0
   for (const s of videoSamples.value) {

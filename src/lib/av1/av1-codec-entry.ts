@@ -5,6 +5,7 @@
  * `peek.ts` and `sequence-header.ts` and never pull the decoder into
  * the startup bundle.
  */
+import { MsbBitReader } from '../msb-bit-reader'
 import { AV1_OBU, walkAv1Obus } from './obu'
 import { findAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
 import { decodeAv1IntraFrame } from './frame-decoder'
@@ -26,9 +27,33 @@ export function decodeAv1Sample(
   const obus = walkAv1Obus(bytes, start, end)
   const frame = obus.find((obu) => obu.type === AV1_OBU.FRAME)
   if (!frame) {
-    if (obus.some((obu) => obu.type === AV1_OBU.FRAME_HEADER)) {
+    const frameHeader = obus.find((obu) => obu.type === AV1_OBU.FRAME_HEADER)
+    if (frameHeader) {
+      // show_existing_frame is the first bit of the frame header, and
+      // frame_to_show_map_idx follows immediately — no sequence state
+      // is needed to name the slot. This is a display instruction, not
+      // a coded picture, and the keyframe decoder has no reference
+      // slots to resolve it against.
+      let showExistingSlot: number | null = null
+      try {
+        const reader = new MsbBitReader(
+          bytes,
+          frameHeader.payloadStart,
+          frameHeader.payloadEnd,
+          'AV1 frame header',
+        )
+        if (reader.readBit() === 1) showExistingSlot = reader.readBits(3)
+      } catch {
+        // A truncated header: fall through to the structural error.
+      }
+      if (showExistingSlot !== null) {
+        throw new Error(
+          `AV1 show_existing_frame displays reference slot ${showExistingSlot} (no coded picture); ` +
+            'AV1 reference state is not implemented yet (named rejection)',
+        )
+      }
       throw new Error(
-        'AV1 sample has only a frame-header OBU (show_existing_frame or separate tile-group OBUs are not implemented yet)',
+        'AV1 sample has a frame-header OBU but no OBU_FRAME (separate tile-group OBUs are not implemented yet)',
       )
     }
     throw new Error('AV1 sample has no OBU_FRAME or OBU_FRAME_HEADER (nothing to decode)')

@@ -1014,7 +1014,10 @@ export function decodeAv1IntraFrame(
   const parsed = parseAv1FrameHeader(bytes, payloadStart, payloadEnd, seq)
   const header = parsed.header
   if (header.showExistingFrame) {
-    throw new Error('AV1 show_existing_frame is not a coded frame (named rejection)')
+    throw new Error(
+      `AV1 show_existing_frame displays reference slot ${header.frameToShowMapIdx} ` +
+        '(no coded picture); AV1 reference state is not implemented yet (named rejection)',
+    )
   }
   if (header.frameType !== 'key' && header.frameType !== 'intra-only') {
     throw new Error(

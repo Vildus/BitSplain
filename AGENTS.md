@@ -412,8 +412,8 @@ startup. The rules:
   shared module cannot be absorbed into a codec chunk;
   Workbench-only panel helpers go to `workbench-shared`. The tiny
   shared metadata (Opus's `config.ts`, VP9's `names.ts`, AV1's
-  `config.ts`/`obu.ts`/`peek.ts`/`sequence-header.ts`/`field-names.ts`)
-  rides in core so each codec is exactly two files; AV1's
+  `config.ts`/`obu.ts`/`peek.ts`/`sequence-header.ts`/`field-names.ts`/
+  `labels.ts`) rides in core so each codec is exactly two files; AV1's
   `display.ts` (YUV→RGBA) is a UI-chunk helper, not decoder work. VP9's
   `peek.ts`/`superframe.ts` stay core because the MKV parser needs
   them at container-decode time.
@@ -510,6 +510,20 @@ decision like these is made, append it here AND tell the user (§1.8).
   probability/range and its neighbours. The track chip says
   "keyframe decode preview" so a clickable AV1 row never claims inter
   support.
+  AV1 sample labels use the other video formats' compact row badges:
+  key/intra-only are `I` (only a key frame gets the sky keyframe
+  border — the AVC IDR/non-IDR distinction), inter/switch are `P`,
+  and `show_existing_frame` is a distinct violet `ref N` badge. The
+  summary and tooltip keep the exact AV1 categories (`key`,
+  `intra-only`, `inter`, `switch`, `show-existing`); AV1 has no B
+  frame type, so no B badge is invented. `av1/labels.ts` is the
+  core-safe helper shared by both sidebars and the virtualized MP4
+  sample list. A show-existing sample is a DISPLAY EVENT, not a
+  coded frame: its OBU_FRAME_HEADER can be three bytes (header + a
+  one-byte payload: show_existing_frame=1, frame_to_show_map_idx=N),
+  and it is rejected by name with the slot until reference state
+  exists — never shown as an "inter" row or a generic tile-group
+  error.
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past
