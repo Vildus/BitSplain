@@ -28,8 +28,14 @@ const dir = ensureCorpus('avif-corpus', () => runScript('make-avif-corpus.py'))
 function bytes(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(dir, `${name}.avif`)))
 }
-function oracle(name: 'still' | 'grid' | 'irot' | 'imir'): { width: number; height: number; sha256: string } {
+type StillOracle = { width: number; height: number; sha256: string }
+function oracle(
+  name: 'still' | 'grid' | 'irot' | 'imir' | 'still444' | 'grid444',
+): StillOracle {
   return JSON.parse(readFileSync(join(dir, 'oracle.json'), 'utf8'))[name]
+}
+function sequence444(): { width: number; height: number; frames: StillOracle[] } {
+  return JSON.parse(readFileSync(join(dir, 'oracle.json'), 'utf8')).sequence444
 }
 function hashPlanes(y: Uint8Array, u: Uint8Array, v: Uint8Array): string {
   const all = new Uint8Array(y.length + u.length + v.length)
@@ -70,6 +76,72 @@ describe('AVIF corpus', () => {
     expect(hashPlanes(c.y, c.u, c.v)).toBe(expected.sha256)
     expect(store.activeAvifItemModel?.members).toHaveLength(4)
     expect(store.activeAvifItemModel?.steps.length).toBe(store.timelineSteps.length)
+  })
+
+  it('decodes an 8-bit 4:4:4 High-profile still item byte-exactly', async () => {
+    const store = await open('avif-still-444')
+    const ok = await store.openAvifItemAt(0)
+    expect(ok).toBe(true)
+    const c = store.activeAvifComposed!
+    expect([c.width, c.height]).toEqual([130, 90])
+    expect(c.color.subsamplingX).toBe(0)
+    expect(c.color.subsamplingY).toBe(0)
+    // Full-resolution chroma: one Cb/Cr sample per luma sample.
+    expect(c.u).toHaveLength(130 * 90)
+    expect(c.v).toHaveLength(130 * 90)
+    expect(hashPlanes(c.y, c.u, c.v)).toBe(oracle('still444').sha256)
+  })
+
+  it('composes a 4:4:4 grid with odd tile dimensions byte-exactly', async () => {
+    const store = await open('avif-grid-444')
+    const ok = await store.openAvifItemAt(0)
+    expect(ok).toBe(true)
+    const c = store.activeAvifComposed!
+    expect(c.tiles).toHaveLength(4)
+    expect(c.color.subsamplingX).toBe(0)
+    expect(c.color.subsamplingY).toBe(0)
+    expect(hashPlanes(c.y, c.u, c.v)).toBe(oracle('grid444').sha256)
+  })
+
+  it('opens an avis 4:4:4 sequence and decodes its inter frames byte-exactly', async () => {
+    const store = await open('avif-sequence-444')
+    const entry = store.av1VideoTracks[0]!
+    const track = entry.track
+    if (!('handler' in track)) throw new Error('expected an AVIF track')
+    expect(track.handler).toBe('pict')
+    store.selectAv1Track(entry.index)
+    const expected = sequence444()
+    expect(expected.frames.length).toBe(3)
+    for (let i = 0; i < expected.frames.length; i++) {
+      const ok = await store.openAv1SampleAt(i)
+      expect(ok, `frame ${i}`).toBe(true)
+      const model = store.activeAv1SampleModel!
+      expect(model.color.subsamplingX).toBe(0)
+      expect(model.color.subsamplingY).toBe(0)
+      expect(hashPlanes(model.y, model.u, model.v), `frame ${i}`).toBe(
+        expected.frames[i]!.sha256,
+      )
+      expect(store.av1PanelModel).toBe(model)
+      expect(store.av1SampleOk).toBe(true)
+      expect(store.avifItemOk).toBe(false)
+      expect(store.scopeTrail.map((crumb) => crumb.label)).toContain(
+        `frame ${i + 1}`,
+      )
+    }
+  })
+
+  it('rejects an avis alpha auxiliary track by name', async () => {
+    const store = await open('avif-sequence-alpha')
+    const entry = store.av1VideoTracks[0]!
+    const track = entry.track
+    if (!('handler' in track)) throw new Error('expected an AVIF track')
+    expect(track.handler).toBe('pict')
+    expect(track.hasAlpha).toBe(true)
+    expect(track.alphaTrackId).toBeDefined()
+    store.selectAv1Track(entry.index)
+    expect(await store.openAv1SampleAt(0)).toBe(false)
+    expect(store.av1OpenError).toMatch(/alpha auxiliary track/i)
+    expect(store.av1OpenError).toMatch(/named rejection/i)
   })
 
   it('keeps coded planes in bitstream orientation and exposes transforms separately', async () => {
@@ -115,12 +187,17 @@ describe('AVIF corpus', () => {
     expect(clap.activeAvifItemModel).toBeNull()
   })
 
-  it('recognizes the avis brand without treating the file as a movie', () => {
+  it('exposes the avis image-sequence track alongside the still item', () => {
     const model = decodeAvif(bytes('avif-sequence'), 'avif-sequence.avif')
     expect(model.sequenceBrand).toBe(true)
     expect(model.items.length).toBeGreaterThan(0)
     expect(avifPrimaryItem(model)).toBeTruthy()
     expect(avifItemDimensions(avifPrimaryItem(model)!)).toEqual({ width: 130, height: 90 })
+    const pict = model.tracks.find((track) => track.handler === 'pict')
+    expect(pict).toBeTruthy()
+    expect(pict!.sampleType).toBe('av01')
+    expect(pict!.samples.length).toBe(2)
+    expect(model.error).toBeUndefined()
   })
 })
 

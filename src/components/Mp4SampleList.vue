@@ -25,8 +25,12 @@ const props = withDefaults(
     overscan?: number
     /** Which decoder the tooltip names (AVC or AV1). */
     codecLabel?: string
+    /** Test-id prefix: the list is `mp4-sample-list`, rows
+     *  `mp4-sample-N` by default; AVIF sequences reuse the same
+     *  virtualized list with their own prefix. */
+    testIdPrefix?: string
   }>(),
-  { rowHeight: 28, overscan: 8, codecLabel: 'AVC' },
+  { rowHeight: 28, overscan: 8, codecLabel: 'AVC', testIdPrefix: 'mp4' },
 )
 
 const emit = defineEmits<{ open: [index: number] }>()
@@ -119,7 +123,7 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
   <div
     ref="scrollRef"
     class="max-h-72 overflow-y-auto"
-    data-testid="mp4-sample-list"
+    :data-testid="`${testIdPrefix}-sample-list`"
     @scroll.passive="onScroll"
   >
     <div :style="{ height: `${totalHeight}px`, position: 'relative' }">
@@ -137,7 +141,7 @@ const KIND_COLORS: Record<AvcSliceKind, string> = {
                 : 'border-slate-800 text-slate-400 hover:border-slate-600 hover:bg-slate-800/40',
           ]"
           :style="{ height: `${rowHeight}px`, lineHeight: `${rowHeight - 2}px` }"
-          :data-testid="`mp4-sample-${s.index}`"
+          :data-testid="`${testIdPrefix}-sample-${s.index}`"
           :data-sample-row="s.index"
           :title="`sample ${s.index + 1}: ${s.size} B at byte ${s.byteStart}, ${s.duration} ticks, t=${fmtTime(s.timeStart, timescale)}s — ${codecLabel === 'AV1' ? av1SampleKind(s).description : s.sliceKind ? SLICE_KIND_LABELS[s.sliceKind] : 'an inter-coded sample'}${keyframeNote(s, codecLabel)}; click to open its ${codecLabel} decode`"
           @click="emit('open', s.index)"

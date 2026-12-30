@@ -589,6 +589,9 @@ export const useFileStore = defineStore('file', () => {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
     if (m.kind === 'avif') {
+      // A sequence sample replaces the container/still walk exactly
+      // like an MP4/MKV video sample. A still item replaces it too.
+      if (activeAv1Sample.value) return activeAv1Sample.value
       return activeAvifItemModel.value?.steps ?? m.steps
     }
     if (m.kind === 'mp4') {
@@ -2409,9 +2412,9 @@ export const useFileStore = defineStore('file', () => {
   // ---- The AV1 video scope (keyframes, inter and post-filter
   //      tools; the remaining unsupported tools are named rejections). ----
 
-  /** AV1 video tracks in either container. The codec registry's
-   *  profile note is what makes the rows clickable; inter samples
-   *  decode through their reference chain. */
+  /** AV1 video tracks in MP4, Matroska and AVIF image sequences. The
+   *  codec registry's profile note is what makes the rows clickable;
+   *  inter samples decode through their reference chain. */
   const av1VideoTracks = computed(() => {
     const m = model.value
     if (m?.kind === 'mp4') {
@@ -2424,6 +2427,14 @@ export const useFileStore = defineStore('file', () => {
         .map((track, index) => ({ track, index, container: m }))
         .filter(({ track }) => track.trackType === 'video' && track.codecId === 'V_AV1')
     }
+    if (m?.kind === 'avif') {
+      // An avis image sequence is the `pict` track; `auxv` tracks are
+      // the (unsupported) alpha auxiliary planes and never appear as
+      // a playable color sequence.
+      return m.tracks
+        .map((track, index) => ({ track, index, container: m }))
+        .filter(({ track }) => track.handler === 'pict' && track.sampleType === 'av01')
+    }
     return []
   })
   const activeAv1VideoTrack = computed(() => {
@@ -2434,9 +2445,11 @@ export const useFileStore = defineStore('file', () => {
   const av1TrackPresent = computed(() => av1VideoTracks.value.length > 0)
   const av1SampleOk = computed(() => activeAv1SampleIndex.value >= 0)
   /** The AV1 model the Image/Macroblocks/DCT/EC panels inspect: an
-   *  opened AVIF item first, otherwise the open video sample. */
+   *  open video/sequence sample first, otherwise the still item. The
+   *  two scopes are mutually exclusive, so this only picks the one
+   *  that is actually open. */
   const av1PanelModel = computed(
-    () => activeAvifItemModel.value ?? activeAv1SampleModel.value,
+    () => activeAv1SampleModel.value ?? activeAvifItemModel.value,
   )
   const avifItemOk = computed(() => activeAvifItemModel.value !== null)
   /** A real grid/derived image (more than one tile) uses the composite
@@ -2485,6 +2498,7 @@ export const useFileStore = defineStore('file', () => {
   function selectAv1Track(trackIndex: number): void {
     const pos = av1VideoTracks.value.findIndex((e) => e.index === trackIndex)
     if (pos < 0) return
+    if (model.value?.kind === 'avif') cancelAvifItem()
     videoKindOverride.value = 'av1'
     closeMkvAudioTrack()
     closeOtherVideoForAv1()
@@ -2518,10 +2532,21 @@ export const useFileStore = defineStore('file', () => {
     // NOW, so a failed open cannot leave an unrelated decode (and its
     // timeline) under an AV1 error. The sample itself is only set
     // after a successful decode.
+    if (model.value?.kind === 'avif') cancelAvifItem()
     closeMkvAudioTrack()
     closeOtherVideoForAv1()
     activeAv1TrackIndex.value = trackIndex
     videoKindOverride.value = 'av1'
+    if ('hasAlpha' in entry.track && entry.track.hasAlpha) {
+      const alpha = entry.track.alphaTrackId
+      const trackId = (entry.track as { id?: number }).id ?? 0
+      clearAv1Sample()
+      av1OpenError.value =
+        `AVIF image sequence track #${trackId} has alpha auxiliary track ` +
+        `${alpha === undefined ? '(unknown id)' : `#${alpha}`} (auxv); ` +
+        'alpha image sequences are not implemented yet (named rejection)'
+      return false
+    }
     av1DecodeProgress.value = { done: 0, total: 0, sampleIndex, token }
     try {
       await loadAv1Codec()
@@ -2585,8 +2610,8 @@ export const useFileStore = defineStore('file', () => {
         return `AVIF item ${item.id} has no av1C configuration property (named rejection)`
       }
       const config = av1c.config
-      if (config.profile !== 0) {
-        return `AVIF item ${item.id} uses AV1 profile ${config.profile}; only profile 0 is implemented (named rejection)`
+      if (config.profile > 1) {
+        return `AVIF item ${item.id} uses AV1 profile ${config.profile}; only profiles 0 and 1 are implemented (named rejection)`
       }
       const depth = config.highBitDepth ? (config.twelveBit ? 12 : 10) : 8
       if (depth !== 8) {
@@ -2595,8 +2620,10 @@ export const useFileStore = defineStore('file', () => {
       if (config.monochrome) {
         return `AVIF item ${item.id} is monochrome; only color images are implemented (named rejection)`
       }
-      if (config.chromaSubsamplingX !== 1 || config.chromaSubsamplingY !== 1) {
-        return `AVIF item ${item.id} is not 4:2:0; only 8-bit 4:2:0 color is implemented (named rejection)`
+      const is420 = config.chromaSubsamplingX === 1 && config.chromaSubsamplingY === 1
+      const is444 = config.chromaSubsamplingX === 0 && config.chromaSubsamplingY === 0
+      if (!is420 && !is444) {
+        return `AVIF item ${item.id} is not 4:2:0 or 4:4:4; only those 8-bit layouts are implemented (named rejection)`
       }
     }
     const dimensions = avifItemDimensions(item)
@@ -2716,13 +2743,17 @@ export const useFileStore = defineStore('file', () => {
     }
     const tileWidth = firstTile.width
     const tileHeight = firstTile.height
-    if ((tileWidth & 1) !== 0 || (tileHeight & 1) !== 0) {
+    const tileColor = decoded[0]!.model.color
+    if (
+      (tileColor.subsamplingX || tileColor.subsamplingY) &&
+      ((tileWidth & 1) !== 0 || (tileHeight & 1) !== 0)
+    ) {
       throw new Error(
-        `AVIF grid ${item.id} tiles are ${tileWidth}×${tileHeight}; odd tile dimensions are not supported for 4:2:0 composition (named rejection)`,
+        `AVIF grid ${item.id} tiles are ${tileWidth}×${tileHeight}; odd tile dimensions are not supported for subsampled chroma composition (named rejection)`,
       )
     }
     const colr = item.properties.find((p) => p.data.type === 'colr')?.data
-    let color = decoded[0]!.model.color
+    let color = tileColor
     if (colr && colr.type === 'colr' && colr.colorType === 'nclx') {
       color = {
         ...color,
@@ -2796,6 +2827,7 @@ export const useFileStore = defineStore('file', () => {
     const item = file.items[index]
     if (!item) return false
     const token = ++avifDecodeToken
+    cancelAv1Sample()
     clearAvifItem()
     avifOpenError.value = null
     try {
@@ -2902,6 +2934,8 @@ export const useFileStore = defineStore('file', () => {
       endIndex,
       onSample,
       isCancelled,
+      undefined,
+      false,
     )
   }
 
@@ -2915,6 +2949,21 @@ export const useFileStore = defineStore('file', () => {
       { label: m.fileName, level: 'file', sampleIndex: -1 },
     ]
     if (m.kind === 'avif') {
+      if (activeAv1SampleIndex.value >= 0) {
+        const entry = activeAv1VideoTrack.value
+        const track = entry && 'id' in entry.track ? entry.track : null
+        crumbs.push({
+          label: `image sequence #${track?.id ?? '?'} (AV1)`,
+          level: 'track',
+          sampleIndex: -1,
+        })
+        crumbs.push({
+          label: `frame ${activeAv1SampleIndex.value + 1}`,
+          level: 'sample',
+          sampleIndex: activeAv1SampleIndex.value,
+        })
+        return crumbs
+      }
       if (activeAvifItemId.value !== null) {
         const item = m.items.find((entry) => entry.id === activeAvifItemId.value)
         crumbs.push({

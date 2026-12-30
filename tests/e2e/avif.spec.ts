@@ -60,6 +60,37 @@ test.describe('AVIF still images', () => {
     await expect(page.getByTestId('pixel-canvas-container')).toHaveAttribute('data-zoom', /.+/)
   })
 
+  test('High-profile 4:4:4 still shows full-resolution chroma', async ({ page }) => {
+    await load(page, sample('sample-high444.avif'))
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await page.getByTestId('av1-view-cb').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('full-resolution chroma')
+    await page.getByTestId('av1-view-cr').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('full-resolution chroma')
+  })
+
+  test('avis sequence track opens frames and a playback window', async ({ page }) => {
+    await load(page, sample('sample-sequence.avif'))
+    await expect(page.getByTestId('avif-sequence-section')).toBeVisible()
+    const track = page.getByTestId('avif-sequence-track-0')
+    await expect(track).toContainText('color sequence')
+    await expect(track).toContainText('4:4:4')
+    await track.click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('avif-sequence-samples')).toBeVisible()
+    await page.getByTestId('avif-sequence-sample-1').click()
+    await expect(page.getByTestId('scope-trail-sample-2')).toContainText('frame 2')
+
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('av1-playback-panel')).toBeVisible()
+    await page.getByTestId('av1-play-decode').click()
+    await expect(page.getByTestId('av1-play-thumbs')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-play-thumb-0')).toBeVisible()
+    await expect(page.getByTestId('av1-play-thumb-1')).toBeVisible()
+    await expect(page.getByTestId('av1-play-thumb-2')).toBeVisible()
+  })
+
   test('Exif and XMP metadata are visible in Overview', async ({ page }) => {
     await load(page, sample('sample-metadata.avif'))
     await expect(page.getByTestId('avif-metadata')).toBeVisible()

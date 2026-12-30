@@ -6,54 +6,66 @@
 import type { Av1ColorConfig } from './sequence-header'
 import type { Av1VideoSampleModel } from './model'
 
-/** YUV 4:2:0 → display RGBA, nearest chroma. The matrix/range come
- *  from the sequence header; unsupported HDR/BT.2020 combinations are
- *  rejected by the decoder before a frame model exists, so this only
- *  handles the SDR BT.601/BT.709 cases (unspecified coefficients use
- *  BT.601, the AV1 default). */
+/** YUV (4:2:0 or 4:4:4) → display RGBA, nearest chroma. The
+ *  subsampling and matrix/range come from the sequence header. MC_IDENTITY
+ *  is full-range GBR (G=Y, B=Cb, R=Cr); otherwise the SDR BT.601/BT.709
+ *  matrices apply (unspecified coefficients use the AV1 default). */
 export function av1PlanesToRgba(
   y: Uint8Array,
   u: Uint8Array,
   v: Uint8Array,
   width: number,
   height: number,
-  color?: Pick<Av1ColorConfig, 'matrixCoefficients' | 'colorRange'>,
+  color?: Pick<
+    Av1ColorConfig,
+    'matrixCoefficients' | 'colorRange' | 'subsamplingX' | 'subsamplingY'
+  >,
 ): Uint8Array {
   const out = new Uint8Array(width * height * 4)
-  const cw = (width + 1) >> 1
+  const ssX = color?.subsamplingX ?? 1
+  const ssY = color?.subsamplingY ?? 1
+  const cw = (width + (1 << ssX) - 1) >> ssX
   const full = color?.colorRange === 1
+  const identity = color?.matrixCoefficients === 0
   const bt709 = color?.matrixCoefficients === 1
   for (let row = 0; row < height; row++) {
     for (let col = 0; col < width; col++) {
       const ySample = y[row * width + col]!
-      const uSample = u[(row >> 1) * cw + (col >> 1)]!
-      const vSample = v[(row >> 1) * cw + (col >> 1)]!
-      const yv = full ? ySample : ySample - 16
-      const uv = uSample - 128
-      const vv = vSample - 128
+      const uSample = u[(row >> ssY) * cw + (col >> ssX)]!
+      const vSample = v[(row >> ssY) * cw + (col >> ssX)]!
       let r: number
       let g: number
       let b: number
-      if (full) {
-        if (bt709) {
-          r = yv + 1.5748 * vv
-          g = yv - 0.1873 * uv - 0.4681 * vv
-          b = yv + 1.8556 * uv
-        } else {
-          r = yv + 1.402 * vv
-          g = yv - 0.344136 * uv - 0.714136 * vv
-          b = yv + 1.772 * uv
-        }
-      } else if (bt709) {
-        const ys = 1.164384 * yv
-        r = ys + 1.792741 * vv
-        g = ys - 0.213249 * uv - 0.532909 * vv
-        b = ys + 2.112402 * uv
+      if (identity) {
+        // MC_IDENTITY is full-range GBR: the AV1 planes are G, B, R.
+        g = ySample
+        b = uSample
+        r = vSample
       } else {
-        const ys = 1.164384 * yv
-        r = ys + 1.596027 * vv
-        g = ys - 0.391762 * uv - 0.812968 * vv
-        b = ys + 2.017232 * uv
+        const yv = full ? ySample : ySample - 16
+        const uv = uSample - 128
+        const vv = vSample - 128
+        if (full) {
+          if (bt709) {
+            r = yv + 1.5748 * vv
+            g = yv - 0.1873 * uv - 0.4681 * vv
+            b = yv + 1.8556 * uv
+          } else {
+            r = yv + 1.402 * vv
+            g = yv - 0.344136 * uv - 0.714136 * vv
+            b = yv + 1.772 * uv
+          }
+        } else if (bt709) {
+          const ys = 1.164384 * yv
+          r = ys + 1.792741 * vv
+          g = ys - 0.213249 * uv - 0.532909 * vv
+          b = ys + 2.112402 * uv
+        } else {
+          const ys = 1.164384 * yv
+          r = ys + 1.596027 * vv
+          g = ys - 0.391762 * uv - 0.812968 * vv
+          b = ys + 2.017232 * uv
+        }
       }
       const o = (row * width + col) * 4
       out[o] = r < 0 ? 0 : r > 255 ? 255 : Math.round(r)

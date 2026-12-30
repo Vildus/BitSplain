@@ -51,7 +51,7 @@ const INFO: Record<MediaCodecFamily, CodecInfo> = {
     label: 'AV1',
     kind: 'video',
     supported: true,
-    note: 'profile 0, 8-bit 4:2:0; keyframes, inter and post-filter tools',
+    note: 'profiles 0/1, 8-bit 4:2:0/4:4:4; keyframes, inter and post-filter tools',
   },
   vp9: { family: 'vp9', label: 'VP9', kind: 'video', supported: true, note: 'profile 0, 8-bit 4:2:0' },
   vp8: {

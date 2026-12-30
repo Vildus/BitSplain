@@ -280,10 +280,13 @@ const tuPipeline = computed<TuPipeline | null>(() => {
   const m = model.value
   const entry = selectedEntry.value
   if (!m || !entry || !tuComplete.value || !m.ui) return null
-  const w = Math.min(av1TxSizeWide[entry.txSize]!, (entry.plane === 0 ? m.width : (m.width + 1) >> 1) - entry.tuX)
-  const h = Math.min(av1TxSizeHigh[entry.txSize]!, (entry.plane === 0 ? m.height : (m.height + 1) >> 1) - entry.tuY)
+  const ssX = entry.plane === 0 ? 0 : m.color.subsamplingX
+  const ssY = entry.plane === 0 ? 0 : m.color.subsamplingY
+  const planeW = entry.plane === 0 ? m.width : (m.width + (1 << ssX) - 1) >> ssX
+  const planeH = entry.plane === 0 ? m.height : (m.height + (1 << ssY) - 1) >> ssY
+  const w = Math.min(av1TxSizeWide[entry.txSize]!, planeW - entry.tuX)
+  const h = Math.min(av1TxSizeHigh[entry.txSize]!, planeH - entry.tuY)
   if (w <= 0 || h <= 0) return null
-  const planeW = entry.plane === 0 ? m.width : (m.width + 1) >> 1
   const pick = (planes: { y: Uint8Array; u: Uint8Array; v: Uint8Array }) =>
     entry.plane === 0 ? planes.y : entry.plane === 1 ? planes.u : planes.v
   const pred = pick(m.ui.prediction)

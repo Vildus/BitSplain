@@ -433,6 +433,24 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['avif', 'exif', 'xmp'],
   },
   {
+    id: 'avif-high444',
+    fileName: 'sample-high444.avif',
+    group: 'images',
+    title: 'AVIF: High profile 4:4:4',
+    description:
+      'An 8-bit AV1 High-profile still with full-resolution chroma. Inspect the 4:4:4 planes and the AV1 High-profile sequence header.',
+    tags: ['avif', 'av1', '4:4:4', 'high profile'],
+  },
+  {
+    id: 'avif-sequence',
+    fileName: 'sample-sequence.avif',
+    group: 'video',
+    title: 'AVIF: avis image sequence',
+    description:
+      'A three-frame 4:4:4 image sequence in a pict track. Open the sequence track, scrub its frames, or decode a playback window.',
+    tags: ['avif', 'avis', 'av1', '4:4:4', 'sequence'],
+  },
+  {
     id: 'webp-photo',
     fileName: 'sample-photo.webp',
     group: 'images',

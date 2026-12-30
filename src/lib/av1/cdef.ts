@@ -20,6 +20,8 @@ export interface CdefFrame {
   y: Av1Plane
   u: Av1Plane
   v: Av1Plane
+  subsamplingX: number
+  subsamplingY: number
 }
 
 const CDEF_VERY_LARGE = 0x4000
@@ -279,8 +281,10 @@ export function applyAv1Cdef(frame: CdefFrame): void {
       const priUv = uvStrengths[strengthIndex] ?? 0
       const secUv = uvSec[strengthIndex] ?? 0
       if (priUv !== 0 || secUv !== 0) {
-        const width = Math.min(4, uW - bx * 4)
-        const height = Math.min(4, uH - by * 4)
+        const chromaX = (bx * 8) >> frame.subsamplingX
+        const chromaY = (by * 8) >> frame.subsamplingY
+        const width = Math.min(8 >> frame.subsamplingX, uW - chromaX)
+        const height = Math.min(8 >> frame.subsamplingY, uH - chromaY)
         const params = {
           primary: priUv,
           secondary: secUv,
@@ -288,8 +292,8 @@ export function applyAv1Cdef(frame: CdefFrame): void {
           damping: cdef.damping - 1,
         }
         if (width > 0 && height > 0) {
-          filterBlock(uOut, uW, uPad.data, uPad.stride, bx * 4, by * 4, width, height, params)
-          filterBlock(vOut, vW, vPad.data, vPad.stride, bx * 4, by * 4, width, height, params)
+          filterBlock(uOut, uW, uPad.data, uPad.stride, chromaX, chromaY, width, height, params)
+          filterBlock(vOut, vW, vPad.data, vPad.stride, chromaX, chromaY, width, height, params)
         }
       }
     }

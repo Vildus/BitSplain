@@ -2,10 +2,10 @@
 """Generate the AVIF feature corpus and independent libavif/ffmpeg oracles.
 
 Fixtures cover color still items, cropped grids, transforms, metadata,
-the deferred alpha/clap rejections, and an avis image sequence (named
-unsupported for now). Color oracles are raw yuv420p bytes from ffmpeg's
-independent AVIF demux/decode, with autorotation disabled so they describe
-the coded picture; presentation transforms are tested separately.
+the deferred alpha/clap rejections, and avis image sequences. Color
+oracles are raw yuv420p/yuv444p bytes from ffmpeg's independent AVIF
+demux/decode, with autorotation disabled so they describe the coded
+picture; presentation transforms are tested separately.
 """
 import hashlib
 import json
@@ -42,16 +42,51 @@ def encode(name, source_path, *extra):
     )
 
 
-def oracle(name, width, height):
+def encode_444(name, source_path, *extra):
+    subprocess.run(
+        ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", *extra,
+         source_path, os.path.join(out_dir, name + ".avif")],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def oracle_pixels(name, width, height, pix_fmt):
     raw = subprocess.check_output(
         ["ffmpeg", "-v", "error", "-noautorotate", "-i",
-         os.path.join(out_dir, name + ".avif"), "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]
+         os.path.join(out_dir, name + ".avif"), "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
     )
     return {
         "width": width,
         "height": height,
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
+
+
+def oracle_frames(name, width, height, pix_fmt):
+    # An avis file also carries the still primary item as a one-frame
+    # video stream; the image-sequence track is stream 1.
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-noautorotate", "-i",
+         os.path.join(out_dir, name + ".avif"), "-map", "0:1",
+         "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
+    )
+    frame_size = (
+        width * height * 3
+        if pix_fmt == "yuv444p"
+        else width * height + 2 * ((width + 1) // 2) * ((height + 1) // 2)
+    )
+    frames = []
+    for at in range(0, len(raw), frame_size):
+        chunk = raw[at:at + frame_size]
+        if len(chunk) != frame_size:
+            raise SystemExit(f"{name}: short {pix_fmt} frame")
+        frames.append({"width": width, "height": height, "sha256": hashlib.sha256(chunk).hexdigest()})
+    return frames
+
+
+def oracle(name, width, height):
+    return oracle_pixels(name, width, height, "yuv420p")
 
 
 rgb = os.path.join(out_dir, "source-rgb.png")
@@ -65,6 +100,11 @@ encode("avif-irot", rgb, "--irot", "1")
 encode("avif-imir", rgb, "--imir", "1")
 encode("avif-alpha", rgba)
 encode("avif-clap", rgb, "--crop", "0,0,100,80")
+# High profile: 8-bit 4:4:4 still and grid. The 130×90 source makes
+# 65×45 grid tiles, which are legal only because 4:4:4 has no chroma
+# subsampling parity restriction.
+encode_444("avif-still-444", rgb)
+encode_444("avif-grid-444", rgb, "-g", "2x2")
 
 # Exif from a JPEG source plus an explicit XMP packet.
 meta_jpg = os.path.join(out_dir, "source-meta.jpg")
@@ -87,10 +127,24 @@ with open(xmp_path, "w", encoding="utf-8") as handle:
     )
 encode("avif-metadata", meta_jpg, "--xmp", xmp_path)
 
-# An AVIF image sequence (avis) for the named-unsupported path.
+# AVIF image sequences (avis): a 4:2:0 baseline and a 4:4:4 High-profile
+# track. The alpha sequence has an auxv alpha track and is a named
+# rejection, not a silently opaque color track.
 subprocess.run(
     ["avifenc", "--speed", "10", "-y", "420", "--qcolor", "90", "--fps", "2",
      rgb, rgb, os.path.join(out_dir, "avif-sequence.avif")],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--fps", "2",
+     rgb, rgb, rgb, os.path.join(out_dir, "avif-sequence-444.avif")],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--qalpha", "90",
+     "--fps", "2", rgba, rgba, os.path.join(out_dir, "avif-sequence-alpha.avif")],
     check=True,
     stdout=subprocess.DEVNULL,
 )
@@ -100,6 +154,13 @@ manifest = {
     "grid": oracle("avif-grid", 130, 90),
     "irot": oracle("avif-irot", 130, 90),
     "imir": oracle("avif-imir", 130, 90),
+    "still444": oracle_pixels("avif-still-444", 130, 90, "yuv444p"),
+    "grid444": oracle_pixels("avif-grid-444", 130, 90, "yuv444p"),
+    "sequence444": {
+        "width": 130,
+        "height": 90,
+        "frames": oracle_frames("avif-sequence-444", 130, 90, "yuv444p"),
+    },
 }
 with open(os.path.join(out_dir, "oracle.json"), "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2)

@@ -16,6 +16,7 @@ import { parseAv1C, type Av1CodecConfig } from '../av1/config'
 import { peekAv1Sample, type Av1FrameKind } from '../av1/peek'
 import { findAv1SequenceHeader, type Av1SequenceHeader } from '../av1/sequence-header'
 import {
+  AVIF_ALPHA_URN,
   createAvifItemParseState,
   finishAvifItems,
   parseAvifItemBox,
@@ -94,6 +95,13 @@ export interface Mp4EditEntry {
   mediaRate: number
 }
 
+export interface Mp4TrackReference {
+  /** The track-reference type (the child box name: `auxl`, `cdsc`, …). */
+  type: string
+  /** Referenced track ids, in the order the box stores them. */
+  trackIds: number[]
+}
+
 export interface Mp4Track {
   id: number
   /** The mdia media handler: 'vide', 'soun', 'meta', … (QuickTime's
@@ -130,6 +138,19 @@ export interface Mp4Track {
   aacConfigAt?: number
   /** The track's edit list (media priming/padding), when present. */
   editList?: Mp4EditEntry[]
+  /** Track references from `tref` (auxiliary-track links, content
+   *  descriptions, …). AVIF image sequences use `auxl` from an `auxv`
+   *  alpha track to the color track it belongs to. */
+  references: Mp4TrackReference[]
+  /** The `auxi` sample-entry auxiliary type, when this is an auxv
+   *  track (the alpha URN for an AVIF alpha sequence). */
+  auxiliaryType?: string
+  /** A color track with an alpha auxiliary track referencing it. The
+   *  decoder does not composite avis alpha, so this is a named
+   *  rejection rather than a silently opaque picture. */
+  hasAlpha?: boolean
+  /** The alpha auxiliary track id, when `hasAlpha` is set. */
+  alphaTrackId?: number
   samples: Mp4Sample[]
   /** The PRESENTATION order: sample indices sorted by their
    *  composition timestamp (decode time + the ctts composition
@@ -188,6 +209,9 @@ const be64 = (bytes: Uint8Array, at: number): number =>
 const CONTAINER_BOXES = new Set([
   'moov', 'trak', 'edts', 'mdia', 'minf', 'dinf', 'stbl', 'mvex',
   'moof', 'traf', 'udta', 'mfra', 'sinf', 'schi', 'iprp', 'ipco',
+  // Track references (auxl from an AVIF alpha auxv track to its color
+  // track) are a plain container of per-type track-id arrays.
+  'tref',
 ])
 /** Full boxes (version + flags prefix) that are also containers. */
 const FULL_CONTAINER_BOXES = new Set(['meta', 'iinf'])
@@ -241,6 +265,10 @@ interface TrackBuilder {
   aacConfig?: Uint8Array
   aacConfigAt?: number
   editList?: Mp4EditEntry[]
+  references: Mp4TrackReference[]
+  auxiliaryType?: string
+  hasAlpha?: boolean
+  alphaTrackId?: number
   // Classic sample tables.
   stts: { count: number; delta: number }[]
   stss: number[] // 1-based sample numbers
@@ -270,6 +298,7 @@ const newTrack = (id: number): TrackBuilder => ({
   chunkOffsets: [],
   samples: [],
   presentationOrder: [],
+  references: [],
 })
 
 /** The classic sample-table inputs (stsc + stco + stsz + stts + stss). */
@@ -712,6 +741,26 @@ export function* decodeMp4Steps(
                 }
               }
               yield* parsed.steps
+            } else if (subType === 'auxi' && entryType === 'av01') {
+              // Auxiliary image sequence sample entry: full-box
+              // version/flags, then a null-terminated aux track type
+              // URN (alpha for an AVIF image sequence).
+              const textStart = sub + 8 + 4
+              const textEnd = sub + subSize
+              let end = textStart
+              while (end < textEnd && bytes[end] !== 0) end++
+              let auxType = ''
+              for (let at = textStart; at < end; at++) auxType += String.fromCharCode(bytes[at]!)
+              if (currentTrack) currentTrack.auxiliaryType = auxType
+              yield field(
+                bytes,
+                'auxi',
+                textStart,
+                Math.max(0, end - textStart),
+                'aux_track_type',
+                auxType,
+                `auxiliary track type ${auxType || '(empty)'}`,
+              )
             }
             sub += subSize
           }
@@ -751,6 +800,31 @@ export function* decodeMp4Steps(
         }
       }
       if (currentTrack) currentTrack.editList = entries
+    } else if (type === 'tref') {
+      // Track references: one child box per reference type (`auxl`,
+      // `cdsc`, …), payload = an array of 32-bit track ids. AVIF image
+      // sequences put `auxl` on the auxv alpha track pointing at the
+      // color track it belongs to.
+      let refAt = payloadStart
+      while (refAt + 8 <= payloadEnd) {
+        const refSize = be32(bytes, refAt)
+        const refType = fourCC(bytes, refAt + 4)
+        if (refSize < 8 || refAt + refSize > payloadEnd) break
+        const count = Math.floor((refSize - 8) / 4)
+        const trackIds: number[] = []
+        for (let i = 0; i < count; i++) trackIds.push(be32(bytes, refAt + 8 + i * 4))
+        if (currentTrack) currentTrack.references.push({ type: refType, trackIds })
+        yield field(
+          bytes,
+          type,
+          refAt + 8,
+          refSize - 8,
+          `${refType}_track_ids`,
+          trackIds.join(','),
+          `track reference ${refType} → ${trackIds.length ? trackIds.map((id) => `#${id}`).join(', ') : 'no tracks'}`,
+        )
+        refAt += refSize
+      }
     } else if (type === 'stts') {
       cursor += 4
       const count = be32(bytes, cursor)
@@ -1194,6 +1268,25 @@ export function* decodeMp4Steps(
     )
   }
 
+  // Resolve AVIF image-sequence alpha: an auxv track whose auxi URN is
+  // the alpha type points at the color track through `tref/auxl`. The
+  // color track is marked so the store can reject the sequence by name
+  // instead of silently presenting it as opaque.
+  const byId = new Map<number, TrackBuilder>()
+  for (const t of trackList) byId.set(t.id, t)
+  for (const t of trackList) {
+    if (t.handler !== 'auxv' || t.auxiliaryType !== AVIF_ALPHA_URN) continue
+    for (const ref of t.references) {
+      if (ref.type !== 'auxl') continue
+      for (const colorId of ref.trackIds) {
+        const color = byId.get(colorId)
+        if (!color) continue
+        color.hasAlpha = true
+        color.alphaTrackId = t.id
+      }
+    }
+  }
+
   return {
     brand,
     timescale,
@@ -1218,6 +1311,10 @@ export function* decodeMp4Steps(
         aacConfig: t.aacConfig,
         aacConfigAt: t.aacConfigAt,
         editList: t.editList,
+        references: t.references,
+        auxiliaryType: t.auxiliaryType,
+        hasAlpha: t.hasAlpha,
+        alphaTrackId: t.alphaTrackId,
         samples: t.samples,
         presentationOrder: t.presentationOrder,
       })),

@@ -1701,6 +1701,10 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             item {{ fileStore.activeAvifItemId }} ·
             {{ fileStore.activeAvifItemModel.width }}×{{ fileStore.activeAvifItemModel.height }}
           </p>
+          <p v-else-if="fileStore.activeAv1SampleModel" class="mt-1 font-mono text-sm text-emerald-300">
+            frame {{ fileStore.activeAv1SampleIndex + 1 }} ·
+            {{ fileStore.activeAv1SampleModel.width }}×{{ fileStore.activeAv1SampleModel.height }}
+          </p>
           <p v-else class="mt-1 font-mono text-sm text-slate-400">not decoded</p>
           <p class="text-xs text-slate-500">
             {{ fileStore.timelineSteps.length.toLocaleString() }} steps in this scope
@@ -1722,9 +1726,9 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
             </span>
           </li>
         </ul>
-        <p v-if="avifModel.sequenceBrand" class="mt-2 text-xs text-amber-300">
-          This file declares the avis image-sequence brand. AVIF image sequences are not
-          implemented yet; only an available still image item can be inspected.
+        <p v-if="avifModel.sequenceBrand" class="mt-2 text-xs text-sky-300">
+          This file declares the avis image-sequence brand. The pict track opens as a
+          frame-by-frame AV1 sequence; the Playback tab decodes a manual window.
         </p>
         <p v-if="fileStore.avifColorNote" class="mt-2 text-xs text-amber-300">
           {{ fileStore.avifColorNote }}
@@ -1766,8 +1770,8 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           The item table says where each coded payload lives, which properties describe it, and
           how derived images reference their inputs. Open the primary item to walk its AV1
           sequence header and frame decode; the item scope replaces the container steps, and the
-          breadcrumb returns here. Alpha auxiliary images and avis image sequences are named
-          rejections in this milestone rather than silently dropped.
+          breadcrumb returns here. Alpha auxiliary still images and alpha avis tracks are named
+          rejections rather than silently dropped.
         </p>
       </section>
     </template>

@@ -58,8 +58,8 @@ src/
   lib/            one directory per format (gzip, zstd, png, jpeg, webp,
                   mp4 + avc, ogg + opus + vorbis, mp3, aac, flac, lzma, xz,
                   bzip2, gif, 7z, brotli, lz4, zip, deflate [shared], byte-filters,
-                  vp9 [profile 0, 8-bit 4:2:0], av1 [profile 0, 8-bit 4:2:0;
-                  container/config core-safe, decoder + tables lazy-bound])
+                  vp9 [profile 0, 8-bit 4:2:0], av1 [profiles 0/1, 8-bit
+                  4:2:0/4:4:4; container/config core-safe, decoder + tables lazy-bound])
     steps.ts      the DecodeStep discriminated union — every decoder action
                   is one step, anchored to an exact input-file bit range
     model.ts      FileModel: the aggregated structural tree (blocks,
@@ -484,7 +484,22 @@ source (`scripts/gen-av1-tables.py`,
 `scripts/gen-av1-inv-transforms.py`), never hand-transcribed. Full CDF
 traces are re-derived on demand for the EC view rather than stored per
 step (the step-log diet). The decoder now covers the profile-0 8-bit
-4:2:0 tool set real files use, byte-exact against aomdec:
+4:2:0 and profile-1 8-bit 4:4:4 tool set real files use, byte-exact
+against aomdec:
+  - Profile 1 is High 4:4:4, not a label to enable on a 4:2:0 stream:
+    sequence parsing forces 4:4:4, and validation requires profile 0 =
+    4:2:0 / profile 1 = 4:4:4 (profile 2, 4:2:2, monochrome, 10/12-bit
+    and HDR stay named rejections). Plane geometry, entropy origins and
+    context grids, loop-filter/CDEF/restoration unit sizes, CFL
+    sampling, palette, intra/inter prediction, IBC and the UI plane
+    views are subsampling-parameterized (4:2:0 and 4:4:4). The
+    intra-edge chroma neighbour rule only applies its sub-2-MI
+    adjustment when the corresponding subsampling bit is set — in
+    4:4:4 every MI owns chroma, so MI row/column 1 has a real
+    above/left neighbour. 4:4:4 super-resolution and film grain are
+    explicit named rejections in this increment; the existing 4:2:0
+    superres/film-grain paths are unchanged. MC_IDENTITY is displayed
+    as full-range GBR (G=Y, B=Cb, R=Cr), never as YUV.
   - Post filters, in pipeline order: delta-Q/delta-LF, deblocking,
     CDEF, loop restoration (Wiener and SGRPROJ; restoration type values
     are remapped 0=none, 1=switchable, 2=wiener, 3=SGRPROJ), filter-intra
@@ -710,13 +725,31 @@ silent fallbacks.
     steps are reached, and the reveal map uses each `av1:row` step's
     `sbSize` (64 or 128 pixels) — never a hardcoded 4-pixel row, which
     left 128×128-superblock pictures blank at timeline 0.
-  - Alpha auxiliary images, `avis` sequences, `clap`, `a1op`/`lsel`,
-    HDR/BT.2020, non-4:2:0 and high-bit-depth items are NAMED
-    rejections; an alpha-bearing file must never silently display
-    opaque color. ICC profiles are reported as present but not
-    color-managed. `irot`/`imir` are display-only transforms applied
-    after composition in association order; hover/pixel jumps map back
-    to coded coordinates. The AVIF parser/model/sidebar are core, the
+  - Still color items and grids may be 8-bit 4:2:0 or 4:4:4; 4:4:4
+    grid composition uses full-resolution chroma and may place tiles at
+    odd origins (only subsampled chroma has the even-origin rule).
+    Alpha auxiliary images, `clap`, `a1op`/`lsel`, HDR/BT.2020 and
+    high-bit-depth items are NAMED rejections; an alpha-bearing file
+    must never silently display opaque color. ICC profiles are
+    reported as present but not color-managed. `irot`/`imir` are
+    display-only transforms applied after composition in association
+    order; hover/pixel jumps map back to coded coordinates.
+  - `avis` is a `pict` track, not a movie: `av1VideoTracks` includes
+    the AVIF `pict` track (never the `auxv` alpha track), still-item
+    and sequence scopes are mutually exclusive, the AVIF sidebar has a
+    sequence track/frame list, and the Playback tab reuses the AV1
+    range decoder. `tref/auxl` + `auxi` are parsed so an alpha
+    auxiliary track is linked to its color track and rejected by name
+    (`hasAlpha`/`alphaTrackId`), never silently dropped. AVIF playback
+    timing converts track ticks to milliseconds (512 ticks at
+    15360 Hz = 33.33 ms; 1 tick at 2 Hz = 500 ms). Show-existing
+    source models are rebuilt from the reference slot's saved
+    pre-state in ONE frame decode: `av1RangeModels` keeps a record for
+    each live slot (pruned to the current slots) instead of rewalking
+    from the seed for every event, so a 445-frame avis playback is one
+    state walk, not O(samples × distance). Playback passes
+    `retain=false` so the range decoder does not keep a second copy of
+    every frame/step log. The AVIF parser/model/sidebar are core, the
     AV1 decoder and AVIF image panel stay lazy, and
     `npm run check:chunks` proves the boundary.
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header

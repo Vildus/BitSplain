@@ -1,7 +1,8 @@
 /**
  * AV1 tile walk and reconstruction (decoder chunk).
  *
- * Scope: profile 0, 8-bit 4:2:0. The decoder implements the full
+ * Scope: profile 0 (8-bit 4:2:0) and profile 1 (8-bit 4:4:4). The decoder
+ * implements the full
  * intra mode set, inter prediction (compound/inter-intra/global/warped
  * motion), the post-filter pipeline and temporal-unit display events;
  * unsupported variants are named rejections, never silent fallbacks.
@@ -288,9 +289,27 @@ export interface Av1IntraFrame {
   ui?: Av1UiCapture
 }
 
-function planeDimensions(width: number, height: number, plane: number): { width: number; height: number } {
+function planeSubsampling(seq: Av1SequenceHeader, plane: number): { ssX: number; ssY: number } {
+  return plane === 0
+    ? { ssX: 0, ssY: 0 }
+    : { ssX: seq.color.subsamplingX, ssY: seq.color.subsamplingY }
+}
+
+function planeDimension(size: number, ss: number): number {
+  return (size + (1 << ss) - 1) >> ss
+}
+
+function planeDimensions(
+  width: number,
+  height: number,
+  plane: number,
+  seq: Av1SequenceHeader,
+): { width: number; height: number } {
   if (plane === 0) return { width, height }
-  return { width: (width + 1) >> 1, height: (height + 1) >> 1 }
+  return {
+    width: planeDimension(width, seq.color.subsamplingX),
+    height: planeDimension(height, seq.color.subsamplingY),
+  }
 }
 
 function clamp(value: number, lo: number, hi: number): number {
@@ -316,10 +335,18 @@ function maxUvTxSize(bsize: number): number {
   return getAdjustedTxSize(av1MaxTxsizeRectLookup[bsize]!)
 }
 
-function isChromaRef(miRow: number, miCol: number, bsize: number): boolean {
+function isChromaRef(
+  miRow: number,
+  miCol: number,
+  bsize: number,
+  seq: Av1SequenceHeader,
+): boolean {
   const bw = av1MiSizeWide[bsize]!
   const bh = av1MiSizeHigh[bsize]!
-  return ((miRow & 1) !== 0 || (bh & 1) === 0) && ((miCol & 1) !== 0 || (bw & 1) === 0)
+  const ssX = seq.color.subsamplingX
+  const ssY = seq.color.subsamplingY
+  return ((miRow & 1) !== 0 || (bh & 1) === 0 || ssY === 0) &&
+    ((miCol & 1) !== 0 || (bw & 1) === 0 || ssX === 0)
 }
 
 function entropyOrigin(
@@ -327,13 +354,16 @@ function entropyOrigin(
   miCol: number,
   bsize: number,
   plane: number,
+  seq: Av1SequenceHeader,
 ): { row: number; col: number } {
   if (plane === 0) return { row: miRow, col: miCol }
+  const ssX = seq.color.subsamplingX
+  const ssY = seq.color.subsamplingY
   let rowOffset = miRow
   let colOffset = miCol
-  if ((miRow & 1) !== 0 && av1MiSizeHigh[bsize] === 1) rowOffset = miRow - 1
-  if ((miCol & 1) !== 0 && av1MiSizeWide[bsize] === 1) colOffset = miCol - 1
-  return { row: rowOffset >> 1, col: colOffset >> 1 }
+  if (ssY && (miRow & 1) !== 0 && av1MiSizeHigh[bsize] === 1) rowOffset = miRow - 1
+  if (ssX && (miCol & 1) !== 0 && av1MiSizeWide[bsize] === 1) colOffset = miCol - 1
+  return { row: rowOffset >> ssY, col: colOffset >> ssX }
 }
 
 function cdfElementProb(cdf: Cdf, element: number): number {
@@ -697,9 +727,10 @@ function writeEntropyContext(
   // frame's right/bottom edge: entries beyond the visible MI grid are
   // zero, never the block's cul_level (a bottom-edge 32x32 luma block
   // writes only six of its eight left-context slots). Chroma context
-  // grids are ceil(mi/2) in 4:2:0.
-  const contextCols = plane === 0 ? tile.miCols : (tile.miCols + 1) >> 1
-  const contextRows = plane === 0 ? tile.miRows : (tile.miRows + 1) >> 1
+  // grids follow the sequence's subsampling (ceil(mi/2) in 4:2:0).
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
+  const contextCols = plane === 0 ? tile.miCols : planeDimension(tile.miCols, ssX)
+  const contextRows = plane === 0 ? tile.miRows : planeDimension(tile.miRows, ssY)
   for (let i = 0; i < wUnits; i++) {
     tile.aboveEntropy[plane]![entropyCol + i] = entropyCol + i < contextCols ? culLevel : 0
   }
@@ -1399,9 +1430,9 @@ function isIntrabcDvValid(
   const tileRight = tile.tileMiColEnd * 4 * 8
   if (srcRight > tileRight) return false
 
-  if (isChromaRef(miRow, miCol, bsize)) {
-    if (bw < 8 && srcLeft < tileLeft + 4 * 8) return false
-    if (bh < 8 && srcTop < tileTop + 4 * 8) return false
+  if (isChromaRef(miRow, miCol, bsize, tile.seq)) {
+    if (bw < 8 && tile.seq.color.subsamplingX && srcLeft < tileLeft + 4 * 8) return false
+    if (bh < 8 && tile.seq.color.subsamplingY && srcTop < tileTop + 4 * 8) return false
   }
 
   const mibSizeLog2 = tile.seq.use128x128Superblock ? 5 : 4
@@ -1728,8 +1759,7 @@ function paletteDimensions(
   const blockHeight = av1MiSizeHigh[bsize]! * 4
   const blockRows = Math.max(0, Math.min(blockHeight, (tile.miRows - miRow) * 4))
   const blockCols = Math.max(0, Math.min(blockWidth, (tile.miCols - miCol) * 4))
-  const ssX = plane === 0 ? 0 : 1
-  const ssY = plane === 0 ? 0 : 1
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
   const planeWidth = blockWidth >> ssX
   const planeHeight = blockHeight >> ssY
   const sub8x = plane > 0 && planeWidth < 4
@@ -1820,7 +1850,7 @@ function readIntraBlockMode(
   if (bsize >= BLOCK_8X8 && mode >= 1 && mode <= 8) {
     angleY = av1ReadSymbol(tile.sink, tile.cdf.angleDelta[mode - 1]!, 7, 'angle_delta_y', mode - 1) - 3
   }
-  const chromaRef = isChromaRef(miRow, miCol, bsize)
+  const chromaRef = isChromaRef(miRow, miCol, bsize, tile.seq)
   let uvMode = 0
   let angleUv = 0
   let cflAlphaIdx = 0
@@ -1830,7 +1860,7 @@ function readIntraBlockMode(
     // the chroma partition itself is 4x4; lossy blocks allow it for
     // luma partitions up to 32x32.
     const cflAllowed = tile.header.losslessSegments[segmentId]
-      ? av1SsSizeLookup[bsize]![1]![1] === BLOCK_4X4 ? 1 : 0
+      ? av1SsSizeLookup[bsize]![tile.seq.color.subsamplingX]![tile.seq.color.subsamplingY] === BLOCK_4X4 ? 1 : 0
       : av1BlockWidth(bsize) <= 32 && av1BlockHeight(bsize) <= 32 ? 1 : 0
     const uvCdf = tile.cdf.uvMode[cflAllowed]![mode]!
     const uvNsyms = cflAllowed ? 14 : 13
@@ -3051,11 +3081,10 @@ function decodeLeafBlock(
   }
   if (block.skip) {
     for (let plane = 0; plane < 3; plane++) {
-      if (plane > 0 && !isChromaRef(miRow, miCol, bsize)) break
-      const ssX = plane === 0 ? 0 : 1
-      const ssY = plane === 0 ? 0 : 1
+      if (plane > 0 && !isChromaRef(miRow, miCol, bsize, tile.seq)) break
+      const { ssX, ssY } = planeSubsampling(tile.seq, plane)
       const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
-      const origin = entropyOrigin(miRow, miCol, bsize, plane)
+      const origin = entropyOrigin(miRow, miCol, bsize, plane, tile.seq)
       resetEntropyForBlock(tile, plane, planeBsize, origin.row, origin.col)
     }
   }
@@ -3086,17 +3115,27 @@ function predictCflChroma(
   const ac = new Int16Array(w * h)
   let sum = (w * h) >> 1
   const samples = new Uint16Array(w * h)
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
   for (let r = 0; r < h; r++) {
     for (let c = 0; c < w; c++) {
-      const lx = txX * 2 + c * 2
-      const ly = txY * 2 + r * 2
+      const lx = (txX << ssX) + c * (1 << ssX)
+      const ly = (txY << ssY) + r * (1 << ssY)
       const at = (x: number, y: number): number => {
         // Luma reconstruction writes the full transform rectangle into
         // the padded plane, including the frame's right/bottom border;
         // libaom's CFL store reads those same border samples.
         return tile.y.data[y * tile.y.stride + x]!
       }
-      const q3 = (at(lx, ly) + at(lx + 1, ly) + at(lx, ly + 1) + at(lx + 1, ly + 1)) << 1
+      let q3: number
+      if (ssX === 0 && ssY === 0) {
+        q3 = at(lx, ly) << 3
+      } else if (ssX === 1 && ssY === 0) {
+        q3 = (at(lx, ly) + at(lx + 1, ly)) << 2
+      } else if (ssX === 0 && ssY === 1) {
+        q3 = (at(lx, ly) + at(lx, ly + 1)) << 2
+      } else {
+        q3 = (at(lx, ly) + at(lx + 1, ly) + at(lx, ly + 1) + at(lx + 1, ly + 1)) << 1
+      }
       samples[r * w + c] = q3
       sum += q3
     }
@@ -3125,14 +3164,16 @@ function intraEdgeFilterType(tile: TileDecoder, block: Av1BlockInfo, plane: numb
   }
   // libaom's chroma_above_mbmi/chroma_left_mbmi: the bottom-right-most
   // luma MI of the chroma block that owns the neighbouring chroma edge.
-  const ssX = 1
-  const ssY = 1
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
   const bw = av1MiSizeWide[block.bsize]!
   const bh = av1MiSizeHigh[block.bsize]!
   let chromaUp = block.miRow > tile.tileMiRowStart
   let chromaLeft = block.miCol > tile.tileMiColStart
-  if (bh < 2) chromaUp = (block.miRow - 1) > tile.tileMiRowStart
-  if (bw < 2) chromaLeft = (block.miCol - 1) > tile.tileMiColStart
+  // libaom's av1_common_int.h: the sub-2-MI neighbour adjustment only
+  // applies to a subsampled chroma plane. In 4:4:4 every MI owns a
+  // chroma sample, so row/column 1 has a real above/left neighbour.
+  if (ssY && bh < 2) chromaUp = (block.miRow - 1) > tile.tileMiRowStart
+  if (ssX && bw < 2) chromaLeft = (block.miCol - 1) > tile.tileMiColStart
   const baseRow = block.miRow - (block.miRow & ssY)
   const baseCol = block.miCol - (block.miCol & ssX)
   const aboveRow = baseRow - 1
@@ -3155,13 +3196,12 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
   const maxBlocksHigh = Math.min(av1MiSizeHigh[bsize]!, tile.miRows - miRow)
   const muW = Math.min(maxBlocksWide, av1MiSizeWide[BLOCK_64X64]!)
   const muH = Math.min(maxBlocksHigh, av1MiSizeHigh[BLOCK_64X64]!)
-  const chromaRef = isChromaRef(miRow, miCol, bsize)
+  const chromaRef = isChromaRef(miRow, miCol, bsize, tile.seq)
   for (let row = 0; row < maxBlocksHigh; row += muH) {
     for (let col = 0; col < maxBlocksWide; col += muW) {
       for (let plane = 0; plane < 3; plane++) {
         if (plane > 0 && !chromaRef) break
-        const ssX = plane === 0 ? 0 : 1
-        const ssY = plane === 0 ? 0 : 1
+        const { ssX, ssY } = planeSubsampling(tile.seq, plane)
         const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
         if (planeBsize === 255) throw new Error(`AV1 block size ${bsize} has no plane ${plane} size`)
         const txSize = plane === 0
@@ -3173,7 +3213,7 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
         const stepC = av1TxSizeWideUnit[txSize]!
         const unitH = roundPow2(Math.min(muH + row, maxBlocksHigh), ssY)
         const unitW = roundPow2(Math.min(muW + col, maxBlocksWide), ssX)
-        const origin = entropyOrigin(miRow, miCol, bsize, plane)
+        const origin = entropyOrigin(miRow, miCol, bsize, plane, tile.seq)
         for (let blkRow = row >> ssY; blkRow < unitH; blkRow += stepR) {
           for (let blkCol = col >> ssX; blkCol < unitW; blkCol += stepC) {
             // setup_pred_plane: a chroma block whose luma bsize is one
@@ -3276,8 +3316,9 @@ const BLOCK_64 = 12
  *  neighbouring luma blocks that share the chroma sample. */
 function isSub8x8Inter(tile: TileDecoder, block: Av1BlockInfo, plane: number): boolean {
   if (plane === 0) return false
-  const sub4X = av1BlockWidth(block.bsize) === 4
-  const sub4Y = av1BlockHeight(block.bsize) === 4
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
+  const sub4X = av1BlockWidth(block.bsize) === 4 && ssX !== 0
+  const sub4Y = av1BlockHeight(block.bsize) === 4 && ssY !== 0
   if (!sub4X && !sub4Y) return false
   const rowStart = sub4Y ? -1 : 0
   const colStart = sub4X ? -1 : 0
@@ -3303,8 +3344,7 @@ function predictSub8x8InterPlane(
   planeX: number,
   planeY: number,
 ): void {
-  const ssX = plane === 0 ? 0 : 1
-  const ssY = plane === 0 ? 0 : 1
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
   const b4W = av1BlockWidth(block.bsize) >> ssX
   const b4H = av1BlockHeight(block.bsize) >> ssY
   const planeBsize = av1SsSizeLookup[block.bsize]![ssX]![ssY]!
@@ -3320,8 +3360,8 @@ function predictSub8x8InterPlane(
       const neighbor = tile.miGrid[(block.miRow + row) * tile.miCols + block.miCol + col]!
       const ref = referenceFor(tile, neighbor.refFrame)
       const refPlane = plane === 0 ? ref.y : plane === 1 ? ref.u : ref.v
-      const refWidth = plane === 0 ? ref.width : (ref.width + 1) >> 1
-      const refHeight = plane === 0 ? ref.height : (ref.height + 1) >> 1
+      const refWidth = plane === 0 ? ref.width : planeDimension(ref.width, ssX)
+      const refHeight = plane === 0 ? ref.height : planeDimension(ref.height, ssY)
       const scale = av1ScaleFactorsFor(
         ref.width, ref.height, tile.header.frameWidth, tile.header.frameHeight,
       )
@@ -3350,9 +3390,15 @@ function obmcMask(length: number): number[] {
   }
 }
 
-function skipU4x4Obmc(bsize: number, plane: number, dir: number): boolean {
+function skipU4x4Obmc(
+  tile: TileDecoder,
+  bsize: number,
+  plane: number,
+  dir: number,
+): boolean {
   if (plane === 0) return false
-  const planeBsize = av1SsSizeLookup[bsize]?.[1]?.[1]
+  const { ssX, ssY } = planeSubsampling(tile.seq, plane)
+  const planeBsize = av1SsSizeLookup[bsize]?.[ssX]?.[ssY]
   if (planeBsize === BLOCK_4X4 || planeBsize === 1 || planeBsize === 2) return dir === 0
   return false
 }
@@ -3431,7 +3477,7 @@ function applyObmc(
     (m * v0 + (64 - m) * v1 + 32) >> 6
 
   const buildAbove = (neighbor: Av1BlockInfo, relMiCol: number, opMiSize: number, nbCol: number): void => {
-    if (skipU4x4Obmc(currentBsize, plane, 0)) return
+    if (skipU4x4Obmc(tile, currentBsize, plane, 0)) return
     const bw = (opMiSize * 4) >> ssX
     // libaom's overlap = min(block_size_high[bsize], 64) >> 1, then
     // subsampled per plane. There is no 4-pixel minimum: chroma of an
@@ -3446,8 +3492,8 @@ function applyObmc(
     const temp = new Uint8Array(128 * 128)
     predictInterPlane(
       refPlane,
-      plane === 0 ? ref.width : (ref.width + 1) >> 1,
-      plane === 0 ? ref.height : (ref.height + 1) >> 1,
+      plane === 0 ? ref.width : planeDimension(ref.width, ssX),
+      plane === 0 ? ref.height : planeDimension(ref.height, ssY),
       temp, 128,
       (nbCol * 4) >> ssX,
       (block.miRow * 4) >> ssY,
@@ -3455,7 +3501,7 @@ function applyObmc(
       neighbor.mv, ssX, ssY,
       neighbor.interpFilterX, neighbor.interpFilterY,
       planeCol, 0,
-      plane === 0 ? ref.width : (ref.width + 1) >> 1,
+      plane === 0 ? ref.width : planeDimension(ref.width, ssX),
       scale,
     )
     const mask = obmcMask(bh)
@@ -3469,7 +3515,7 @@ function applyObmc(
   forEachOverlappableAbove(tile, block, buildAbove)
 
   const buildLeft = (neighbor: Av1BlockInfo, relMiRow: number, opMiSize: number, nbRow: number): void => {
-    if (skipU4x4Obmc(currentBsize, plane, 1)) return
+    if (skipU4x4Obmc(tile, currentBsize, plane, 1)) return
     const bw = (Math.min(av1BlockWidth(currentBsize), 64) >> 1) >> ssX
     const bh = (opMiSize * 4) >> ssY
     const planeRow = (relMiRow * 4) >> ssY
@@ -3481,8 +3527,8 @@ function applyObmc(
     const temp = new Uint8Array(128 * 128)
     predictInterPlane(
       refPlane,
-      plane === 0 ? ref.width : (ref.width + 1) >> 1,
-      plane === 0 ? ref.height : (ref.height + 1) >> 1,
+      plane === 0 ? ref.width : planeDimension(ref.width, ssX),
+      plane === 0 ? ref.height : planeDimension(ref.height, ssY),
       temp, 128,
       (block.miCol * 4) >> ssX,
       (nbRow * 4) >> ssY,
@@ -3490,7 +3536,7 @@ function applyObmc(
       neighbor.mv, ssX, ssY,
       neighbor.interpFilterX, neighbor.interpFilterY,
       0, planeRow,
-      plane === 0 ? ref.width : (ref.width + 1) >> 1,
+      plane === 0 ? ref.width : planeDimension(ref.width, ssX),
       scale,
     )
     const mask = obmcMask(bw)
@@ -3531,7 +3577,7 @@ function reconstructInterLumaTx(
     }
     return
   }
-  const origin = entropyOrigin(block.miRow, block.miCol, block.bsize, 0)
+  const origin = entropyOrigin(block.miRow, block.miCol, block.bsize, 0, tile.seq)
   const txX = block.miCol * 4 + blkCol * 4
   const txY = block.miRow * 4 + blkRow * 4
   const coeffs = decodeCoefficients(
@@ -3629,7 +3675,7 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
   const globalWarp1 = !scale1?.scaled && compound && isGlobalWarpBlock(tile, block.mode, bsize, block.refFrame1)
     ? tile.globalWarp[block.refFrame1]!
     : null
-  const chromaRef = isChromaRef(miRow, miCol, bsize)
+  const chromaRef = isChromaRef(miRow, miCol, bsize, tile.seq)
   const txTypeMap = new Map<number, number>()
   const key = (row: number, col: number) => row * 64 + col
   let compoundAlpha = 32
@@ -3644,8 +3690,7 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
   // Prediction is whole-block per plane; residual TUs are then added.
   for (let plane = 0; plane < 3; plane++) {
     if (plane > 0 && !chromaRef) break
-    const ssX = plane === 0 ? 0 : 1
-    const ssY = plane === 0 ? 0 : 1
+    const { ssX, ssY } = planeSubsampling(tile.seq, plane)
     const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
     if (planeBsize === 255) throw new Error(`AV1 block size ${bsize} has no plane ${plane} size`)
     const planeWidth = av1BlockWidth(planeBsize)
@@ -3663,11 +3708,11 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
     const outPlane = plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v
     const refPlane = intrabc ? outPlane.data : plane === 0 ? ref!.y : plane === 1 ? ref!.u : ref!.v
     const refPlaneWidth = intrabc
-      ? plane === 0 ? tile.header.frameWidth : (tile.header.frameWidth + 1) >> 1
-      : plane === 0 ? ref!.width : (ref!.width + 1) >> 1
+      ? plane === 0 ? tile.header.frameWidth : planeDimension(tile.header.frameWidth, ssX)
+      : plane === 0 ? ref!.width : planeDimension(ref!.width, ssX)
     const refPlaneHeight = intrabc
-      ? plane === 0 ? tile.header.frameHeight : (tile.header.frameHeight + 1) >> 1
-      : plane === 0 ? ref!.height : (ref!.height + 1) >> 1
+      ? plane === 0 ? tile.header.frameHeight : planeDimension(tile.header.frameHeight, ssY)
+      : plane === 0 ? ref!.height : planeDimension(ref!.height, ssY)
     // libaom's av1_init_warp_params: a plane whose block is smaller than
     // 8x8 (common for chroma of a 32x8/8x32 luma block) keeps ordinary
     // translational prediction even when the luma block is warped.
@@ -3689,8 +3734,8 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
         predictSub8x8InterPlane(tile, block, plane, planeX, planeY)
       } else if (ref1) {
         const ref1Plane = plane === 0 ? ref1.y : plane === 1 ? ref1.u : ref1.v
-        const ref1PlaneWidth = plane === 0 ? ref1.width : (ref1.width + 1) >> 1
-        const ref1PlaneHeight = plane === 0 ? ref1.height : (ref1.height + 1) >> 1
+        const ref1PlaneWidth = plane === 0 ? ref1.width : planeDimension(ref1.width, ssX)
+        const ref1PlaneHeight = plane === 0 ? ref1.height : planeDimension(ref1.height, ssY)
         const pred0 = warp0
           ? predictWarpPlaneCompoundAccum(
               refPlane, refPlaneWidth, refPlaneHeight,
@@ -3772,11 +3817,11 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
             y0: tile.tileMiRowStart * (4 >> ssY),
             x1: Math.min(
               tile.tileMiColEnd * (4 >> ssX),
-              plane === 0 ? tile.header.frameWidth : (tile.header.frameWidth + 1) >> 1,
+              plane === 0 ? tile.header.frameWidth : planeDimension(tile.header.frameWidth, ssX),
             ),
             y1: Math.min(
               tile.tileMiRowEnd * (4 >> ssY),
-              plane === 0 ? tile.header.frameHeight : (tile.header.frameHeight + 1) >> 1,
+              plane === 0 ? tile.header.frameHeight : planeDimension(tile.header.frameHeight, ssY),
             ),
           },
         )
@@ -3829,7 +3874,7 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
           : maxUvTxSize(planeBsize)
       const stepR = av1TxSizeHighUnit[txSize]!
       const stepC = av1TxSizeWideUnit[txSize]!
-      const origin = entropyOrigin(miRow, miCol, bsize, plane)
+      const origin = entropyOrigin(miRow, miCol, bsize, plane, tile.seq)
       const unitH = roundPow2(maxBlocksHigh, ssY)
       const unitW = roundPow2(maxBlocksWide, ssX)
       for (let blkRow = 0; blkRow < unitH; blkRow += stepR) {
@@ -3868,10 +3913,9 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
   if (block.skip) {
     for (let plane = 0; plane < 3; plane++) {
       if (plane > 0 && !chromaRef) break
-      const ssX = plane === 0 ? 0 : 1
-      const ssY = plane === 0 ? 0 : 1
+      const { ssX, ssY } = planeSubsampling(tile.seq, plane)
       const planeBsize = plane === 0 ? bsize : av1SsSizeLookup[bsize]![ssX]![ssY]!
-      const origin = entropyOrigin(miRow, miCol, bsize, plane)
+      const origin = entropyOrigin(miRow, miCol, bsize, plane, tile.seq)
       resetEntropyForBlock(tile, plane, planeBsize, origin.row, origin.col)
     }
   }
@@ -3958,10 +4002,9 @@ function readRestorationUnits(
     const unitSize = header.restoration.unitSize[plane]!
     if (!unitSize) continue
     const isUv = plane > 0
-    const ssX = isUv ? 1 : 0
-    const ssY = isUv ? 1 : 0
-    const planeW = isUv ? (width + 1) >> 1 : width
-    const planeH = isUv ? (height + 1) >> 1 : height
+    const { ssX, ssY } = planeSubsampling(seq, plane)
+    const planeW = isUv ? planeDimension(width, ssX) : width
+    const planeH = isUv ? planeDimension(height, ssY) : height
     const horz = Math.max(Math.floor((planeW + (unitSize >> 1)) / unitSize), 1)
     const vert = Math.max(Math.floor((planeH + (unitSize >> 1)) / unitSize), 1)
     // libaom's av1_loop_restoration_corners_in_sb: a unit is read by
@@ -4106,8 +4149,8 @@ function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, al
       `AV1 frame type ${header.frameType} is not an intra frame (named rejection: inter decoding is not implemented yet)`,
     )
   }
-  if (seq.seqProfile !== 0) {
-    throw new Error(`AV1 profile ${seq.seqProfile} is not implemented yet (named rejection: profile 0 only)`)
+  if (seq.seqProfile > 1) {
+    throw new Error(`AV1 profile ${seq.seqProfile} is not implemented yet (named rejection: profiles 0 and 1 only)`)
   }
   if (seq.operatingPointsCount !== 1 || (seq.operatingPointIdc[0] ?? 0) !== 0) {
     throw new Error('AV1 scalability / multiple operating points are not implemented yet (named rejection)')
@@ -4120,8 +4163,30 @@ function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, al
   ) {
     throw new Error('AV1 HDR / BT.2020 color is not implemented yet (named rejection)')
   }
-  if (seq.color.bitDepth !== 8 || seq.color.monoChrome || seq.color.subsamplingX !== 1 || seq.color.subsamplingY !== 1) {
-    throw new Error('AV1 decoder currently requires 8-bit 4:2:0 color (named rejection)')
+  if (seq.color.bitDepth !== 8) {
+    throw new Error(`AV1 decoder currently requires 8-bit samples, got ${seq.color.bitDepth} (named rejection)`)
+  }
+  if (seq.color.monoChrome) {
+    throw new Error('AV1 decoder currently requires color, not monochrome (named rejection)')
+  }
+  const ssX = seq.color.subsamplingX
+  const ssY = seq.color.subsamplingY
+  const is420 = ssX === 1 && ssY === 1
+  const is444 = ssX === 0 && ssY === 0
+  if (!is420 && !is444) {
+    throw new Error('AV1 decoder currently requires 4:2:0 or 4:4:4 color (named rejection)')
+  }
+  if (seq.seqProfile === 0 && !is420) {
+    throw new Error('AV1 profile 0 requires 4:2:0 color (named rejection)')
+  }
+  if (seq.seqProfile === 1 && !is444) {
+    throw new Error('AV1 profile 1 requires 4:4:4 color (named rejection)')
+  }
+  if (is444 && header.superresDenominator !== 8) {
+    throw new Error('AV1 super-resolution for 4:4:4 is not implemented yet (named rejection)')
+  }
+  if (is444 && header.filmGrainApply) {
+    throw new Error('AV1 film grain for 4:4:4 is not implemented yet (named rejection)')
   }
 }
 
@@ -4408,17 +4473,18 @@ export function decodeAv1FrameWithState(
 
   const width = header.frameWidth
   const height = header.frameHeight
-  const yDim = planeDimensions(width, height, 0)
-  const uDim = planeDimensions(width, height, 1)
-  const vDim = planeDimensions(width, height, 2)
+  const yDim = planeDimensions(width, height, 0, seq)
+  const uDim = planeDimensions(width, height, 1, seq)
+  const vDim = planeDimensions(width, height, 2, seq)
   const makePlane = (w: number, h: number, plane: number): Av1Plane => {
     // libaom reconstructs into an 8-pixel-aligned frame buffer and crops
     // the visible picture later. Keeping the aligned dimensions here lets
     // intra prediction and the superres upscale read the same right/bottom
     // edge samples as the reference. `width`/`height` stay the visible
     // crop used by the UI and post-filter unit counts.
-    const alignedW = Math.max(w, miCols * (plane === 0 ? 4 : 2))
-    const alignedH = Math.max(h, miRows * (plane === 0 ? 4 : 2))
+    const { ssX, ssY } = planeSubsampling(seq, plane)
+    const alignedW = Math.max(w, miCols * (4 >> ssX))
+    const alignedH = Math.max(h, miRows * (4 >> ssY))
     const stride = w + 128
     return {
       data: new Uint8Array(stride * (h + 128)), width: w, height: h, stride,
@@ -4516,13 +4582,13 @@ export function decodeAv1FrameWithState(
     syntaxOnly,
     aboveEntropy: [
       new Uint8Array(miCols + 64),
-      new Uint8Array(((miCols + 1) >> 1) + 64),
-      new Uint8Array(((miCols + 1) >> 1) + 64),
+      new Uint8Array(planeDimension(miCols, seq.color.subsamplingX) + 64),
+      new Uint8Array(planeDimension(miCols, seq.color.subsamplingX) + 64),
     ],
     leftEntropy: [
       new Uint8Array(miRows + 64),
-      new Uint8Array(((miRows + 1) >> 1) + 64),
-      new Uint8Array(((miRows + 1) >> 1) + 64),
+      new Uint8Array(planeDimension(miRows, seq.color.subsamplingY) + 64),
+      new Uint8Array(planeDimension(miRows, seq.color.subsamplingY) + 64),
     ],
     aboveTxfm: new Uint8Array(miCols + 64).fill(av1TxSizeWide[4]!),
     leftTxfm: new Uint8Array(MAX_MIB_MASK + 1).fill(av1TxSizeHigh[4]!),
@@ -4572,8 +4638,8 @@ export function decodeAv1FrameWithState(
       tile.abovePartition[tile.tileMiColStart + i] = 0
       tile.aboveTxfm[tile.tileMiColStart + i] = av1TxSizeWide[4]!
     }
-    const uvStart = tile.tileMiColStart >> 1
-    const uvWidth = alignedWidth >> 1
+    const uvStart = tile.tileMiColStart >> seq.color.subsamplingX
+    const uvWidth = alignedWidth >> seq.color.subsamplingX
     for (let i = 0; i < uvWidth; i++) {
       tile.aboveEntropy[1]![uvStart + i] = 0
       tile.aboveEntropy[2]![uvStart + i] = 0
@@ -4638,6 +4704,8 @@ export function decodeAv1FrameWithState(
     y: tile.y,
     u: tile.u,
     v: tile.v,
+    subsamplingX: seq.color.subsamplingX,
+    subsamplingY: seq.color.subsamplingY,
   })
   // Loop restoration needs the deblocked pixels at internal stripe
   // boundaries, so snapshot them before CDEF replaces the frame. The
@@ -4658,19 +4726,23 @@ export function decodeAv1FrameWithState(
     y: tile.y,
     u: tile.u,
     v: tile.v,
+    subsamplingX: seq.color.subsamplingX,
+    subsamplingY: seq.color.subsamplingY,
   })
   const cdefPlanes = captureUi
     ? { y: cropPlane(tile.y), u: cropPlane(tile.u), v: cropPlane(tile.v) }
     : null
-  const chromaHeight = (height + 1) >> 1
+  const chromaHeight = planeDimension(height, seq.color.subsamplingY)
   const alignedY = miCols * 4
-  const alignedUv = miCols * 2
+  const alignedUv = miCols * (4 >> seq.color.subsamplingX)
   const upscale = (planes: { y: Uint8Array; u: Uint8Array; v: Uint8Array }) =>
     header.superresDenominator === 8
       ? { ...planes, width, height }
       : av1SuperresUpscaleFrameVisible(
           planes, width, height, header.upscaledWidth,
           header.superresDenominator,
+          seq.color.subsamplingX,
+          seq.color.subsamplingY,
         )
   let finalPlanes: { y: Uint8Array; u: Uint8Array; v: Uint8Array; width: number; height: number }
   if (header.superresDenominator === 8) {
@@ -4683,6 +4755,8 @@ export function decodeAv1FrameWithState(
       v: tile.v,
       deblocked: deblocked ?? { y: tile.y, u: tile.u, v: tile.v },
       units: tile.restorationUnits,
+      subsamplingX: seq.color.subsamplingX,
+      subsamplingY: seq.color.subsamplingY,
     })
     finalPlanes = {
       y: cropPlane(tile.y), u: cropPlane(tile.u), v: cropPlane(tile.v),
@@ -4702,11 +4776,13 @@ export function decodeAv1FrameWithState(
       },
       width, height, header.upscaledWidth, header.tileInfo,
       header.superresDenominator,
+      seq.color.subsamplingX,
+      seq.color.subsamplingY,
     )
     const upW = cdefUp.width
     const upH = cdefUp.height
-    const upChromaW = (upW + 1) >> 1
-    const upChromaH = (upH + 1) >> 1
+    const upChromaW = planeDimension(upW, seq.color.subsamplingX)
+    const upChromaH = planeDimension(upH, seq.color.subsamplingY)
     const asPlane = (data: Uint8Array, planeW: number, planeH: number): Av1Plane => ({
       data, width: planeW, height: planeH, stride: planeW,
       decoded: new Uint8Array(planeW * planeH),
@@ -4724,6 +4800,8 @@ export function decodeAv1FrameWithState(
       },
       width, height, header.upscaledWidth, header.tileInfo,
       header.superresDenominator,
+      seq.color.subsamplingX,
+      seq.color.subsamplingY,
     )
     applyAv1Restoration({
       header,
@@ -4736,6 +4814,8 @@ export function decodeAv1FrameWithState(
         v: asPlane(deblockedUp.v, upChromaW, upChromaH),
       },
       units: tile.restorationUnits,
+      subsamplingX: seq.color.subsamplingX,
+      subsamplingY: seq.color.subsamplingY,
     })
     finalPlanes = {
       y: cropPlane(restoredY), u: cropPlane(restoredU), v: cropPlane(restoredV),

@@ -76,6 +76,35 @@ describe('AVIF panels', () => {
     expect(canvas.props('info')).toMatchObject({ width: 90, height: 130 })
   })
 
+  it('opens a High-profile 4:4:4 still with full-resolution chroma', async () => {
+    const store = await setup('avif-high444')
+    await store.openAvifItemAt(0)
+    const model = store.activeAvifItemModel!
+    expect(model.color.subsamplingX).toBe(0)
+    expect(model.color.subsamplingY).toBe(0)
+    const wrapper = mountWithStore(Av1ImagePanel)
+    await wrapper.find('[data-testid="av1-view-cb"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-caption"]').text()).toContain(
+      'full-resolution chroma',
+    )
+  })
+
+  it('lists an avis sequence track and opens its frames', async () => {
+    const store = await setup('avif-sequence')
+    const wrapper = mountWithStore(AvifSidebar)
+    expect(wrapper.find('[data-testid="avif-sequence-section"]').exists()).toBe(true)
+    const track = wrapper.find('[data-testid="avif-sequence-track-0"]')
+    expect(track.text()).toContain('color sequence')
+    expect(track.text()).toContain('4:4:4')
+    await track.trigger('click')
+    await vi.waitFor(() => expect(store.av1SampleOk).toBe(true))
+    expect(store.activeAv1SampleModel!.color.subsamplingX).toBe(0)
+    expect(wrapper.find('[data-testid="avif-sequence-samples"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="avif-sequence-sample-1"]').trigger('click')
+    await vi.waitFor(() => expect(store.activeAv1SampleIndex).toBe(1))
+    expect(store.avifItemOk).toBe(false)
+  })
+
   it('shows Exif and XMP metadata in Overview', async () => {
     const store = await setup('avif-metadata')
     await store.openAvifItemAt(0)

@@ -48,6 +48,20 @@ subprocess.run(
      os.path.join(out_dir, "avif-rotated.avif")],
     check=True,
 )
+# High profile (4:4:4), the same picture with full-resolution chroma.
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", still_png,
+     os.path.join(out_dir, "avif-high444.avif")],
+    check=True,
+)
+# An avis image sequence: three frames in a pict track (plus the still
+# primary item), decodable through the track/sample scope.
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--fps", "2",
+     still_png, still_png, still_png,
+     os.path.join(out_dir, "avif-sequence.avif")],
+    check=True,
+)
 # Exif comes from a JPEG source; XMP is supplied explicitly.
 meta_jpg = os.path.join(out_dir, "avif-meta-src.jpg")
 image = Image.open(still_png)

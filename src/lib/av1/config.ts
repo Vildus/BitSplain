@@ -44,7 +44,8 @@ export const av1ChromaLabel = (config: Av1CodecConfig): string => {
   if (config.monochrome) return 'monochrome'
   if (config.chromaSubsamplingX && config.chromaSubsamplingY) return '4:2:0'
   if (!config.chromaSubsamplingX && !config.chromaSubsamplingY) return '4:4:4'
-  return '4:2:2'
+  if (config.chromaSubsamplingX && !config.chromaSubsamplingY) return '4:2:2'
+  return '4:4:0'
 }
 
 const field = (

@@ -476,4 +476,99 @@ build(
     frames=5,
     apply_grain=True,
 )
+
+# Profile 1 (High) / 8-bit 4:4:4. The source and the oracle are native
+# yuv444p: `aomdec --i420` would downconvert chroma, and `frame_hashes`
+# assumes 4:2:0, so this build path is separate.
+def raw_source_444(name, source, frames):
+    path = OUT / f"{name}.yuv"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", source,
+         "-frames:v", str(frames), "-pix_fmt", "yuv444p", "-f", "rawvideo", str(path)])
+    return path
+
+
+def make_noise_444_source(name, seed, frames, width=64, height=64):
+    path = OUT / f"{name}.yuv"
+    state = seed
+    payload = bytearray()
+    for _ in range(frames):
+        for _plane in range(3):
+            for _ in range(width * height):
+                state = xorshift32(state)
+                payload.append(state & 0xFF)
+    path.write_bytes(payload)
+    return path
+
+
+def encode_444(name, src, frames, keyframe_interval, cq, extra=()):
+    ivf = OUT / f"{name}.ivf"
+    run([
+        "aomenc", "--codec=av1", "--profile=1", "--i444", "--ivf",
+        "--width=64", "--height=64", f"--fps={FPS}",
+        f"--limit={frames}", "--cpu-used=4", "--end-usage=q", f"--cq-level={cq}",
+        f"--kf-min-dist={keyframe_interval}", f"--kf-max-dist={keyframe_interval}",
+        "--lag-in-frames=0", "--auto-alt-ref=0",
+        # Small partitions at MI row/column 1 exercise the chroma
+        # edge-availability rule: a 4:4:4 MI owns a chroma sample, so
+        # row 1 has a real above neighbour even for a 4-pixel block.
+        "--min-partition-size=4", "--max-partition-size=4",
+        *extra,
+        "-o", str(ivf), str(src),
+    ])
+    return ivf
+
+
+def make_oracle_444(name, ivf, frames, width=64, height=64):
+    raw = OUT / f"{name}.yuv444"
+    run(["aomdec", "--rawvideo", "-o", str(raw), str(ivf)])
+    data = raw.read_bytes()
+    frame_size = width * height * 3
+    if len(data) != frame_size * frames:
+        raise SystemExit(f"{raw}: expected {frames} 4:4:4 frames, got {len(data)} bytes")
+    hashes = []
+    for i in range(frames):
+        chunk = data[i * frame_size:(i + 1) * frame_size]
+        hashes.append({
+            "width": width,
+            "height": height,
+            "sha256": hashlib.sha256(chunk).hexdigest(),
+        })
+    raw.unlink()
+    (OUT / f"{name}.oracle.json").write_text(json.dumps({
+        "name": name,
+        "frameCount": len(hashes),
+        "frames": hashes,
+    }, indent=2))
+
+
+def build_444(name, src, frames, keyframe_interval, cq):
+    ivf = encode_444(name, src, frames, keyframe_interval, cq)
+    mux(name, ivf)
+    make_oracle_444(name, ivf, frames)
+    src.unlink()
+    print(f"  {name}: {frames} frames, webm + mp4 + ivf + 4:4:4 oracle")
+
+
+noise_src = make_noise_444_source("av1-high444-edge", seed=0x12345678, frames=1)
+build_444("av1-high444-edge", noise_src, frames=1, keyframe_interval=0, cq=60)
+
+inter444_src = raw_source_444(
+    "av1-high444-inter",
+    "testsrc2=size=64x64:rate=10:duration=1",
+    frames=5,
+)
+build_444("av1-high444-inter", inter444_src, frames=5, keyframe_interval=5, cq=45)
+
+# The 4:4:4 combinations deliberately left as named rejections. The
+# oracle is still generated so a future port can prove byte-exactness.
+reject_src = make_noise_444_source("av1-high444-reject-src", seed=0x12345678, frames=1)
+for name, extra in [
+    ("av1-high444-superres", ["--superres-mode=1", "--superres-denominator=12", "--superres-kf-denominator=12"]),
+    ("av1-high444-grain", ["--film-grain-test=2"]),
+]:
+    ivf = encode_444(name, reject_src, frames=1, keyframe_interval=0, cq=45, extra=extra)
+    mux(name, ivf)
+    make_oracle_444(name, ivf, frames=1)
+    print(f"  {name}: 1 frame, webm + mp4 + ivf + 4:4:4 oracle (named rejection)")
+reject_src.unlink()
 print("done")

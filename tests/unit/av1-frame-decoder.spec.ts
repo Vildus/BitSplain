@@ -100,9 +100,9 @@ describe('AV1 keyframe decoder', () => {
     ).toThrow(/HDR \/ BT\.2020/)
     expect(
       attempt({ ...base, color: { ...base.color, bitDepth: 10, highBitDepth: true } }),
-    ).toThrow(/8-bit 4:2:0/)
+    ).toThrow(/8-bit/)
     expect(
       attempt({ ...base, color: { ...base.color, monoChrome: true } }),
-    ).toThrow(/8-bit 4:2:0/)
+    ).toThrow(/monochrome/)
   })
 })

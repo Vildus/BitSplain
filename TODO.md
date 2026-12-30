@@ -44,9 +44,14 @@ The lazy bundle boundary is `av1-decoder` + `av1-ui`, and
 core `AV1_SYMBOL_FIELDS` table, so inspector text never loads the
 decoder. The sidebars use the other video formats' compact I/P row
 badges plus a distinct `ref N` badge for `show_existing_frame`;
-`av1/labels.ts` is the core-safe helper. Profile,
-multi-operating-point/scalability and HDR/BT.2020 color are named
-rejections alongside monochrome and high-bit-depth variants.
+`av1/labels.ts` is the core-safe helper. Profile 1 (High) is 4:4:4:
+plane geometry, entropy contexts, post-filter unit sizes, CFL,
+palette, prediction and UI plane views are subsampling-parameterized,
+with profile 0 = 4:2:0 and profile 1 = 4:4:4 enforced. The 4:4:4
+super-resolution and film-grain combinations are named rejections in
+this increment. Profile 2, multi-operating-point/scalability and
+HDR/BT.2020 color are named rejections alongside monochrome and
+high-bit-depth variants.
 
 The generated feature corpus covers segmentation, quantization
 matrices, lossless/WHT, multi-tile and separate tile-group OBUs,
@@ -67,34 +72,48 @@ pinned libaom source; normal tests do not need it.
 
 ## AVIF: staged build-out
 
-**Status:** color still-image AVIF is landed. The item-based ISO-BMFF
-parser (`src/lib/avif/`) reads `pitm`, `iloc` (v0/v1/v2, file and idat
-extents), `iinf`/`infe`, `iref` (`dimg`, `auxl`, `thmb`, `cdsc`, `prem`),
-`iprp`/`ipco`/`ipma` (8/16-bit property indices) and the `av1C`, `ispe`,
-`pixi`, `colr`, `auxC`, `irot`, `imir`, `clap` and `pasp` properties.
-Detection claims `avif`/`avio`/`avis` by brand while HEIC/`mif1` stay
-unclaimed; `avis` is named as a not-yet-implemented image sequence.
-Still `av01` items decode through the existing AV1 decoder with fresh
-state per item and exactly one in-band sequence header, and grid items
-compose their `dimg` tiles in YUV with right/bottom cropping. `irot` and
-`imir` are display-only transforms, Exif/XMP `cdsc` metadata renders in
-Overview, and the item scope replaces the container timeline with the
-AV1 steps (breadcrumb back). Alpha auxiliary images, `clap`, layered/
-progressive (`a1op`/`lsel`), HDR/BT.2020, non-4:2:0 and high-bit-depth
-items are named rejections; ICC profiles are reported but not
-color-managed.
+**Status:** color still-image AVIF and `avis` image sequences are
+landed. The item-based ISO-BMFF parser (`src/lib/avif/`) reads `pitm`,
+`iloc` (v0/v1/v2, file and idat extents), `iinf`/`infe`, `iref` (`dimg`,
+`auxl`, `thmb`, `cdsc`, `prem`), `iprp`/`ipco`/`ipma` (8/16-bit property
+indices) and the `av1C`, `ispe`, `pixi`, `colr`, `auxC`, `irot`, `imir`,
+`clap` and `pasp` properties. Detection claims `avif`/`avio`/`avis` by
+brand while HEIC/`mif1` stay unclaimed. Still `av01` items decode through
+the existing AV1 decoder with fresh state per item and exactly one
+in-band sequence header, and grid items compose their `dimg` tiles in
+YUV with right/bottom cropping. Both 8-bit 4:2:0 and High-profile 4:4:4
+are supported; 4:4:4 grids may use odd tile origins and MC_IDENTITY
+displays as full-range GBR. `irot` and `imir` are display-only
+transforms, Exif/XMP `cdsc` metadata renders in Overview, and the item
+scope replaces the container timeline with the AV1 steps (breadcrumb
+back). Alpha auxiliary images, `clap`, layered/progressive
+(`a1op`/`lsel`), HDR/BT.2020 and high-bit-depth items are named
+rejections; ICC profiles are reported but not color-managed.
+
+`avis` is a `pict` track: the AVIF sidebar lists the color sequence and
+any alpha `auxv` track, frame opens replace the timeline with the real
+AV1 decode, and the Playback tab decodes a manual range with track-tick
+timing. `tref/auxl` and the `auxi` sample-entry URN link an alpha track
+to its color track; opening the sequence is a named rejection instead
+of silently dropping alpha. Show-existing display events rebuild the
+referenced slot's exact frame from its saved pre-state (one frame
+decode), so a 445-frame sequence is one state walk rather than
+O(samples × distance), and playback does not retain a second copy of
+all frame models.
 
 The generated corpus (`scripts/make-avif-corpus.py`) covers still, cropped
-2×2 grid, transforms, metadata, alpha, clap and avis fixtures. Color planes
-are byte-exact against ffmpeg/libdav1d with autorotation disabled, and the
-sample picker carries still, grid, rotated and Exif/XMP samples. UI tests
-cover the item sidebar, composite Image tab, tile decode mode, transform
-geometry, metadata and the named alpha/clap errors.
+2×2 grid, 4:4:4 still/grid, transforms, metadata, alpha, clap, avis
+4:2:0/4:4:4 and alpha-avis fixtures. Color planes are byte-exact against
+ffmpeg/libdav1d with autorotation disabled, and the sample picker
+carries still, grid, rotated, Exif/XMP, High-4:4:4 and sequence samples.
+UI tests cover the item sidebar, composite Image tab, tile decode mode,
+transform geometry, metadata, sequence frames, Playback and the named
+alpha/clap errors.
 
 **Next:** alpha as a narrow internal monochrome AV1 path (the decoder
 audit found it is mostly syntax gates; standalone monochrome stays
-rejected), then `avis` image sequences through the existing AV1 track
-walker and Playback tab.
+rejected). AV1 4:4:4 super-resolution and film grain remain named
+rejections until they are ported and verified.
 
 ## Ogg Vorbis: staged build-out
 

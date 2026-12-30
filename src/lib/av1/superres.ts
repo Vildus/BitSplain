@@ -154,16 +154,18 @@ export function av1SuperresUpscaleFrame(
   upscaledWidth: number,
   tileInfo: Av1TileInfo,
   denominator: number,
+  subsamplingX: number,
+  subsamplingY: number,
 ): { y: Uint8Array; u: Uint8Array; v: Uint8Array; width: number; height: number } {
-  const chromaW = (frameWidth + 1) >> 1
-  const chromaH = (frameHeight + 1) >> 1
-  const upChromaW = (upscaledWidth + 1) >> 1
+  const chromaW = (frameWidth + (1 << subsamplingX) - 1) >> subsamplingX
+  const chromaH = (frameHeight + (1 << subsamplingY) - 1) >> subsamplingY
+  const upChromaW = (upscaledWidth + (1 << subsamplingX) - 1) >> subsamplingX
   const alignedY = tileInfo.miColStarts[tileInfo.tileCols]! * 4
-  const alignedUv = tileInfo.miColStarts[tileInfo.tileCols]! * 2
+  const alignedUv = tileInfo.miColStarts[tileInfo.tileCols]! * (4 >> subsamplingX)
   return {
     y: av1SuperresUpscalePlane(planes.y, alignedY, frameWidth, frameHeight, upscaledWidth, tileInfo, 0, denominator, alignedY),
-    u: av1SuperresUpscalePlane(planes.u, alignedUv, chromaW, chromaH, upChromaW, tileInfo, 1, denominator, alignedUv),
-    v: av1SuperresUpscalePlane(planes.v, alignedUv, chromaW, chromaH, upChromaW, tileInfo, 1, denominator, alignedUv),
+    u: av1SuperresUpscalePlane(planes.u, alignedUv, chromaW, chromaH, upChromaW, tileInfo, subsamplingX, denominator, alignedUv),
+    v: av1SuperresUpscalePlane(planes.v, alignedUv, chromaW, chromaH, upChromaW, tileInfo, subsamplingX, denominator, alignedUv),
     width: upscaledWidth,
     height: frameHeight,
   }
@@ -180,11 +182,13 @@ export function av1SuperresUpscaleFrameVisible(
   frameHeight: number,
   upscaledWidth: number,
   denominator: number,
+  subsamplingX: number,
+  subsamplingY: number,
 ): { y: Uint8Array; u: Uint8Array; v: Uint8Array; width: number; height: number } {
   if (denominator === SCALE_NUMERATOR) return { ...planes, width: frameWidth, height: frameHeight }
-  const chromaW = (frameWidth + 1) >> 1
-  const chromaH = (frameHeight + 1) >> 1
-  const upChromaW = (upscaledWidth + 1) >> 1
+  const chromaW = (frameWidth + (1 << subsamplingX) - 1) >> subsamplingX
+  const chromaH = (frameHeight + (1 << subsamplingY) - 1) >> subsamplingY
+  const upChromaW = (upscaledWidth + (1 << subsamplingX) - 1) >> subsamplingX
   const synthetic: Av1TileInfo = {
     tileCols: 1,
     tileRows: 1,
@@ -202,11 +206,11 @@ export function av1SuperresUpscaleFrameVisible(
     ),
     u: av1SuperresUpscalePlane(
       planes.u, chromaW, chromaW, chromaH, upChromaW,
-      synthetic, 1, denominator, chromaW,
+      synthetic, subsamplingX, denominator, chromaW,
     ),
     v: av1SuperresUpscalePlane(
       planes.v, chromaW, chromaW, chromaH, upChromaW,
-      synthetic, 1, denominator, chromaW,
+      synthetic, subsamplingX, denominator, chromaW,
     ),
     width: upscaledWidth,
     height: frameHeight,

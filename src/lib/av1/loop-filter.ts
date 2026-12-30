@@ -44,6 +44,8 @@ export interface LoopFilterFrame {
   y: Av1Plane
   u: Av1Plane
   v: Av1Plane
+  subsamplingX: number
+  subsamplingY: number
 }
 
 const MAX_LOOP_FILTER = 63
@@ -134,9 +136,11 @@ function txSizeFor(
   plane: number,
   miRow: number,
   miCol: number,
+  ssX: number,
+  ssY: number,
 ): number {
   if (plane !== 0) {
-    const pb = planeBsize(block.bsize, 1, 1)
+    const pb = planeBsize(block.bsize, ssX, ssY)
     return maxUvTxSize(pb)
   }
   // libaom's get_transform_size: an inter, non-skipped luma block uses
@@ -309,14 +313,14 @@ function setLpfParameters(
   const { header, miRows, miCols, miGrid } = frame
   const planeData = plane === 0 ? frame.y : plane === 1 ? frame.u : frame.v
   if (x >= planeData.width || y >= planeData.height) return { txSize: 0, filterLength: 0, limits: null }
-  const ssX = plane === 0 ? 0 : 1
-  const ssY = plane === 0 ? 0 : 1
+  const ssX = plane === 0 ? 0 : frame.subsamplingX
+  const ssY = plane === 0 ? 0 : frame.subsamplingY
   const miRow = ssY | ((y << ssY) >> 2)
   const miCol = ssX | ((x << ssX) >> 2)
   if (miRow >= miRows || miCol >= miCols) return { txSize: TX_INVALID, filterLength: 0, limits: null }
   const block = miGrid[miRow * miCols + miCol]
   if (!block) return { txSize: TX_INVALID, filterLength: 0, limits: null }
-  const ts = txSizeFor(block, plane, miRow, miCol)
+  const ts = txSizeFor(block, plane, miRow, miCol, frame.subsamplingX, frame.subsamplingY)
   const coord = edgeDir === 0 ? x : y
   const mask = edgeDir === 0 ? av1TxSizeWide[ts]! - 1 : av1TxSizeHigh[ts]! - 1
   if ((coord & mask) !== 0) return { txSize: ts, filterLength: 0, limits: null }
@@ -331,7 +335,7 @@ function setLpfParameters(
     if (prevRow < 0 || prevCol < 0) return { txSize: TX_INVALID, filterLength: 0, limits: null }
     const prev = miGrid[prevRow * miCols + prevCol]
     if (!prev) return { txSize: TX_INVALID, filterLength: 0, limits: null }
-    const pvTs = txSizeFor(prev, plane, prevRow, prevCol)
+    const pvTs = txSizeFor(prev, plane, prevRow, prevCol, frame.subsamplingX, frame.subsamplingY)
     const pvLvl = getFilterLevel(prev, header, plane, edgeDir)
     const pvSkip = prev.skip && prev.isInter
     const pb = planeBsize(block.bsize, ssX, ssY)
@@ -467,8 +471,8 @@ function filterHorz(
 
 function filterBlockPlaneVert(frame: LoopFilterFrame, plane: number, miRow: number, miCol: number): void {
   const planeData = plane === 0 ? frame.y : plane === 1 ? frame.u : frame.v
-  const ssX = plane === 0 ? 0 : 1
-  const ssY = plane === 0 ? 0 : 1
+  const ssX = plane === 0 ? 0 : frame.subsamplingX
+  const ssY = plane === 0 ? 0 : frame.subsamplingY
   const planeMiRows = (frame.miRows + (1 << ssY) - 1) >> ssY
   const planeMiCols = (frame.miCols + (1 << ssX) - 1) >> ssX
   const yRange = Math.min(planeMiRows - (miRow >> ssY), MAX_MIB_SIZE >> ssY)
@@ -489,8 +493,8 @@ function filterBlockPlaneVert(frame: LoopFilterFrame, plane: number, miRow: numb
 
 function filterBlockPlaneHorz(frame: LoopFilterFrame, plane: number, miRow: number, miCol: number): void {
   const planeData = plane === 0 ? frame.y : plane === 1 ? frame.u : frame.v
-  const ssX = plane === 0 ? 0 : 1
-  const ssY = plane === 0 ? 0 : 1
+  const ssX = plane === 0 ? 0 : frame.subsamplingX
+  const ssY = plane === 0 ? 0 : frame.subsamplingY
   const planeMiRows = (frame.miRows + (1 << ssY) - 1) >> ssY
   const planeMiCols = (frame.miCols + (1 << ssX) - 1) >> ssX
   const yRange = Math.min(planeMiRows - (miRow >> ssY), MAX_MIB_SIZE >> ssY)

@@ -522,6 +522,8 @@ export interface RestorationFrame {
   /** Deblocked planes, snapshotted before CDEF for stripe context. */
   deblocked: { y: Av1Plane; u: Av1Plane; v: Av1Plane }
   units: Map<number, RestorationUnitInfo>[]
+  subsamplingX: number
+  subsamplingY: number
 }
 
 function lrCountUnits(unitSize: number, planeSize: number): number {
@@ -537,8 +539,8 @@ export function applyAv1Restoration(frame: RestorationFrame): void {
     const deblockedData = plane === 0 ? frame.deblocked.y : plane === 1 ? frame.deblocked.u : frame.deblocked.v
     const unitSize = frame.header.restoration.unitSize[plane]!
     if (!unitSize) continue
-    const ssX = plane === 0 ? 0 : 1
-    const ssY = plane === 0 ? 0 : 1
+    const ssX = plane === 0 ? 0 : frame.subsamplingX
+    const ssY = plane === 0 ? 0 : frame.subsamplingY
     const horz = lrCountUnits(unitSize, planeData.width)
     const extSize = unitSize * 3 / 2
     const unitOffset = 8 >> ssY

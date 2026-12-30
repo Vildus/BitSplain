@@ -501,6 +501,8 @@ function makeAvifSamples() {
     'avif-grid': readFileSync(join(tmp, 'avif-grid.avif')),
     'avif-rotated': readFileSync(join(tmp, 'avif-rotated.avif')),
     'avif-metadata': readFileSync(join(tmp, 'avif-metadata.avif')),
+    'avif-high444': readFileSync(join(tmp, 'avif-high444.avif')),
+    'avif-sequence': readFileSync(join(tmp, 'avif-sequence.avif')),
   }
 }
 

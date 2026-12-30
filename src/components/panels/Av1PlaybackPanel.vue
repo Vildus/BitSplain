@@ -37,7 +37,9 @@ const defaultLength = computed(() => {
   const t = track.value
   const count = shownIndices.value.length
   if (!t || count === 0) return 1
-  const frameBytes = Math.max(1, Math.floor((t.width ?? 96) * (t.height ?? 64) * 1.5))
+  const color = t.av1Sequence?.color
+  const bytesPerPixel = color && color.subsamplingX === 0 && color.subsamplingY === 0 ? 3 : 1.5
+  const frameBytes = Math.max(1, Math.floor((t.width ?? 96) * (t.height ?? 64) * bytesPerPixel))
   return Math.max(1, Math.min(count, Math.floor(160_000_000 / frameBytes)))
 })
 const rangeStartInput = ref(1)
@@ -169,9 +171,18 @@ function displayDurationMs(pos: number): number {
   if (!cur) return 40
   const nextIdx = list[pos + 1]
   const next = nextIdx !== undefined ? t.samples[nextIdx] : undefined
-  const fallback = 'timescale' in t
-    ? (cur.duration ? (cur.duration / t.timescale) * 1000 : 40)
-    : (cur.duration || (t.defaultDurationNs ? t.defaultDurationNs / 1e6 : 40))
+  // MP4/AVIF store timeStart/duration in TRACK TIMESCALE TICKS;
+  // Matroska already normalized its timestamps to milliseconds. The
+  // delta between display events is the frame's real duration, so a
+  // 512-tick frame at 15360 Hz is 33.33 ms and a 1-tick frame at 2 Hz
+  // is 500 ms — never a raw tick count.
+  if ('timescale' in t) {
+    const scale = t.timescale > 0 ? 1000 / t.timescale : 40
+    const fallback = cur.duration ? cur.duration * scale : 40
+    if (!next) return Math.max(20, Math.round(fallback))
+    return Math.max(20, Math.round((next.timeStart - cur.timeStart) * scale))
+  }
+  const fallback = cur.duration || (t.defaultDurationNs ? t.defaultDurationNs / 1e6 : 40)
   if (!next) return Math.max(20, Math.round(fallback))
   return Math.max(20, Math.round(next.timeStart - cur.timeStart))
 }

@@ -25,7 +25,8 @@ export interface AvifFileModel {
   items: AvifItem[]
   primaryItemId: number
   properties: AvifProperty[]
-  /** Tracks are parsed for the future avis stage; still AVIF uses items. */
+  /** Image-sequence tracks (the `pict` color track and any `auxv`
+   *  auxiliary track). Still AVIF uses items; avis uses these. */
   tracks: Mp4Track[]
   /** idat payload start (construction method 1), when present. */
   idatPayloadStart: number | null
@@ -101,8 +102,13 @@ export function decodeAvif(bytes: Uint8Array, fileName: string): AvifFileModel {
   if (container) assignBoxSteps(container.boxes, steps)
   const primaryItemId = avif?.primaryItemId ?? 0
   let error: string | undefined = parseError
-  if (!error && sequenceBrand && (avif?.items.length ?? 0) === 0) {
-    error = 'AVIF image sequences (avis) are not implemented yet (named rejection)'
+  if (
+    !error &&
+    sequenceBrand &&
+    (avif?.items.length ?? 0) === 0 &&
+    (container?.tracks.length ?? 0) === 0
+  ) {
+    error = 'AVIF image sequence (avis) has no still items and no tracks (named rejection)'
   }
   return {
     kind: 'avif',
@@ -302,7 +308,8 @@ export function parseAvifGrid(
 
 /** Compose decoded AV1 tiles into the grid's YUV canvas. Tiles are
  *  independent coded pictures; only the exposed right/bottom edges are
- *  cropped, and the chroma planes keep their real 4:2:0 resolution. */
+ *  cropped, and the chroma planes keep their real subsampled
+ *  (or full-resolution 4:4:4) dimensions. */
 export function composeAvifYuv(
   itemId: number,
   grid: AvifGridInfo,
@@ -321,8 +328,10 @@ export function composeAvifYuv(
       `AVIF grid ${itemId} is ${width}×${height}, beyond the 32768-pixel dimension / 268435456-pixel area limit (named rejection)`,
     )
   }
-  const chromaWidth = (width + 1) >> 1
-  const chromaHeight = (height + 1) >> 1
+  const ssX = color.subsamplingX
+  const ssY = color.subsamplingY
+  const chromaWidth = (width + (1 << ssX) - 1) >> ssX
+  const chromaHeight = (height + (1 << ssY) - 1) >> ssY
   const y = new Uint8Array(width * height)
   const u = new Uint8Array(chromaWidth * chromaHeight)
   const v = new Uint8Array(chromaWidth * chromaHeight)
@@ -330,9 +339,9 @@ export function composeAvifYuv(
     if (tile.x < 0 || tile.y < 0 || tile.x >= width || tile.y >= height) {
       throw new Error(`AVIF grid ${itemId} has a tile outside the output canvas (named rejection)`)
     }
-    if ((tile.x & 1) !== 0 || (tile.y & 1) !== 0) {
+    if ((ssX && (tile.x & 1) !== 0) || (ssY && (tile.y & 1) !== 0)) {
       throw new Error(
-        `AVIF grid ${itemId} places a 4:2:0 tile at odd origin ${tile.x},${tile.y} (named rejection)`,
+        `AVIF grid ${itemId} places a subsampled tile at odd origin ${tile.x},${tile.y} (named rejection)`,
       )
     }
     if (tile.model.width !== tile.width || tile.model.height !== tile.height) {
@@ -343,9 +352,9 @@ export function composeAvifYuv(
     const w = Math.min(tile.width, width - tile.x)
     const h = Math.min(tile.height, height - tile.y)
     if (w <= 0 || h <= 0) continue
-    const cw = (w + 1) >> 1
-    const ch = (h + 1) >> 1
-    const tileChromaWidth = (tile.width + 1) >> 1
+    const cw = (w + (1 << ssX) - 1) >> ssX
+    const ch = (h + (1 << ssY) - 1) >> ssY
+    const tileChromaWidth = (tile.width + (1 << ssX) - 1) >> ssX
     for (let row = 0; row < h; row++) {
       y.set(
         tile.model.y.subarray(row * tile.width, row * tile.width + w),
@@ -353,7 +362,7 @@ export function composeAvifYuv(
       )
     }
     for (let row = 0; row < ch; row++) {
-      const dst = (tile.y / 2 + row) * chromaWidth + tile.x / 2
+      const dst = ((tile.y >> ssY) + row) * chromaWidth + (tile.x >> ssX)
       u.set(tile.model.u.subarray(row * tileChromaWidth, row * tileChromaWidth + cw), dst)
       v.set(tile.model.v.subarray(row * tileChromaWidth, row * tileChromaWidth + cw), dst)
     }

@@ -14,7 +14,7 @@ import Av1PlaybackPanel from '@/components/panels/Av1PlaybackPanel.vue'
 import Av1MemberChips from '@/components/panels/Av1MemberChips.vue'
 import Av1EcPanel from '@/components/panels/Av1EcPanel.vue'
 import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
-import { av1DisplayPixels } from '@/lib/av1/display'
+import { av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
 import { av1SymbolFieldName } from '@/lib/av1/field-names'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -43,6 +43,39 @@ async function setup(name = 'av1-keyframe', index = 0, base = dir) {
 
 describe('AV1 panels', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it('display: full-resolution 4:4:4 chroma and identity GBR', () => {
+    const y = new Uint8Array([10, 20, 30, 40])
+    const u = new Uint8Array([50, 60, 70, 80])
+    const v = new Uint8Array([90, 100, 110, 120])
+    const rgba = av1PlanesToRgba(y, u, v, 2, 2, {
+      matrixCoefficients: 0,
+      colorRange: 1,
+      subsamplingX: 0,
+      subsamplingY: 0,
+    })
+    // MC_IDENTITY is full-range GBR: G=Y, B=Cb, R=Cr, one chroma
+    // sample per pixel (no 2×2 averaging).
+    expect(Array.from(rgba.slice(0, 4))).toEqual([90, 10, 50, 255])
+    expect(Array.from(rgba.slice(4, 8))).toEqual([100, 20, 60, 255])
+    expect(Array.from(rgba.slice(8, 12))).toEqual([110, 30, 70, 255])
+    expect(Array.from(rgba.slice(12, 16))).toEqual([120, 40, 80, 255])
+  })
+
+  it('Image: 4:4:4 plane views name full-resolution chroma', async () => {
+    const { store, ok } = await setup('av1-high444-edge')
+    expect(ok).toBe(true)
+    expect(store.activeAv1SampleModel!.color.subsamplingX).toBe(0)
+    const wrapper = mount(Av1ImagePanel)
+    await wrapper.find('[data-testid="av1-view-cb"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-caption"]').text()).toContain(
+      'full-resolution chroma',
+    )
+    await wrapper.find('[data-testid="av1-view-cr"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-caption"]').text()).toContain(
+      'full-resolution chroma',
+    )
+  })
 
   it('Image: final/Y/Cb/Cr views, row reveal, raw hover and pixel jump', async () => {
     const { store, timeline, ok } = await setup()

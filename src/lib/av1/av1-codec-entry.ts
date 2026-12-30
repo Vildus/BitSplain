@@ -9,7 +9,7 @@ import { MsbBitReader } from '../msb-bit-reader'
 import { AV1_OBU, walkAv1Obus, type Av1Obu } from './obu'
 import { findAv1SequenceHeader, parseAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
 import { decodeAv1FrameWithState, type Av1TileGroupInput } from './frame-decoder'
-import { createAv1DecoderState } from './reference'
+import { createAv1DecoderState, type Av1DecoderState } from './reference'
 import { buildAv1VideoSampleModel, offsetAv1SampleModel, type Av1VideoSampleModel } from './model'
 import type { Av1FrameKind } from './peek'
 import type { DecodeStep } from '../steps'
@@ -368,6 +368,22 @@ interface Av1RangeItem {
   total: number
 }
 
+/** A coded frame that currently occupies a reference slot. Keeping its
+ *  pre-decode state lets a later show_existing event rebuild exactly
+ *  that frame's UI model with one frame decode, instead of rewalking
+ *  the whole state chain from the seed (the old O(samples²) playback
+ *  path). Records are pruned to the slots still referenced. */
+interface Av1FrameSourceRecord {
+  sampleIndex: number
+  frameOrdinal: number
+  start: number
+  end: number
+  tileGroups?: Av1TileGroupInput[]
+  sequence: Av1SequenceHeader
+  state: Av1DecoderState
+  referenceSources: ({ sample: number; frame: number } | null)[]
+}
+
 /** One state walk over a range of temporal units. The generator form
  *  lets the sync sample open and the async playback range share the
  *  exact same decode path. Every decoded sample is yielded so the
@@ -386,6 +402,56 @@ function* av1RangeModels(
   }
   let state = createAv1DecoderState()
   const refOrigins: ({ sample: number; frame: number } | null)[] = Array(8).fill(null)
+  const sourceRecords = new Map<string, Av1FrameSourceRecord>()
+  const sourceModels = new Map<string, Av1VideoSampleModel>()
+  const sourceKey = (origin: { sample: number; frame: number }): string =>
+    `${origin.sample}:${origin.frame}`
+  const sourceModelFor = (
+    origin: { sample: number; frame: number },
+  ): Av1VideoSampleModel | null => {
+    const key = sourceKey(origin)
+    const cached = sourceModels.get(key)
+    if (cached) return cached
+    const record = sourceRecords.get(key)
+    if (!record) return null
+    const decoded = decodeAv1FrameWithState(
+      bytes,
+      record.start,
+      record.end,
+      record.sequence,
+      record.state,
+      { captureUi: true, tileGroups: record.tileGroups },
+    )
+    const model = buildAv1VideoSampleModel(
+      decoded.frame,
+      record.sampleIndex,
+      record.sequence.use128x128Superblock ? 128 : 64,
+      record.sequence.color,
+      record.referenceSources,
+      {
+        bytes,
+        decodeState: record.state,
+        payloadStart: record.start,
+        payloadEnd: record.end,
+        sequence: record.sequence,
+        tileGroups: record.tileGroups,
+      },
+    )
+    sourceModels.set(key, model)
+    return model
+  }
+  const pruneSourceRecords = (): void => {
+    const live = new Set<string>()
+    for (const origin of refOrigins) {
+      if (origin) live.add(sourceKey(origin))
+    }
+    for (const key of sourceRecords.keys()) {
+      if (!live.has(key)) {
+        sourceRecords.delete(key)
+        sourceModels.delete(key)
+      }
+    }
+  }
   let trackSequence = sequence
   const total = endIndex - start + 1
   for (let i = start; i <= endIndex; i++) {
@@ -406,11 +472,17 @@ function* av1RangeModels(
       if (event.kind === 'show') {
         sawShowExisting = true
         if (collect) {
+          const origin = refOrigins[event.slot] ?? null
           events.push({
             kind: 'show',
             slot: event.slot,
             obu: event.obu,
-            origin: refOrigins[event.slot] ?? null,
+            origin,
+            // The source is a reference-slot frame. Its pre-state is
+            // in the source-record window, so resolving it is one
+            // frame decode — never a second walk from the keyframe.
+            resolvedSource:
+              origin && origin.sample !== i ? sourceModelFor(origin) ?? undefined : undefined,
           })
         }
         continue
@@ -435,6 +507,19 @@ function* av1RangeModels(
       state = decoded.state
       const thisFrameOrdinal = frameOrdinalInSample++
       decodedInSample++
+      // This frame may become a reference slot's source; a later
+      // show_existing can then rebuild its UI model from this
+      // pre-state in one frame decode.
+      sourceRecords.set(sourceKey({ sample: i, frame: thisFrameOrdinal }), {
+        sampleIndex: i,
+        frameOrdinal: thisFrameOrdinal,
+        start: event.start,
+        end: event.end,
+        tileGroups: event.tileGroups,
+        sequence: trackSequence,
+        state: decodeState,
+        referenceSources,
+      })
       if (collect) {
         events.push({
           kind: 'frame',
@@ -463,6 +548,7 @@ function* av1RangeModels(
         }
       }
     }
+    pruneSourceRecords()
     if (decodedInSample === 0 && !sawShowExisting && (collect || sawUnsupportedPictureObu)) {
       throw new Error(
         `AV1 sample ${i} has no decodable coded frame or show_existing display event (named rejection)`,
@@ -503,6 +589,10 @@ export async function decodeAv1TrackRangeAsync(
   onSample: (sampleIndex: number, model: Av1VideoSampleModel) => void,
   isCancelled?: () => boolean,
   onProgress?: (done: number, total: number, sampleIndex: number) => void,
+  /** Keep every decoded model in the returned map. Playback consumes
+   *  models through onSample and passes false so a long sequence does
+   *  not retain a second copy of every frame and step log. */
+  retain = true,
 ): Promise<Map<number, Av1VideoSampleModel>> {
   const out = new Map<number, Av1VideoSampleModel>()
   for (const item of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
@@ -518,8 +608,11 @@ export async function decodeAv1TrackRangeAsync(
       if (
         display?.kind === 'show' &&
         display.origin &&
-        display.origin.sample !== item.sampleIndex
+        display.origin.sample !== item.sampleIndex &&
+        !display.resolvedSource
       ) {
+        // Fallback for a source outside the reference-slot window:
+        // rewalk the state chain from the seed.
         display.resolvedSource = await decodeAv1FrameOrdinalAsync(
           bytes,
           samples,
@@ -530,7 +623,7 @@ export async function decodeAv1TrackRangeAsync(
         )
       }
       const model = buildAv1TemporalModel(bytes, samples, sequence, item.sampleIndex, item.events)
-      out.set(item.sampleIndex, model)
+      if (retain) out.set(item.sampleIndex, model)
       onSample(item.sampleIndex, model)
     }
     await new Promise((resolve) => setTimeout(resolve, 0))

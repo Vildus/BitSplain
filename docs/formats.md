@@ -29,7 +29,7 @@ visible with an honest capability chip instead of being guessed at.
 | **JPEG** <!-- registry: jpeg --> | `.jpg` `.jpeg` | Baseline and progressive scans, DQT/DHT markers, MCUs, Huffman decode, IDCT and upsampling | Image, DCT, Blocks & Codes |
 | **GIF** <!-- registry: gif --> | `.gif` | GIF87a/89a, LZW, interlacing, animation, transparency and disposal compositing | Image, LZW, animation player |
 | **WebP** <!-- registry: webp --> | `.webp` | RIFF chunks; VP8L transforms, prefix codes and color cache; lossy VP8; ALPH alpha; animated WebP | Image, Blocks & Codes, macroblock/DCT/EC views, animation player |
-| **AVIF** <!-- registry: avif --> | `.avif` | Item-based ISO-BMFF (`pitm`/`iloc`/`iinf`/`iref`/`iprp`), `av1C`/`ispe`/`pixi`/`colr` properties, still `av01` items through the AV1 decoder, cropped grid composition in YUV, `irot`/`imir` display transforms, Exif/XMP metadata items. Alpha auxiliary images, `avis` sequences, clean-aperture and layered/progressive items are named rejections | Item sidebar, Image (composite + tile decode), Macroblocks, DCT, EC, Overview metadata |
+| **AVIF / AVIF sequence** <!-- registry: avif --> | `.avif` | Item-based ISO-BMFF (`pitm`/`iloc`/`iinf`/`iref`/`iprp`), `av1C`/`ispe`/`pixi`/`colr` properties, still `av01` items through the AV1 decoder, cropped grid composition in YUV (4:2:0 and 4:4:4, including odd 4:4:4 tile origins), `irot`/`imir` display transforms, Exif/XMP metadata items, and `avis` pict-track image sequences with frame/playback scopes. Alpha auxiliary images/tracks, clean-aperture and layered/progressive items are named rejections | Item/sequence sidebar, Image (composite + tile decode), Macroblocks, DCT, EC, Playback, Overview metadata |
 
 ## Audio
 
@@ -50,7 +50,7 @@ visible with an honest capability chip instead of being guessed at.
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
 | **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
-| **AV1 video (profile 0, 8-bit 4:2:0)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, intra block copy, palette prediction, segmentation, quantization matrices, lossless/WHT, multi-tile/tile-group OBUs, super-resolution/scaled references, film grain, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Profiles 1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
+| **AV1 video (profiles 0/1, 8-bit 4:2:0/4:4:4)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, intra block copy, palette prediction, segmentation, quantization matrices, lossless/WHT, multi-tile/tile-group OBUs, super-resolution/scaled references, film grain, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Profile 1 is 4:4:4; 4:4:4 super-resolution/film grain, profile 2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
 
 ### Container codec matrix
 
@@ -60,13 +60,13 @@ visible with an honest capability chip instead of being guessed at.
 | H.264 / AVC | decoded | decoded |
 | VP8 | — | decoded |
 | VP9 (profile 0) | — | decoded |
-| AV1 (profile 0, 8-bit 4:2:0) | decoded | decoded |
+| AV1 (profiles 0/1, 8-bit 4:2:0/4:4:4) | decoded | decoded |
 | AAC-LC | decoded | decoded |
 | MP3 | decoded | decoded |
 | FLAC | decoded | decoded |
 | Opus | decoded | decoded |
 | Vorbis | — | decoded |
-| HEVC, AV1 profiles 1–2, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
+| HEVC, AV1 profile 2, VP9 profiles 1–3, MPEG-2/4 Visual | named unsupported | named unsupported |
 | ALAC, AMR | named unsupported | named unsupported |
 | PCM | — | named unsupported |
 | Other / unknown identifiers | named, never guessed | named, never guessed |
@@ -89,27 +89,36 @@ object type named. The important boundaries:
   frame's filterbank tail; PNS noise bands use a freshly seeded generator at
   a seek, and the UI marks such segments as approximate (PNS-free seeks are
   byte-exact with a sequential decode).
-- **AVIF:** color still image items and grids, 8-bit 4:2:0 only. The
-  container is item-based (never a fake movie track): `iloc` extents,
-  `dimg` tile order, `auxl`/`auxC` auxiliary types, `ipma` property
-  associations and `cdsc` metadata links are parsed as real steps. Each
-  still item decodes with fresh AV1 state and exactly one sequence header;
-  `ispe` is checked against the decoded post-superres dimensions. Grid
-  tiles compose in YUV with right/bottom cropping, and `irot`/`imir` are
-  display-only transforms over the coded picture. Alpha auxiliary images,
-  `avis` image sequences, `clap`, layered/progressive (`a1op`/`lsel`),
-  HDR/BT.2020, non-4:2:0 and high-bit-depth items are named rejections;
-  alpha-bearing files never silently show an opaque color image. ICC
-  profiles are reported but not color-managed.
-- **AV1:** profile 0, 8-bit 4:2:0. The decoder covers the tool set real
-  files use: all intra modes, delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ
-  restoration, single/compound references, skip mode, switchable
-  interpolation, compound and inter-intra masks, local/global warp, OBMC,
+- **AVIF:** color still image items and grids, 8-bit 4:2:0 and 4:4:4.
+  The container is item-based: `iloc` extents, `dimg` tile order,
+  `auxl`/`auxC` auxiliary types, `ipma` property associations and `cdsc`
+  metadata links are parsed as real steps. Each still item decodes with
+  fresh AV1 state and exactly one sequence header; `ispe` is checked
+  against the decoded post-superres dimensions. Grid tiles compose in YUV
+  with right/bottom cropping, including full-resolution-chroma 4:4:4
+  grids with odd tile origins, and `irot`/`imir` are display-only
+  transforms over the coded picture. `avis` image sequences are `pict`
+  tracks: frames open through the AV1 track walker, the sequence scope
+  replaces the container timeline, and the Playback tab decodes a manual
+  window with real tick-to-millisecond timing. An `auxv` alpha track is
+  linked to its color track through `tref/auxl` + `auxi` and rejected by
+  name, never silently dropped. Alpha still images, `clap`,
+  layered/progressive (`a1op`/`lsel`), HDR/BT.2020 and high-bit-depth
+  items are named rejections; alpha-bearing files never silently show an
+  opaque color image. ICC profiles are reported but not color-managed.
+- **AV1:** profile 0 (8-bit 4:2:0) and profile 1 (8-bit 4:4:4). The
+  decoder covers the tool set real files use: all intra modes,
+  delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration,
+  single/compound references, skip mode, switchable interpolation,
+  compound and inter-intra masks, local/global warp, OBMC,
   reference-frame MVs, global motion, TX_MODE_SELECT, sub-8×8 or
   rectangular partitions, intra block copy (current-frame DVs with
   the separate ndvc context), palette prediction, segmentation,
   quantization matrices, lossless/WHT, multi-tile and separate
-  tile-group OBUs, super-resolution/scaled references and film grain. A
+  tile-group OBUs, super-resolution/scaled references and film grain.
+  4:4:4 super-resolution and film grain are named rejections in this
+  increment; profile 2, scalability, monochrome and HDR/high-bit-depth
+  variants stay rejected by name. A
   sample decodes from the nearest keyframe through the target with
   reference slots and frame contexts; a sample may contain several coded
   frame OBUs and show-existing display events, and the last display event

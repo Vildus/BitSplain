@@ -67,8 +67,8 @@ const VIEW_TITLES: Record<View, string> = {
   prediction: 'What the blocks predict with zero residual — intra neighbours, current-frame copies, or motion-compensated references',
   residual: 'The luma prediction error (amber + / sky −), or the raw delta bytes',
   y: 'The luma reconstruction plane at full resolution',
-  cb: 'The Cb reconstruction plane — real half-resolution samples, nearest-upsampled for display',
-  cr: 'The Cr reconstruction plane — real half-resolution samples, nearest-upsampled for display',
+  cb: 'The Cb reconstruction plane at its real chroma resolution, nearest-upsampled for display',
+  cr: 'The Cr reconstruction plane at its real chroma resolution, nearest-upsampled for display',
 }
 const VIEWS: View[] = ['final', 'cdef', 'deblocked', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
 
@@ -81,6 +81,11 @@ const captionTitle = computed(() => {
     notes.push(`super-resolution ${f.header.frameWidth}→${f.header.upscaledWidth}`)
   }
   if (view.value === 'final' && f.header.filmGrainApply) notes.push('film grain applied')
+  if (view.value === 'cb' || view.value === 'cr') {
+    notes.push(f.color.subsamplingX === 0 && f.color.subsamplingY === 0
+      ? 'full-resolution chroma'
+      : 'half-resolution chroma')
+  }
   return notes.length ? `${base} · ${notes.join(' · ')}` : base
 })
 
@@ -154,13 +159,15 @@ async function openSample(index: number): Promise<void> {
 
 const displayLabel = computed(() => {
   const color = frame.value?.color
-  const matrix = color?.matrixCoefficients === 1
-    ? 'BT.709'
-    : color?.matrixCoefficients === 5 || color?.matrixCoefficients === 6
-      ? 'BT.601'
-      : 'BT.601 default'
+  const matrix = color?.matrixCoefficients === 0
+    ? 'RGB identity (G = Y, B = Cb, R = Cr)'
+    : color?.matrixCoefficients === 1
+      ? 'BT.709'
+      : color?.matrixCoefficients === 5 || color?.matrixCoefficients === 6
+        ? 'BT.601'
+        : 'BT.601 default'
   const range = color?.colorRange === 1 ? 'full' : 'studio'
-  return `${matrix} ${range}-range YUV → RGB`
+  return `${matrix} ${range}-range`
 })
 
 const info = computed(() => {
@@ -177,13 +184,19 @@ const info = computed(() => {
   }
 })
 
-function planeRgba(plane: Uint8Array, width: number, height: number, half: boolean): Uint8Array {
+function planeRgba(
+  plane: Uint8Array,
+  width: number,
+  height: number,
+  ssX: number,
+  ssY: number,
+): Uint8Array {
   const out = new Uint8Array(width * height * 4)
-  const stride = half ? (width + 1) >> 1 : width
+  const stride = (width + (1 << ssX) - 1) >> ssX
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const sx = half ? x >> 1 : x
-      const sy = half ? y >> 1 : y
+      const sx = x >> ssX
+      const sy = y >> ssY
       const value = plane[sy * stride + sx] ?? 0
       const o = (y * width + x) * 4
       out[o] = value
@@ -206,9 +219,9 @@ function stagePixels(f: Av1VideoSampleModel, v: View): Uint8Array {
   if (hit) return hit
   let out: Uint8Array
   if (v === 'final') out = av1DisplayPixels(f)
-  else if (v === 'y') out = planeRgba(f.ui?.preFilter.y ?? f.y, f.width, f.height, false)
-  else if (v === 'cb') out = planeRgba(f.ui?.preFilter.u ?? f.u, f.width, f.height, true)
-  else if (v === 'cr') out = planeRgba(f.ui?.preFilter.v ?? f.v, f.width, f.height, true)
+  else if (v === 'y') out = planeRgba(f.ui?.preFilter.y ?? f.y, f.width, f.height, 0, 0)
+  else if (v === 'cb') out = planeRgba(f.ui?.preFilter.u ?? f.u, f.width, f.height, f.color.subsamplingX, f.color.subsamplingY)
+  else if (v === 'cr') out = planeRgba(f.ui?.preFilter.v ?? f.v, f.width, f.height, f.color.subsamplingX, f.color.subsamplingY)
   else if (v === 'residual') out = new Uint8Array(f.width * f.height * 4)
   else {
     const planes = v === 'deblocked'
@@ -566,12 +579,14 @@ const hover = computed(() => {
             ? withDims(f.ui?.prediction)
             : { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
   const src = source ?? { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
-  const cw = (src.width + 1) >> 1
+  const ssX = f.color.subsamplingX
+  const ssY = f.color.subsamplingY
+  const cw = (src.width + (1 << ssX) - 1) >> ssX
   const sx = Math.min(coded.x, src.width - 1)
   const sy = Math.min(coded.y, src.height - 1)
   const yv = src.y[sy * src.width + sx]!
-  const cb = src.u[(sy >> 1) * cw + (sx >> 1)]!
-  const cr = src.v[(sy >> 1) * cw + (sx >> 1)]!
+  const cb = src.u[(sy >> ssY) * cw + (sx >> ssX)]!
+  const cr = src.v[(sy >> ssY) * cw + (sx >> ssX)]!
   const block = blockAt(coded.x, coded.y)
   const mode = block
     ? block.useIntrabc
