@@ -178,7 +178,7 @@ export function stepDescription(step: DecodeStep): string {
     case 'av1:partition':
       return `AV1 partition ${step.partition} at MI (${step.miRow},${step.miCol}) of bsize ${step.bsize} (context ${step.context})`
     case 'av1:block': {
-      const where = `MI (${step.miRow},${step.miCol}) bsize ${step.bsize}`
+      const where = `MI (${step.miRow},${step.miCol}) bsize ${step.bsize}, segment ${step.segmentId}`
       if (step.useIntrabc) {
         return `${where}: intra block copy, DV (${step.mv?.row ?? 0},${step.mv?.col ?? 0})${step.skip ? ', no residual' : ''}`
       }

@@ -4,6 +4,8 @@
  *  primary-reference mechanism restores the context. */
 import type { Av1FrameCdf } from './decoder-cdf'
 import type { Av1FrameKind } from './peek'
+import type { Av1SegmentationParams } from './frame-header'
+import type { Av1FilmGrainParams } from './film-grain-params'
 import type { Mv } from './mv-refs'
 
 export interface Av1ReferenceMvField {
@@ -15,8 +17,14 @@ export interface Av1ReferenceMvField {
 }
 
 export interface Av1ReferenceFrame {
+  /** Display/reference picture size (after superres upscale). */
   width: number
   height: number
+  /** Coded-frame MI dimensions at the time this reference was decoded.
+   *  libaom compares these (not the upscaled display size) when it
+   *  decides whether a saved motion field can be projected. */
+  miRows: number
+  miCols: number
   renderWidth: number
   renderHeight: number
   y: Uint8Array
@@ -32,6 +40,18 @@ export interface Av1ReferenceFrame {
   mvField: Av1ReferenceMvField | null
   /** Global-motion models signaled for this frame (8 refs × 6 params). */
   gmParams: number[][]
+  /** Segmentation state saved with the frame. The NEXT frame's
+   *  segmentation_update_data = 0 copies from its PRIMARY REFERENCE's
+   *  features (libaom's prev_frame), not from the previous frame in
+   *  decode order. */
+  segmentation: Av1SegmentationParams
+  /** Film-grain model saved with this frame for later inheritance. It is
+   *  display metadata; the stored picture itself is never grained. */
+  filmGrain: Av1FilmGrainParams
+  /** This frame's segment map, valid at segMapRows × segMapCols. */
+  segMap: Uint8Array | null
+  segMapRows: number
+  segMapCols: number
 }
 
 export interface Av1DecoderState {

@@ -6,9 +6,9 @@
  * the startup bundle.
  */
 import { MsbBitReader } from '../msb-bit-reader'
-import { AV1_OBU, walkAv1Obus } from './obu'
+import { AV1_OBU, walkAv1Obus, type Av1Obu } from './obu'
 import { findAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
-import { decodeAv1FrameWithState } from './frame-decoder'
+import { decodeAv1FrameWithState, type Av1TileGroupInput } from './frame-decoder'
 import { createAv1DecoderState } from './reference'
 import { buildAv1VideoSampleModel, offsetAv1SampleModel, type Av1VideoSampleModel } from './model'
 import type { Av1FrameKind } from './peek'
@@ -71,40 +71,93 @@ function showExistingSlotForObu(
   }
 }
 
+type Av1SampleEvent =
+  | { kind: 'sequence'; obu: Av1Obu }
+  | {
+      kind: 'frame'
+      /** Frame payload start: the OBU_FRAME payload, or the separate
+       *  frame-header OBU payload when tile groups are separate. */
+      start: number
+      end: number
+      /** Present for OBU_FRAME_HEADER + OBU_TILE_GROUP framing. */
+      tileGroups?: Av1TileGroupInput[]
+    }
+  | { kind: 'show'; slot: number; obu: Av1Obu }
+  | { kind: 'unsupported'; obu: Av1Obu }
+
+/** Walk a sample's picture structure. A normal OBU_FRAME carries its
+ *  own header and implicit tile group; a separate OBU_FRAME_HEADER is
+ *  paired with the OBU_TILE_GROUP payloads that follow it. The pairing
+ *  is flushed before any non-tile-group OBU so a temporal unit with
+ *  several coded frames keeps its decode order. */
+function samplePictureEvents(bytes: Uint8Array, sample: Av1SampleRef): Av1SampleEvent[] {
+  const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
+  const events: Av1SampleEvent[] = []
+  let pending: { header: Av1Obu; groups: Av1TileGroupInput[] } | null = null
+  const flush = (): void => {
+    if (!pending) return
+    if (pending.groups.length === 0) {
+      throw new Error('AV1 frame-header OBU has no following tile-group OBU (named rejection)')
+    }
+    events.push({
+      kind: 'frame',
+      start: pending.header.payloadStart,
+      end: pending.header.payloadEnd,
+      tileGroups: pending.groups,
+    })
+    pending = null
+  }
+  for (const obu of obus) {
+    if (obu.type === AV1_OBU.TILE_GROUP) {
+      if (!pending) {
+        throw new Error('AV1 tile-group OBU has no preceding frame-header OBU (named rejection)')
+      }
+      pending.groups.push({ start: obu.payloadStart, end: obu.payloadEnd })
+      continue
+    }
+    if (obu.type === AV1_OBU.FRAME_HEADER) {
+      flush()
+      const slot = showExistingSlotForObu(bytes, obu)
+      if (slot !== null) {
+        events.push({ kind: 'show', slot, obu })
+      } else {
+        pending = { header: obu, groups: [] }
+      }
+      continue
+    }
+    flush()
+    if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
+      events.push({ kind: 'sequence', obu })
+    } else if (obu.type === AV1_OBU.FRAME) {
+      events.push({ kind: 'frame', start: obu.payloadStart, end: obu.payloadEnd })
+    } else if (
+      obu.type === AV1_OBU.REDUNDANT_FRAME_HEADER ||
+      obu.type === AV1_OBU.TILE_LIST
+    ) {
+      events.push({ kind: 'unsupported', obu })
+    }
+  }
+  flush()
+  return events
+}
+
 function frameObuFor(bytes: Uint8Array, start: number, end: number) {
-  const obus = walkAv1Obus(bytes, start, end)
-  const frame = obus.find((obu) => obu.type === AV1_OBU.FRAME)
-  if (!frame) {
-    const frameHeader = obus.find((obu) => obu.type === AV1_OBU.FRAME_HEADER)
-    if (frameHeader) {
-      // show_existing_frame is the first bit of the frame header, and
-      // frame_to_show_map_idx follows immediately — no sequence state
-      // is needed to name the slot.
-      let showExistingSlot: number | null = null
-      try {
-        const reader = new MsbBitReader(
-          bytes,
-          frameHeader.payloadStart,
-          frameHeader.payloadEnd,
-          'AV1 frame header',
-        )
-        if (reader.readBit() === 1) showExistingSlot = reader.readBits(3)
-      } catch {
-        // A truncated header: fall through to the structural error.
-      }
-      if (showExistingSlot !== null) {
-        throw new Error(
-          `AV1 show_existing_frame displays reference slot ${showExistingSlot} ` +
-            '(a display event, not a coded picture); open it from the sample list (named rejection)',
-        )
-      }
+  const events = samplePictureEvents(bytes, { byteStart: start, size: end - start })
+  const frame = events.find((event) => event.kind === 'frame')
+  if (!frame || frame.kind !== 'frame') {
+    const show = events.find((event) => event.kind === 'show')
+    if (show && show.kind === 'show') {
       throw new Error(
-        'AV1 sample has a frame-header OBU but no OBU_FRAME (separate tile-group OBUs are not implemented yet)',
+        `AV1 show_existing_frame displays reference slot ${show.slot} ` +
+          '(a display event, not a coded picture); open it from the sample list (named rejection)',
       )
+    }
+    if (events.some((event) => event.kind === 'unsupported')) {
+      throw new Error('AV1 sample uses unsupported frame-header or tile-list OBUs (named rejection)')
     }
     throw new Error('AV1 sample has no OBU_FRAME or OBU_FRAME_HEADER (nothing to decode)')
   }
-  return { obus, frame }
+  return { frame }
 }
 
 /** Decode one sample that is self-contained (a keyframe or an
@@ -117,10 +170,14 @@ export function decodeAv1Sample(
   sequence: Av1SequenceHeader | null,
   sampleIndex: number,
 ): Av1VideoSampleModel {
-  const { obus, frame } = frameObuFor(bytes, start, end)
+  const { frame } = frameObuFor(bytes, start, end)
+  const obus = walkAv1Obus(bytes, start, end)
   const seq = sequenceForSample(bytes, start, end, sequence, obus)
   const initialState = createAv1DecoderState()
-  const decoded = decodeAv1FrameWithState(bytes, frame.payloadStart, frame.payloadEnd, seq, initialState, { captureUi: true })
+  const decoded = decodeAv1FrameWithState(bytes, frame.start, frame.end, seq, initialState, {
+    captureUi: true,
+    tileGroups: frame.tileGroups,
+  })
   if (decoded.frame.header.frameType !== 'key' && decoded.frame.header.frameType !== 'intra-only') {
     throw new Error(
       `AV1 frame type ${decoded.frame.header.frameType} needs the track's reference state; ` +
@@ -136,8 +193,8 @@ export function decodeAv1Sample(
     {
       bytes,
       decodeState: initialState,
-      payloadStart: frame.payloadStart,
-      payloadEnd: frame.payloadEnd,
+      payloadStart: frame.start,
+      payloadEnd: frame.end,
       sequence: seq,
     },
   )
@@ -334,36 +391,33 @@ function* av1RangeModels(
     const sample = samples[i]!
     const collect = i >= startIndex
     const events: Av1TemporalEvent[] = []
-    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
+    const pictureEvents = samplePictureEvents(bytes, sample)
     let decodedInSample = 0
     let frameOrdinalInSample = 0
     let sawShowExisting = false
     let sawUnsupportedPictureObu = false
-    for (const obu of obus) {
-      if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
-        const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
+    for (const event of pictureEvents) {
+      if (event.kind === 'sequence') {
+        const parsed = findAv1SequenceHeader(bytes, event.obu.headerStart, event.obu.payloadEnd)
         if (parsed) trackSequence = parsed.header
         continue
       }
-      if (obu.type === AV1_OBU.FRAME_HEADER) {
-        const slot = showExistingSlotForObu(bytes, obu)
-        if (slot !== null) {
-          sawShowExisting = true
-          if (collect) events.push({ kind: 'show', slot, obu, origin: refOrigins[slot] ?? null })
-        } else {
-          sawUnsupportedPictureObu = true
+      if (event.kind === 'show') {
+        sawShowExisting = true
+        if (collect) {
+          events.push({
+            kind: 'show',
+            slot: event.slot,
+            obu: event.obu,
+            origin: refOrigins[event.slot] ?? null,
+          })
         }
         continue
       }
-      if (
-        obu.type === AV1_OBU.TILE_GROUP ||
-        obu.type === AV1_OBU.REDUNDANT_FRAME_HEADER ||
-        obu.type === AV1_OBU.TILE_LIST
-      ) {
+      if (event.kind === 'unsupported') {
         sawUnsupportedPictureObu = true
         continue
       }
-      if (obu.type !== AV1_OBU.FRAME) continue
       if (!trackSequence) {
         throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
       }
@@ -371,11 +425,11 @@ function* av1RangeModels(
       const decodeState = state
       const decoded = decodeAv1FrameWithState(
         bytes,
-        obu.payloadStart,
-        obu.payloadEnd,
+        event.start,
+        event.end,
         trackSequence,
         state,
-        { captureUi: collect },
+        { captureUi: collect, tileGroups: event.tileGroups },
       )
       state = decoded.state
       const thisFrameOrdinal = frameOrdinalInSample++
@@ -392,9 +446,10 @@ function* av1RangeModels(
             {
               bytes,
               decodeState,
-              payloadStart: obu.payloadStart,
-              payloadEnd: obu.payloadEnd,
+              payloadStart: event.start,
+              payloadEnd: event.end,
               sequence: trackSequence,
+              tileGroups: event.tileGroups,
             },
           ),
           ordinal: thisFrameOrdinal,
@@ -409,8 +464,7 @@ function* av1RangeModels(
     }
     if (decodedInSample === 0 && !sawShowExisting && (collect || sawUnsupportedPictureObu)) {
       throw new Error(
-        `AV1 sample ${i} has no decodable OBU_FRAME or show_existing display event ` +
-          '(separate tile-group OBUs are not implemented yet)',
+        `AV1 sample ${i} has no decodable coded frame or show_existing display event (named rejection)`,
       )
     }
     yield { sampleIndex: i, events: collect ? events : null, done: i - start + 1, total }
@@ -528,15 +582,14 @@ async function decodeAv1FrameOrdinalAsync(
   for (let i = start; i <= targetIndex; i++) {
     if (isCancelled?.()) throw new Error('AV1 decode cancelled')
     const sample = samples[i]!
-    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
     let ordinalInSample = 0
-    for (const obu of obus) {
-      if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
-        const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
+    for (const event of samplePictureEvents(bytes, sample)) {
+      if (event.kind === 'sequence') {
+        const parsed = findAv1SequenceHeader(bytes, event.obu.headerStart, event.obu.payloadEnd)
         if (parsed) trackSequence = parsed.header
         continue
       }
-      if (obu.type !== AV1_OBU.FRAME) continue
+      if (event.kind !== 'frame') continue
       if (!trackSequence) {
         throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
       }
@@ -545,11 +598,11 @@ async function decodeAv1FrameOrdinalAsync(
       const decodeState = state
       const decoded = decodeAv1FrameWithState(
         bytes,
-        obu.payloadStart,
-        obu.payloadEnd,
+        event.start,
+        event.end,
         trackSequence,
         state,
-        { captureUi: wanted },
+        { captureUi: wanted, tileGroups: event.tileGroups },
       )
       state = decoded.state
       if (wanted) {
@@ -562,9 +615,10 @@ async function decodeAv1FrameOrdinalAsync(
           {
             bytes,
             decodeState,
-            payloadStart: obu.payloadStart,
-            payloadEnd: obu.payloadEnd,
+            payloadStart: event.start,
+            payloadEnd: event.end,
             sequence: trackSequence,
+            tileGroups: event.tileGroups,
           },
         )
       }
@@ -609,15 +663,14 @@ export function decodeAv1TrackSample(
   let trackSequence = sequence
   for (let i = start; i <= targetIndex; i++) {
     const sample = samples[i]!
-    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
     let ordinalInSample = 0
-    for (const obu of obus) {
-      if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
-        const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
+    for (const event of samplePictureEvents(bytes, sample)) {
+      if (event.kind === 'sequence') {
+        const parsed = findAv1SequenceHeader(bytes, event.obu.headerStart, event.obu.payloadEnd)
         if (parsed) trackSequence = parsed.header
         continue
       }
-      if (obu.type !== AV1_OBU.FRAME) continue
+      if (event.kind !== 'frame') continue
       if (!trackSequence) {
         throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
       }
@@ -626,11 +679,11 @@ export function decodeAv1TrackSample(
       const decodeState = state
       const decoded = decodeAv1FrameWithState(
         bytes,
-        obu.payloadStart,
-        obu.payloadEnd,
+        event.start,
+        event.end,
         trackSequence,
         state,
-        { captureUi: wanted },
+        { captureUi: wanted, tileGroups: event.tileGroups },
       )
       state = decoded.state
       if (wanted) {
@@ -643,9 +696,10 @@ export function decodeAv1TrackSample(
           {
             bytes,
             decodeState,
-            payloadStart: obu.payloadStart,
-            payloadEnd: obu.payloadEnd,
+            payloadStart: event.start,
+            payloadEnd: event.end,
             sequence: trackSequence,
+            tileGroups: event.tileGroups,
           },
         )
       }

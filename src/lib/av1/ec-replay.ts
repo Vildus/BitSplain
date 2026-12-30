@@ -41,6 +41,7 @@ export function traceAv1BlockSymbols(
         // as the requested symbol range is traced.
         captureUi: true,
         syntaxOnly: true,
+        tileGroups: model.tileGroups,
         traceSymbols: {
           blockIndex,
           fromStep: fromStep - base,

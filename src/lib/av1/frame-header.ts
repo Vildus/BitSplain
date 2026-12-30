@@ -14,6 +14,7 @@ import type { DecodeStep } from '../steps'
 import { MsbBitReader } from '../msb-bit-reader'
 import type { Av1FrameKind } from './peek'
 import type { Av1SequenceHeader } from './sequence-header'
+import { defaultAv1FilmGrainParams, readAv1FilmGrainParams, type Av1FilmGrainParams, type Av1FilmGrainReference } from './film-grain-params'
 
 export interface Av1TileInfo {
   tileCols: number
@@ -102,9 +103,14 @@ export interface Av1FrameHeader {
   isFilterSwitchable: boolean
   isMotionModeSwitchable: boolean
   useRefFrameMvs: boolean
+  /** Coded (post-superres-downscale) luma width. */
   frameWidth: number
   frameHeight: number
+  /** Width after the normative superres upscale (equal to frameWidth when
+   *  superres is off). */
   upscaledWidth: number
+  /** Superres denominator in 1/8 units; 8 means no scaling. */
+  superresDenominator: number
   renderWidth: number
   renderHeight: number
   allowIntrabc: boolean
@@ -135,7 +141,10 @@ export interface Av1FrameHeader {
   reducedTxSet: boolean
   gmType: number[]
   gmParams: number[][]
+  /** True when the frame header asks for film-grain synthesis. */
   filmGrainApply: boolean
+  /** Full grain model for this frame (display only, never a reference). */
+  filmGrain: Av1FilmGrainParams
   /** Bit position just past the uncompressed header (before alignment). */
   headerEndBit: number
   /** Byte-aligned header length from the frame payload start. */
@@ -534,6 +543,7 @@ function readSegmentationParams(
   reader: MsbBitReader,
   primaryRefFrame: number,
   add: (name: string, value: number | string, from: number, to: number, description: string) => void,
+  previous: Av1SegmentationParams | null | undefined,
 ): Av1SegmentationParams {
   let from = reader.position
   const enabled = reader.readBit() === 1
@@ -592,6 +602,14 @@ function readSegmentationParams(
           }
         }
       }
+    } else if (previous) {
+      // libaom's segfeatures_copy(&cm->seg, &cm->prev_frame->seg).
+      for (let i = 0; i < MAX_SEGMENTS; i++) {
+        for (let j = 0; j < SEG_LVL_MAX; j++) {
+          featureEnabled[i]![j] = previous.featureEnabled[i]?.[j] ?? false
+          featureData[i]![j] = previous.featureData[i]?.[j] ?? 0
+        }
+      }
     }
   }
   let segIdPreSkip = false
@@ -618,7 +636,7 @@ function readLoopFilterParams(
   let sharpness = 0
   let deltaEnabled = false
   let deltaUpdate = false
-  const refDeltas = [1, 0, 0, 0, 0, -1, -1, -1]
+  const refDeltas = [1, 0, 0, 0, -1, 0, -1, -1]
   const modeDeltas = [0, 0]
   if (codedLossless || allowIntrabc) {
     return { level, sharpness, deltaEnabled, deltaUpdate, refDeltas, modeDeltas }
@@ -916,15 +934,59 @@ function readGlobalMotionParams(
 export interface Av1FrameHeaderOptions {
   /** Reference state for frame_size_with_refs, short-signaled reference
    *  indices and skip-mode derivation (inter only). */
-  refFrames?: {
+  refFrames?: ({
     width: number
     height: number
     renderWidth: number
     renderHeight: number
     orderHint?: number
-  }[]
+  } & Av1FilmGrainReference)[]
   /** Previous global-motion params for inter global motion. */
   prevGmParams?: number[][]
+  /** The previous decoded frame's segmentation state. When the current
+   *  header says segmentation_update_data = 0, libaom copies these
+   *  features (and derives seg_id_pre_skip / last_active_segid from the
+   *  copied set) rather than reading a new feature matrix. */
+  previousSegmentation?: Av1SegmentationParams | null
+}
+
+const SUPERRES_SCALE_BITS = 3
+const SUPERRES_SCALE_DENOMINATOR_MIN = 9
+
+/** libaom's setup_superres: read use_superres and, when present, the
+ *  denominator, then reduce only the coded width. The upscaled width is
+ *  the pre-reduction frame width. */
+function readSuperres(
+  reader: MsbBitReader,
+  seq: Av1SequenceHeader,
+  upscaledWidth: number,
+  add: (name: string, value: number | string, from: number, to: number, description: string) => void,
+): { frameWidth: number; denominator: number } {
+  if (!seq.enableSuperres) return { frameWidth: upscaledWidth, denominator: 8 }
+  const useSuperres = flagWith(reader, add, 'use_superres', 'super-resolution applied')
+  if (!useSuperres) return { frameWidth: upscaledWidth, denominator: 8 }
+  const from = reader.position
+  const denominator = reader.readBits(SUPERRES_SCALE_BITS) + SUPERRES_SCALE_DENOMINATOR_MIN
+  add('superres_denominator', denominator, from, reader.position,
+    `super-resolution denominator ${denominator}/8`)
+  const minDim = Math.min(16, upscaledWidth)
+  const scaled = Math.max(
+    minDim,
+    Math.floor((upscaledWidth * 8 + Math.floor(denominator / 2)) / denominator),
+  )
+  return { frameWidth: scaled, denominator }
+}
+
+function flagWith(
+  reader: MsbBitReader,
+  add: (name: string, value: number | string, from: number, to: number, description: string) => void,
+  name: string,
+  description: string,
+): boolean {
+  const from = reader.position
+  const value = reader.readBit() === 1
+  add(name, value ? 1 : 0, from, reader.position, description)
+  return value
 }
 
 export function parseAv1FrameHeader(
@@ -987,6 +1049,7 @@ export function parseAv1FrameHeader(
   let frameWidth = seq.maxFrameWidth
   let frameHeight = seq.maxFrameHeight
   let upscaledWidth = frameWidth
+  let superresDenominator = 8
   let renderWidth = frameWidth
   let renderHeight = frameHeight
   let allowWarpedMotion = false
@@ -995,6 +1058,7 @@ export function parseAv1FrameHeader(
   let txMode = 1
   let reducedTxSet = false
   let filmGrainApply = false
+  let filmGrain: Av1FilmGrainParams = defaultAv1FilmGrainParams()
 
   if (seq.reducedStillPictureHeader) {
     showExistingFrame = false
@@ -1042,6 +1106,7 @@ export function parseAv1FrameHeader(
         frameWidth: seq.maxFrameWidth,
         frameHeight: seq.maxFrameHeight,
         upscaledWidth: seq.maxFrameWidth,
+        superresDenominator: 8,
         renderWidth: seq.maxFrameWidth,
         renderHeight: seq.maxFrameHeight,
         allowIntrabc: false,
@@ -1062,7 +1127,7 @@ export function parseAv1FrameHeader(
         codedLossless: false,
         allLossless: false,
         losslessSegments: [],
-        loopFilter: { level: [0, 0, 0, 0], sharpness: 0, deltaEnabled: false, deltaUpdate: false, refDeltas: [1, 0, 0, 0, 0, -1, -1, -1], modeDeltas: [0, 0] },
+        loopFilter: { level: [0, 0, 0, 0], sharpness: 0, deltaEnabled: false, deltaUpdate: false, refDeltas: [1, 0, 0, 0, -1, 0, -1, -1], modeDeltas: [0, 0] },
         cdef: { damping: 3, bits: 0, yPriStrength: [0], ySecStrength: [0], uvPriStrength: [0], uvSecStrength: [0] },
         restoration: { type: [0, 0, 0], usesLr: false, usesChromaLr: false, unitShift: 0, uvShift: 0, unitSize: [0, 0, 0] },
         txMode: 1,
@@ -1076,6 +1141,7 @@ export function parseAv1FrameHeader(
         gmType: Array(8).fill(0),
         gmParams: Array.from({ length: 8 }, () => [0, 0, 1 << 16, 0, 0, 1 << 16]),
         filmGrainApply: false,
+        filmGrain: defaultAv1FilmGrainParams(),
         headerEndBit: reader.position,
         headerBytes: Math.ceil((reader.position - startBit) / 8),
       }
@@ -1208,8 +1274,12 @@ export function parseAv1FrameHeader(
           const ref = options.refFrames?.[refFrameIdx[i]!]
           if (!ref) throw new Error('AV1 frame size references an unavailable reference frame')
           upscaledWidth = ref.width
-          frameWidth = upscaledWidth
           frameHeight = ref.height
+          {
+            const superres = readSuperres(reader, seq, upscaledWidth, add)
+            frameWidth = superres.frameWidth
+            superresDenominator = superres.denominator
+          }
           renderWidth = ref.renderWidth
           renderHeight = ref.renderHeight
           foundRef = true
@@ -1220,6 +1290,11 @@ export function parseAv1FrameHeader(
         frameWidth = read('frame_width_minus_1', seq.frameWidthBits, (v) => `frame width ${v + 1}`) + 1
         frameHeight = read('frame_height_minus_1', seq.frameHeightBits, (v) => `frame height ${v + 1}`) + 1
         upscaledWidth = frameWidth
+        {
+          const superres = readSuperres(reader, seq, upscaledWidth, add)
+          frameWidth = superres.frameWidth
+          superresDenominator = superres.denominator
+        }
         const renderDifferent = flag('render_and_frame_size_different', (v) =>
           v ? 'render size differs from frame size' : 'render size equals frame size')
         if (renderDifferent) {
@@ -1238,6 +1313,11 @@ export function parseAv1FrameHeader(
         ? read('frame_height_minus_1', seq.frameHeightBits, (v) => `frame height ${v + 1}`) + 1
         : seq.maxFrameHeight
       upscaledWidth = frameWidth
+      {
+        const superres = readSuperres(reader, seq, upscaledWidth, add)
+        frameWidth = superres.frameWidth
+        superresDenominator = superres.denominator
+      }
       const renderDifferent = flag('render_and_frame_size_different', (v) =>
         v ? 'render size differs from frame size' : 'render size equals frame size')
       if (renderDifferent) {
@@ -1272,6 +1352,11 @@ export function parseAv1FrameHeader(
       ? read('frame_height_minus_1', seq.frameHeightBits, (v) => `frame height ${v + 1}`) + 1
       : seq.maxFrameHeight
     upscaledWidth = frameWidth
+    {
+      const superres = readSuperres(reader, seq, upscaledWidth, add)
+      frameWidth = superres.frameWidth
+      superresDenominator = superres.denominator
+    }
     const renderDifferent = flag('render_and_frame_size_different', (v) =>
       v ? 'render size differs from frame size' : 'render size equals frame size')
     if (renderDifferent) {
@@ -1296,7 +1381,7 @@ export function parseAv1FrameHeader(
   // CDF initialization/loading is state, not bits.
   const tileInfo = readTileInfo(reader, seq, frameWidth, frameHeight, add)
   const quant = readQuantizationParams(reader, seq, add)
-  const segmentation = readSegmentationParams(reader, primaryRefFrame, add)
+  const segmentation = readSegmentationParams(reader, primaryRefFrame, add, options.previousSegmentation)
 
   let deltaQPresent = false
   let deltaQRes = 0
@@ -1321,7 +1406,12 @@ export function parseAv1FrameHeader(
 
   const losslessSegments = Array(MAX_SEGMENTS).fill(false)
   for (let i = 0; i < MAX_SEGMENTS; i++) {
-    const qindex = quant.baseQIdx // get_qindex(1, i) with no segment delta is base_q_idx
+    // libaom's av1_get_qindex: the segment ALT_Q feature shifts the
+    // base index and clamps to [0, 255].
+    const altQ = segmentation.featureEnabled[i]?.[0]
+      ? segmentation.featureData[i]?.[0] ?? 0
+      : 0
+    const qindex = Math.max(0, Math.min(255, quant.baseQIdx + altQ))
     losslessSegments[i] =
       qindex === 0 &&
       quant.deltaQYDc === 0 &&
@@ -1380,12 +1470,11 @@ export function parseAv1FrameHeader(
     add,
   )
 
-  if (seq.filmGrainParamsPresent && (showFrame || showableFrame)) {
-    filmGrainApply = flag('apply_grain', (v) => (v ? 'film grain synthesis applies' : 'film grain disabled for this frame'))
-    if (filmGrainApply) {
-      throw new Error('AV1 film grain synthesis is not implemented yet (named rejection)')
-    }
-  }
+  filmGrain = readAv1FilmGrainParams(
+    reader, seq, frameType, showFrame, showableFrame, refFrameIdx,
+    options.refFrames ?? [], add,
+  )
+  filmGrainApply = filmGrain.applyGrain
 
   const headerEndBit = reader.position
   const headerBytes = Math.ceil((headerEndBit - startBit) / 8)
@@ -1417,6 +1506,7 @@ export function parseAv1FrameHeader(
       frameWidth,
       frameHeight,
       upscaledWidth,
+      superresDenominator,
       renderWidth,
       renderHeight,
       allowIntrabc,
@@ -1446,6 +1536,7 @@ export function parseAv1FrameHeader(
       gmType,
       gmParams,
       filmGrainApply,
+      filmGrain,
       headerEndBit,
       headerBytes,
     },

@@ -145,9 +145,10 @@ function projectMotionField(
   const start = refForType(header, state, startType)
   if (!start) return false
   if (start.frameType === 'key' || start.frameType === 'intra-only') return false
-  const startMiRows = 2 * ((start.height + 7) >> 3)
-  const startMiCols = 2 * ((start.width + 7) >> 3)
-  if (startMiRows !== miRows || startMiCols !== miCols) return false
+  // libaom compares the reference's CODED mi dimensions, saved when it
+  // was decoded, against the current frame's. Superres changes the
+  // display width but not that geometry.
+  if (start.miRows !== miRows || start.miCols !== miCols) return false
   const field = start.mvField
   if (!field) return false
 

@@ -56,12 +56,22 @@ function constrain(diff: number, threshold: number, damping: number): number {
   return diff < 0 ? -Math.max(0, magnitude) : Math.max(0, magnitude)
 }
 
+function planeProcessWidth(plane: Av1Plane): number {
+  return plane.alignedWidth ?? plane.width
+}
+
+function planeProcessHeight(plane: Av1Plane): number {
+  return plane.alignedHeight ?? plane.height
+}
+
 function padPlane(plane: Av1Plane): { data: Uint16Array; stride: number } {
-  const stride = plane.width + BORDER * 2
-  const data = new Uint16Array(stride * (plane.height + BORDER * 2))
+  const width = planeProcessWidth(plane)
+  const height = planeProcessHeight(plane)
+  const stride = width + BORDER * 2
+  const data = new Uint16Array(stride * (height + BORDER * 2))
   data.fill(CDEF_VERY_LARGE)
-  for (let y = 0; y < plane.height; y++) {
-    for (let x = 0; x < plane.width; x++) {
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       data[(y + BORDER) * stride + x + BORDER] = plane.data[y * plane.stride + x]!
     }
   }
@@ -206,24 +216,36 @@ export function applyAv1Cdef(frame: CdefFrame): void {
     uvStrengths.some((v) => v !== 0) || uvSec.some((v) => v !== 0)
   if (!anyStrength) return
 
+  // libaom runs CDEF over the MI-aligned frame, including the samples
+  // beyond the visible crop: superres upscaling reads those aligned
+  // right/bottom samples after CDEF. The crop is applied only when the
+  // final picture is assembled.
+  const yW = planeProcessWidth(frame.y)
+  const yH = planeProcessHeight(frame.y)
+  const uW = planeProcessWidth(frame.u)
+  const uH = planeProcessHeight(frame.u)
+  const vW = planeProcessWidth(frame.v)
+  const vH = planeProcessHeight(frame.v)
   const yPad = padPlane(frame.y)
   const uPad = padPlane(frame.u)
   const vPad = padPlane(frame.v)
-  const yOut = new Uint8Array(frame.y.width * frame.y.height)
-  const uOut = new Uint8Array(frame.u.width * frame.u.height)
-  const vOut = new Uint8Array(frame.v.width * frame.v.height)
+  const yOut = new Uint8Array(yW * yH)
+  const uOut = new Uint8Array(uW * uH)
+  const vOut = new Uint8Array(vW * vH)
   // The planes are tightly packed in the model only after cropping, so
   // copy with the source stride explicitly.
-  for (let y = 0; y < frame.y.height; y++) {
-    yOut.set(frame.y.data.subarray(y * frame.y.stride, y * frame.y.stride + frame.y.width), y * frame.y.width)
+  for (let y = 0; y < yH; y++) {
+    yOut.set(frame.y.data.subarray(y * frame.y.stride, y * frame.y.stride + yW), y * yW)
   }
-  for (let y = 0; y < frame.u.height; y++) {
-    uOut.set(frame.u.data.subarray(y * frame.u.stride, y * frame.u.stride + frame.u.width), y * frame.u.width)
-    vOut.set(frame.v.data.subarray(y * frame.v.stride, y * frame.v.stride + frame.v.width), y * frame.v.width)
+  for (let y = 0; y < uH; y++) {
+    uOut.set(frame.u.data.subarray(y * frame.u.stride, y * frame.u.stride + uW), y * uW)
+  }
+  for (let y = 0; y < vH; y++) {
+    vOut.set(frame.v.data.subarray(y * frame.v.stride, y * frame.v.stride + vW), y * vW)
   }
 
-  const cellsX = Math.ceil(frame.y.width / 8)
-  const cellsY = Math.ceil(frame.y.height / 8)
+  const cellsX = Math.ceil(yW / 8)
+  const cellsY = Math.ceil(yH / 8)
   for (let by = 0; by < cellsY; by++) {
     for (let bx = 0; bx < cellsX; bx++) {
       const unitKey = `${Math.floor(bx / 8) * 8},${Math.floor(by / 8) * 8}`
@@ -245,9 +267,9 @@ export function applyAv1Cdef(frame: CdefFrame): void {
       const secY = ySec[strengthIndex] ?? 0
       const adjusted = adjustStrength(priY, variance)
       if (adjusted !== 0 || secY !== 0) {
-        const width = Math.min(8, frame.y.width - bx * 8)
-        const height = Math.min(8, frame.y.height - by * 8)
-        filterBlock(yOut, frame.y.width, yPad.data, yPad.stride, bx * 8, by * 8, width, height, {
+        const width = Math.min(8, yW - bx * 8)
+        const height = Math.min(8, yH - by * 8)
+        filterBlock(yOut, yW, yPad.data, yPad.stride, bx * 8, by * 8, width, height, {
           primary: adjusted,
           secondary: secY,
           dir: priY !== 0 ? dir : 0,
@@ -257,8 +279,8 @@ export function applyAv1Cdef(frame: CdefFrame): void {
       const priUv = uvStrengths[strengthIndex] ?? 0
       const secUv = uvSec[strengthIndex] ?? 0
       if (priUv !== 0 || secUv !== 0) {
-        const width = Math.min(4, frame.u.width - bx * 4)
-        const height = Math.min(4, frame.u.height - by * 4)
+        const width = Math.min(4, uW - bx * 4)
+        const height = Math.min(4, uH - by * 4)
         const params = {
           primary: priUv,
           secondary: secUv,
@@ -266,18 +288,20 @@ export function applyAv1Cdef(frame: CdefFrame): void {
           damping: cdef.damping - 1,
         }
         if (width > 0 && height > 0) {
-          filterBlock(uOut, frame.u.width, uPad.data, uPad.stride, bx * 4, by * 4, width, height, params)
-          filterBlock(vOut, frame.v.width, vPad.data, vPad.stride, bx * 4, by * 4, width, height, params)
+          filterBlock(uOut, uW, uPad.data, uPad.stride, bx * 4, by * 4, width, height, params)
+          filterBlock(vOut, vW, vPad.data, vPad.stride, bx * 4, by * 4, width, height, params)
         }
       }
     }
   }
 
-  for (let y = 0; y < frame.y.height; y++) {
-    frame.y.data.set(yOut.subarray(y * frame.y.width, (y + 1) * frame.y.width), y * frame.y.stride)
+  for (let y = 0; y < yH; y++) {
+    frame.y.data.set(yOut.subarray(y * yW, (y + 1) * yW), y * frame.y.stride)
   }
-  for (let y = 0; y < frame.u.height; y++) {
-    frame.u.data.set(uOut.subarray(y * frame.u.width, (y + 1) * frame.u.width), y * frame.u.stride)
-    frame.v.data.set(vOut.subarray(y * frame.v.width, (y + 1) * frame.v.width), y * frame.v.stride)
+  for (let y = 0; y < uH; y++) {
+    frame.u.data.set(uOut.subarray(y * uW, (y + 1) * uW), y * frame.u.stride)
+  }
+  for (let y = 0; y < vH; y++) {
+    frame.v.data.set(vOut.subarray(y * vW, (y + 1) * vW), y * frame.v.stride)
   }
 }

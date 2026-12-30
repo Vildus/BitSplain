@@ -40,8 +40,22 @@ export interface Av1Plane {
   width: number
   height: number
   stride: number
-  /** Reconstructed-sample mask, one byte per logical pixel. */
+  /** Reconstructed-sample mask, one byte per aligned pixel. */
   decoded: Uint8Array
+  /** MI-aligned reconstruction dimensions. libaom's frame buffers are
+   *  aligned to 8 pixels and intra prediction reads the aligned edge,
+   *  even when those samples are outside the visible crop. Optional for
+   *  standalone tests; the frame decoder always supplies them. */
+  alignedWidth?: number
+  alignedHeight?: number
+}
+
+function decodedWidth(plane: Av1Plane): number {
+  return plane.alignedWidth ?? plane.width
+}
+
+function decodedHeight(plane: Av1Plane): number {
+  return plane.alignedHeight ?? plane.height
 }
 
 const clip8 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v)
@@ -62,42 +76,58 @@ function dyForAngle(angle: number): number {
 }
 
 function readPx(plane: Av1Plane, x: number, y: number): number {
-  if (x < 0 || y < 0 || x >= plane.width || y >= plane.height) return 0
+  if (x < 0 || y < 0 || x >= decodedWidth(plane) || y >= decodedHeight(plane)) return 0
   return plane.data[y * plane.stride + x]!
 }
 
 function decodedRun(plane: Av1Plane, x: number, y: number, length: number): boolean {
   if (length <= 0) return true
-  if (x < 0 || y < 0 || x >= plane.width || y >= plane.height) return false
-  const end = Math.min(plane.width, x + length)
+  const width = decodedWidth(plane)
+  if (x < 0 || y < 0 || x >= width || y >= decodedHeight(plane)) return false
+  const end = Math.min(width, x + length)
   for (let at = x; at < end; at++) {
-    if (!plane.decoded[y * plane.width + at]) return false
+    if (!plane.decoded[y * width + at]) return false
   }
   return end === x + length
 }
 
 function decodedRunVertical(plane: Av1Plane, x: number, y: number, length: number): boolean {
   if (length <= 0) return true
-  if (x < 0 || y < 0 || x >= plane.width || y >= plane.height) return false
-  const end = Math.min(plane.height, y + length)
+  const width = decodedWidth(plane)
+  const height = decodedHeight(plane)
+  if (x < 0 || y < 0 || x >= width || y >= height) return false
+  const end = Math.min(height, y + length)
   for (let at = y; at < end; at++) {
-    if (!plane.decoded[at * plane.width + x]) return false
+    if (!plane.decoded[at * width + x]) return false
   }
   return end === y + length
 }
 
 /** The top row and left column used by the non-directional predictors. */
+export interface Av1IntraBounds {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+function planeBounds(plane: Av1Plane, bounds?: Av1IntraBounds): Av1IntraBounds {
+  return bounds ?? { x0: 0, y0: 0, x1: plane.width, y1: plane.height }
+}
+
 function nonDirectionalEdges(
   plane: Av1Plane,
   txX: number,
   txY: number,
   w: number,
   h: number,
+  bounds?: Av1IntraBounds,
 ): { above: number[]; left: number[]; topLeft: number; hasTop: boolean; hasLeft: boolean } {
-  const hasTop = txY > 0
-  const hasLeft = txX > 0
-  const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
-  const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
+  const b = planeBounds(plane, bounds)
+  const hasTop = txY > b.y0
+  const hasLeft = txX > b.x0
+  const nTop = hasTop ? Math.max(0, Math.min(w, b.x1 - txX)) : 0
+  const nLeft = hasLeft ? Math.max(0, Math.min(h, b.y1 - txY)) : 0
   const above = new Array<number>(w).fill(127)
   const left = new Array<number>(h).fill(129)
   if (hasTop && nTop > 0) {
@@ -136,12 +166,14 @@ function predictNonDirectional(
   txY: number,
   txSize: number,
   mode: number,
+  bounds?: Av1IntraBounds,
 ): void {
   const w = av1TxSizeWide[txSize]!
   const h = av1TxSizeHigh[txSize]!
-  const { above, left, topLeft, hasTop, hasLeft } = nonDirectionalEdges(plane, txX, txY, w, h)
-  const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
-  const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
+  const b = planeBounds(plane, bounds)
+  const { above, left, topLeft, hasTop, hasLeft } = nonDirectionalEdges(plane, txX, txY, w, h, bounds)
+  const nTop = hasTop ? Math.max(0, Math.min(w, b.x1 - txX)) : 0
+  const nLeft = hasLeft ? Math.max(0, Math.min(h, b.y1 - txY)) : 0
   let dc = 128
   if (hasLeft && hasTop && nLeft > 0 && nTop > 0) {
     let sum = 0
@@ -289,11 +321,13 @@ function filterIntraEdges(
   txY: number,
   w: number,
   h: number,
+  bounds?: Av1IntraBounds,
 ): { above: (i: number) => number; left: (i: number) => number; setAbove: (i: number, v: number) => void; setLeft: (i: number, v: number) => void } {
-  const hasTop = txY > 0
-  const hasLeft = txX > 0
-  const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
-  const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
+  const b = planeBounds(plane, bounds)
+  const hasTop = txY > b.y0
+  const hasLeft = txX > b.x0
+  const nTop = hasTop ? Math.max(0, Math.min(w, b.x1 - txX)) : 0
+  const nLeft = hasLeft ? Math.max(0, Math.min(h, b.y1 - txY)) : 0
   const above = new Array<number>(w + 2).fill(127)
   const left = new Array<number>(h + 2).fill(129)
   const A = (i: number): number => above[i + 1]!
@@ -335,10 +369,11 @@ export function predictAv1FilterIntra(
   txY: number,
   txSize: number,
   mode: number,
+  bounds?: Av1IntraBounds,
 ): void {
   const w = av1TxSizeWide[txSize]!
   const h = av1TxSizeHigh[txSize]!
-  const { above, left } = filterIntraEdges(plane, txX, txY, w, h)
+  const { above, left } = filterIntraEdges(plane, txX, txY, w, h, bounds)
   const buffer = new Uint8Array((h + 2) * (w + 2))
   const at = (r: number, c: number): number => buffer[r * (w + 2) + c]!
   const set = (r: number, c: number, v: number): void => { buffer[r * (w + 2) + c] = v }
@@ -379,21 +414,29 @@ function predictDirectional(
   mode: number,
   angleDelta: number,
   edge: Av1IntraEdgeOptions,
+  bounds?: Av1IntraBounds,
 ): void {
   const w = av1TxSizeWide[txSize]!
   const h = av1TxSizeHigh[txSize]!
   const angle = MODE_TO_ANGLE[mode]! + angleDelta
   if (angle === 90 || angle === 180) {
-    predictNonDirectional(plane, out, txX, txY, txSize, angle === 90 ? AV1_INTRA_MODE.V : AV1_INTRA_MODE.H)
+    // Keep the reconstruction bounds: a pure vertical/horizontal mode
+    // still reads the aligned edge, not just the visible crop.
+    predictNonDirectional(
+      plane, out, txX, txY, txSize,
+      angle === 90 ? AV1_INTRA_MODE.V : AV1_INTRA_MODE.H,
+      bounds,
+    )
     return
   }
   const needAbove = angle < 180
   const needLeft = angle > 90
   const needTopRight = angle < 90
   const needBottomLeft = angle > 180
-  const { hasTop, hasLeft } = nonDirectionalEdges(plane, txX, txY, w, h)
-  const nTop = hasTop ? Math.min(w, plane.width - txX) : 0
-  const nLeft = hasLeft ? Math.min(h, plane.height - txY) : 0
+  const b = planeBounds(plane, bounds)
+  const { hasTop, hasLeft } = nonDirectionalEdges(plane, txX, txY, w, h, bounds)
+  const nTop = hasTop ? Math.max(0, Math.min(w, b.x1 - txX)) : 0
+  const nLeft = hasLeft ? Math.max(0, Math.min(h, b.y1 - txY)) : 0
   const OFF = 8
   const size = 2 * (w + h + OFF) + 16
   const above = new Array<number>(size).fill(127)
@@ -405,7 +448,7 @@ function predictDirectional(
 
   let topRightCount = -1
   if (needTopRight) {
-    const available = Math.min(w, plane.width - (txX + w))
+    const available = Math.max(0, Math.min(w, b.x1 - (txX + w)))
     topRightCount = 0
     if (hasTop && available > 0 && decodedRun(plane, txX + w, txY - 1, available)) {
       topRightCount = available
@@ -413,7 +456,7 @@ function predictDirectional(
   }
   let bottomLeftCount = -1
   if (needBottomLeft) {
-    const available = Math.min(h, plane.height - (txY + h))
+    const available = Math.max(0, Math.min(h, b.y1 - (txY + h)))
     bottomLeftCount = 0
     if (hasLeft && available > 0 && decodedRunVertical(plane, txX - 1, txY + h, available)) {
       bottomLeftCount = available
@@ -559,14 +602,15 @@ export function predictAv1Intra(
   mode: number,
   angleDelta: number,
   edge: Av1IntraEdgeOptions = { enabled: false, type: 0 },
+  bounds?: Av1IntraBounds,
 ): void {
   // V_PRED and H_PRED become directional as soon as an angle delta
   // moves them off 90/180 degrees (libaom's av1_is_directional_mode
   // covers V..D67, not just the diagonal modes).
   if (mode >= AV1_INTRA_MODE.V && mode <= AV1_INTRA_MODE.D67) {
-    predictDirectional(plane, out, txX, txY, txSize, mode, angleDelta, edge)
+    predictDirectional(plane, out, txX, txY, txSize, mode, angleDelta, edge, bounds)
   } else {
-    predictNonDirectional(plane, out, txX, txY, txSize, mode)
+    predictNonDirectional(plane, out, txX, txY, txSize, mode, bounds)
   }
 }
 
@@ -578,10 +622,11 @@ export function markAv1Decoded(
   w: number,
   h: number,
 ): void {
-  const xEnd = Math.min(plane.width, txX + w)
-  const yEnd = Math.min(plane.height, txY + h)
+  const width = decodedWidth(plane)
+  const xEnd = Math.min(width, txX + w)
+  const yEnd = Math.min(decodedHeight(plane), txY + h)
   for (let y = txY; y < yEnd; y++) {
-    plane.decoded.fill(1, y * plane.width + txX, y * plane.width + xEnd)
+    plane.decoded.fill(1, y * width + txX, y * width + xEnd)
   }
 }
 

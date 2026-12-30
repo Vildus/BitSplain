@@ -69,6 +69,8 @@ export const AV1_SYMBOL_FIELDS = [
   'palette_uv_size',
   'palette_color_y',
   'palette_color_uv',
+  'segment_id',
+  'seg_id_predicted',
 ] as const
 
 const IDS = new Map<string, number>(AV1_SYMBOL_FIELDS.map((name, i) => [name, i]))

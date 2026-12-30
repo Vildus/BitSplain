@@ -10,6 +10,7 @@ import type {
   Av1IntraFrame,
   Av1ReferenceView,
   Av1UiCapture,
+  Av1TileGroupInput,
 } from './frame-decoder'
 
 export interface Av1VideoSampleModel {
@@ -54,6 +55,8 @@ export interface Av1VideoSampleModel {
   payloadStart?: number
   payloadEnd?: number
   sequence?: Av1SequenceHeader
+  /** Separate OBU_TILE_GROUP payloads for a frame-header OBU. */
+  tileGroups?: Av1TileGroupInput[]
 }
 
 export function buildAv1VideoSampleModel(
@@ -68,6 +71,7 @@ export function buildAv1VideoSampleModel(
     payloadStart: number
     payloadEnd: number
     sequence: Av1SequenceHeader
+    tileGroups?: Av1TileGroupInput[]
   },
 ): Av1VideoSampleModel {
   const references = frame.ui?.references.map((ref) => {
@@ -97,6 +101,7 @@ export function buildAv1VideoSampleModel(
     payloadStart: replay?.payloadStart,
     payloadEnd: replay?.payloadEnd,
     sequence: replay?.sequence,
+    tileGroups: replay?.tileGroups,
   }
 }
 

@@ -1,7 +1,7 @@
 /** AV1 motion compensation (decoder chunk): translational prediction
  *  through the selected interpolation filter, compound accumulators,
  *  and the sub-8×8/rectangular helpers. Warp and OBMC live in warp.ts;
- *  scaled references are a named rejection. */
+ *  scaled references use the Q14 reference scale factors in superres.ts. */
 import {
   av1BilinearFilters,
   av1SubPelFilters4,
@@ -11,6 +11,7 @@ import {
   av1SubPelFilters8smooth,
 } from './tables'
 import type { Mv } from './mv-refs'
+import { av1ScaledCoord, type Av1ScaleFactors } from './superres'
 
 const SUBPEL_BITS = 4
 const SUBPEL_MASK = (1 << SUBPEL_BITS) - 1
@@ -18,6 +19,11 @@ const FILTER_BITS = 7
 const ROUND0_BITS = 3
 const ROUND1_BITS = 2 * FILTER_BITS - ROUND0_BITS
 const AOM_INTERP_EXTEND = 4
+const SCALE_SUBPEL_BITS = 10
+const SCALE_SUBPEL_MASK = (1 << SCALE_SUBPEL_BITS) - 1
+const SCALE_EXTRA_BITS = 6
+const SCALE_EXTRA_OFF = 1 << (SCALE_EXTRA_BITS - 1)
+const AOM_BORDER_IN_PIXELS = 288
 
 const FILTERS_8 = [
   av1SubPelFilters8,
@@ -46,6 +52,93 @@ function filterFor(interpFilter: number, width: number): number[][] {
   return bank[Math.min(interpFilter, 3)]!
 }
 
+function scaledAxis(pos: number): { base: number; subpel: number } {
+  return { base: pos >> SCALE_SUBPEL_BITS, subpel: pos & SCALE_SUBPEL_MASK }
+}
+
+function clampSample(value: number, size: number): number {
+  return value < 0 ? 0 : value >= size ? size - 1 : value
+}
+
+/** The scaled-reference form of libaom's av1_convolve_2d_scale_c. The
+ *  horizontal pass uses the per-output-x Q10 step, then the vertical
+ *  pass uses the per-output-y step; both keep the normative rounding. */
+function predictInterPlaneScaled(
+  ref: Uint8Array,
+  refWidth: number,
+  refHeight: number,
+  dst: Uint8Array,
+  dstStride: number,
+  dstX: number,
+  dstY: number,
+  blockWidth: number,
+  blockHeight: number,
+  mv: Mv,
+  ssX: number,
+  ssY: number,
+  interpFilter: number,
+  interpFilterY: number,
+  scale: Av1ScaleFactors,
+  writeX: number,
+  writeY: number,
+  refStride: number,
+  compound: boolean,
+): Int32Array | null {
+  const origX = (dstX << SUBPEL_BITS) + mv.col * (1 << (1 - ssX))
+  const origY = (dstY << SUBPEL_BITS) + mv.row * (1 << (1 - ssY))
+  let posX = av1ScaledCoord(origX, scale.xScaleFp) + SCALE_EXTRA_OFF
+  let posY = av1ScaledCoord(origY, scale.yScaleFp) + SCALE_EXTRA_OFF
+  const left = -(((AOM_BORDER_IN_PIXELS >> ssX) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS)
+  const top = -(((AOM_BORDER_IN_PIXELS >> ssY) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS)
+  const right = (refWidth + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS
+  const bottom = (refHeight + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS
+  posX = Math.max(left, Math.min(right, posX))
+  posY = Math.max(top, Math.min(bottom, posY))
+  const { base: baseX, subpel: subX } = scaledAxis(posX)
+  const { base: baseY, subpel: subY } = scaledAxis(posY)
+  void baseX; void baseY
+  const filterX = filterFor(interpFilter, blockWidth)
+  const filterY = filterFor(interpFilterY, blockHeight)
+  const imH = (((blockHeight - 1) * scale.yStepQ4 + subY) >> SCALE_SUBPEL_BITS) + 8
+  const im = new Int16Array(imH * blockWidth)
+  for (let iy = 0; iy < imH; iy++) {
+    const srcY = clampSample(baseY - 3 + iy, refHeight)
+    let xQn = subX
+    for (let x = 0; x < blockWidth; x++, xQn += scale.xStepQ4) {
+      const srcInt = xQn >> SCALE_SUBPEL_BITS
+      const phase = (xQn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS
+      const filter = filterX[phase]!
+      let sum = 1 << (8 + FILTER_BITS - 1)
+      for (let k = 0; k < 8; k++) {
+        const srcX = clampSample(baseX + srcInt - 3 + k, refWidth)
+        sum += filter[k]! * ref[srcY * refStride + srcX]!
+      }
+      im[iy * blockWidth + x] = roundPow2(sum, ROUND0_BITS)
+    }
+  }
+  const out = compound ? new Int32Array(blockWidth * blockHeight) : null
+  const round1 = compound ? 7 : 11
+  const offset = (1 << (8 + 2 * FILTER_BITS - ROUND0_BITS - round1)) +
+    (1 << (8 + 2 * FILTER_BITS - ROUND0_BITS - round1 - 1))
+  for (let y = 0; y < blockHeight; y++) {
+    const yQn = subY + y * scale.yStepQ4
+    const yIndex = yQn >> SCALE_SUBPEL_BITS
+    const phaseY = (yQn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS
+    const filter = filterY[phaseY]!
+    for (let x = 0; x < blockWidth; x++) {
+      let sum = 1 << (8 + 2 * FILTER_BITS - ROUND0_BITS)
+      for (let k = 0; k < 8; k++) sum += filter[k]! * im[(yIndex + k) * blockWidth + x]!
+      const res = roundPow2(sum, round1)
+      if (out) {
+        out[y * blockWidth + x] = res
+      } else {
+        dst[(writeY + y) * dstStride + writeX + x] = clip(res - offset)
+      }
+    }
+  }
+  return out
+}
+
 /** One compound predictor in libaom's pre-average representation.
  *  For compound prediction the convolution keeps round0=3/round1=7
  *  precision; the two predictors are averaged before the final rounding
@@ -64,9 +157,17 @@ export function predictInterPlaneCompoundAccum(
   ssY: number,
   interpFilter: number,
   interpFilterY: number = interpFilter,
+  scale?: Av1ScaleFactors | null,
 ): Int32Array {
   if (interpFilter < 0 || interpFilter > 3 || interpFilterY < 0 || interpFilterY > 3) {
     throw new Error(`AV1 interpolation filter ${interpFilter}/${interpFilterY} is not supported (named rejection)`)
+  }
+  if (scale?.scaled) {
+    return predictInterPlaneScaled(
+      ref, refWidth, refHeight, new Uint8Array(0), 0,
+      dstX, dstY, blockWidth, blockHeight, mv, ssX, ssY,
+      interpFilter, interpFilterY, scale, 0, 0, refWidth, true,
+    )!
   }
   const mvPlane = {
     row: mv.row * (1 << (1 - ssY)),
@@ -166,9 +267,18 @@ export function predictInterPlane(
   writeX: number = dstX,
   writeY: number = dstY,
   refStride: number = refWidth,
+  scale?: Av1ScaleFactors | null,
 ): void {
   if (interpFilter < 0 || interpFilter > 3 || interpFilterY < 0 || interpFilterY > 3) {
     throw new Error(`AV1 interpolation filter ${interpFilter}/${interpFilterY} is not supported (named rejection)`)
+  }
+  if (scale?.scaled) {
+    predictInterPlaneScaled(
+      ref, refWidth, refHeight, dst, dstStride,
+      dstX, dstY, blockWidth, blockHeight, mv, ssX, ssY,
+      interpFilter, interpFilterY, scale, writeX, writeY, refStride, false,
+    )
+    return
   }
   // Convert the luma 1/8-pel MV to this plane's 1/16-sample units.
   const mvPlane = {

@@ -23,6 +23,7 @@ import type { Av1Plane } from './intra-predict'
 export interface LoopFilterBlock {
   bsize: number
   txSize: number
+  segmentId: number
   skip: boolean
   isInter: boolean
   mode: number
@@ -97,19 +98,26 @@ function getFilterLevel(
 ): number {
   const lf = header.loopFilter
   const base = plane === 0 ? lf.level[dir]! : plane === 1 ? lf.level[2]! : lf.level[3]!
-  // A zero base level does not disable the edge when reference/mode
-  // deltas are enabled: intra edges can still get ref_deltas[0] (and
-  // inter edges a mode delta). libaom applies the deltas regardless of
-  // the base level.
-  if (base === 0 && !header.deltaLfPresent && !lf.deltaEnabled) return 0
-  let level: number
+  const seg = header.segmentation
+  const segFeature = plane === 0
+    ? (dir === 0 ? 1 : 2)
+    : plane === 1 ? 3 : 4
+  const segActive = seg.enabled && seg.featureEnabled[block.segmentId]?.[segFeature] === true
+  // A zero base level does not disable the edge when any delta source
+  // exists: intra edges can still get ref_deltas[0] (and inter edges a
+  // mode delta), and a segment ALT_LF feature can raise the level.
+  if (base === 0 && !header.deltaLfPresent && !lf.deltaEnabled && !segActive) return 0
+  let level = base
   if (header.deltaLfPresent) {
     const delta = header.deltaLfMulti
       ? block.deltaLf[plane === 0 ? dir : plane + 1]!
       : block.deltaLfFromBase
     level = clamp(base + delta, 0, MAX_LOOP_FILTER)
-  } else {
-    level = base
+  }
+  // libaom applies the segment loop-filter delta after the frame's
+  // delta-LF value and before the reference/mode deltas.
+  if (segActive) {
+    level = clamp(level + (seg.featureData[block.segmentId]?.[segFeature] ?? 0), 0, MAX_LOOP_FILTER)
   }
   if (lf.deltaEnabled) {
     const scale = 1 << (level >> 5)

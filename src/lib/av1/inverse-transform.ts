@@ -1902,6 +1902,82 @@ export function av1InverseTransformAdd(
   }
 }
 
+
+/** libaom's reversible 4x4 Walsh-Hadamard inverse for lossless
+ *  segments (av1_highbd_iwht4x4_16_add_c / _1_add_c). Lossless blocks
+ *  are always TX_4X4 with DCT_DCT; qindex 0 leaves the WHT-domain
+ *  coefficients unquantized, so the inverse uses plain >> 2 rather than
+ *  the regular dequantization-scaled transform. */
+export function av1InverseWht4x4Add(
+  coeff: Int32Array,
+  eob: number,
+  dest: Uint8Array,
+  stride: number,
+  x: number,
+  y: number,
+): void {
+  if (eob > 1) {
+    const output = new Int32Array(16)
+    for (let i = 0; i < 4; i++) {
+      let a1 = coeff[i]! >> 2
+      let c1 = coeff[i + 4]! >> 2
+      let d1 = coeff[i + 8]! >> 2
+      let b1 = coeff[i + 12]! >> 2
+      a1 += c1
+      d1 -= b1
+      const e1 = (a1 - d1) >> 1
+      b1 = e1 - b1
+      c1 = e1 - c1
+      a1 -= b1
+      d1 += c1
+      output[i] = a1
+      output[i + 4] = b1
+      output[i + 8] = c1
+      output[i + 12] = d1
+    }
+    for (let i = 0; i < 4; i++) {
+      const a0 = output[i * 4]!
+      const c0 = output[i * 4 + 1]!
+      const d0 = output[i * 4 + 2]!
+      const b0 = output[i * 4 + 3]!
+      let a1 = a0 + c0
+      let d1 = d0 - b0
+      const e1 = (a1 - d1) >> 1
+      const b1 = e1 - b0
+      const c1 = e1 - c0
+      a1 -= b1
+      d1 += c1
+      const at = (y + 0) * stride + x + i
+      dest[at] = clipAdd(dest[at]!, a1)
+      dest[at + stride] = clipAdd(dest[at + stride]!, b1)
+      dest[at + 2 * stride] = clipAdd(dest[at + 2 * stride]!, c1)
+      dest[at + 3 * stride] = clipAdd(dest[at + 3 * stride]!, d1)
+    }
+    return
+  }
+  const tmp = new Int32Array(4)
+  const a0 = coeff[0]! >> 2
+  const e0 = a0 >> 1
+  tmp[0] = a0 - e0
+  tmp[1] = e0
+  tmp[2] = e0
+  tmp[3] = e0
+  for (let i = 0; i < 4; i++) {
+    const e1 = tmp[i]! >> 1
+    const a1 = tmp[i]! - e1
+    const at = (y + 0) * stride + x + i
+    dest[at] = clipAdd(dest[at]!, a1)
+    dest[at + stride] = clipAdd(dest[at + stride]!, e1)
+    dest[at + 2 * stride] = clipAdd(dest[at + 2 * stride]!, e1)
+    dest[at + 3 * stride] = clipAdd(dest[at + 3 * stride]!, e1)
+  }
+}
+
+function clipAdd(base: number, residual: number): number {
+  const value = base + residual
+  return value < 0 ? 0 : value > 255 ? 255 : value
+}
+
 /** Backwards-compatible DCT_DCT entry point. */
 export function av1InverseDctAdd(
   coeff: Int32Array,
