@@ -18,6 +18,7 @@ import {
   AV1_INTER_MODE_NAMES,
   AV1_INTERP_FILTER_NAMES,
   AV1_INTRA_COLOR,
+  AV1_INTRABC_COLOR,
   AV1_MOTION_MODE_NAMES,
   AV1_REF_ACTIVE,
   AV1_REF_COLORS,
@@ -101,6 +102,7 @@ const zoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
 watch([cursor, model, selected, skipTintOn], () => zoomable.value?.repaint())
 
 function blockColor(block: Av1BlockInfo): [number, number, number] {
+  if (block.useIntrabc) return AV1_INTRABC_COLOR
   if (!block.isInter) return AV1_INTRA_COLOR
   return AV1_REF_COLORS[block.refFrame] ?? [148, 163, 184]
 }
@@ -197,27 +199,35 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
 const anatomy = computed(() => {
   const block = selected.value
   if (!block) return null
-  const refName = AV1_REF_FRAME_NAMES[block.refFrame] ?? `${block.refFrame}`
+  const refName = block.useIntrabc
+    ? 'current frame'
+    : AV1_REF_FRAME_NAMES[block.refFrame] ?? `${block.refFrame}`
   const refName2 = block.refFrame1 > 0 ? AV1_REF_FRAME_NAMES[block.refFrame1] : null
   return {
     block,
     refName,
     refName2,
-    mode: block.isInter
-      ? (AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`)
-      : `intra ${block.mode}`,
+    mode: block.useIntrabc
+      ? 'intra block copy'
+      : block.isInter
+        ? (AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`)
+        : `intra ${block.mode}`,
     filter: `${AV1_INTERP_FILTER_NAMES[block.interpFilterX] ?? block.interpFilterX} / ${AV1_INTERP_FILTER_NAMES[block.interpFilterY] ?? block.interpFilterY}`,
     motion: AV1_MOTION_MODE_NAMES[block.motionMode] ?? `${block.motionMode}`,
     compound: block.refFrame1 > 0
       ? (AV1_COMPOUND_TYPE_NAMES[block.compoundType] ?? `compound ${block.compoundType}`)
       : null,
     interIntra: block.interIntra,
-    hp: block.motionMode === 2 ? 'local warp model' : '1/8-pel MV (1/16 with high precision)',
+    hp: block.useIntrabc
+      ? 'full-pel displacement in 1/8-pel units'
+      : block.motionMode === 2
+        ? 'local warp model'
+        : '1/8-pel MV (1/16 with high precision)',
   }
 })
 const selectedRefTypes = computed<number[]>(() => {
   const block = selected.value
-  if (!block || !block.isInter) return []
+  if (!block || !block.isInter || block.useIntrabc) return []
   return block.refFrame1 > 0 ? [block.refFrame, block.refFrame1] : [block.refFrame]
 })
 
@@ -532,7 +542,7 @@ function openReference(type: number): void {
                 block ({{ anatomy.block.miRow }},{{ anatomy.block.miCol }}) · {{ AV1_BLOCK_SIZE_NAMES[anatomy.block.bsize] ?? anatomy.block.bsize }}
                 <span class="text-sky-300">{{ anatomy.mode }}</span>
                 <span class="font-normal text-slate-500">
-                  · reference {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>
+                  · {{ anatomy.block.useIntrabc ? 'source' : 'reference' }} {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>
                   · {{ anatomy.block.skip ? 'no coefficients' : 'has coefficients' }}
                 </span>
                 <span v-if="pinned" class="ml-1 text-[10px] font-normal text-amber-400">(pinned)</span>
@@ -547,7 +557,7 @@ function openReference(type: number): void {
             </div>
             <p class="mt-2 text-[11px] text-slate-300">
               {{ anatomy.mode }} from {{ anatomy.refName }}<template v-if="anatomy.refName2"> + {{ anatomy.refName2 }}</template>.
-              MV ({{ anatomy.block.mv.row }},{{ anatomy.block.mv.col }}) {{ anatomy.hp }}
+              {{ anatomy.block.useIntrabc ? 'DV' : 'MV' }} ({{ anatomy.block.mv.row }},{{ anatomy.block.mv.col }}) {{ anatomy.hp }}
               <template v-if="anatomy.block.refFrame1 > 0">
                 · second MV ({{ anatomy.block.mv1.row }},{{ anatomy.block.mv1.col }})
               </template>

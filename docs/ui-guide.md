@@ -189,7 +189,9 @@ splices the timeline scope.
   own decode. AV1 adds its own post-filter stages (CDEF, deblocked,
   reconstruction, prediction, residual; right-to-left reads in pipeline
   order with final leftmost), seven reference types and
-  temporal-unit member chips.
+  temporal-unit member chips. Intra-block-copy blocks are labelled as
+  current-frame copies (DV, not a reference MV) in the hover readout,
+  Macroblocks, DCT and Motion views, with their own map tint.
 - **Macroblocks / DCT tabs:** AV1 uses the VP9 treatment with its own 4×4-MI
   geometry: partition/mode/skip/transform/reference maps, quant cards,
   token-driven transform-unit coefficient grids in natural scan order, and

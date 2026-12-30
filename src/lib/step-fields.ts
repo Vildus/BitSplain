@@ -1362,8 +1362,11 @@ export function stepFields(step: DecodeStep): StepField[] {
       push('segment', `${step.segmentId}`)
       push('skip', step.skip ? 'yes — no coefficients' : 'no')
       push('transform', `${step.txSize}/${step.txType}`)
-      push('block type', step.isInter ? 'inter' : 'intra')
-      if (step.isInter) {
+      push('block type', step.useIntrabc ? 'intra block copy' : step.isInter ? 'inter' : 'intra')
+      if (step.useIntrabc) {
+        push('prediction source', 'current frame (already reconstructed area)')
+        if (step.mv) push('displacement vector', `(${step.mv.row},${step.mv.col})`)
+      } else if (step.isInter) {
         push('reference', `${step.refFrame}${step.refFrame2 !== undefined && step.refFrame2 > 0 ? `+${step.refFrame2}` : ''}`)
         push('mode', `${step.mode}`)
         if (step.mv) push('motion vector', `(${step.mv.row},${step.mv.col})`)

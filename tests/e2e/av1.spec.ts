@@ -87,6 +87,29 @@ test.describe('AV1 video UI', () => {
     await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
   })
 
+  test('WebM: an intra-block-copy frame labels current-frame prediction', async ({ page }) => {
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-intrabc.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-0').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const at = timeline.steps.findIndex((s: any) => s?.type === 'av1:block' && s.useIntrabc)
+      if (at >= 0) timeline.goTo(at)
+    })
+    await page.getByTestId('av1-view-prediction').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('current-frame copies')
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('av1-motion-anatomy')).toContainText('intra block copy')
+    await expect(page.getByTestId('av1-motion-anatomy')).toContainText('current frame')
+  })
+
   test('MP4: an av01 keyframe opens the same Image tab', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-keyframe.mp4'))

@@ -336,7 +336,10 @@ const pipelineStages = computed(() => {
         <h3 class="text-sm font-bold text-slate-200">
           block ({{ block.miRow }},{{ block.miCol }}) · {{ AV1_BLOCK_SIZE_NAMES[block.bsize] ?? block.bsize }}
           <span class="ml-2 text-[11px] font-normal text-slate-500">
-            <template v-if="block.isInter">
+            <template v-if="block.useIntrabc">
+              intra block copy from the current frame · DV ({{ block.mv.row }},{{ block.mv.col }})
+            </template>
+            <template v-else-if="block.isInter">
               {{ AV1_INTER_MODE_NAMES[block.mode] ?? block.mode }} from
               {{ AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame }} · MV ({{ block.mv.row }},{{ block.mv.col }})
             </template>

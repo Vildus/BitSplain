@@ -59,6 +59,8 @@ export const AV1_COMPOUND_TYPE_NAMES = [
 export const AV1_INTERINTRA_MODE_NAMES = ['DC', 'vertical', 'horizontal', 'smooth']
 
 export const AV1_INTRA_COLOR: [number, number, number] = [100, 116, 139]
+/** Intra block copy predicts from the current frame, not a reference. */
+export const AV1_INTRABC_COLOR: [number, number, number] = [250, 204, 21]
 /** Reference-type colors (1..7). LAST is amber like the other video
  *  formats; the additional AV1 reference types fan out around it. */
 export const AV1_REF_COLORS: Record<number, [number, number, number]> = {
@@ -132,13 +134,17 @@ export function av1BlockColor(
     case 'partition':
       return SIZE_PALETTE[block.bsize % SIZE_PALETTE.length]!
     case 'ymode':
-      return block.isInter
-        ? [56, 189, 248]
-        : MODE_PALETTE[block.mode % MODE_PALETTE.length]!
+      return block.useIntrabc
+        ? AV1_INTRABC_COLOR
+        : block.isInter
+          ? [56, 189, 248]
+          : MODE_PALETTE[block.mode % MODE_PALETTE.length]!
     case 'uvmode':
-      return block.isInter
-        ? [56, 189, 248]
-        : MODE_PALETTE[block.uvMode % MODE_PALETTE.length]!
+      return block.useIntrabc
+        ? AV1_INTRABC_COLOR
+        : block.isInter
+          ? [56, 189, 248]
+          : MODE_PALETTE[block.uvMode % MODE_PALETTE.length]!
     case 'skip':
       return block.skip ? [20, 184, 166] : [51, 65, 85]
     case 'tx':
@@ -146,17 +152,21 @@ export function av1BlockColor(
     case 'txtype':
       return TX_PALETTE[(block.txType ?? 0) % TX_PALETTE.length]!
     case 'ref':
-      return block.isInter
-        ? (AV1_REF_COLORS[block.refFrame] ?? AV1_INTRA_COLOR)
-        : AV1_INTRA_COLOR
+      return block.useIntrabc
+        ? AV1_INTRABC_COLOR
+        : block.isInter
+          ? (AV1_REF_COLORS[block.refFrame] ?? AV1_INTRA_COLOR)
+          : AV1_INTRA_COLOR
     case 'motion':
-      return block.motionMode === 1
-        ? [52, 211, 153]
-        : block.motionMode === 2
-          ? [244, 114, 182]
-          : block.isInter
-            ? [56, 189, 248]
-            : AV1_INTRA_COLOR
+      return block.useIntrabc
+        ? AV1_INTRABC_COLOR
+        : block.motionMode === 1
+          ? [52, 211, 153]
+          : block.motionMode === 2
+            ? [244, 114, 182]
+            : block.isInter
+              ? [56, 189, 248]
+              : AV1_INTRA_COLOR
     case 'compound':
       return block.interIntra
         ? [45, 212, 191]
@@ -212,6 +222,7 @@ export function av1Legend(
           label: AV1_REF_FRAME_NAMES[Number(id)]!,
           color,
         })),
+        { label: 'intra block copy', color: AV1_INTRABC_COLOR },
         { label: 'intra', color: AV1_INTRA_COLOR },
       ]
     case 'motion':
@@ -219,6 +230,7 @@ export function av1Legend(
         { label: 'simple', color: [56, 189, 248] },
         { label: 'OBMC', color: [52, 211, 153] },
         { label: 'warped causal', color: [244, 114, 182] },
+        { label: 'intra block copy', color: AV1_INTRABC_COLOR },
         { label: 'intra', color: AV1_INTRA_COLOR },
       ]
     case 'compound':

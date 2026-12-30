@@ -57,7 +57,7 @@ const VIEW_TITLES: Record<View, string> = {
   deblocked: 'The picture after the deblocking loop filter, before CDEF and loop restoration',
   cdef: 'The picture after CDEF, before loop restoration',
   reconstruction: 'Prediction + inverse-transform residual, before any loop filter',
-  prediction: 'What the blocks predict with zero residual — intra neighbours or motion-compensated references',
+  prediction: 'What the blocks predict with zero residual — intra neighbours, current-frame copies, or motion-compensated references',
   residual: 'The luma prediction error (amber + / sky −), or the raw delta bytes',
   y: 'The luma reconstruction plane at full resolution',
   cb: 'The Cb reconstruction plane — real half-resolution samples, nearest-upsampled for display',
@@ -471,9 +471,11 @@ const hover = computed(() => {
   const cr = src.v[(sy >> 1) * cw + (sx >> 1)]!
   const block = blockAt(h.x, h.y)
   const mode = block
-    ? block.isInter
-      ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
-      : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
+    ? block.useIntrabc
+      ? `intra block copy from the current frame, DV (${block.mv.row},${block.mv.col})`
+      : block.isInter
+        ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
+        : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
     : ''
   return {
     x: h.x,

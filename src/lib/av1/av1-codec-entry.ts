@@ -212,12 +212,12 @@ function buildAv1TemporalModel(
   for (const event of events) {
     if (event.kind === 'frame') {
       event.offset = combined.length
-      combined.push(...event.model.steps)
+      for (const step of event.model.steps) combined.push(step)
       continue
     }
     if (event === display && externalSource) {
       externalSourceOffset = combined.length
-      combined.push(...externalSource.steps)
+      for (const step of externalSource.steps) combined.push(step)
     }
     const step: import('../steps').Av1ShowExistingStep = {
       type: 'av1:show-existing',

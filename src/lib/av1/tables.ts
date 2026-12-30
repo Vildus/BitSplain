@@ -1362,6 +1362,8 @@ export const av1DefaultCompGroupIdxCdfs: number[][] = [
   [10094, 0, 0]
 ]
 
+export const av1DefaultIntrabcCdf: number[] = [2237, 0, 0]
+
 export const av1DefaultTxfmPartitionCdf: number[][] = [
   [4187, 0, 0],
   [8922, 0, 0],

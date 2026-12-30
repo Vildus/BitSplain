@@ -504,6 +504,18 @@ step (the step-log diet). The decoder now covers the profile-0 8-bit
     MVs. A plane only uses warp when its own block is at least 8×8
     (`av1_init_warp_params`); chroma of 32×8/8×32 blocks stays
     translational.
+  - Intra block copy is a current-frame prediction mode, not a reference:
+    `allow_intrabc` forces loop filter, CDEF and restoration off, and an
+    IBC block reads the `intrabc` flag plus a full-pel DV. The DV predictor
+    uses the INTRA_FRAME MV stack and `av1_find_ref_dv`'s wavefront
+    fallback, while the DV difference reads the SEPARATE adaptive `ndvc`
+    context (never the ordinary `nmv` state). `av1_is_dv_valid` enforces
+    the 256-pixel wavefront/tile bounds before reconstruction. Prediction
+    copies from the current plane (luma integer; chroma can be half-pel
+    through the 2-tap IBC bilinear phases), and the residual path is the
+    inter one. 4x4 inter/IBC blocks read no vartx symbol but MUST still
+    update txfm contexts — skipping that left stale contexts that changed
+    a later vartx CDF and desynchronized the frame.
   - Motion-field state: references carry order hints, saved per-8×8
     motion fields and global-motion parameters. Saved MVs follow
     `av1_copy_frame_mvs` — every coded block (including an intra block)
@@ -601,9 +613,9 @@ one-byte payload: show_existing_frame=1, frame_to_show_map_idx=N),
 and it displays the referenced slot's picture — never an "inter" row
 or a generic tile-group error. Palette, film grain, multi-tile,
 super-res, segmentation, quantization matrices, lossless/WHT,
-intra block copy, separate tile-group OBUs, scaled references,
-profiles 1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth
-variants remain NAMED rejections, never silent fallbacks.
+separate tile-group OBUs, scaled references, profiles 1–2,
+scalability, monochrome and HDR/BT.2020/high-bit-depth variants remain
+NAMED rejections, never silent fallbacks.
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past

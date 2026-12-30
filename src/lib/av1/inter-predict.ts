@@ -165,6 +165,7 @@ export function predictInterPlane(
   interpFilterY: number = interpFilter,
   writeX: number = dstX,
   writeY: number = dstY,
+  refStride: number = refWidth,
 ): void {
   if (interpFilter < 0 || interpFilter > 3 || interpFilterY < 0 || interpFilterY > 3) {
     throw new Error(`AV1 interpolation filter ${interpFilter}/${interpFilterY} is not supported (named rejection)`)
@@ -196,7 +197,7 @@ export function predictInterPlane(
   const sample = (x: number, y: number): number => {
     const cx = x < 0 ? 0 : x >= refWidth ? refWidth - 1 : x
     const cy = y < 0 ? 0 : y >= refHeight ? refHeight - 1 : y
-    return ref[cy * refWidth + cx]!
+    return ref[cy * refStride + cx]!
   }
 
   if (subX === 0 && subY === 0) {

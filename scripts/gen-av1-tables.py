@@ -244,7 +244,7 @@ for name in [
     'default_uni_comp_ref_cdf', 'default_comp_ref_cdf',
     'default_comp_bwdref_cdf', 'default_skip_mode_cdfs',
     'default_compound_idx_cdfs', 'default_comp_group_idx_cdfs',
-    'default_txfm_partition_cdf',
+    'default_intrabc_cdf', 'default_txfm_partition_cdf',
 ]:
     ARRAYS.append(('entropymode', name, name))
 ARRAYS.append(('entropymv', 'default_nmv_context', 'default_nmv_context'))

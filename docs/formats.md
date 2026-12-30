@@ -49,7 +49,7 @@ visible with an honest capability chip instead of being guessed at.
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
 | **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
-| **AV1 video (profile 0, 8-bit 4:2:0)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Palette, film grain, multi-tile, super-res, segmentation, quantization matrices, lossless/WHT, intra block copy, separate tile-group OBUs, scaled references, profiles 1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
+| **AV1 video (profile 0, 8-bit 4:2:0)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, intra block copy, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Palette, film grain, multi-tile, super-res, segmentation, quantization matrices, lossless/WHT, separate tile-group OBUs, scaled references, profiles 1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
 
 ### Container codec matrix
 
@@ -91,14 +91,15 @@ object type named. The important boundaries:
   files use: all intra modes, delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ
   restoration, single/compound references, skip mode, switchable
   interpolation, compound and inter-intra masks, local/global warp, OBMC,
-  reference-frame MVs, global motion, TX_MODE_SELECT and sub-8×8 or
-  rectangular partitions. A sample decodes from the nearest keyframe
+  reference-frame MVs, global motion, TX_MODE_SELECT, sub-8×8 or
+  rectangular partitions, and intra block copy (current-frame DVs with
+  the separate ndvc context). A sample decodes from the nearest keyframe
   through the target with reference slots and frame contexts; a sample
   may contain several coded frame OBUs and show-existing display events,
   and the last display event wins (show-existing re-decodes the
   referenced sample's picture). Palette, film grain, multi-tile,
-  super-res, segmentation, quantization matrices, lossless/WHT, intra
-  block copy, separate tile-group OBUs, scaled references, profiles
+  super-res, segmentation, quantization matrices, lossless/WHT, separate
+  tile-group OBUs, scaled references, profiles
   1–2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants
   are named rejections. The container chips name the profile/bit-depth
   and decoded tool set — an unsupported sample opens the named error,

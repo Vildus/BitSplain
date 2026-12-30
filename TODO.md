@@ -14,8 +14,8 @@ deblocking, CDEF, Wiener/SGRPROJ loop restoration, single/compound
 references, skip mode, DRL, switchable interpolation, compound
 average/distance/wedge/diff-weighted masks, inter-intra, local/global
 warped motion, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT,
-non-DCT transforms, sub-8×8 and rectangular partitions, and
-multi-frame temporal units. A container sample may hold several coded
+non-DCT transforms, sub-8×8 and rectangular partitions,
+intra block copy and multi-frame temporal units. A container sample may hold several coded
 frame OBUs and show-existing display events; the last display event
 wins, and show-existing re-decodes the referenced sample's exact coded
 frame (tracked by sample and frame ordinal) with its steps, followed by
@@ -44,15 +44,15 @@ badges plus a distinct `ref N` badge for `show_existing_frame`;
 `av1/labels.ts` is the core-safe helper. Profile,
 multi-operating-point/scalability and HDR/BT.2020 color are named
 rejections alongside palette, film grain, multi-tile, super-res,
-segmentation, quantization matrices, lossless/WHT, intra block copy,
-separate tile-group OBUs and scaled references.
+segmentation, quantization matrices, lossless/WHT, separate tile-group
+OBUs and scaled references.
 
 **Next:** corpus coverage for the remaining modern tool combinations
-(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface,
-then the AV1 intra-block-copy decoder stage (currently a named
-rejection) with its own small fixtures. The decoder's CDF, transform,
-mask and MV-projection tables are generated from the pinned libaom
-source; normal tests do not need it.
+(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface.
+The intra-block-copy stage has landed with its own generated
+screen-content fixture. The decoder's CDF, transform, mask and
+MV-projection tables are generated from the pinned libaom source;
+normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out
 

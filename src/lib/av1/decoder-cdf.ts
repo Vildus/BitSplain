@@ -39,6 +39,7 @@ import {
   av1DefaultSkipModeCdfs,
   av1DefaultCompoundIdxCdfs,
   av1DefaultCompGroupIdxCdfs,
+  av1DefaultIntrabcCdf,
   av1DefaultTxfmPartitionCdf,
   av1DefaultCflSignCdf,
   av1DefaultIntraExtTxCdf,
@@ -111,6 +112,8 @@ export interface Av1FrameCdf {
   wienerRestore: Cdf
   sgrprojRestore: Cdf
   nmv: Av1NmvState
+  /** Separate adaptive MV context for intra-block-copy DVs. */
+  ndvc: Av1NmvState
   txSize: CdfRow[]
   intraExtTx: CdfRow[][]
   interExtTx: CdfRow[]
@@ -136,6 +139,7 @@ export interface Av1FrameCdf {
   skipMode: CdfRow
   compoundIdx: CdfRow
   compGroupIdx: CdfRow
+  intrabc: Cdf
   txfmPartition: CdfRow
   paletteYMode: CdfRow[]
   paletteUvMode: CdfRow
@@ -194,6 +198,7 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
     wienerRestore: Uint16Array.from(av1DefaultWienerRestoreCdf),
     sgrprojRestore: Uint16Array.from(av1DefaultSgrprojRestoreCdf),
     nmv: makeNmv(),
+    ndvc: makeNmv(),
     txSize: rows2(av1DefaultTxSizeCdf),
     intraExtTx: rows3(av1DefaultIntraExtTxCdf),
     interExtTx: rows2(av1DefaultInterExtTxCdf),
@@ -219,6 +224,7 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
     skipMode: rows(av1DefaultSkipModeCdfs),
     compoundIdx: rows(av1DefaultCompoundIdxCdfs),
     compGroupIdx: rows(av1DefaultCompGroupIdxCdfs),
+    intrabc: Uint16Array.from(av1DefaultIntrabcCdf),
     txfmPartition: rows(av1DefaultTxfmPartitionCdf),
     paletteYMode: rows2(av1DefaultPaletteYModeCdf),
     paletteUvMode: rows(av1DefaultPaletteUvModeCdf),
@@ -420,6 +426,7 @@ export function cloneAv1FrameCdf(cdf: Av1FrameCdf): Av1FrameCdf {
     wienerRestore: cloneCdf(cdf.wienerRestore),
     sgrprojRestore: cloneCdf(cdf.sgrprojRestore),
     nmv: cloneNmv(cdf.nmv),
+    ndvc: cloneNmv(cdf.ndvc),
     txSize: cloneRows2(cdf.txSize),
     intraExtTx: cloneRows3(cdf.intraExtTx),
     interExtTx: cloneRows2(cdf.interExtTx),
@@ -445,6 +452,7 @@ export function cloneAv1FrameCdf(cdf: Av1FrameCdf): Av1FrameCdf {
     skipMode: cloneRows(cdf.skipMode),
     compoundIdx: cloneRows(cdf.compoundIdx),
     compGroupIdx: cloneRows(cdf.compGroupIdx),
+    intrabc: cloneCdf(cdf.intrabc),
     txfmPartition: cloneRows(cdf.txfmPartition),
     paletteYMode: cloneRows2(cdf.paletteYMode),
     paletteUvMode: cloneRows(cdf.paletteUvMode),

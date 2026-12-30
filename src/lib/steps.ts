@@ -3364,6 +3364,8 @@ export interface Av1BlockStep extends StepBase {
   mv?: { row: number; col: number }
   mv2?: { row: number; col: number }
   interpolationFilter?: number
+  /** Intra block copy: the block predicts from the current frame. */
+  useIntrabc?: boolean
 }
 
 /** One coefficient event in one transform unit. Hot: dequant is

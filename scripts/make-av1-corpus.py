@@ -87,12 +87,12 @@ def raw_source(name, source):
     return path
 
 
-def encode(name, src, extra, keyframe_interval, restricted=None):
+def encode(name, src, extra, keyframe_interval, restricted=None, cpu_used=8, frames=FRAMES, width=WIDTH, height=HEIGHT):
     ivf = OUT / f"{name}.ivf"
     cmd = [
         "aomenc", "--codec=av1", "--profile=0", "--ivf",
-        f"--width={WIDTH}", f"--height={HEIGHT}", f"--fps={FPS}",
-        f"--limit={FRAMES}", "--cpu-used=8", "--end-usage=q", "--cq-level=32",
+        f"--width={width}", f"--height={height}", f"--fps={FPS}",
+        f"--limit={frames}", f"--cpu-used={cpu_used}", "--end-usage=q", "--cq-level=32",
         f"--kf-min-dist={keyframe_interval}", f"--kf-max-dist={keyframe_interval}",
         "--lag-in-frames=0", "--auto-alt-ref=0",
         *(RESTRICTED if restricted is None else restricted), *extra,
@@ -155,9 +155,9 @@ def make_oracle(name, ivf):
     (OUT / f"{name}.oracle.json").write_text(json.dumps(oracle, indent=2))
 
 
-def build(name, source, extra, keyframe_interval, restricted=None):
+def build(name, source, extra, keyframe_interval, restricted=None, cpu_used=8, frames=FRAMES):
     src = raw_source(name, source)
-    ivf = encode(name, src, extra, keyframe_interval, restricted)
+    ivf = encode(name, src, extra, keyframe_interval, restricted, cpu_used, frames)
     mux(name, ivf)
     make_oracle(name, ivf)
     src.unlink()
@@ -253,4 +253,81 @@ MODERN = [flag for flag in RESTRICTED if flag not in MODERN_REMOVE]
 build("av1-modern-key", "testsrc2=size=160x120:rate=10:duration=1", [], 0, MODERN)
 build("av1-modern-inter", "mandelbrot=size=160x120:rate=10", [], 5, MODERN)
 build("av1-modern-bars", "smptebars=size=160x120:rate=10:duration=1", [], 5, MODERN)
+
+# Intra block copy: the encoder only keeps allow_intrabc when it actually
+# selects an IBC block, so the fixture is synthetic screen content with
+# repeated complex tiles at legal wavefront distances. The 256-pixel IBC
+# delay means the source must be at least four 64-pixel superblock columns
+# behind; the 640-wide pattern repeats every five columns. Vertical repeats
+# every two rows also exercise copies from earlier superblock rows. The
+# deterministic xorshift tiles are random enough that intra prediction
+# cannot beat an exact current-frame copy.
+IBC_W, IBC_H = 640, 256
+
+
+def xorshift32(state):
+    state ^= (state << 13) & 0xFFFFFFFF
+    state ^= state >> 17
+    state ^= (state << 5) & 0xFFFFFFFF
+    return state & 0xFFFFFFFF
+
+
+def make_intrabc_source(name):
+    path = OUT / f"{name}.yuv"
+    state = 0x12345678
+    tiles_y = []
+    tiles_u = []
+    tiles_v = []
+    for _ in range(5 * 2):
+        y = bytearray(64 * 64)
+        u = bytearray(32 * 32)
+        v = bytearray(32 * 32)
+        for i in range(len(y)):
+            state = xorshift32(state)
+            y[i] = state & 0xFF
+        for i in range(len(u)):
+            state = xorshift32(state)
+            u[i] = state & 0xFF
+            state = xorshift32(state)
+            v[i] = state & 0xFF
+        tiles_y.append(y)
+        tiles_u.append(u)
+        tiles_v.append(v)
+    y_plane = bytearray(IBC_W * IBC_H)
+    u_plane = bytearray((IBC_W // 2) * (IBC_H // 2))
+    v_plane = bytearray((IBC_W // 2) * (IBC_H // 2))
+    for by in range(0, IBC_H, 64):
+        for bx in range(0, IBC_W, 64):
+            tile = ((by // 64) % 2) * 5 + ((bx // 64) % 5)
+            ty = tiles_y[tile]
+            tu = tiles_u[tile]
+            tv = tiles_v[tile]
+            for row in range(64):
+                y_plane[(by + row) * IBC_W + bx:bx + 64] = ty[row * 64:(row + 1) * 64]
+            for row in range(32):
+                u_plane[(by // 2 + row) * (IBC_W // 2) + bx // 2:bx // 2 + 32] = tu[row * 32:(row + 1) * 32]
+                v_plane[(by // 2 + row) * (IBC_W // 2) + bx // 2:bx // 2 + 32] = tv[row * 32:(row + 1) * 32]
+    path.write_bytes(y_plane + u_plane + v_plane)
+    return path
+
+
+IBC_RESTRICTED = [flag for flag in MODERN if flag != "--enable-intrabc=0"] + [
+    "--enable-intrabc=1",
+]
+ibc_src = make_intrabc_source("av1-intrabc")
+ibc_ivf = encode(
+    "av1-intrabc",
+    ibc_src,
+    ["--tune-content=screen"],
+    0,
+    IBC_RESTRICTED,
+    cpu_used=1,
+    frames=1,
+    width=IBC_W,
+    height=IBC_H,
+)
+mux("av1-intrabc", ibc_ivf)
+make_oracle("av1-intrabc", ibc_ivf)
+ibc_src.unlink()
+print(f"  av1-intrabc: 1 frame, webm + mp4 + ivf + oracle")
 print("done")

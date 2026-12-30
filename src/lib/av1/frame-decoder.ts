@@ -12,7 +12,7 @@ import type { Av1TokenStep, DecodeStep } from '../steps'
 import { av1InverseTransformAdd } from './inverse-transform'
 import { markAv1Decoded, predictAv1FilterIntra, predictAv1Intra, type Av1Plane } from './intra-predict'
 import { Av1ArithmeticDecoder, av1SymbolProbability } from './entropy'
-import { Av1TraceComplete, av1ReadSymbol, cloneAv1FrameCdf, makeAv1FrameCdf, resetAv1FrameCdfCounters, type Av1FrameCdf, type Av1SymbolTrace, type Cdf } from './decoder-cdf'
+import { Av1TraceComplete, av1ReadSymbol, cloneAv1FrameCdf, makeAv1FrameCdf, resetAv1FrameCdfCounters, type Av1FrameCdf, type Av1NmvState, type Av1SymbolTrace, type Cdf } from './decoder-cdf'
 import { av1SymbolFieldId } from './field-names'
 import {
   findCompoundMvRefs,
@@ -177,6 +177,8 @@ export interface Av1BlockInfo {
   cflAlphaIdx: number
   cflSigns: number
   isInter: boolean
+  /** Intra block copy: the block predicts from the current frame. */
+  useIntrabc?: boolean
   /** First reference (0 = INTRA_FRAME, 1..7 = LAST..ALTREF, -1 = NONE). */
   refFrame: number
   /** Second reference for compound prediction (-1 = NONE_FRAME, 0 = INTRA). */
@@ -1117,6 +1119,124 @@ function deltaState(tile: TileDecoder): { currentQIndex: number; deltaLfFromBase
   }
 }
 
+/** libaom's av1_find_ref_dv: when no already-coded IBC neighbour
+ *  supplies a DV, point one superblock up (or left with the required
+ *  wavefront delay) so the source is guaranteed to be decoded. */
+function findIntrabcRefDv(tile: TileDecoder, miRow: number): Mv {
+  const mibSize = tile.seq.use128x128Superblock ? 32 : 16
+  if (miRow - mibSize < tile.tileMiRowStart) {
+    return { row: 0, col: (-4 * mibSize - 256) * 8 }
+  }
+  return { row: (-4 * mibSize) * 8, col: 0 }
+}
+
+/** Port of av1_is_dv_valid. IBC may only copy from the current tile's
+ *  already-decoded wavefront; the 256-pixel delay is the hardware
+ *  constraint that keeps the source ahead of the decode. */
+function isIntrabcDvValid(
+  tile: TileDecoder,
+  dv: Mv,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+): boolean {
+  const bw = av1BlockWidth(bsize)
+  const bh = av1BlockHeight(bsize)
+  if ((dv.row & 7) !== 0 || (dv.col & 7) !== 0) return false
+  const srcTop = miRow * 4 * 8 + dv.row
+  const tileTop = tile.tileMiRowStart * 4 * 8
+  if (srcTop < tileTop) return false
+  const srcLeft = miCol * 4 * 8 + dv.col
+  const tileLeft = tile.tileMiColStart * 4 * 8
+  if (srcLeft < tileLeft) return false
+  const srcBottom = (miRow * 4 + bh) * 8 + dv.row
+  const tileBottom = tile.tileMiRowEnd * 4 * 8
+  if (srcBottom > tileBottom) return false
+  const srcRight = (miCol * 4 + bw) * 8 + dv.col
+  const tileRight = tile.tileMiColEnd * 4 * 8
+  if (srcRight > tileRight) return false
+
+  if (isChromaRef(miRow, miCol, bsize)) {
+    if (bw < 8 && srcLeft < tileLeft + 4 * 8) return false
+    if (bh < 8 && srcTop < tileTop + 4 * 8) return false
+  }
+
+  const mibSizeLog2 = tile.seq.use128x128Superblock ? 5 : 4
+  const maxMibSize = 1 << mibSizeLog2
+  const activeSbRow = miRow >> mibSizeLog2
+  const activeSb64Col = (miCol * 4) >> 6
+  const sbSize = maxMibSize * 4
+  const srcSbRow = Math.floor((srcBottom / 8 - 1) / sbSize)
+  const srcSb64Col = Math.floor((srcRight / 8 - 1) / 64)
+  const totalSb64PerRow = Math.floor((tile.tileMiColEnd - tile.tileMiColStart - 1) / 16) + 1
+  const activeSb64 = activeSbRow * totalSb64PerRow + activeSb64Col
+  const srcSb64 = srcSbRow * totalSb64PerRow + srcSb64Col
+  if (srcSb64 >= activeSb64 - 4) return false
+
+  const gradient = 1 + 4 + (sbSize > 64 ? 1 : 0)
+  const wfOffset = gradient * (activeSbRow - srcSbRow)
+  if (srcSbRow > activeSbRow || srcSb64Col >= activeSb64Col - 4 + wfOffset) return false
+  return true
+}
+
+function readIntrabcBlockMode(
+  tile: TileDecoder,
+  bsize: number,
+  miRow: number,
+  miCol: number,
+  skip: boolean,
+  partition: number,
+): Av1BlockInfo {
+  const widthMi = av1MiSizeWide[bsize]!
+  const heightMi = av1MiSizeHigh[bsize]!
+  const mvCtx = mvContextFor(tile)
+  const query = { miRow, miCol, bsize, widthMi, heightMi, partition, gm0: { row: 0, col: 0 } }
+  const refs = findSingleRefMvRefs(mvCtx, query, INTRA_FRAME)
+  // av1_find_best_ref_mvs lowers both candidates before choosing.
+  const nearest = lowerMvPrecision(refs.mvRefList[0], false, false)
+  const near = lowerMvPrecision(refs.mvRefList[1], false, false)
+  let dvRef = nearest.row === 0 && nearest.col === 0 ? near : nearest
+  if (dvRef.row === 0 && dvRef.col === 0) dvRef = findIntrabcRefDv(tile, miRow)
+  // DV is integer-pel; libaom validates before truncating to full pixels.
+  const dvAligned = (dvRef.row & 7) === 0 && (dvRef.col & 7) === 0
+  dvRef = {
+    row: (dvRef.row >> 3) * 8,
+    col: (dvRef.col >> 3) * 8,
+  }
+  const mv = readMv(tile, dvRef, -1, tile.cdf.ndvc)
+  if (!dvAligned || !isIntrabcDvValid(tile, mv, bsize, miRow, miCol)) {
+    throw new Error('AV1 intra block copy has an invalid displacement vector (corrupt frame)')
+  }
+  const txSize = txSizeFromTxMode(bsize, tile.header.txMode)
+  const block: Av1BlockInfo = {
+    miRow, miCol, bsize, mode: 0, uvMode: 0, angleY: 0, angleUv: 0,
+    skip, txSize,
+    txType: 0,
+    x: miCol * 4, y: miRow * 4,
+    width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
+    widthMi, heightMi,
+    stepIndex: 0,
+    paletteY: 0, paletteUv: 0, cflAlphaIdx: 0, cflSigns: 0,
+    useFilterIntra: false, filterIntraMode: 0,
+    isInter: true, useIntrabc: true,
+    refFrame: INTRA_FRAME, refFrame1: NONE_FRAME,
+    mv, mv1: { row: 0, col: 0 },
+    interpFilterY: 3, interpFilterX: 3,
+    motionMode: 0, interIntra: false, interIntraMode: 0,
+    useWedgeInterintra: false, interIntraWedgeIndex: 0,
+    compoundType: 0, compGroupIdx: 0, compoundIdx: 1,
+    wedgeIndex: 0, wedgeSign: 0, maskType: 0,
+    partition, skipMode: false,
+    ...deltaState(tile),
+  }
+  if (tile.header.txMode === 2 && !skip) {
+    readInterTxSizes(tile, block)
+  } else {
+    updateTxfmContexts(tile, txSize, bsize, miRow, miCol, skip, true)
+  }
+  return block
+}
+
 function readIntraBlockMode(
   tile: TileDecoder,
   bsize: number,
@@ -1132,6 +1252,12 @@ function readIntraBlockMode(
   if (!opts.interFrame) {
     readCdef(tile, miRow, miCol, skip)
     readDeltaQParams(tile, bsize, miRow, miCol, skip)
+  }
+  if (tile.header.allowIntrabc) {
+    const useIntrabc = av1ReadSymbol(tile.sink, tile.cdf.intrabc, 2, 'intrabc', 0) !== 0
+    if (useIntrabc) {
+      return readIntrabcBlockMode(tile, bsize, miRow, miCol, skip, opts.partition ?? 0)
+    }
   }
   const aboveMode = above?.mode ?? 0
   const leftMode = left?.mode ?? 0
@@ -1352,7 +1478,14 @@ function readVartx(
 }
 
 function readInterTxSizes(tile: TileDecoder, block: Av1BlockInfo): void {
-  if (tile.header.txMode !== 2 || block.skip || block.bsize <= BLOCK_4X4) return
+  if (tile.header.txMode !== 2 || block.skip) return
+  if (block.bsize <= BLOCK_4X4) {
+    // block_signals_txsize is false for 4x4: libaom reads no vartx
+    // symbol but still updates the txfm contexts with the 4x4 size.
+    // Skipping this left stale contexts that changed later vartx CDFs.
+    updateTxfmContexts(tile, block.txSize, block.bsize, block.miRow, block.miCol, block.skip, true)
+    return
+  }
   const maxTx = av1MaxTxsizeRectLookup[block.bsize]!
   const bh = av1TxSizeHighUnit[maxTx]!
   const bw = av1TxSizeWideUnit[maxTx]!
@@ -1738,7 +1871,8 @@ function readMvComponent(
   tile: TileDecoder,
   component: number,
   precision: number,
-): number {  const comp = tile.cdf.nmv.comps[component]!
+  nmv: Av1NmvState = tile.cdf.nmv,
+): number {  const comp = nmv.comps[component]!
   const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
     av1ReadSymbol(tile.sink, cdf, n, field, ctx)
   const sign = read(comp.sign, 2, 'mv_sign', component)
@@ -1769,13 +1903,18 @@ function readMvComponent(
   return sign ? -mag : mag
 }
 
-function readMv(tile: TileDecoder, ref: Mv, precision: number): Mv {  const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
+function readMv(
+  tile: TileDecoder,
+  ref: Mv,
+  precision: number,
+  nmv: Av1NmvState = tile.cdf.nmv,
+): Mv {  const read = (cdf: Cdf, n: number, field: string, ctx: number) =>
     av1ReadSymbol(tile.sink, cdf, n, field, ctx)
-  const joint = read(tile.cdf.nmv.joints, 4, 'mv_joint', 0)
+  const joint = read(nmv.joints, 4, 'mv_joint', 0)
   let row = 0
   let col = 0
-  if (joint === 2 || joint === 3) row = readMvComponent(tile, 0, precision)
-  if (joint === 1 || joint === 3) col = readMvComponent(tile, 1, precision)
+  if (joint === 2 || joint === 3) row = readMvComponent(tile, 0, precision, nmv)
+  if (joint === 1 || joint === 3) col = readMvComponent(tile, 1, precision, nmv)
   return { row: ref.row + row, col: ref.col + col }
 }
 
@@ -2224,6 +2363,7 @@ function decodeLeafBlock(
     bitStart: tile.sink.tileStartByte * 8, bitEnd: tile.sink.tileStartByte * 8,
     miRow, miCol, bsize, segmentId: 0, skip: block.skip, txSize: block.txSize,
     txType: TX_TYPE_DCT_DCT, isInter: block.isInter, refFrame: block.refFrame,
+    useIntrabc: block.useIntrabc,
     mode: block.mode, uvMode: block.uvMode,
     mv: block.isInter ? block.mv : undefined,
   })
@@ -2749,11 +2889,14 @@ function combineCompoundAccum(
 
 function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
   const { bsize, miRow, miCol } = block
-  const ref = referenceFor(tile, block.refFrame)
-  if (ref.width !== tile.header.frameWidth || ref.height !== tile.header.frameHeight) {
+  const intrabc = block.useIntrabc === true
+  // IBC predicts from the current frame's already reconstructed pixels;
+  // it has no reference-slot picture.
+  const ref = intrabc ? null : referenceFor(tile, block.refFrame)
+  if (ref && (ref.width !== tile.header.frameWidth || ref.height !== tile.header.frameHeight)) {
     throw new Error('AV1 scaled reference frames are not implemented yet (named rejection)')
   }
-  const compound = hasSecondRef(block.refFrame, block.refFrame1)
+  const compound = !intrabc && hasSecondRef(block.refFrame, block.refFrame1)
   const ref1 = compound ? referenceFor(tile, block.refFrame1) : null
   if (ref1 && (ref1.width !== tile.header.frameWidth || ref1.height !== tile.header.frameHeight)) {
     throw new Error('AV1 scaled reference frames are not implemented yet (named rejection)')
@@ -2796,17 +2939,32 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
     }
     const planeX = (planeMiCol * 4) >> ssX
     const planeY = (planeMiRow * 4) >> ssY
-    const refPlane = plane === 0 ? ref.y : plane === 1 ? ref.u : ref.v
     const outPlane = plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v
-    const refPlaneWidth = plane === 0 ? ref.width : (ref.width + 1) >> 1
-    const refPlaneHeight = plane === 0 ? ref.height : (ref.height + 1) >> 1
+    const refPlane = intrabc ? outPlane.data : plane === 0 ? ref!.y : plane === 1 ? ref!.u : ref!.v
+    const refPlaneWidth = intrabc
+      ? plane === 0 ? tile.header.frameWidth : (tile.header.frameWidth + 1) >> 1
+      : plane === 0 ? ref!.width : (ref!.width + 1) >> 1
+    const refPlaneHeight = intrabc
+      ? plane === 0 ? tile.header.frameHeight : (tile.header.frameHeight + 1) >> 1
+      : plane === 0 ? ref!.height : (ref!.height + 1) >> 1
     // libaom's av1_init_warp_params: a plane whose block is smaller than
     // 8x8 (common for chroma of a 32x8/8x32 luma block) keeps ordinary
     // translational prediction even when the luma block is warped.
     const warp0 = planeWidth >= 8 && planeHeight >= 8 ? (globalWarp0 ?? localWarp) : null
     const warp1 = planeWidth >= 8 && planeHeight >= 8 ? (globalWarp1 ?? localWarp) : null
     if (!tile.syntaxOnly) {
-      if (plane > 0 && isSub8x8Inter(tile, block, plane)) {
+      if (intrabc) {
+        // The source is this same plane's current-frame buffer. IBC's
+        // DV is full-pel for luma (chroma can be half-pel), which is
+        // exactly the bilinear filter's 0/8 phases.
+        predictInterPlane(
+          refPlane, refPlaneWidth, refPlaneHeight,
+          outPlane.data, outPlane.stride,
+          planeX, planeY, planeWidth, planeHeight,
+          block.mv, ssX, ssY, 3, 3,
+          planeX, planeY, outPlane.stride,
+        )
+      } else if (plane > 0 && isSub8x8Inter(tile, block, plane)) {
         predictSub8x8InterPlane(tile, block, plane, planeX, planeY)
       } else if (ref1) {
         const ref1Plane = plane === 0 ? ref1.y : plane === 1 ? ref1.u : ref1.v
@@ -3197,9 +3355,6 @@ function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, al
   }
   if (header.upscaledWidth !== header.frameWidth) {
     throw new Error('AV1 super-resolution is not implemented yet (named rejection)')
-  }
-  if (header.allowIntrabc) {
-    throw new Error('AV1 intra block copy is not implemented yet (named rejection)')
   }
   if (header.segmentation.enabled) {
     throw new Error('AV1 segmentation is not implemented yet (named rejection)')
