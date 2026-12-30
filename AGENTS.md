@@ -676,6 +676,14 @@ fixtures. Profiles 1–2, scalability, monochrome and
 HDR/BT.2020/high-bit-depth variants remain NAMED rejections, never
 silent fallbacks.
 
+- **AV1 size legends are geometric, not enum order:** the bitstream's
+  `bsize`/`tx_size` enum order is syntax order (extended block sizes
+  follow 128×128, and 64×16 follows 16×64), not a visual ordering. The
+  Macroblocks/Image-overlay legends sort sizes by area then width and
+  assign a monotonic blue→green→orange ramp in that order; the map
+  colors use the same rank lookup, so a legend swatch always matches
+  its blocks. Transform types keep a separate categorical palette.
+
 - **AVIF is an item graph, not a movie:** still AVIF reuses the AV1
   decoder but never the track/sample model. `src/lib/avif/avif-container.ts`
   parses `pitm`/`iloc`/`iinf`/`infe`/`iref`/`iprp`/`ipco`/`ipma` in the
@@ -687,13 +695,21 @@ silent fallbacks.
   concatenated extents as physically contiguous). `ispe` is checked
   against the decoded post-superres dimensions; AVIF does not use
   `render_width`/`render_height` for its canvas.
-  - Grid items are containers, not synthetic AV1 frames: each `dimg`
-    tile decodes independently and the composite is assembled in YUV
-    with right/bottom cropping at the grid `ispe`. The combined timeline
+  - A single `av01` item is a normal AV1 picture, not a composite: it
+    opens directly in `Av1ImagePanel` with the full pipeline controls.
+    `AvifImagePanel` is reserved for real grids (more than one tile),
+    where "composite" means the YUV canvas assembled from the `dimg`
+    tiles and `tile decode` opens one tile's AV1 pipeline. Opening an
+    item lands on its final decode step so the picture is visible
+    immediately; scrubbing backward still walks the real decode. Grid items
+    are containers, not synthetic AV1 frames: each tile decodes
+    independently and the composite is assembled in YUV with
+    right/bottom cropping at the grid `ispe`. The combined timeline
     carries per-tile member ranges, and Macroblocks/DCT/EC resolve the
-    tile under the cursor; the Image tab has a separate composite view
-    and a `tile decode` switch into the normal AV1 pipeline. Tile rows
-    stay checkerboard until their steps are reached.
+    tile under the cursor. Tile rows stay checkerboard until their
+    steps are reached, and the reveal map uses each `av1:row` step's
+    `sbSize` (64 or 128 pixels) — never a hardcoded 4-pixel row, which
+    left 128×128-superblock pictures blank at timeline 0.
   - Alpha auxiliary images, `avis` sequences, `clap`, `a1op`/`lsel`,
     HDR/BT.2020, non-4:2:0 and high-bit-depth items are NAMED
     rejections; an alpha-bearing file must never silently display

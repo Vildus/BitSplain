@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AvifSidebar from '@/components/AvifSidebar.vue'
 import AvifImagePanel from '@/components/panels/AvifImagePanel.vue'
+import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
 import { useFileStore } from '@/stores/file-store'
 import { getSampleBytes } from '../helpers/sample-bytes'
 
@@ -36,12 +37,14 @@ describe('AVIF panels', () => {
     await vi.waitFor(() => expect(store.avifItemOk).toBe(true))
     expect(store.activeAvifItemId).toBe(1)
     expect(store.activeAvifComposed?.width).toBe(130)
+    expect(store.avifGridOk).toBe(false)
     expect(wrapper.find('[data-testid="avif-open-error"]').exists()).toBe(false)
   })
 
   it('Image shows the composed canvas and switches to the tile AV1 pipeline', async () => {
     const store = await setup('avif-grid')
     await store.openAvifItemAt(0)
+    expect(store.avifGridOk).toBe(true)
     const wrapper = mountWithStore(AvifImagePanel)
     expect(wrapper.find('[data-testid="avif-image-panel"]').exists()).toBe(true)
     const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
@@ -51,6 +54,7 @@ describe('AVIF panels', () => {
     expect(wrapper.find('[data-testid="avif-tile-chip-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="avif-caption"]').text()).toContain('2×2 tiles')
 
+    await wrapper.find('[data-testid="avif-tile-chip-0"]').trigger('click')
     await wrapper.find('[data-testid="avif-mode-tile"]').trigger('click')
     await flushPromises()
     expect(wrapper.findComponent({ name: 'Av1ImagePanel' }).exists()).toBe(true)
@@ -60,14 +64,15 @@ describe('AVIF panels', () => {
   it('applies irot to the display geometry without changing the coded model', async () => {
     const store = await setup('avif-rotated')
     await store.openAvifItemAt(0)
+    expect(store.avifGridOk).toBe(false)
     const coded = store.activeAvifComposed!
     expect([coded.width, coded.height]).toEqual([130, 90])
-    const wrapper = mountWithStore(AvifImagePanel)
+    const wrapper = mountWithStore(Av1ImagePanel)
     const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
     expect(canvas.props('info')).toMatchObject({ width: 90, height: 130 })
-    expect(wrapper.find('[data-testid="avif-caption"]').text()).toContain('rotate 90°')
+    expect(wrapper.find('[data-testid="av1-caption"]').text()).toContain('rotate 90°')
     // Raw plane views are transformed for display too, not just RGB.
-    await wrapper.find('[data-testid="avif-view-y"]').trigger('click')
+    await wrapper.find('[data-testid="av1-view-y"]').trigger('click')
     expect(canvas.props('info')).toMatchObject({ width: 90, height: 130 })
   })
 

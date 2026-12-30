@@ -51,7 +51,7 @@ function itemClickable(itemType: string): boolean {
 async function openItem(index: number): Promise<void> {
   timeline.pause()
   const ok = await fileStore.openAvifItemAt(index)
-  if (ok) timeline.goTo(0)
+  if (ok) timeline.goTo(Math.max(0, fileStore.timelineSteps.length - 1))
 }
 </script>
 

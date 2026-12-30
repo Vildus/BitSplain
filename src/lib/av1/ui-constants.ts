@@ -108,15 +108,63 @@ const MODE_PALETTE: [number, number, number][] = [
   [163, 230, 53], [52, 211, 153], [45, 212, 191], [34, 211, 238],
   [96, 165, 250], [148, 163, 184],
 ]
-const SIZE_PALETTE: [number, number, number][] = [
-  [14, 116, 144], [3, 105, 161], [37, 99, 235], [79, 70, 229],
-  [124, 58, 237], [147, 51, 234], [192, 38, 211], [219, 39, 119],
-  [225, 29, 72], [234, 88, 12], [202, 138, 4], [101, 163, 13],
-  [22, 163, 74], [5, 150, 105], [13, 148, 136], [8, 145, 178],
-  [2, 132, 199], [37, 99, 235], [99, 102, 241], [139, 92, 246],
-  [168, 85, 247], [192, 38, 211],
-]
-const TX_PALETTE: [number, number, number][] = [
+/** A monotonic blue→green→orange ramp for size legends. The AV1
+ *  bsize/tx-size enums are NOT geometric order (64×16 follows 16×64,
+ *  and the extended block sizes follow 128×128), so the legends sort by
+ *  area/width and assign this ramp in that order. */
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360 / 360
+  if (s === 0) {
+    const v = Math.round(l * 255)
+    return [v, v, v]
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+  const p = 2 * l - q
+  const channel = (t: number): number => {
+    let x = t
+    if (x < 0) x += 1
+    if (x > 1) x -= 1
+    if (x < 1 / 6) return p + (q - p) * 6 * x
+    if (x < 1 / 2) return q
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6
+    return p
+  }
+  return [
+    Math.round(channel(hue + 1 / 3) * 255),
+    Math.round(channel(hue) * 255),
+    Math.round(channel(hue - 1 / 3) * 255),
+  ]
+}
+function sizeGradient(count: number): [number, number, number][] {
+  return Array.from({ length: count }, (_, i) => {
+    const t = count <= 1 ? 0 : i / (count - 1)
+    return hslToRgb(215 - 200 * t, 0.76, 0.44 + 0.1 * t)
+  })
+}
+function sizeOrder(names: string[]): number[] {
+  const dims = (label: string): [number, number] => {
+    const [w, h] = label.split('×').map(Number)
+    return [w!, h!]
+  }
+  return names
+    .map((label, index) => ({ label, index }))
+    .sort((a, b) => {
+      const [aw, ah] = dims(a.label)
+      const [bw, bh] = dims(b.label)
+      return aw * ah - bw * bh || aw - bw || ah - bh || a.index - b.index
+    })
+    .map((entry) => entry.index)
+}
+
+/** Enum indices in geometric (area, then width) order for the legends. */
+export const AV1_BLOCK_SIZE_ORDER = sizeOrder(AV1_BLOCK_SIZE_NAMES)
+export const AV1_TX_SIZE_ORDER = sizeOrder(AV1_TX_SIZE_NAMES)
+const BLOCK_SIZE_RANK = new Map(AV1_BLOCK_SIZE_ORDER.map((enumIndex, rank) => [enumIndex, rank]))
+const TX_SIZE_RANK = new Map(AV1_TX_SIZE_ORDER.map((enumIndex, rank) => [enumIndex, rank]))
+const SIZE_PALETTE = sizeGradient(AV1_BLOCK_SIZE_NAMES.length)
+const TX_SIZE_PALETTE = sizeGradient(AV1_TX_SIZE_NAMES.length)
+/** Transform TYPES are categorical, not sizes — keep a distinct palette. */
+const TX_TYPE_PALETTE: [number, number, number][] = [
   [56, 189, 248], [129, 140, 248], [167, 139, 250], [244, 114, 182],
   [251, 146, 60], [250, 204, 21], [52, 211, 153], [34, 211, 238],
   [96, 165, 250], [148, 163, 184], [163, 230, 53], [251, 113, 133],
@@ -141,7 +189,7 @@ export function av1BlockColor(
 ): [number, number, number] {
   switch (mode) {
     case 'partition':
-      return SIZE_PALETTE[block.bsize % SIZE_PALETTE.length]!
+      return SIZE_PALETTE[BLOCK_SIZE_RANK.get(block.bsize) ?? 0]!
     case 'ymode':
       return block.useIntrabc
         ? AV1_INTRABC_COLOR
@@ -157,9 +205,9 @@ export function av1BlockColor(
     case 'skip':
       return block.skip ? [20, 184, 166] : [51, 65, 85]
     case 'tx':
-      return TX_PALETTE[block.txSize % TX_PALETTE.length]!
+      return TX_SIZE_PALETTE[TX_SIZE_RANK.get(block.txSize) ?? 0]!
     case 'txtype':
-      return TX_PALETTE[(block.txType ?? 0) % TX_PALETTE.length]!
+      return TX_TYPE_PALETTE[(block.txType ?? 0) % TX_TYPE_PALETTE.length]!
     case 'ref':
       return block.useIntrabc
         ? AV1_INTRABC_COLOR
@@ -198,9 +246,9 @@ export function av1Legend(
 ): { label: string; color: [number, number, number] }[] {
   switch (mode) {
     case 'partition':
-      return AV1_BLOCK_SIZE_NAMES.map((label, i) => ({
-        label,
-        color: SIZE_PALETTE[i % SIZE_PALETTE.length]!,
+      return AV1_BLOCK_SIZE_ORDER.map((enumIndex, rank) => ({
+        label: AV1_BLOCK_SIZE_NAMES[enumIndex]!,
+        color: SIZE_PALETTE[rank]!,
       }))
     case 'ymode':
       return AV1_INTRA_MODE_NAMES.map((label, i) => ({
@@ -218,14 +266,14 @@ export function av1Legend(
         { label: 'coded', color: [51, 65, 85] },
       ]
     case 'tx':
-      return AV1_TX_SIZE_NAMES.map((label, i) => ({
-        label,
-        color: TX_PALETTE[i % TX_PALETTE.length]!,
+      return AV1_TX_SIZE_ORDER.map((enumIndex, rank) => ({
+        label: AV1_TX_SIZE_NAMES[enumIndex]!,
+        color: TX_SIZE_PALETTE[rank]!,
       }))
     case 'txtype':
       return AV1_TX_TYPE_NAMES.map((label, i) => ({
         label,
-        color: TX_PALETTE[i % TX_PALETTE.length]!,
+        color: TX_TYPE_PALETTE[i % TX_TYPE_PALETTE.length]!,
       }))
     case 'ref':
       return [

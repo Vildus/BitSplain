@@ -9,6 +9,7 @@ import PixelCanvas from '@/components/PixelCanvas.vue'
 import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
 import { av1PlanesToRgba } from '@/lib/av1/display'
 import { av1ModelForStep, type Av1VideoSampleModel } from '@/lib/av1/model'
+import { avifRowRevealRecords, type AvifRowReveal } from '@/lib/avif/avif-model'
 import {
   applyAvifTransforms,
   avifTransformLabel,
@@ -28,6 +29,16 @@ const mode = ref<'composite' | 'tile'>('composite')
 watch(composed, () => {
   mode.value = 'composite'
 })
+watch(
+  () => [fileStore.avifItemOk, fileStore.avifRevealEndPending] as const,
+  ([ok, pending]) => {
+    if (!ok || !pending) return
+    const last = fileStore.timelineSteps.length - 1
+    if (last >= 0) timeline.goTo(last)
+    fileStore.clearAvifRevealEnd()
+  },
+  { immediate: true },
+)
 
 type View = 'final' | 'y' | 'cb' | 'cr'
 const view = ref<View>('final')
@@ -86,33 +97,11 @@ function showTileDecode(): void {
 }
 
 /** One completion step per output row of each tile, in decode order. */
-interface RowRecord {
-  y: number
-  step: number
-  tile: number
-}
-const rowRecords = computed<RowRecord[]>(() => {
+const rowRecords = computed(() => {
   const s = sample.value
   const c = composed.value
   if (!s || !c) return []
-  const out: RowRecord[] = []
-  for (let i = 0; i < c.tiles.length; i++) {
-    const tile = c.tiles[i]!
-    const member = tileMembers.value[i]
-    if (!member) continue
-    const rowSteps = new Map<number, number>()
-    for (let at = member.stepStart; at < member.stepEnd && at < member.steps.length; at++) {
-      const step = member.steps[at]!
-      if (step.type !== 'av1:row') continue
-      const previous = rowSteps.get(step.miRow) ?? -1
-      if (at > previous) rowSteps.set(step.miRow, at)
-    }
-    for (let y = 0; y < tile.height; y++) {
-      const step = rowSteps.get(Math.floor(y / 4)) ?? member.stepStart
-      out.push({ y: tile.y + y, step, tile: i })
-    }
-  }
-  return out
+  return avifRowRevealRecords(s, c)
 })
 function planeRgba(
   plane: Uint8Array,
@@ -179,10 +168,10 @@ const info = computed(() => ({
  *  mask in `pixels` is the truth, so copy every display row and let the
  *  mask show the checker. Without a transform the row records are exact
  *  and stay incremental. */
-const rowsByTile = computed<RowRecord[][]>(() => {
+const rowsByTile = computed<AvifRowReveal[][]>(() => {
   const c = composed.value
   if (!c) return []
-  const out: RowRecord[][] = c.tiles.map(() => [])
+  const out: AvifRowReveal[][] = c.tiles.map(() => [])
   for (const record of rowRecords.value) out[record.tile]?.push(record)
   return out
 })
@@ -338,9 +327,10 @@ const hoverText = computed(() => {
           class="rounded border px-2 py-0.5 text-[11px]"
           :class="mode === 'composite' ? 'border-sky-500 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
           data-testid="avif-mode-composite"
+          title="The composed grid image: every tile cropped and placed on one canvas"
           @click="mode = 'composite'"
         >
-          composite
+          grid image
         </button>
         <button
           type="button"

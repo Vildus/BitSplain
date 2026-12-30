@@ -21,15 +21,15 @@ test.describe('AVIF still images', () => {
     await expect(page.getByTestId('avif-item-0')).toContainText('av1C')
 
     await page.getByTestId('tab-image').click()
-    await expect(page.getByTestId('avif-image-panel')).toBeVisible({ timeout: 30000 })
-    await expect(page.getByTestId('avif-image-canvas')).toBeVisible()
-    await expect(page.getByTestId('avif-caption')).toContainText('composed')
+    // A single av01 item is a normal AV1 picture, not a composite.
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('avif-image-panel')).toHaveCount(0)
+    await expect(page.getByTestId('av1-image-canvas')).toBeVisible()
+    await expect(page.getByTestId('av1-caption')).toContainText('decoded picture')
 
-    await page.getByTestId('avif-view-y').click()
-    await expect(page.getByTestId('avif-caption')).toContainText('luma')
+    await page.getByTestId('av1-view-y').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('luma')
 
-    await page.getByTestId('avif-mode-tile').click()
-    await expect(page.getByTestId('av1-image-panel')).toBeVisible()
     await page.getByTestId('tab-modes').click()
     await expect(page.getByTestId('av1-modes-panel')).toBeVisible()
     await page.getByTestId('tab-av1dct').click()
@@ -54,8 +54,9 @@ test.describe('AVIF still images', () => {
   test('irot changes the display geometry and is named in the caption', async ({ page }) => {
     await load(page, sample('sample-rotated.avif'))
     await page.getByTestId('tab-image').click()
-    await expect(page.getByTestId('avif-image-panel')).toBeVisible({ timeout: 30000 })
-    await expect(page.getByTestId('avif-caption')).toContainText('rotate 90°')
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('avif-image-panel')).toHaveCount(0)
+    await expect(page.getByTestId('av1-caption')).toContainText('rotate 90°')
     await expect(page.getByTestId('pixel-canvas-container')).toHaveAttribute('data-zoom', /.+/)
   })
 

@@ -318,6 +318,10 @@ export const useFileStore = defineStore('file', () => {
   const activeAvifItemIndex = ref(-1)
   const avifOpenError = ref<string | null>(null)
   const avifColorNote = ref<string | null>(null)
+  /** Set when an item open should land on its final decoded picture
+   *  (an image is expected to be visible, not a blank step 0). The
+   *  Image panel consumes it once it is mounted. */
+  const avifRevealEndPending = ref(false)
   let avifDecodeToken = 0
   watch(activeAvifItemModel, () => {
     av1MemberPin.value = null
@@ -331,6 +335,11 @@ export const useFileStore = defineStore('file', () => {
     activeAvifItemIndex.value = -1
     avifOpenError.value = null
     avifColorNote.value = null
+    avifRevealEndPending.value = false
+  }
+
+  function clearAvifRevealEnd(): void {
+    avifRevealEndPending.value = false
   }
 
   function cancelAvifItem(): void {
@@ -2430,6 +2439,13 @@ export const useFileStore = defineStore('file', () => {
     () => activeAvifItemModel.value ?? activeAv1SampleModel.value,
   )
   const avifItemOk = computed(() => activeAvifItemModel.value !== null)
+  /** A real grid/derived image (more than one tile) uses the composite
+   *  Image tab. A single av01 item is just an AV1 picture and uses the
+   *  normal AV1 Image panel. */
+  const avifGridOk = computed(() => {
+    const c = activeAvifComposed.value
+    return !!c && c.grid.rows * c.grid.columns > 1
+  })
   const activeAvifItem = computed(() => {
     const file = model.value
     if (file?.kind !== 'avif' || activeAvifItemId.value === null) return null
@@ -2767,6 +2783,7 @@ export const useFileStore = defineStore('file', () => {
     activeAvifItemModel.value = synthetic
     activeAvifItemId.value = item.id
     activeAvifItemIndex.value = index
+    avifRevealEndPending.value = true
     return true
   }
 
@@ -2841,6 +2858,7 @@ export const useFileStore = defineStore('file', () => {
       activeAvifItemModel.value = decoded
       activeAvifItemId.value = item.id
       activeAvifItemIndex.value = index
+      avifRevealEndPending.value = true
       return true
     } catch (error) {
       if (token === avifDecodeToken) {
@@ -3433,8 +3451,11 @@ export const useFileStore = defineStore('file', () => {
     activeAvifItemId,
     activeAvifItemIndex,
     avifItemOk,
+    avifGridOk,
     avifOpenError,
     avifColorNote,
+    avifRevealEndPending,
+    clearAvifRevealEnd,
     av1PanelModel,
     openAvifItemAt,
     closeAvifItem,

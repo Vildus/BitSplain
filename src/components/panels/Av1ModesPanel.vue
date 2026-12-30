@@ -12,10 +12,12 @@ import type { Av1BlockInfo } from '@/lib/av1/frame-decoder'
 import { resolveAv1PanelFrame } from '@/lib/av1/model'
 import {
   AV1_BLOCK_SIZE_NAMES,
+  AV1_BLOCK_SIZE_ORDER,
   AV1_INTER_MODE_NAMES,
   AV1_INTRA_MODE_NAMES,
   AV1_REF_FRAME_NAMES,
   AV1_TX_SIZE_NAMES,
+  AV1_TX_SIZE_ORDER,
   AV1_TX_TYPE_NAMES,
   AV1_UV_MODE_NAMES,
   av1BlockColor,
@@ -51,6 +53,12 @@ const views: { id: View; label: string }[] = [
   { id: 'segment', label: 'segments' },
 ]
 const legendEntries = computed(() => av1Legend(view.value))
+const sizeList = computed(() =>
+  AV1_BLOCK_SIZE_ORDER.map((i) => AV1_BLOCK_SIZE_NAMES[i]).join(' · '),
+)
+const txSizeList = computed(() =>
+  AV1_TX_SIZE_ORDER.map((i) => AV1_TX_SIZE_NAMES[i]).join('/'),
+)
 
 const currentBlock = computed<Av1BlockInfo | null>(() => {
   const m = model.value
@@ -246,8 +254,8 @@ const pinnedLabel = computed(() =>
         </span>
       </div>
       <p class="text-[10px] text-slate-600">
-        {{ AV1_BLOCK_SIZE_NAMES.join(' · ') }} — the partition tree's leaf blocks; transforms are
-        {{ AV1_TX_SIZE_NAMES.join('/') }} with {{ AV1_TX_TYPE_NAMES.join('/') }}.
+        {{ sizeList }} — the partition tree's leaf blocks; transforms are
+        {{ txSizeList }} with {{ AV1_TX_TYPE_NAMES.join('/') }}.
       </p>
     </template>
     <p v-else class="rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs text-slate-500">

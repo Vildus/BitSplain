@@ -403,7 +403,7 @@ function passCellClass(pass: number, cell: number): string {
   <AvcImagePanel v-else-if="fileStore.avcSampleOk" />
   <Vp8VideoPanel v-else-if="fileStore.vp8SampleOk" />
   <Vp9VideoPanel v-else-if="fileStore.vp9SampleOk" />
-  <AvifImagePanel v-else-if="fileStore.activeAvifComposed" />
+  <AvifImagePanel v-else-if="fileStore.avifGridOk" />
   <Av1ImagePanel v-else-if="fileStore.av1SampleOk || fileStore.avifItemOk" />
   <div v-else data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
     <!-- Image + filter strip -->

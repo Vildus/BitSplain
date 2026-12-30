@@ -360,3 +360,48 @@ export function composeAvifYuv(
   }
   return { itemId, width, height, color, y, u, v, tiles, grid }
 }
+
+export interface AvifRowReveal {
+  /** Output-canvas row. */
+  y: number
+  /** Timeline step at which this row's tile is complete. */
+  step: number
+  /** Index into the composed tile list. */
+  tile: number
+}
+
+/** Per-output-row reveal steps for a composed grid. AV1 emits one
+ *  `av1:row` per SUPERBLOCK row, not per pixel row: `miRow` is in 4px
+ *  MI units and `sbSize` is the pixel height (64 or 128). A map keyed
+ *  by `miRow` alone leaves most rows on the step-0 fallback and makes
+ *  the completed-row prefix stop at the first future superblock row. */
+export function avifRowRevealRecords(
+  sample: Av1VideoSampleModel,
+  composed: AvifComposedImage,
+): AvifRowReveal[] {
+  const out: AvifRowReveal[] = []
+  for (let i = 0; i < composed.tiles.length; i++) {
+    const tile = composed.tiles[i]!
+    const member = sample.members?.[i] ?? (i === 0 ? sample : undefined)
+    if (!member) continue
+    const rowSteps = new Map<number, number>()
+    for (let at = member.stepStart; at < member.stepEnd && at < member.steps.length; at++) {
+      const step = member.steps[at]!
+      if (step.type !== 'av1:row') continue
+      const start = step.miRow * 4
+      const sb = step.sbSize ?? member.sbSize ?? 64
+      const end = Math.min(tile.height, start + sb)
+      for (let y = start; y < end; y++) {
+        const previous = rowSteps.get(y) ?? -1
+        if (at > previous) rowSteps.set(y, at)
+      }
+    }
+    let lastStep = member.stepStart
+    for (let y = 0; y < tile.height; y++) {
+      const step = rowSteps.get(y) ?? lastStep
+      lastStep = step
+      out.push({ y: tile.y + y, step, tile: i })
+    }
+  }
+  return out
+}

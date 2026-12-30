@@ -236,14 +236,19 @@ coded tiles, auxiliary items and metadata items, with the ISO-BMFF box tree
 underneath. Opening the primary item replaces the container steps with its
 AV1 decode; the scope trail returns to the item graph.
 
-- **Still image:** the Image tab shows the final picture with raw Y/Cb/Cr
-  views and the same hover/pixel-jump behavior as other image formats.
-  Macroblocks, DCT and EC inspect the item's real AV1 steps.
+- **Still image:** a single `av01` item opens directly in the normal AV1
+  Image panel — there is no composite mode. It has the full
+  final/CDEF/deblocked/reconstruction/prediction/residual/plane views,
+  macroblock overlays, hover readouts and pixel jumps. Opening an item
+  lands on its final decode step so the picture is visible immediately;
+  scrubbing backward walks the real decode. Macroblocks, DCT and EC
+  inspect the same item steps.
 - **Grid:** the composite canvas is assembled in YUV from the `dimg` tile
   order, cropped to the grid `ispe`. Tile chips pin a tile; "tile decode"
   switches to that tile's full AV1 pipeline while the breadcrumb still
   returns to the grid scope. Undecoded tile rows stay checkerboard until
-  their steps are reached.
+  their steps are reached; the reveal follows each `av1:row` step's real
+  64/128-pixel superblock height.
 - **Transforms:** `irot`/`imir` are display transforms applied after
   decode and composition. The coded planes, hover samples and pixel jumps
   stay in bitstream coordinates; captions name the transform.

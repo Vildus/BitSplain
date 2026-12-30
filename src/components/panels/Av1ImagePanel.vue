@@ -23,6 +23,13 @@ import {
   type Av1ColorMode,
 } from '@/lib/av1/ui-constants'
 import { resolveAv1PanelFrame, type Av1VideoSampleModel } from '@/lib/av1/model'
+import {
+  applyAvifTransforms,
+  avifTransformLabel,
+  avifTransformedSize,
+  inverseAvifTransformPoint,
+  type AvifTransformOp,
+} from '@/lib/avif/avif-transform'
 import type { Av1BlockInfo } from '@/lib/av1/frame-decoder'
 import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import { useFileStore } from '@/stores/file-store'
@@ -108,6 +115,23 @@ const reference = computed(() => {
   if (slot === undefined) return null
   return f.references?.find((r) => r.slot === slot) ?? null
 })
+/** AVIF still-image transforms are display-only. A grid tile's own
+ *  decode stays in coded orientation (the grid composite applies its
+ *  transforms), and video AV1 has none. */
+const avifTransformOps = computed<AvifTransformOp[]>(() => {
+  if (fileStore.model?.kind !== 'avif' || fileStore.avifGridOk) return []
+  const item = fileStore.activeAvifItem
+  if (!item) return []
+  const ops: AvifTransformOp[] = []
+  for (const property of item.properties) {
+    if (property.data.type === 'irot') ops.push({ type: 'irot', angle: property.data.angle })
+    else if (property.data.type === 'imir') ops.push({ type: 'imir', axis: property.data.axis })
+  }
+  return ops
+})
+const avifTransformActive = computed(
+  () => avifTransformOps.value.length > 0 && refView.value === null,
+)
 const referenceLabel = computed(() => {
   const type = refView.value
   const ref = reference.value
@@ -139,13 +163,19 @@ const displayLabel = computed(() => {
   return `${matrix} ${range}-range YUV → RGB`
 })
 
-const info = computed(() => ({
-  width: frame.value?.width ?? 0,
-  height: frame.value?.height ?? 0,
-  bitDepth: 8,
-  colorType: 6 as const,
-  interlaced: false,
-}))
+const info = computed(() => {
+  const f = frame.value
+  const size = avifTransformActive.value && f
+    ? avifTransformedSize(f.width, f.height, avifTransformOps.value)
+    : { width: f?.width ?? 0, height: f?.height ?? 0 }
+  return {
+    width: size.width,
+    height: size.height,
+    bitDepth: 8,
+    colorType: 6 as const,
+    interlaced: false,
+  }
+})
 
 function planeRgba(plane: Uint8Array, width: number, height: number, half: boolean): Uint8Array {
   const out = new Uint8Array(width * height * 4)
@@ -233,6 +263,18 @@ const residualGain = computed(() => (gainIsAuto.value ? residualGainAuto.value :
 watch(residualGainAuto, (auto) => {
   if (gainIsAuto.value) gainSlider.value = gainToSlider(auto)
 }, { immediate: true })
+// AVIF still opens land on the decoded picture; the timeline can still
+// be scrubbed back through the item's real decode.
+watch(
+  () => [fileStore.avifItemOk, fileStore.avifRevealEndPending] as const,
+  ([ok, pending]) => {
+    if (!ok || !pending) return
+    const last = fileStore.timelineSteps.length - 1
+    if (last >= 0) timeline.goTo(last)
+    fileStore.clearAvifRevealEnd()
+  },
+  { immediate: true },
+)
 function useAutoGain(): void {
   gainIsAuto.value = true
   gainSlider.value = gainToSlider(residualGainAuto.value)
@@ -249,7 +291,7 @@ const referencePixels = computed<Uint8Array | null>(() => {
   return av1PlanesToRgba(ref.y, ref.u, ref.v, ref.width, ref.height, f.color)
 })
 
-const canvasPixels = computed<Uint8Array>(() => {
+const codedCanvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
   if (referencePixels.value) return hold(f, referencePixels.value)
@@ -275,7 +317,7 @@ const canvasPixels = computed<Uint8Array>(() => {
 
 // ---- Row reveal from the real av1:row steps (absolute indices in the
 //      temporal unit's combined timeline). ----
-const scanlines = computed(() => {
+const revealScanlines = computed(() => {
   const f = frame.value
   if (!f) return []
   if (f.displayStep !== undefined && frameCursor.value >= f.displayStep) {
@@ -314,11 +356,53 @@ const completedCount = computed(() => {
   if (refView.value) return frame.value?.height ?? 0
   const cur = frameCursor.value
   let n = 0
-  for (const row of scanlines.value) {
+  for (const row of revealScanlines.value) {
     if (row.stepIndex <= cur) n++
     else break
   }
   return n
+})
+
+/** With a display transform the coded rows are no longer the display
+ *  rows: the alpha mask in `canvasPixels` carries the reveal, and the
+ *  canvas copies every display row. */
+const scanlines = computed(() => {
+  if (!avifTransformActive.value) return revealScanlines.value
+  const f = frame.value
+  if (!f) return []
+  const size = avifTransformedSize(f.width, f.height, avifTransformOps.value)
+  return Array.from({ length: size.height }, (_, rowIndex) => ({
+    pass: 0,
+    rowIndex,
+    filteredStart: 0,
+    filteredEnd: 0,
+    stepIndex: 0,
+    filterType: 0,
+  }))
+})
+const displayCompletedCount = computed(() => {
+  if (!avifTransformActive.value) return completedCount.value
+  const f = frame.value
+  return f ? avifTransformedSize(f.width, f.height, avifTransformOps.value).height : 0
+})
+
+/** The transformed display buffer. Undecoded coded rows are masked
+ *  transparent before the transform, so rotation/mirroring never
+ *  exposes pixels the timeline has not reached. */
+const canvasPixels = computed<Uint8Array>(() => {
+  const coded = codedCanvasPixels.value
+  if (!avifTransformActive.value) return coded
+  const f = frame.value
+  if (!f) return coded
+  const out = coded.slice()
+  const cur = frameCursor.value
+  for (const row of revealScanlines.value) {
+    if (row.stepIndex <= cur) continue
+    const y = row.rowIndex
+    if (y < 0 || y >= f.height) continue
+    for (let x = 0; x < f.width; x++) out[(y * f.width + x) * 4 + 3] = 0
+  }
+  return applyAvifTransforms(out, f.width, f.height, avifTransformOps.value).pixels
 })
 
 // ---- Overlay map: block tints (modes/references) and vector arrows.
@@ -328,7 +412,9 @@ type Overlay = 'off' | Av1ColorMode | 'vectors'
 const overlay = ref<Overlay>('off')
 const overlayPct = ref(50)
 const overlayStrength = computed(() => (Math.round(overlayPct.value / 5) * 5) / 100)
-const overlayInactive = computed(() => view.value === 'residual' || refView.value !== null)
+const overlayInactive = computed(
+  () => view.value === 'residual' || refView.value !== null || avifTransformActive.value,
+)
 const overlayLabels: Record<Exclude<Overlay, 'off'>, string> = {
   partition: 'block sizes',
   ymode: 'luma modes',
@@ -460,7 +546,11 @@ const hovered = ref<{ x: number; y: number } | null>(null)
 const hover = computed(() => {
   const f = frame.value
   const h = hovered.value
-  if (!f || !h || h.x < 0 || h.y < 0 || h.x >= f.width || h.y >= f.height) return null
+  if (!f || !h) return null
+  const coded = avifTransformActive.value
+    ? inverseAvifTransformPoint(h.x, h.y, info.value.width, info.value.height, avifTransformOps.value)
+    : { x: h.x, y: h.y, width: f.width, height: f.height }
+  if (coded.x < 0 || coded.y < 0 || coded.x >= f.width || coded.y >= f.height) return null
   const ref = reference.value
   const withDims = (planes: { y: Uint8Array; u: Uint8Array; v: Uint8Array } | undefined) =>
     planes ? { ...planes, width: f.width, height: f.height } : null
@@ -477,12 +567,12 @@ const hover = computed(() => {
             : { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
   const src = source ?? { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
   const cw = (src.width + 1) >> 1
-  const sx = Math.min(h.x, src.width - 1)
-  const sy = Math.min(h.y, src.height - 1)
+  const sx = Math.min(coded.x, src.width - 1)
+  const sy = Math.min(coded.y, src.height - 1)
   const yv = src.y[sy * src.width + sx]!
   const cb = src.u[(sy >> 1) * cw + (sx >> 1)]!
   const cr = src.v[(sy >> 1) * cw + (sx >> 1)]!
-  const block = blockAt(h.x, h.y)
+  const block = blockAt(coded.x, coded.y)
   const mode = block
     ? block.useIntrabc
       ? `intra block copy from the current frame, DV (${block.mv.row},${block.mv.col})`
@@ -493,8 +583,8 @@ const hover = computed(() => {
           : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
     : ''
   return {
-    x: h.x,
-    y: h.y,
+    x: coded.x,
+    y: coded.y,
     yv,
     cb,
     cr,
@@ -508,7 +598,11 @@ const hover = computed(() => {
 function onImageClick({ x, y }: { x: number; y: number }): void {
   const f = frame.value
   if (!f || refView.value !== null) return
-  const block = blockAt(x, y)
+  const coded = avifTransformActive.value
+    ? inverseAvifTransformPoint(x, y, info.value.width, info.value.height, avifTransformOps.value)
+    : { x, y, width: f.width, height: f.height }
+  if (coded.x < 0 || coded.y < 0 || coded.x >= f.width || coded.y >= f.height) return
+  const block = blockAt(coded.x, coded.y)
   if (!block) return
   timeline.pause()
   timeline.goTo(block.stepIndex)
@@ -627,7 +721,8 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
             :pixels="canvasPixels"
             :info="info"
             :scanlines="scanlines"
-            :completed-count="completedCount"
+            :completed-count="displayCompletedCount"
+            :show-current-row="!avifTransformActive"
             :byte-range="null"
             :overlay-paint="!overlayInactive && overlay !== 'off' ? overlayPainter : null"
             hint="scroll = zoom · drag = pan · click a pixel to open its block"
@@ -639,7 +734,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
         <div
           class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
           :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
-          :title="overlayInactive ? 'the residual stream or a reference picture has no macroblock map over it' : undefined"
+          :title="overlayInactive ? (avifTransformActive ? 'display transforms rotate the picture; the macroblock overlay stays in coded orientation and is hidden' : 'the residual stream or a reference picture has no macroblock map over it') : undefined"
           data-testid="av1-overlay-panel"
         >
           <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
@@ -683,7 +778,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
 
       <p class="min-h-[1rem] text-[11px] text-slate-500" data-testid="av1-caption">
         <template v-if="refView !== null">{{ referenceLabel }} — a silently decoded reference picture (no pipeline stages)</template>
-        <template v-else>{{ captionTitle }}{{ view === 'final' ? ` · display conversion: ${displayLabel}` : '' }}</template>
+        <template v-else>{{ captionTitle }}{{ avifTransformActive ? ` · ${avifTransformLabel(avifTransformOps)}` : '' }}{{ view === 'final' ? ` · display conversion: ${displayLabel}` : '' }}</template>
       </p>
 
       <div
