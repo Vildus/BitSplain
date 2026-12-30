@@ -3293,8 +3293,15 @@ function capturePrediction(
     const dx0 = Math.max(0, x)
     const dx1 = Math.min(dst.width, x + w)
     if (dx1 <= dx0) continue
-    const sx = dx0 - x
-    dst.data.set(src.subarray(row * srcStride + sx, row * srcStride + sx + (dx1 - dx0)), dy * dst.stride + dx0)
+    // A block-local source (intra prediction) starts at the clipped
+    // offset; a full plane source (inter prediction) starts at the
+    // destination coordinate — both x and y. The old code used the
+    // block's local row and a left-edge x for every inter block, so
+    // every prediction after the first row/column sampled the frame's
+    // top-left corner (and the residual view inherited the error).
+    const srcX = source ? dx0 - x : dx0
+    const srcY = source ? row : dy
+    dst.data.set(src.subarray(srcY * srcStride + srcX, srcY * srcStride + srcX + (dx1 - dx0)), dy * dst.stride + dx0)
     dst.decoded.fill(1, dy * dst.width + dx0, dy * dst.width + dx1)
   }
 }

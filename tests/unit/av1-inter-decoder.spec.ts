@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { ensureCorpus, runScript } from '../helpers/corpus'
 import { decodeAv1TrackSample } from '@/lib/av1/av1-codec-entry'
 import { makeAv1FrameCdf, resetAv1FrameCdfCounters } from '@/lib/av1/decoder-cdf'
+import { traceAv1InterSample } from '@/lib/av1/inter-predict'
 import { readDrlIndex } from '@/lib/av1/mv-refs'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
 import { decodeMkv } from '@/lib/mkv/mkv-model'
@@ -95,6 +96,74 @@ describe('AV1 inter decoder', () => {
       expect(stepDescription(step).length).toBeGreaterThan(0)
       expect(stepFields(step).length).toBeGreaterThan(0)
     }
+  })
+
+  it('captures inter prediction at the block position, not the frame origin', () => {
+    const bytes = corpus('av1-inter.webm')
+    const track = trackFor(bytes, 'av1-inter.webm')
+    const model = decodeAv1TrackSample(bytes, sampleRefs(track), track.av1Sequence!, 1)
+    const ui = model.ui!
+    expect(ui).toBeTruthy()
+    let traced = 0
+    let skipped = 0
+    for (const block of model.blocks) {
+      if (
+        block.isInter &&
+        block.x > 0 &&
+        block.y > 0 &&
+        block.refFrame >= 1 &&
+        block.refFrame1 < 0 &&
+        !block.interIntra &&
+        block.motionMode === 0
+      ) {
+        const slot = model.header.refFrameIdx[block.refFrame - 1]!
+        const ref = ui.references.find((candidate) => candidate.slot === slot)
+        expect(ref).toBeTruthy()
+        if (!ref) continue
+        const right = Math.min(block.x + block.width, model.width)
+        const bottom = Math.min(block.y + block.height, model.height)
+        for (const [sx, sy] of [
+          [0, 0],
+          [right - block.x - 1, bottom - block.y - 1],
+          [(right - block.x) >> 1, (bottom - block.y) >> 1],
+        ]) {
+          const trace = traceAv1InterSample({
+            ref: ref.y,
+            refWidth: ref.width,
+            refHeight: ref.height,
+            refFrame: block.refFrame,
+            dstX: block.x,
+            dstY: block.y,
+            blockWidth: block.width,
+            blockHeight: block.height,
+            sampleX: sx,
+            sampleY: sy,
+            mv: block.mv,
+            ssX: 0,
+            ssY: 0,
+            interpFilter: block.interpFilterX,
+            interpFilterY: block.interpFilterY,
+          })
+          const at = (block.y + sy) * model.width + block.x + sx
+          expect(ui.prediction.y[at], `block ${block.miRow},${block.miCol} sample ${sx},${sy}`).toBe(trace.result)
+        }
+        traced++
+      }
+      if (block.isInter && block.skip && block.x > 0 && block.y > 0) {
+        skipped++
+        const right = Math.min(block.x + block.width, model.width)
+        const bottom = Math.min(block.y + block.height, model.height)
+        for (let y = block.y; y < bottom; y++) {
+          for (let x = block.x; x < right; x++) {
+            const at = y * model.width + x
+            expect(ui.preFilter.y[at]).toBe(ui.prediction.y[at])
+          }
+        }
+      }
+    }
+    // Both groups must exist or the regression would pass vacuously.
+    expect(traced).toBeGreaterThan(10)
+    expect(skipped).toBeGreaterThan(10)
   })
 
   it('keeps the last non-zero DRL index when the stack is too short', () => {

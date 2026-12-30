@@ -538,7 +538,14 @@ color metadata, blocks with pixel geometry + mode-step indices, steps)
 and `openAv1SampleAt` loads the chunk lazily. UI opens pass
 `captureUi`, which adds the pre-filter/deblocked/CDEF/prediction stage
 planes, pre-refresh reference snapshots and coefficient token steps;
-the ordinary sequential/oracle path stays lean. Temporal units are
+the ordinary sequential/oracle path stays lean. Stage capture must keep
+the source coordinate space straight: intra prediction is a block-local
+buffer (clipped local x/y), while inter prediction is the reconstructed
+full plane at the block's absolute plane x/y — reading it with local
+rows/left-edge x made every later inter block sample the frame's
+top-left and poisoned the residual view; a skip inter block's captured
+prediction equals its pre-filter reconstruction (zero residual). Temporal
+units are
 combined timelines: every coded frame is a member with its own step
 range and block indices, the last display event supplies the top-level
 picture, and show-existing resolves to its exact source model plus the
