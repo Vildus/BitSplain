@@ -191,7 +191,8 @@ splices the timeline scope.
   order with final leftmost), seven reference types and
   temporal-unit member chips. Intra-block-copy blocks are labelled as
   current-frame copies (DV, not a reference MV) in the hover readout,
-  Macroblocks, DCT and Motion views, with their own map tint.
+  Macroblocks, DCT and Motion views, with their own map tint. Palette
+  blocks name their luma/chroma palette sizes in the same readouts.
 - **Macroblocks / DCT tabs:** AV1 uses the VP9 treatment with its own 4×4-MI
   geometry: partition/mode/skip/transform/reference maps, quant cards,
   token-driven transform-unit coefficient grids in natural scan order, and

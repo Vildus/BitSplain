@@ -218,6 +218,7 @@ ARRAYS.append(('mvref_common_c', 'div_mult', 'div_mult'))
 ARRAYS.append(('reconintra_c', 'av1_filter_intra_taps', 'av1_filter_intra_taps'))
 ARRAYS.append(('blockd', 'fimode_to_intradir', 'fimode_to_intradir'))
 ARRAYS.append(('intrapred_common_h', 'smooth_weights', 'smooth_weights'))
+ARRAYS.append(('entropymode', 'av1_palette_color_index_context_lookup', 'av1_palette_color_index_context_lookup'))
 ARRAYS.append(('warped_motion_c', 'av1_warped_filter', 'av1_warped_filter'))
 ARRAYS.append(('warped_motion_c', 'div_lut', 'av1_div_lut'))
 for name in ['obmc_mask_1', 'obmc_mask_2', 'obmc_mask_4', 'obmc_mask_8', 'obmc_mask_16', 'obmc_mask_32', 'obmc_mask_64']:
@@ -233,7 +234,8 @@ for name in [
     'default_delta_q_cdf', 'default_delta_lf_cdf', 'default_delta_lf_multi_cdf',
     'default_angle_delta_cdf', 'default_palette_y_mode_cdf',
     'default_palette_uv_mode_cdf', 'default_palette_y_size_cdf',
-    'default_palette_uv_size_cdf', 'default_cfl_sign_cdf',
+    'default_palette_uv_size_cdf', 'default_palette_y_color_index_cdf',
+    'default_palette_uv_color_index_cdf', 'default_cfl_sign_cdf',
     'default_cfl_alpha_cdf', 'default_filter_intra_mode_cdf',
     'default_filter_intra_cdfs', 'default_switchable_interp_cdf',
     'default_inter_compound_mode_cdf', 'default_interintra_cdf',

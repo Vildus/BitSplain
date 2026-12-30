@@ -1366,6 +1366,10 @@ export function stepFields(step: DecodeStep): StepField[] {
       if (step.useIntrabc) {
         push('prediction source', 'current frame (already reconstructed area)')
         if (step.mv) push('displacement vector', `(${step.mv.row},${step.mv.col})`)
+      } else if (step.paletteY || step.paletteUv) {
+        push('prediction source', 'palette')
+        if (step.paletteY) push('luma palette', `${step.paletteY} colors`)
+        if (step.paletteUv) push('chroma palette', `${step.paletteUv} colors`)
       } else if (step.isInter) {
         push('reference', `${step.refFrame}${step.refFrame2 !== undefined && step.refFrame2 > 0 ? `+${step.refFrame2}` : ''}`)
         push('mode', `${step.mode}`)

@@ -61,6 +61,10 @@ import {
   av1DefaultKfYModeCdf,
   av1DefaultPaletteUvModeCdf,
   av1DefaultPaletteYModeCdf,
+  av1DefaultPaletteYSizeCdf,
+  av1DefaultPaletteUvSizeCdf,
+  av1DefaultPaletteYColorIndexCdf,
+  av1DefaultPaletteUvColorIndexCdf,
   av1DefaultPartitionCdf,
   av1DefaultSkipTxfmCdfs,
   av1DefaultTxSizeCdf,
@@ -143,6 +147,10 @@ export interface Av1FrameCdf {
   txfmPartition: CdfRow
   paletteYMode: CdfRow[]
   paletteUvMode: CdfRow
+  paletteYSize: CdfRow
+  paletteUvSize: CdfRow
+  paletteYColorIndex: CdfRow[]
+  paletteUvColorIndex: CdfRow[]
   skipTxfm: CdfRow
   txbSkip: CdfRow[]
   eobExtra: CdfRow[][]
@@ -228,6 +236,10 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
     txfmPartition: rows(av1DefaultTxfmPartitionCdf),
     paletteYMode: rows2(av1DefaultPaletteYModeCdf),
     paletteUvMode: rows(av1DefaultPaletteUvModeCdf),
+    paletteYSize: rows(av1DefaultPaletteYSizeCdf),
+    paletteUvSize: rows(av1DefaultPaletteUvSizeCdf),
+    paletteYColorIndex: rows2(av1DefaultPaletteYColorIndexCdf),
+    paletteUvColorIndex: rows2(av1DefaultPaletteUvColorIndexCdf),
     skipTxfm: rows(av1DefaultSkipTxfmCdfs),
     txbSkip: rows2(av1DefaultTxbSkipCdfs[qctx]!),
     eobExtra: rows3(av1DefaultEobExtraCdfs[qctx]!),
@@ -456,6 +468,10 @@ export function cloneAv1FrameCdf(cdf: Av1FrameCdf): Av1FrameCdf {
     txfmPartition: cloneRows(cdf.txfmPartition),
     paletteYMode: cloneRows2(cdf.paletteYMode),
     paletteUvMode: cloneRows(cdf.paletteUvMode),
+    paletteYSize: cloneRows(cdf.paletteYSize),
+    paletteUvSize: cloneRows(cdf.paletteUvSize),
+    paletteYColorIndex: cloneRows2(cdf.paletteYColorIndex),
+    paletteUvColorIndex: cloneRows2(cdf.paletteUvColorIndex),
     skipTxfm: cloneRows(cdf.skipTxfm),
     txbSkip: cloneRows2(cdf.txbSkip),
     eobExtra: cloneRows3(cdf.eobExtra),

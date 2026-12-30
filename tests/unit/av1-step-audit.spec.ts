@@ -35,6 +35,23 @@ describe('AV1 step audit', () => {
     }
   })
 
+  it('every step of a palette frame has a description and inspector rows', async () => {
+    setActivePinia(createPinia())
+    const store = useFileStore()
+    await store.loadBytes(
+      new Uint8Array(readFileSync(join(dir, 'av1-palette.webm'))),
+      'av1-palette.webm',
+    )
+    expect(await store.openAv1SampleAt(0)).toBe(true)
+    const timeline = useTimelineStore()
+    const steps = timeline.steps
+    expect(steps.some((s) => s.type === 'av1:block' && (s.paletteY || s.paletteUv))).toBe(true)
+    for (const step of steps) {
+      expect(stepDescription(step), step.type).not.toBe(step.type)
+      expect(stepFields(step).length, step.type).toBeGreaterThan(2)
+    }
+  })
+
   it('every step of an intra-block-copy frame has a description and inspector rows', async () => {
     setActivePinia(createPinia())
     const store = useFileStore()

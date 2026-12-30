@@ -65,6 +65,10 @@ export const AV1_SYMBOL_FIELDS = [
   'mask_type',
   'wedge_sign',
   'intrabc',
+  'palette_y_size',
+  'palette_uv_size',
+  'palette_color_y',
+  'palette_color_uv',
 ] as const
 
 const IDS = new Map<string, number>(AV1_SYMBOL_FIELDS.map((name, i) => [name, i]))

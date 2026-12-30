@@ -473,9 +473,11 @@ const hover = computed(() => {
   const mode = block
     ? block.useIntrabc
       ? `intra block copy from the current frame, DV (${block.mv.row},${block.mv.col})`
-      : block.isInter
-        ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
-        : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
+      : block.paletteY || block.paletteUv
+        ? `palette${block.paletteY ? ` Y ${block.paletteY}` : ''}${block.paletteUv ? ` UV ${block.paletteUv}` : ''} colors`
+        : block.isInter
+          ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
+          : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
     : ''
   return {
     x: h.x,

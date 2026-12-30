@@ -150,6 +150,24 @@ describe('AV1 panels', () => {
     expect(skipTint.classes()).toContain('bg-sky-950/40')
   })
 
+  it('Image and Macroblocks label palette blocks', async () => {
+    const { store, timeline, ok } = await setup('av1-palette', 0, modernDir)
+    expect(ok).toBe(true)
+    const model = store.activeAv1SampleModel!
+    const block = model.blocks.find((b) => b.paletteY > 0 || b.paletteUv > 0)
+    expect(block).toBeTruthy()
+    timeline.goTo(block!.stepIndex)
+    await flushPromises()
+    const image = mount(Av1ImagePanel)
+    await image.find('[data-testid="av1-view-prediction"]').trigger('click')
+    const canvas = image.findComponent({ name: 'PixelCanvas' })
+    canvas.vm.$emit('hover', { x: block!.x, y: block!.y })
+    await flushPromises()
+    expect(image.find('[data-testid="av1-hover"]').text()).toContain('palette')
+    const modes = mount(Av1ModesPanel)
+    expect(modes.find('[data-testid="av1-modes-readout"]').text()).toContain('palette')
+  })
+
   it('Image, Macroblocks and Motion label intra-block-copy blocks honestly', async () => {
     const { store, timeline, ok } = await setup('av1-intrabc', 0, modernDir)
     expect(ok).toBe(true)

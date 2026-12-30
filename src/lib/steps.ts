@@ -3366,6 +3366,9 @@ export interface Av1BlockStep extends StepBase {
   interpolationFilter?: number
   /** Intra block copy: the block predicts from the current frame. */
   useIntrabc?: boolean
+  /** Palette sizes (0 = off, 2..8) for luma/chroma. */
+  paletteY?: number
+  paletteUv?: number
 }
 
 /** One coefficient event in one transform unit. Hot: dequant is

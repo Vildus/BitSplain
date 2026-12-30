@@ -518,6 +518,13 @@ step (the step-log diet). The decoder now covers the profile-0 8-bit
     inter one. 4x4 inter/IBC blocks read no vartx symbol but MUST still
     update txfm contexts — skipping that left stale contexts that changed
     a later vartx CDF and desynchronized the frame.
+  - Palette prediction is screen-content intra prediction: `paletteY`/
+    `paletteUv` hold sizes (0 or 2..8), colors are read from the sorted
+    above/left cache plus transmitted deltas, and the index map is decoded
+    in the wavefront order before transform-size/residual syntax. The map
+    is shared by U/V, and reconstruction indexes the per-block map with
+    the TU's block-local offset. Filter-intra is only read when the luma
+    palette is absent, and palette tokens are read before tx size.
   - Motion-field state: references carry order hints, saved per-8×8
     motion fields and global-motion parameters. Saved MVs follow
     `av1_copy_frame_mvs` — every coded block (including an intra block)
@@ -613,11 +620,11 @@ sample list. A show-existing sample is a DISPLAY EVENT, not a
 coded frame: its OBU_FRAME_HEADER can be three bytes (header + a
 one-byte payload: show_existing_frame=1, frame_to_show_map_idx=N),
 and it displays the referenced slot's picture — never an "inter" row
-or a generic tile-group error. Palette, film grain, multi-tile,
-super-res, segmentation, quantization matrices, lossless/WHT,
-separate tile-group OBUs, scaled references, profiles 1–2,
-scalability, monochrome and HDR/BT.2020/high-bit-depth variants remain
-NAMED rejections, never silent fallbacks.
+or a generic tile-group error. Film grain, multi-tile, super-res,
+segmentation, quantization matrices, lossless/WHT, separate tile-group
+OBUs, scaled references, profiles 1–2, scalability, monochrome and
+HDR/BT.2020/high-bit-depth variants remain NAMED rejections, never
+silent fallbacks.
 
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past

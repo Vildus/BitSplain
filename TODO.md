@@ -15,7 +15,7 @@ references, skip mode, DRL, switchable interpolation, compound
 average/distance/wedge/diff-weighted masks, inter-intra, local/global
 warped motion, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT,
 non-DCT transforms, sub-8×8 and rectangular partitions,
-intra block copy and multi-frame temporal units. A container sample may hold several coded
+intra block copy, palette prediction and multi-frame temporal units. A container sample may hold several coded
 frame OBUs and show-existing display events; the last display event
 wins, and show-existing re-decodes the referenced sample's exact coded
 frame (tracked by sample and frame ordinal) with its steps, followed by
@@ -43,9 +43,9 @@ decoder. The sidebars use the other video formats' compact I/P row
 badges plus a distinct `ref N` badge for `show_existing_frame`;
 `av1/labels.ts` is the core-safe helper. Profile,
 multi-operating-point/scalability and HDR/BT.2020 color are named
-rejections alongside palette, film grain, multi-tile, super-res,
-segmentation, quantization matrices, lossless/WHT, separate tile-group
-OBUs and scaled references.
+rejections alongside film grain, multi-tile, super-res, segmentation,
+quantization matrices, lossless/WHT, separate tile-group OBUs and
+scaled references.
 
 **Next:** any UI gaps the corpus fixtures surface. The generated
 modern-tools fixture (cpu-used 1) covers inter-intra, wedge/diff-weighted

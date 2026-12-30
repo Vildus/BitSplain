@@ -71,6 +71,7 @@ import {
   av1ObmcMask32,
   av1ObmcMask64,
   av1NumPelsLog2Lookup,
+  av1PaletteColorIndexContextLookup,
   av1NzMapCtxOffset16x16,
   av1NzMapCtxOffset16x32,
   av1NzMapCtxOffset16x4,
@@ -172,8 +173,18 @@ export interface Av1BlockInfo {
   txSize: number
   /** First transform type decoded for this block (the DCT tab's map view). */
   txType?: number
+  /** Palette sizes (0 = off, otherwise 2..8) for luma/chroma. */
   paletteY: number
   paletteUv: number
+  /** Sorted palette colors, indexed by the block's palette map. */
+  paletteColorsY?: number[]
+  paletteColorsU?: number[]
+  paletteColorsV?: number[]
+  /** Decoded palette index maps (luma and shared U/V), with stride. */
+  paletteMapY?: Uint8Array
+  paletteMapUv?: Uint8Array
+  paletteMapStrideY?: number
+  paletteMapStrideUv?: number
   cflAlphaIdx: number
   cflSigns: number
   isInter: boolean
@@ -1237,6 +1248,298 @@ function readIntrabcBlockMode(
   return block
 }
 
+const PALETTE_MAX_SIZE = 8
+
+function paletteBsizeContext(bsize: number): number {
+  return av1NumPelsLog2Lookup[bsize]! - av1NumPelsLog2Lookup[BLOCK_8X8]!
+}
+
+function paletteModeContext(tile: TileDecoder, miRow: number, miCol: number): number {
+  const above = miRow > tile.tileMiRowStart ? tile.miGrid[(miRow - 1) * tile.miCols + miCol] : null
+  const left = miCol > tile.tileMiColStart ? tile.miGrid[miRow * tile.miCols + miCol - 1] : null
+  return (above && above.paletteY > 0 ? 1 : 0) + (left && left.paletteY > 0 ? 1 : 0)
+}
+
+function paletteAddToCache(cache: number[], value: number): void {
+  if (cache.length > 0 && cache[cache.length - 1] === value) return
+  cache.push(value)
+}
+
+/** libaom's av1_get_palette_cache: merge the sorted palette lists of
+ *  the above and left blocks, excluding duplicates. */
+function paletteCache(
+  tile: TileDecoder,
+  plane: number,
+  miRow: number,
+  miCol: number,
+): number[] {
+  const row = miRow * 4
+  const above = row % 64 !== 0 && miRow > tile.tileMiRowStart
+    ? tile.miGrid[(miRow - 1) * tile.miCols + miCol]
+    : null
+  const left = miCol > tile.tileMiColStart ? tile.miGrid[miRow * tile.miCols + miCol - 1] : null
+  const aboveColors = plane === 0 ? above?.paletteColorsY : above?.paletteColorsU
+  const leftColors = plane === 0 ? left?.paletteColorsY : left?.paletteColorsU
+  const aboveSize = plane === 0 ? above?.paletteY ?? 0 : above?.paletteUv ?? 0
+  const leftSize = plane === 0 ? left?.paletteY ?? 0 : left?.paletteUv ?? 0
+  if (aboveSize === 0 && leftSize === 0) return []
+  const cache: number[] = []
+  let ai = 0
+  let li = 0
+  let an = aboveSize
+  let ln = leftSize
+  while (an > 0 && ln > 0) {
+    const a = aboveColors![ai]!
+    const l = leftColors![li]!
+    if (l < a) {
+      paletteAddToCache(cache, l)
+      li++
+      ln--
+    } else {
+      paletteAddToCache(cache, a)
+      ai++
+      an--
+      if (l === a) {
+        li++
+        ln--
+      }
+    }
+  }
+  while (an-- > 0) paletteAddToCache(cache, aboveColors![ai++]!)
+  while (ln-- > 0) paletteAddToCache(cache, leftColors![li++]!)
+  return cache
+}
+
+function mergePaletteColors(colors: number[], cached: number[], n: number, nCached: number): void {
+  if (nCached === 0) return
+  let cacheIdx = 0
+  let transIdx = nCached
+  for (let i = 0; i < n; i++) {
+    if (cacheIdx < nCached && (transIdx >= n || cached[cacheIdx]! <= colors[transIdx]!)) {
+      colors[i] = cached[cacheIdx++]!
+    } else {
+      colors[i] = colors[transIdx++]!
+    }
+  }
+}
+
+function ceilLog2(value: number): number {
+  if (value < 2) return 0
+  return 32 - Math.clz32(value - 1)
+}
+
+function readPaletteColorsY(
+  tile: TileDecoder,
+  n: number,
+  miRow: number,
+  miCol: number,
+): number[] {
+  const bitDepth = 8
+  const cache = paletteCache(tile, 0, miRow, miCol)
+  const colors = new Array<number>(PALETTE_MAX_SIZE).fill(0)
+  const cached: number[] = []
+  let idx = 0
+  for (let i = 0; i < cache.length && idx < n; i++) {
+    if (tile.sink.decoder.decodeLiteral(1)) cached[idx++] = cache[i]!
+  }
+  if (idx < n) {
+    const nCached = idx
+    colors[idx++] = tile.sink.decoder.decodeLiteral(bitDepth)
+    if (idx < n) {
+      let bits = bitDepth - 3 + tile.sink.decoder.decodeLiteral(2)
+      let range = (1 << bitDepth) - colors[idx - 1]! - 1
+      for (; idx < n; idx++) {
+        const delta = tile.sink.decoder.decodeLiteral(bits) + 1
+        colors[idx] = clamp(colors[idx - 1]! + delta, 0, (1 << bitDepth) - 1)
+        range -= colors[idx]! - colors[idx - 1]!
+        bits = Math.min(bits, ceilLog2(range))
+      }
+    }
+    mergePaletteColors(colors, cached, n, nCached)
+  } else {
+    for (let i = 0; i < n; i++) colors[i] = cached[i]!
+  }
+  return colors
+}
+
+function readPaletteColorsUv(
+  tile: TileDecoder,
+  n: number,
+  miRow: number,
+  miCol: number,
+): { u: number[]; v: number[] } {
+  const bitDepth = 8
+  const cache = paletteCache(tile, 1, miRow, miCol)
+  const u = new Array<number>(PALETTE_MAX_SIZE).fill(0)
+  const v = new Array<number>(PALETTE_MAX_SIZE).fill(0)
+  const cached: number[] = []
+  let idx = 0
+  for (let i = 0; i < cache.length && idx < n; i++) {
+    if (tile.sink.decoder.decodeLiteral(1)) cached[idx++] = cache[i]!
+  }
+  if (idx < n) {
+    const nCached = idx
+    u[idx++] = tile.sink.decoder.decodeLiteral(bitDepth)
+    if (idx < n) {
+      let bits = bitDepth - 3 + tile.sink.decoder.decodeLiteral(2)
+      let range = (1 << bitDepth) - u[idx - 1]!
+      for (; idx < n; idx++) {
+        const delta = tile.sink.decoder.decodeLiteral(bits)
+        u[idx] = clamp(u[idx - 1]! + delta, 0, (1 << bitDepth) - 1)
+        range -= u[idx]! - u[idx - 1]!
+        bits = Math.min(bits, ceilLog2(range))
+      }
+    }
+    mergePaletteColors(u, cached, n, nCached)
+  } else {
+    for (let i = 0; i < n; i++) u[i] = cached[i]!
+  }
+
+  if (tile.sink.decoder.decodeLiteral(1)) {
+    const maxVal = 1 << bitDepth
+    let bits = bitDepth - 4 + tile.sink.decoder.decodeLiteral(2)
+    v[0] = tile.sink.decoder.decodeLiteral(bitDepth)
+    for (let i = 1; i < n; i++) {
+      let delta = tile.sink.decoder.decodeLiteral(bits)
+      if (delta && tile.sink.decoder.decodeLiteral(1)) delta = -delta
+      let value = v[i - 1]! + delta
+      if (value < 0) value += maxVal
+      if (value >= maxVal) value -= maxVal
+      v[i] = value
+    }
+  } else {
+    for (let i = 0; i < n; i++) v[i] = tile.sink.decoder.decodeLiteral(bitDepth)
+  }
+  return { u, v }
+}
+
+interface PaletteColorContext {
+  context: number
+  colorOrder: number[]
+}
+
+/** libaom's av1_get_palette_color_index_context. */
+function paletteColorIndexContext(
+  map: Uint8Array,
+  stride: number,
+  r: number,
+  c: number,
+  paletteSize: number,
+): PaletteColorContext {
+  const neighbors = [
+    c - 1 >= 0 ? map[r * stride + c - 1]! : -1,
+    c - 1 >= 0 && r - 1 >= 0 ? map[(r - 1) * stride + c - 1]! : -1,
+    r - 1 >= 0 ? map[(r - 1) * stride + c]! : -1,
+  ]
+  const scores = new Array<number>(PALETTE_MAX_SIZE + 10).fill(0)
+  const weights = [2, 1, 2]
+  for (let i = 0; i < 3; i++) {
+    const neighbor = neighbors[i]!
+    if (neighbor >= 0) scores[neighbor]! += weights[i]!
+  }
+  const colorOrder = new Array<number>(PALETTE_MAX_SIZE)
+  const inverse = new Array<number>(PALETTE_MAX_SIZE)
+  for (let i = 0; i < PALETTE_MAX_SIZE; i++) {
+    colorOrder[i] = i
+    inverse[i] = i
+  }
+  for (let i = 0; i < 3; i++) {
+    let max = scores[i]!
+    let maxIdx = i
+    for (let j = i + 1; j < paletteSize; j++) {
+      if (scores[j]! > max) {
+        max = scores[j]!
+        maxIdx = j
+      }
+    }
+    if (maxIdx !== i) {
+      const maxScore = scores[maxIdx]!
+      const maxColorOrder = colorOrder[maxIdx]!
+      for (let k = maxIdx; k > i; k--) {
+        scores[k] = scores[k - 1]!
+        colorOrder[k] = colorOrder[k - 1]!
+        inverse[colorOrder[k]!] = k
+      }
+      scores[i] = maxScore
+      colorOrder[i] = maxColorOrder
+      inverse[colorOrder[i]!] = i
+    }
+  }
+  const multipliers = [1, 2, 2]
+  let hash = 0
+  for (let i = 0; i < 3; i++) hash += scores[i]! * multipliers[i]!
+  const context = av1PaletteColorIndexContextLookup[hash] ?? -1
+  if (context < 0) throw new Error(`AV1 invalid palette color-index context hash ${hash}`)
+  return { context, colorOrder }
+}
+
+function readUniform(tile: TileDecoder, n: number): number {
+  const l = 32 - Math.clz32(n)
+  const m = (1 << l) - n
+  const v = tile.sink.decoder.decodeLiteral(l - 1)
+  if (v < m) return v
+  return (v << 1) - m + tile.sink.decoder.decodeLiteral(1)
+}
+
+function paletteDimensions(
+  tile: TileDecoder,
+  bsize: number,
+  plane: number,
+  miRow: number,
+  miCol: number,
+): { width: number; height: number; rows: number; cols: number } {
+  const blockWidth = av1MiSizeWide[bsize]! * 4
+  const blockHeight = av1MiSizeHigh[bsize]! * 4
+  const blockRows = Math.max(0, Math.min(blockHeight, (tile.miRows - miRow) * 4))
+  const blockCols = Math.max(0, Math.min(blockWidth, (tile.miCols - miCol) * 4))
+  const ssX = plane === 0 ? 0 : 1
+  const ssY = plane === 0 ? 0 : 1
+  const planeWidth = blockWidth >> ssX
+  const planeHeight = blockHeight >> ssY
+  const sub8x = plane > 0 && planeWidth < 4
+  const sub8y = plane > 0 && planeHeight < 4
+  return {
+    width: planeWidth + (sub8x ? 2 : 0),
+    height: planeHeight + (sub8y ? 2 : 0),
+    rows: (blockRows >> ssY) + (sub8y ? 2 : 0),
+    cols: (blockCols >> ssX) + (sub8x ? 2 : 0),
+  }
+}
+
+/** libaom's av1_decode_palette_tokens: a wavefront walk over the
+ *  block's color-index map, with the last row/column replicated into
+ *  the padded map area. */
+function readPaletteTokens(
+  tile: TileDecoder,
+  block: Av1BlockInfo,
+  plane: number,
+): { map: Uint8Array; stride: number } | null {
+  const n = plane === 0 ? block.paletteY : block.paletteUv
+  if (n === 0) return null
+  const { width, height, rows, cols } = paletteDimensions(tile, block.bsize, plane, block.miRow, block.miCol)
+  const map = new Uint8Array(width * height)
+  map[0] = readUniform(tile, n)
+  const cdf = plane === 0 ? tile.cdf.paletteYColorIndex : tile.cdf.paletteUvColorIndex
+  const field = plane === 0 ? 'palette_color_y' : 'palette_color_uv'
+  for (let i = 1; i < rows + cols - 1; i++) {
+    for (let j = Math.min(i, cols - 1); j >= Math.max(0, i - rows + 1); j--) {
+      const r = i - j
+      const { context, colorOrder } = paletteColorIndexContext(map, width, r, j, n)
+      const colorIdx = av1ReadSymbol(tile.sink, cdf[n - 2]![context]!, n, field, context)
+      map[r * width + j] = colorOrder[colorIdx]!
+    }
+  }
+  if (cols < width) {
+    for (let i = 0; i < rows; i++) {
+      map.fill(map[i * width + cols - 1]!, i * width + cols, i * width + width)
+    }
+  }
+  for (let i = rows; i < height; i++) {
+    map.set(map.subarray((rows - 1) * width, rows * width), i * width)
+  }
+  return { map, stride: width }
+}
+
 function readIntraBlockMode(
   tile: TileDecoder,
   bsize: number,
@@ -1300,17 +1603,40 @@ function readIntraBlockMode(
       angleUv = av1ReadSymbol(tile.sink, tile.cdf.angleDelta[uvIntra - 1]!, 7, 'angle_delta_uv', uvIntra - 1) - 3
     }
   }
-  if (tile.header.allowScreenContentTools && av1BlockWidth(bsize) <= 64 && av1BlockHeight(bsize) <= 64 && bsize >= BLOCK_8X8) {
-    const bsizeCtx = av1NumPelsLog2Lookup[bsize]! - av1NumPelsLog2Lookup[BLOCK_8X8]!
+  let paletteY = 0
+  let paletteUv = 0
+  let paletteColorsY: number[] | undefined
+  let paletteColorsU: number[] | undefined
+  let paletteColorsV: number[] | undefined
+  const paletteAllowed = tile.header.allowScreenContentTools &&
+    av1BlockWidth(bsize) <= 64 && av1BlockHeight(bsize) <= 64 && bsize >= BLOCK_8X8
+  if (paletteAllowed) {
+    const bsizeCtx = paletteBsizeContext(bsize)
     if (mode === 0) {
-      const pctx = (above?.paletteY ? 1 : 0) + (left?.paletteY ? 1 : 0)
-      const hasPalette = av1ReadSymbol(tile.sink, tile.cdf.paletteYMode[bsizeCtx]![pctx]!, 2, 'palette_y_mode', pctx)
-      if (hasPalette) throw new Error('AV1 palette prediction is not implemented yet (named rejection)')
+      const pctx = paletteModeContext(tile, miRow, miCol)
+      const hasPalette = av1ReadSymbol(
+        tile.sink, tile.cdf.paletteYMode[bsizeCtx]![pctx]!, 2, 'palette_y_mode', pctx,
+      ) !== 0
+      if (hasPalette) {
+        paletteY = av1ReadSymbol(
+          tile.sink, tile.cdf.paletteYSize[bsizeCtx]!, 7, 'palette_y_size', bsizeCtx,
+        ) + 2
+        paletteColorsY = readPaletteColorsY(tile, paletteY, miRow, miCol)
+      }
     }
     if (chromaRef && uvMode === 0) {
-      const pctx = 0
-      const hasPalette = av1ReadSymbol(tile.sink, tile.cdf.paletteUvMode[pctx]!, 2, 'palette_uv_mode', pctx)
-      if (hasPalette) throw new Error('AV1 palette chroma prediction is not implemented yet (named rejection)')
+      const pctx = paletteY > 0 ? 1 : 0
+      const hasPalette = av1ReadSymbol(
+        tile.sink, tile.cdf.paletteUvMode[pctx]!, 2, 'palette_uv_mode', pctx,
+      ) !== 0
+      if (hasPalette) {
+        paletteUv = av1ReadSymbol(
+          tile.sink, tile.cdf.paletteUvSize[bsizeCtx]!, 7, 'palette_uv_size', bsizeCtx,
+        ) + 2
+        const colors = readPaletteColorsUv(tile, paletteUv, miRow, miCol)
+        paletteColorsU = colors.u
+        paletteColorsV = colors.v
+      }
     }
   }
   // libaom's read_filter_intra_mode_info: only DC_PRED luma blocks
@@ -1320,6 +1646,7 @@ function readIntraBlockMode(
   if (
     tile.seq.enableFilterIntra &&
     mode === 0 &&
+    paletteY === 0 &&
     av1BlockWidth(bsize) <= 32 &&
     av1BlockHeight(bsize) <= 32
   ) {
@@ -1332,18 +1659,15 @@ function readIntraBlockMode(
       )
     }
   }
-  const txSize = tile.header.txMode === 2
-    ? readTxSize(tile, bsize, miRow, miCol)
-    : txSizeFromTxMode(bsize, tile.header.txMode)
-  updateTxfmContexts(tile, txSize, bsize, miRow, miCol)
-  return {
-    miRow, miCol, bsize, mode, uvMode, angleY, angleUv, skip, txSize,
+  const block: Av1BlockInfo = {
+    miRow, miCol, bsize, mode, uvMode, angleY, angleUv, skip, txSize: 0,
     txType: 0,
     x: miCol * 4, y: miRow * 4,
     width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
     widthMi: av1MiSizeWide[bsize]!, heightMi: av1MiSizeHigh[bsize]!,
     stepIndex: 0,
-    paletteY: 0, paletteUv: 0, cflAlphaIdx, cflSigns,
+    paletteY, paletteUv, paletteColorsY, paletteColorsU, paletteColorsV,
+    cflAlphaIdx, cflSigns,
     isInter: false, refFrame: 0, refFrame1: -1, mv: { row: 0, col: 0 }, mv1: { row: 0, col: 0 },
     interpFilterY: 0, interpFilterX: 0, motionMode: 0, interIntra: false, interIntraMode: 0,
     useWedgeInterintra: false, interIntraWedgeIndex: 0,
@@ -1353,6 +1677,24 @@ function readIntraBlockMode(
     useFilterIntra, filterIntraMode,
     ...deltaState(tile),
   }
+  // Palette tokens are visited after mode info and before the transform
+  // size/residual syntax.
+  if (paletteY > 0) {
+    const decoded = readPaletteTokens(tile, block, 0)!
+    block.paletteMapY = decoded.map
+    block.paletteMapStrideY = decoded.stride
+  }
+  if (paletteUv > 0) {
+    const decoded = readPaletteTokens(tile, block, 1)!
+    block.paletteMapUv = decoded.map
+    block.paletteMapStrideUv = decoded.stride
+  }
+  const txSize = tile.header.txMode === 2
+    ? readTxSize(tile, bsize, miRow, miCol)
+    : txSizeFromTxMode(bsize, tile.header.txMode)
+  block.txSize = txSize
+  updateTxfmContexts(tile, txSize, bsize, miRow, miCol)
+  return block
 }
 
 import { av1FimodeToIntradir, av1IntraModeContext } from './tables'
@@ -2364,6 +2706,8 @@ function decodeLeafBlock(
     miRow, miCol, bsize, segmentId: 0, skip: block.skip, txSize: block.txSize,
     txType: TX_TYPE_DCT_DCT, isInter: block.isInter, refFrame: block.refFrame,
     useIntrabc: block.useIntrabc,
+    paletteY: block.paletteY || undefined,
+    paletteUv: block.paletteUv || undefined,
     mode: block.mode, uvMode: block.uvMode,
     mv: block.isInter ? block.mv : undefined,
   })
@@ -2511,7 +2855,21 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
             const h = av1TxSizeHigh[txSize]!
             if (!tile.syntaxOnly) {
               const pred = new Uint8Array(w * h)
-              if (plane === 0 && block.useFilterIntra) {
+              const paletteSize = plane === 0 ? block.paletteY : block.paletteUv
+              if (paletteSize > 0) {
+                const colors = plane === 0
+                  ? block.paletteColorsY!
+                  : plane === 1
+                    ? block.paletteColorsU!
+                    : block.paletteColorsV!
+                const map = plane === 0 ? block.paletteMapY! : block.paletteMapUv!
+                const stride = plane === 0 ? block.paletteMapStrideY! : block.paletteMapStrideUv!
+                for (let r = 0; r < h; r++) {
+                  for (let c = 0; c < w; c++) {
+                    pred[r * w + c] = colors[map[(blkRow * 4 + r) * stride + blkCol * 4 + c]!]!
+                  }
+                }
+              } else if (plane === 0 && block.useFilterIntra) {
                 predictAv1FilterIntra(planeRef, pred, txX, txY, txSize, block.filterIntraMode)
               } else {
                 const edgeType = intraEdgeFilterType(tile, block, plane)
@@ -2520,7 +2878,7 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
                   { enabled: tile.seq.enableIntraEdgeFilter, type: edgeType },
                 )
               }
-              if (plane > 0 && mode === 13) predictCflChroma(tile, block, plane, txSize, txX, txY, pred)
+              if (plane > 0 && mode === 13 && paletteSize === 0) predictCflChroma(tile, block, plane, txSize, txX, txY, pred)
               // predictAv1Intra writes a tightly packed block, so copy it
               // into the plane at the right stride.
               for (let r = 0; r < h; r++) {

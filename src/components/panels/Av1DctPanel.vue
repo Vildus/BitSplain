@@ -339,6 +339,9 @@ const pipelineStages = computed(() => {
             <template v-if="block.useIntrabc">
               intra block copy from the current frame · DV ({{ block.mv.row }},{{ block.mv.col }})
             </template>
+            <template v-else-if="block.paletteY || block.paletteUv">
+              palette{{ block.paletteY ? ` Y ${block.paletteY}` : '' }}{{ block.paletteUv ? ` UV ${block.paletteUv}` : '' }} colors
+            </template>
             <template v-else-if="block.isInter">
               {{ AV1_INTER_MODE_NAMES[block.mode] ?? block.mode }} from
               {{ AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame }} · MV ({{ block.mv.row }},{{ block.mv.col }})

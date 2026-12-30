@@ -182,6 +182,13 @@ export function stepDescription(step: DecodeStep): string {
       if (step.useIntrabc) {
         return `${where}: intra block copy, DV (${step.mv?.row ?? 0},${step.mv?.col ?? 0})${step.skip ? ', no residual' : ''}`
       }
+      if (step.paletteY || step.paletteUv) {
+        const parts = [
+          step.paletteY ? `Y ${step.paletteY}` : '',
+          step.paletteUv ? `UV ${step.paletteUv}` : '',
+        ].filter(Boolean).join(' / ')
+        return `${where}: palette ${parts} colors${step.skip ? ', no residual' : ''}`
+      }
       if (step.isInter) {
         const refs = step.refFrame2 !== undefined && step.refFrame2 > 0 ? `${step.refFrame}+${step.refFrame2}` : `${step.refFrame}`
         return `${where}: inter refs ${refs}, mode ${step.mode}, MV (${step.mv?.row ?? 0},${step.mv?.col ?? 0})${step.skip ? ', no residual' : ''}`

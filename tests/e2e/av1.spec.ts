@@ -87,6 +87,30 @@ test.describe('AV1 video UI', () => {
     await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
   })
 
+  test('WebM: a palette frame opens and labels palette blocks', async ({ page }) => {
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-palette.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-0').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await page.evaluate(() => {
+      const app = document.querySelector('#app') as HTMLElement & {
+        __vue_app__: { config: { globalProperties: { $pinia: any } } }
+      }
+      const pinia = app.__vue_app__.config.globalProperties.$pinia
+      const timeline = pinia._s.get('timeline')
+      const at = timeline.steps.findIndex(
+        (s: any) => s?.type === 'av1:block' && (s.paletteY || s.paletteUv),
+      )
+      if (at >= 0) timeline.goTo(at)
+    })
+    await page.getByTestId('av1-view-prediction').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('current-frame copies')
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('av1-modes-readout')).toContainText('palette')
+  })
+
   test('WebM: an intra-block-copy frame labels current-frame prediction', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-intrabc.webm'))

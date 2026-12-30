@@ -266,6 +266,20 @@ build(
     cpu_used=1,
 )
 
+# Palette prediction: screen content with a small color set exercises
+# luma and chroma palettes. CPU-used 1 keeps palette mode in the search.
+PALETTE_RESTRICTED = [flag for flag in MODERN if flag != "--enable-palette=0"] + [
+    "--enable-palette=1",
+]
+build(
+    "av1-palette",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    ["--tune-content=screen"],
+    5,
+    PALETTE_RESTRICTED,
+    cpu_used=1,
+)
+
 # Intra block copy: the encoder only keeps allow_intrabc when it actually
 # selects an IBC block, so the fixture is synthetic screen content with
 # repeated complex tiles at legal wavefront distances. The 256-pixel IBC
