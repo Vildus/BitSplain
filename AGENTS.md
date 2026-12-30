@@ -362,7 +362,7 @@ The rules that were violated and must not be again:
 | A living-model view (adaptive state) | `LzmaModelPanel.vue` | grids that drift as the model learns, context browsing |
 | A macroblock/DCT map | `Vp8ModesPanel.vue`, `Vp8DctPanel.vue`, `DctPanel.vue`, `Av1ModesPanel.vue`, `Av1DctPanel.vue` | ZoomableCanvas, block cursor mirroring the timeline; AV1 uses a 4×4-MI map with partition/mode/skip/tx/ref views and a token-driven TU pipeline |
 | VP9 image/modes/DCT/EC/motion/playback | `Vp9VideoPanel.vue`, `Vp9ModesPanel.vue`, `Vp9DctPanel.vue`, `Vp9EcPanel.vue`, `Vp9MotionPanel.vue`, `Vp9PlaybackPanel.vue` | VP9's own 8×8-MI / partition-tree model (never VP8's 16×16 types); profile-0 scope state is vp9-prefixed in the store; generated tables/transforms from pinned libvpx; token bools re-derived on demand by a single-block replay |
-| AV1 image/modes/DCT/EC/motion/playback | `Av1ImagePanel.vue`, `Av1ModesPanel.vue`, `Av1DctPanel.vue`, `Av1EcPanel.vue`, `Av1MotionPanel.vue`, `Av1PlaybackPanel.vue` | AV1's 4×4-MI / 128×128-superblock model, seven reference types and temporal-unit members; stage planes + references are captured only for UI opens (`captureUi`), token steps carry raw level + dequant, and EC CDF rows are replayed on demand; the raw Blocks & Codes table was replaced by the VP9-style tab set |
+| AV1 image/modes/DCT/EC/motion/playback | `Av1ImagePanel.vue`, `Av1ModesPanel.vue`, `Av1DctPanel.vue`, `Av1EcPanel.vue`, `Av1MotionPanel.vue`, `Av1PlaybackPanel.vue` | AV1's 4×4-MI / 128×128-superblock model, seven reference types and temporal-unit members; stage planes + references are captured only for UI opens (`captureUi`), token steps carry raw level + dequant, and EC CDF rows are replayed on demand; the raw Blocks & Codes table was replaced by the VP9-style tab set. The Macroblocks/Image overlay includes a segment map with its own palette; the final caption names super-resolution and applied film grain; the DCT quant card names qmatrix levels and lossless/WHT |
 | A container sidebar + breadcrumb | `Mp4Sidebar.vue`, `ZipSidebar.vue`, `OpusSidebar.vue` | clickable tree, scope breadcrumb |
 | Lazy payload scopes | `file-store.ts` (zip entries, opus packets, flac/gif/jpeg/mp4) | REPLACES container steps; breadcrumb back |
 | Residual/error views | `src/lib/residual-view.ts` | shared auto-gain + tint math |
@@ -537,6 +537,49 @@ step (the step-log diet). The decoder now covers the profile-0 8-bit
   - `set_inter_tx_size` fills the whole split region at the finest TU
     resolution (an 8×8 split to 4×4 writes all four cells); recursive
     reconstruction stops at the selected size.
+  - Segmentation state follows libaom's PRIMARY REFERENCE buffer, not
+    the previous frame in decode order: when the header does not update
+    the data, `segfeatures_copy` copies that reference's feature matrix,
+    and temporal segment-map prediction uses its map at matching MI
+    dimensions. `seg_id_pre_skip` moves segment-id syntax before the
+    skip flag; ALT_Q feeds the per-segment qindex (and therefore lossless
+    detection), ALT_LF feeds the deblock level, REF_FRAME/SKIP/GLOBALMV
+    feed inter mode info. The segment map has its own categorical palette
+    in the Macroblocks/Image overlays — never the reference tints.
+  - Quantization matrices are generated from libaom's `iwt_matrix_ref`
+    into `av1IwtMatrixRef` and applied only to 2D transforms, non-lossless
+    segments and qmatrix levels below 15; 1D/identity transforms use the
+    flat dequantizer (IDTX is enum 9, not 7). Lossless segments force
+    TX_4X4/DCT_DCT and the reversible WHT inverse, disable CfL except for
+    4×4 chroma partitions, and use the lossless chroma TX-size rule.
+  - Multi-tile frames keep per-tile CDF/entropy/above-context state over
+    shared frame planes, segment map, block list and restoration units;
+    `context_update_tile_id` supplies the final frame CDF, and a tile's
+    above/left availability is TILE-relative (`up_available`/
+    `left_available`), not frame-relative. Separate OBU_FRAME_HEADER +
+    OBU_TILE_GROUP payloads are paired in stream order (flushed before
+    the next frame header), with the same replay path as OBU_FRAME.
+  - Super-resolution keeps the coded width (`frameWidth`) and the
+    upscaled width (`upscaledWidth`) distinct. Reconstruction is MI-8
+    aligned, then loop filter → CDEF → normative 8-tap horizontal upscale
+    → loop restoration (libaom's order, restoration on the UPSCALED
+    picture with deblocked boundary rows upscaled by the same normative
+    filter). Inter prediction uses Q14 reference scale factors from the
+    upscaled reference to the coded frame, and a scaled reference forces
+    libaom's binary motion-mode syntax and disables warp. References are
+    stored at upscaled size, but motion-field projection compares the
+    CODED MI dimensions saved with the reference, not its display size.
+    The final superres upscale reads the aligned reconstruction padding
+    (visible-only CDEF/loop-filter bounds left a right-column mismatch);
+    the UI stage planes use the visible-crop variant.
+  - Film grain is parsed as frame metadata and synthesized only for
+    DISPLAY: the reference picture stays clean, so inter prediction never
+    sees grain. `film-grain-params.ts` is core-safe; the decoder chunk's
+    `film-grain.ts` ports libaom's LFSR, AR templates, scaling LUTs and
+    overlap blending for 8-bit 4:2:0, with the Gaussian sequence
+    GENERATED by `gen-av1-tables.py`. Odd visible dimensions are extended
+    to the even grain canvas exactly like `extend_even` and cropped back;
+    the generated corpus includes odd-size and superres+grain fixtures.
   - A container sample is a temporal unit that may hold several coded
     frame OBUs and show-existing display events, decoded in order; the
     last display event wins. `show_existing_frame` is a display event,
@@ -622,7 +665,8 @@ one-byte payload: show_existing_frame=1, frame_to_show_map_idx=N),
 and it displays the referenced slot's picture — never an "inter" row
 or a generic tile-group error. Film grain, multi-tile, super-res,
 segmentation, quantization matrices, lossless/WHT, separate tile-group
-OBUs, scaled references, profiles 1–2, scalability, monochrome and
+OBUs and scaled references are now decoded and covered by generated
+fixtures. Profiles 1–2, scalability, monochrome and
 HDR/BT.2020/high-bit-depth variants remain NAMED rejections, never
 silent fallbacks.
 

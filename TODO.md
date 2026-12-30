@@ -15,7 +15,10 @@ references, skip mode, DRL, switchable interpolation, compound
 average/distance/wedge/diff-weighted masks, inter-intra, local/global
 warped motion, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT,
 non-DCT transforms, sub-8×8 and rectangular partitions,
-intra block copy, palette prediction and multi-frame temporal units. A container sample may hold several coded
+intra block copy, palette prediction, segmentation, quantization
+matrices, lossless/WHT, multi-tile frames, separate tile-group OBUs,
+super-resolution/scaled references, film grain and multi-frame temporal
+units. A container sample may hold several coded
 frame OBUs and show-existing display events; the last display event
 wins, and show-existing re-decodes the referenced sample's exact coded
 frame (tracked by sample and frame ordinal) with its steps, followed by
@@ -43,17 +46,24 @@ decoder. The sidebars use the other video formats' compact I/P row
 badges plus a distinct `ref N` badge for `show_existing_frame`;
 `av1/labels.ts` is the core-safe helper. Profile,
 multi-operating-point/scalability and HDR/BT.2020 color are named
-rejections alongside film grain, multi-tile, super-res, segmentation,
-quantization matrices, lossless/WHT, separate tile-group OBUs and
-scaled references.
+rejections alongside monochrome and high-bit-depth variants.
+
+The generated feature corpus covers segmentation, quantization
+matrices, lossless/WHT, multi-tile and separate tile-group OBUs,
+super-resolution/scaled references, and film grain (including an
+odd-size canvas and superres+grain); every frame is byte-exact against
+aomdec. Segmentation state follows the primary reference, qmatrix data
+is generated from `iwt_matrix_ref`, superres reconstruction/upscale is
+aligned and its restoration runs on the upscaled picture, and film
+grain is display-only so references stay clean.
 
 **Next:** any UI gaps the corpus fixtures surface. The generated
 modern-tools fixture (cpu-used 1) covers inter-intra, wedge/diff-weighted
 compound, OBMC, local warp, global motion and reference-frame MVs, and
 the intra-block-copy fixture covers current-frame DVs; both are
-byte-exact against aomdec. The decoder's CDF, transform, mask and
-MV-projection tables are generated from the pinned libaom source;
-normal tests do not need it.
+byte-exact against aomdec. The decoder's CDF, transform, mask,
+MV-projection and film-grain Gaussian tables are generated from the
+pinned libaom source; normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out
 

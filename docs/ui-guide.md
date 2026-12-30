@@ -192,12 +192,17 @@ splices the timeline scope.
   temporal-unit member chips. Intra-block-copy blocks are labelled as
   current-frame copies (DV, not a reference MV) in the hover readout,
   Macroblocks, DCT and Motion views, with their own map tint. Palette
-  blocks name their luma/chroma palette sizes in the same readouts.
+  blocks name their luma/chroma palette sizes in the same readouts. The
+  final caption also names super-resolution (coded → upscaled width) and
+  applied film grain; grain is display-only, so reference views and later
+  inter prediction stay clean.
 - **Macroblocks / DCT tabs:** AV1 uses the VP9 treatment with its own 4×4-MI
-  geometry: partition/mode/skip/transform/reference maps, quant cards,
-  token-driven transform-unit coefficient grids in natural scan order, and
-  the selected TU's prediction → residual → reconstruction → deblocked →
-  CDEF → final pipeline.
+  geometry: partition/mode/skip/transform/reference maps, a segment map
+  with its own categorical palette, quant cards, token-driven
+  transform-unit coefficient grids in natural scan order, and the
+  selected TU's prediction → residual → reconstruction → deblocked →
+  CDEF → final pipeline. The quant card names qmatrix levels and marks
+  lossless/WHT blocks.
 - **EC tab:** AV1 is a multi-symbol arithmetic view, not a bool decoder.
   The value table lists the block/partition/TU's arithmetic symbols; the
   selected symbol shows its full CDF row, cumulative interval, code

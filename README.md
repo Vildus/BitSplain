@@ -133,7 +133,7 @@ lists the details.
 ## Roadmap
 
 - Streaming decode and a virtualized step log for very large files.
-- More AV1 tool fixtures and UI hardening, and more containers: ZIP64, MP2/ALAC.
+- More containers and codec hardening: ZIP64, MP2/ALAC, and AV1 profiles 1–2 / high bit depth.
 - JPEG arithmetic/lossless/12-bit paths, more 7z coder chains, GIF plain-text
   extensions, FLAC whole-file MD5 and Ogg FLAC.
 - Per-step documentation cards linking decisions to specification sections.
