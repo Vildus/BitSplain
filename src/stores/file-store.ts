@@ -291,6 +291,11 @@ export const useFileStore = defineStore('file', () => {
    *  shallow-model mutation lesson). */
   const av1OpenError = ref<string | null>(null)
   let av1DecodeToken = 0
+  /** A far AV1 open decodes its dependent state chain asynchronously;
+   *  this drives the visible progress banner. */
+  const av1DecodeProgress = ref<
+    { done: number; total: number; sampleIndex: number; token: number } | null
+  >(null)
 
   function clearAv1Sample(): void {
     activeAv1Sample.value = null
@@ -298,6 +303,7 @@ export const useFileStore = defineStore('file', () => {
     activeAv1SampleIndex.value = -1
     av1RefView.value = null
     av1MemberPin.value = null
+    av1DecodeProgress.value = null
     // A stale AV1 error must not outlive the scope it described (the
     // other video opens call this too).
     av1OpenError.value = null
@@ -2436,12 +2442,13 @@ export const useFileStore = defineStore('file', () => {
     closeOtherVideoForAv1()
     activeAv1TrackIndex.value = trackIndex
     videoKindOverride.value = 'av1'
+    av1DecodeProgress.value = { done: 0, total: 0, sampleIndex, token }
     try {
       await loadAv1Codec()
       if (token !== av1DecodeToken || bytes.value !== raw) return false
       const codec = loadedAv1Codec()
       if (!codec) throw new Error('the AV1 decoder is not loaded')
-      const decoded = codec.decodeAv1TrackSample(
+      const decoded = await codec.decodeAv1TrackSampleAsync(
         raw,
         entry.track.samples.map((s) => ({
           byteStart: s.byteStart,
@@ -2452,10 +2459,19 @@ export const useFileStore = defineStore('file', () => {
         })),
         entry.track.av1Sequence ?? null,
         sampleIndex,
+        (done, total) => {
+          if (token === av1DecodeToken) {
+            av1DecodeProgress.value = { done, total, sampleIndex, token }
+          }
+        },
+        () => token !== av1DecodeToken,
       )
+      if (token !== av1DecodeToken || bytes.value !== raw) return false
+      if (!decoded) throw new Error('the AV1 decode was cancelled')
       activeAv1Sample.value = decoded.steps
       activeAv1SampleModel.value = decoded
       activeAv1SampleIndex.value = sampleIndex
+      av1DecodeProgress.value = null
       return true
     } catch (error) {
       if (token === av1DecodeToken) {
@@ -3016,6 +3032,7 @@ export const useFileStore = defineStore('file', () => {
     av1SampleOk,
     av1SampleInter,
     av1OpenError,
+    av1DecodeProgress,
     av1RefView,
     av1MemberPin,
     pinAv1Ref,

@@ -19,8 +19,10 @@ import {
   AV1_INTERP_FILTER_NAMES,
   AV1_INTRA_COLOR,
   AV1_MOTION_MODE_NAMES,
+  AV1_REF_ACTIVE,
   AV1_REF_COLORS,
   AV1_REF_FRAME_NAMES,
+  AV1_REF_IDLE,
   AV1_TX_SIZE_NAMES,
   AV1_TX_TYPE_NAMES,
   av1Css,
@@ -92,8 +94,11 @@ const selected = computed<Av1BlockInfo | null>(
 
 const mapW = computed(() => model.value?.width ?? 0)
 const mapH = computed(() => model.value?.height ?? 0)
+/** Skip is a bitstream fact, but dimming skipped blocks by default
+ *  makes the reference colors harder to read. Off unless asked for. */
+const skipTintOn = ref(false)
 const zoomable = ref<InstanceType<typeof ZoomableCanvas> | null>(null)
-watch([cursor, model, selected], () => zoomable.value?.repaint())
+watch([cursor, model, selected, skipTintOn], () => zoomable.value?.repaint())
 
 function blockColor(block: Av1BlockInfo): [number, number, number] {
   if (!block.isInter) return AV1_INTRA_COLOR
@@ -109,7 +114,7 @@ function paintContent(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void
   for (const block of m.blocks) {
     if (block.stepIndex > cur) continue
     const color = blockColor(block)
-    ctx.globalAlpha = block.skip ? 0.28 : 0.6
+    ctx.globalAlpha = skipTintOn.value && block.skip ? 0.28 : 0.6
     ctx.fillStyle = av1Css(color)
     ctx.fillRect(block.x, block.y, block.width, block.height)
   }
@@ -210,6 +215,12 @@ const anatomy = computed(() => {
     hp: block.motionMode === 2 ? 'local warp model' : '1/8-pel MV (1/16 with high precision)',
   }
 })
+const selectedRefTypes = computed<number[]>(() => {
+  const block = selected.value
+  if (!block || !block.isInter) return []
+  return block.refFrame1 > 0 ? [block.refFrame, block.refFrame1] : [block.refFrame]
+})
+
 
 // ---- Sub-block/cell selection. Small partitions get one cell per MI;
 //      large blocks stay a single whole-block cell (the map is the
@@ -465,7 +476,15 @@ function openReference(type: number): void {
             {{ model.header.allowHighPrecisionMv ? 'high-precision MVs allowed' : '1/8-pel MVs' }}
           </span>
         </h3>
-        <div class="ml-auto flex items-center">
+        <div class="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            class="rounded border px-2 py-0.5 text-[10px] transition-colors"
+            :class="skipTintOn ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+            data-testid="av1-motion-skip-tint"
+            title="Dim skipped blocks (no residual) — off by default so reference colors stay readable"
+            @click="skipTintOn = !skipTintOn"
+          >skip tint</button>
           <Av1MemberChips
             :sample="sample"
             :pin="fileStore.av1MemberPin"
@@ -502,7 +521,7 @@ function openReference(type: number): void {
           {{ AV1_REF_FRAME_NAMES[Number(id)] }}
         </span>
         <span class="flex items-center gap-1"><span class="size-3 rounded-[1px] bg-[rgb(100,116,139)]" />intra</span>
-        <span class="text-slate-600">dimmed fill = skip (no residual)</span>
+        <span v-if="skipTintOn" class="text-slate-600">dimmed fill = skip (no residual)</span>
       </div>
 
       <div class="grid grid-cols-1 items-start gap-3 md:grid-cols-2" data-testid="av1-motion-grid">
@@ -699,7 +718,11 @@ function openReference(type: number): void {
                     :paint-minimap="(ctx) => paintLandingMinimap(ctx, landing)"
                   />
                 </div>
-                <p class="mt-1 min-h-[1rem] font-mono text-[10px] text-slate-500" :data-testid="i === 0 ? 'av1-motion-landing-caption' : `av1-motion-landing-caption-${i}`">
+                <p
+                  class="mt-1 min-h-[1rem] font-mono text-[10px]"
+                  :style="{ color: av1Css(AV1_REF_COLORS[landing.refFrame] ?? [148, 163, 184]) }"
+                  :data-testid="i === 0 ? 'av1-motion-landing-caption' : `av1-motion-landing-caption-${i}`"
+                >
                   {{ landingNote(landing) }}
                 </p>
               </div>
@@ -714,12 +737,14 @@ function openReference(type: number): void {
               :key="thumb.type"
               type="button"
               class="rounded-lg border p-1 text-left transition-colors"
-              :class="anatomy?.refName === thumb.name ? 'border-sky-500 bg-sky-950/30' : 'border-slate-800 bg-slate-900/40 hover:border-slate-600'"
+              :class="selectedRefTypes.includes(thumb.type)
+                ? AV1_REF_ACTIVE[thumb.type]
+                : AV1_REF_IDLE[thumb.type]"
               :data-testid="`av1-motion-ref-${thumb.type}`"
               :title="`Pin the ${thumb.name} reference in the Image tab`"
               @click="openReference(thumb.type)"
             >
-              <span class="mb-1 block text-[10px] uppercase tracking-wider" :class="anatomy?.refName === thumb.name ? 'text-sky-300' : 'text-slate-500'">
+              <span class="mb-1 block text-[10px] uppercase tracking-wider" :class="selectedRefTypes.includes(thumb.type) ? 'text-white' : ''">
                 {{ thumb.name }} reference{{ thumb.sample !== null ? ` · sample ${thumb.sample + 1}` : '' }}
               </span>
               <img :src="thumb.url" :alt="`${thumb.name} reference picture`" class="block h-20 w-32 rounded object-cover" />

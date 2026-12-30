@@ -11,7 +11,9 @@ import { av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
 import {
   AV1_INTER_MODE_NAMES,
   AV1_INTRA_MODE_NAMES,
+  AV1_REF_ACTIVE,
   AV1_REF_FRAME_NAMES,
+  AV1_REF_IDLE,
   AV1_TX_SIZE_NAMES,
   AV1_TX_TYPE_NAMES,
   AV1_UV_MODE_NAMES,
@@ -516,7 +518,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
           :key="chip.type"
           type="button"
           class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
-          :class="refView === chip.type ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :class="refView === chip.type ? AV1_REF_ACTIVE[chip.type] : AV1_REF_IDLE[chip.type]"
           :data-testid="`av1-ref-${chip.type}`"
           :title="`${chip.name} reference — slot ${chip.slot}${chip.sourceSample !== undefined ? ` (sample ${chip.sourceSample + 1})` : ''}; click to pin, ▸ opens its sample`"
           @click="fileStore.pinAv1Ref(chip.type)"

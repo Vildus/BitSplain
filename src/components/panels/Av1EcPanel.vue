@@ -49,33 +49,17 @@ const scope = computed<Scope | null>(() => {
       end: next ? next.stepIndex : m.stepEnd,
     }
   }
-  if (step?.type === 'av1:token') {
-    const block = m.blocks[step.blockIndex]
-    if (block) {
-      // A coefficient token's arithmetic symbols are the reads since
-      // the previous token of the SAME transform unit (the eob token
-      // starts the TU). Show that exact slice, not the whole block.
-      let start = block.stepIndex
-      for (let i = cur - 1; i > block.stepIndex; i--) {
-        const prev = steps[i]!
-        if (
-          prev.type === 'av1:token' &&
-          prev.blockIndex === step.blockIndex &&
-          prev.plane === step.plane &&
-          prev.tuIndex === step.tuIndex
-        ) {
-          start = i + 1
-          break
-        }
-      }
-      return {
-        label: `block ${step.blockIndex} · ${step.plane === 0 ? 'Y' : step.plane === 1 ? 'U' : 'V'} TU ${step.tuIndex}`,
-        blockIndex: step.blockIndex,
-        start,
-        end: cur,
-      }
+  // The EC value table is BLOCK-scoped, like VP8/VP9's macroblock
+  // table. Token steps only choose which symbol of that block is
+  // selected; they never swap the table for a one-TU list (the old
+  // behavior made the counter jump 26 -> 2 -> 26 on every token).
+  if (step?.type === 'av1:token' || step?.type === 'av1:block') {
+    const blockIndex = step.type === 'av1:token'
+      ? step.blockIndex
+      : m.blocks.findIndex((b) => b.stepIndex === cur)
+    if (blockIndex >= 0) {
+      return blockScope(blockIndex, `block ${blockIndex} · arithmetic symbols`)
     }
-    return blockScope(step.blockIndex, `block ${step.blockIndex} · transform unit`)
   }
   if (step?.type === 'av1:symbol') {
     const block = m.blocks[step.blockIndex]
@@ -83,43 +67,36 @@ const scope = computed<Scope | null>(() => {
       return blockScope(step.blockIndex, `block ${step.blockIndex} · arithmetic symbols`)
     }
     // Partition/header symbols are read before the block they belong
-    // to; keep them in their own local scope instead of borrowing the
-    // previous block's mode/coefficient symbols.
+    // to; keep them in their own stable local scope.
     let start = cur
     while (start > m.stepStart && steps[start - 1]?.type === 'av1:symbol') start--
     let end = cur + 1
     while (end < m.stepEnd && steps[end]?.type === 'av1:symbol') end++
     return { label: 'partition symbols', blockIndex: step.blockIndex, start, end }
   }
-  if (step?.type === 'av1:block') {
-    const index = m.blocks.findIndex((b) => b.stepIndex === cur)
-    if (index >= 0) return blockScope(index, `block ${index} · mode and coefficients`)
-  }
   if (step?.type === 'av1:partition') {
-    // Partition symbols belong to the block that follows; the decoder's
-    // sink still carries the previous block index while it reads them.
     const nextIndex = m.blocks.findIndex((b) => b.stepIndex > cur)
     const blockIndex = Math.max(0, (nextIndex < 0 ? m.blocks.length : nextIndex) - 1)
-    let end = m.stepEnd
-    for (let i = cur + 1; i < m.stepEnd; i++) {
-      const t = steps[i]!.type
-      if (t === 'av1:block' || t === 'av1:partition' || t === 'av1:row' || t === 'av1:tile') {
-        end = i
-        break
-      }
-    }
-    return { label: `partition at MI (${step.miRow}, ${step.miCol})`, blockIndex, start: cur, end }
+    let start = cur
+    while (start > m.stepStart && steps[start - 1]?.type === 'av1:symbol') start--
+    let end = cur + 1
+    while (end < m.stepEnd && steps[end]?.type === 'av1:symbol') end++
+    return { label: `partition at MI (${step.miRow}, ${step.miCol})`, blockIndex, start, end }
   }
   if (step?.type === 'av1:tile') {
-    let end = m.stepEnd
-    for (let i = cur + 1; i < m.stepEnd; i++) {
-      const t = steps[i]!.type
-      if (t === 'av1:block' || t === 'av1:partition' || t === 'av1:row') { end = i; break }
-    }
+    let end = cur + 1
+    while (end < m.stepEnd && steps[end]?.type === 'av1:symbol') end++
     return { label: 'tile header', blockIndex: 0, start: cur, end }
   }
-  // A row/container step: show the nearest symbols without pretending
-  // they belong to a block that is not under the cursor.
+  // A row/container step: keep the nearest block's table rather than
+  // inventing a one-symbol scope. If there is no block yet, show the
+  // nearest symbol run honestly.
+  let blockIndex = -1
+  for (let i = 0; i < m.blocks.length; i++) {
+    if (m.blocks[i]!.stepIndex <= cur) blockIndex = i
+    else break
+  }
+  if (blockIndex >= 0) return blockScope(blockIndex, `block ${blockIndex} · arithmetic symbols`)
   let start = cur
   while (start > m.stepStart && steps[start]?.type !== 'av1:symbol') start--
   let end = cur
@@ -143,8 +120,24 @@ const valueCursor = ref(0)
 watch(
   [() => scope.value?.start, () => scope.value?.end, () => cursor.value],
   () => {
-    const at = symbolSteps.value.findIndex((entry) => entry.index >= cursor.value)
-    valueCursor.value = at >= 0 ? at : Math.max(0, symbolSteps.value.length - 1)
+    const rows = symbolSteps.value
+    if (rows.length === 0) {
+      valueCursor.value = 0
+      return
+    }
+    const step = model.value?.steps[cursor.value]
+    if (step?.type === 'av1:token') {
+      // A token step follows the arithmetic reads that produced it;
+      // select the last symbol before it in this block's table.
+      let at = -1
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i]!.index < cursor.value) { at = i; break }
+      }
+      valueCursor.value = at >= 0 ? at : 0
+      return
+    }
+    const at = rows.findIndex((entry) => entry.index >= cursor.value)
+    valueCursor.value = at >= 0 ? at : rows.length - 1
   },
   { immediate: true },
 )
@@ -416,7 +409,7 @@ const strip = computed(() => {
             v-for="cell in strip"
             :key="cell.i"
             type="button"
-            class="w-[6px] shrink-0 rounded-[1px] transition-colors"
+            class="w-[6px] shrink-0 rounded-[1px]"
             :style="{ height: `${cell.height}%` }"
             :class="cell.selected ? 'bg-sky-400' : cell.renorm ? 'bg-emerald-600' : cell.value === 1 ? 'bg-amber-600/70' : 'bg-slate-600'"
             :title="`symbol ${cell.i + 1}: value ${cell.value}${cell.renorm ? ' — renormalization pulled bytes' : ''}`"

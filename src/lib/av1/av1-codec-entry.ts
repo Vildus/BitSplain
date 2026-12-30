@@ -158,6 +158,8 @@ type Av1TemporalEvent =
       obu: { payloadStart: number; payloadEnd: number }
       origin: { sample: number; frame: number } | null
       stepIndex?: number
+      /** Async playback/open may pre-resolve an external source. */
+      resolvedSource?: Av1VideoSampleModel
     }
 
 function findAv1Seed(samples: Av1SampleRef[], targetIndex: number): number {
@@ -196,7 +198,7 @@ function buildAv1TemporalModel(
   // data for the picture the user is looking at.
   let externalSource: Av1VideoSampleModel | null = null
   if (display.kind === 'show' && display.origin && display.origin.sample !== targetIndex) {
-    externalSource = decodeAv1TrackSample(
+    externalSource = display.resolvedSource ?? decodeAv1TrackSample(
       bytes,
       samples,
       sequence,
@@ -300,16 +302,25 @@ function buildAv1TemporalModel(
   }
 }
 
+interface Av1RangeItem {
+  sampleIndex: number
+  /** Events for a collected sample; null for a seed/dependency sample. */
+  events: Av1TemporalEvent[] | null
+  done: number
+  total: number
+}
+
 /** One state walk over a range of temporal units. The generator form
  *  lets the sync sample open and the async playback range share the
- *  exact same decode path. */
+ *  exact same decode path. Every decoded sample is yielded so the
+ *  async wrapper can show dependent-frame progress and stay live. */
 function* av1RangeModels(
   bytes: Uint8Array,
   samples: Av1SampleRef[],
   sequence: Av1SequenceHeader | null,
   startIndex: number,
   endIndex: number,
-): Generator<{ sampleIndex: number; model: Av1VideoSampleModel }> {
+): Generator<Av1RangeItem> {
   if (startIndex < 0 || endIndex < startIndex || endIndex >= samples.length) return
   const start = findAv1Seed(samples, startIndex)
   if (start < 0) {
@@ -318,6 +329,7 @@ function* av1RangeModels(
   let state = createAv1DecoderState()
   const refOrigins: ({ sample: number; frame: number } | null)[] = Array(8).fill(null)
   let trackSequence = sequence
+  const total = endIndex - start + 1
   for (let i = start; i <= endIndex; i++) {
     const sample = samples[i]!
     const collect = i >= startIndex
@@ -401,9 +413,7 @@ function* av1RangeModels(
           '(separate tile-group OBUs are not implemented yet)',
       )
     }
-    if (collect) {
-      yield { sampleIndex: i, model: buildAv1TemporalModel(bytes, samples, sequence, i, events) }
-    }
+    yield { sampleIndex: i, events: collect ? events : null, done: i - start + 1, total }
   }
 }
 
@@ -417,15 +427,18 @@ export function decodeAv1TrackRange(
   onSample?: (sampleIndex: number, model: Av1VideoSampleModel) => void,
 ): Map<number, Av1VideoSampleModel> {
   const out = new Map<number, Av1VideoSampleModel>()
-  for (const { sampleIndex, model } of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
-    out.set(sampleIndex, model)
-    onSample?.(sampleIndex, model)
+  for (const item of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
+    if (!item.events) continue
+    const model = buildAv1TemporalModel(bytes, samples, sequence, item.sampleIndex, item.events)
+    out.set(item.sampleIndex, model)
+    onSample?.(item.sampleIndex, model)
   }
   return out
 }
 
-/** Async playback form: yields to the UI between samples so progress
- *  and cancellation stay live. */
+/** Async playback/open form: yields to the UI between every decoded
+ *  sample (including seed dependencies) so progress and cancellation
+ *  stay live. */
 export async function decodeAv1TrackRangeAsync(
   bytes: Uint8Array,
   samples: Av1SampleRef[],
@@ -434,15 +447,139 @@ export async function decodeAv1TrackRangeAsync(
   endIndex: number,
   onSample: (sampleIndex: number, model: Av1VideoSampleModel) => void,
   isCancelled?: () => boolean,
+  onProgress?: (done: number, total: number, sampleIndex: number) => void,
 ): Promise<Map<number, Av1VideoSampleModel>> {
   const out = new Map<number, Av1VideoSampleModel>()
-  for (const { sampleIndex, model } of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
+  for (const item of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
     if (isCancelled?.()) return out
-    out.set(sampleIndex, model)
-    onSample(sampleIndex, model)
+    onProgress?.(item.done, item.total, item.sampleIndex)
+    if (item.events) {
+      // Resolve an external show-existing source without blocking the
+      // UI. Same-sample sources are already members of the events.
+      let display: Av1TemporalEvent | null = null
+      for (const event of item.events) {
+        if (event.kind === 'show' || event.showFrame) display = event
+      }
+      if (
+        display?.kind === 'show' &&
+        display.origin &&
+        display.origin.sample !== item.sampleIndex
+      ) {
+        display.resolvedSource = await decodeAv1FrameOrdinalAsync(
+          bytes,
+          samples,
+          sequence,
+          display.origin.sample,
+          display.origin.frame,
+          isCancelled,
+        )
+      }
+      const model = buildAv1TemporalModel(bytes, samples, sequence, item.sampleIndex, item.events)
+      out.set(item.sampleIndex, model)
+      onSample(item.sampleIndex, model)
+    }
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
   return out
+}
+
+/** Async sample open: the dependent state chain decodes with progress
+ *  instead of freezing the UI. */
+export async function decodeAv1TrackSampleAsync(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  targetIndex: number,
+  onProgress?: (done: number, total: number, sampleIndex: number) => void,
+  isCancelled?: () => boolean,
+): Promise<Av1VideoSampleModel | null> {
+  let model: Av1VideoSampleModel | null = null
+  await decodeAv1TrackRangeAsync(
+    bytes,
+    samples,
+    sequence,
+    targetIndex,
+    targetIndex,
+    (_sampleIndex, decoded) => { model = decoded },
+    isCancelled,
+    onProgress,
+  )
+  return model
+}
+
+/** Async form of the frame-ordinal source lookup used by show-existing. */
+async function decodeAv1FrameOrdinalAsync(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  targetIndex: number,
+  frameOrdinal: number,
+  isCancelled?: () => boolean,
+): Promise<Av1VideoSampleModel> {
+  const target = samples[targetIndex]
+  if (!target) throw new Error(`AV1 sample ${targetIndex} is out of range`)
+  const start = findAv1Seed(samples, targetIndex)
+  if (start < 0) {
+    throw new Error('AV1 sample has no preceding keyframe or intra-only seed in the track (named rejection)')
+  }
+  let state = createAv1DecoderState()
+  const refOrigins: ({ sample: number; frame: number } | null)[] = Array(8).fill(null)
+  let trackSequence = sequence
+  for (let i = start; i <= targetIndex; i++) {
+    if (isCancelled?.()) throw new Error('AV1 decode cancelled')
+    const sample = samples[i]!
+    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
+    let ordinalInSample = 0
+    for (const obu of obus) {
+      if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
+        const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
+        if (parsed) trackSequence = parsed.header
+        continue
+      }
+      if (obu.type !== AV1_OBU.FRAME) continue
+      if (!trackSequence) {
+        throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
+      }
+      const wanted = i === targetIndex && ordinalInSample === frameOrdinal
+      const referenceSources = wanted ? refOrigins.slice() : []
+      const decodeState = state
+      const decoded = decodeAv1FrameWithState(
+        bytes,
+        obu.payloadStart,
+        obu.payloadEnd,
+        trackSequence,
+        state,
+        { captureUi: wanted },
+      )
+      state = decoded.state
+      if (wanted) {
+        return buildAv1VideoSampleModel(
+          decoded.frame,
+          targetIndex,
+          trackSequence.use128x128Superblock ? 128 : 64,
+          trackSequence.color,
+          referenceSources,
+          {
+            bytes,
+            decodeState,
+            payloadStart: obu.payloadStart,
+            payloadEnd: obu.payloadEnd,
+            sequence: trackSequence,
+          },
+        )
+      }
+      ordinalInSample++
+      for (let slot = 0; slot < 8; slot++) {
+        if ((decoded.frame.header.refreshFrameFlags >> slot) & 1) {
+          refOrigins[slot] = { sample: i, frame: ordinalInSample - 1 }
+        }
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  throw new Error(
+    `AV1 sample ${targetIndex} has no coded frame ordinal ${frameOrdinal} (named rejection)`,
+  )
 }
 
 export function decodeAv1TrackSample(

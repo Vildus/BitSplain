@@ -63,12 +63,33 @@ export const AV1_INTRA_COLOR: [number, number, number] = [100, 116, 139]
  *  formats; the additional AV1 reference types fan out around it. */
 export const AV1_REF_COLORS: Record<number, [number, number, number]> = {
   1: [245, 158, 11],
-  2: [251, 146, 60],
-  3: [250, 204, 21],
+  2: [239, 68, 68],
+  3: [132, 204, 22],
   4: [56, 189, 248],
   5: [167, 139, 250],
-  6: [192, 132, 252],
+  6: [20, 184, 166],
   7: [244, 114, 182],
+}
+
+/** Reference-tinted chip styles for the Image/Motion tabs. The active
+ *  chip is a full fill; an idle chip is a colored outline. */
+export const AV1_REF_ACTIVE: Record<number, string> = {
+  1: 'border-amber-500 bg-amber-600 text-white',
+  2: 'border-red-500 bg-red-600 text-white',
+  3: 'border-lime-500 bg-lime-600 text-white',
+  4: 'border-sky-500 bg-sky-600 text-white',
+  5: 'border-violet-500 bg-violet-600 text-white',
+  6: 'border-teal-500 bg-teal-600 text-white',
+  7: 'border-pink-500 bg-pink-600 text-white',
+}
+export const AV1_REF_IDLE: Record<number, string> = {
+  1: 'border-amber-800 text-amber-300 hover:border-amber-600',
+  2: 'border-red-800 text-red-300 hover:border-red-600',
+  3: 'border-lime-800 text-lime-300 hover:border-lime-600',
+  4: 'border-sky-800 text-sky-300 hover:border-sky-600',
+  5: 'border-violet-800 text-violet-300 hover:border-violet-600',
+  6: 'border-teal-800 text-teal-300 hover:border-teal-600',
+  7: 'border-pink-800 text-pink-300 hover:border-pink-600',
 }
 
 const MODE_PALETTE: [number, number, number][] = [

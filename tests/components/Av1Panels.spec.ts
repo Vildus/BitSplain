@@ -18,6 +18,7 @@ import { av1DisplayPixels } from '@/lib/av1/display'
 import { av1SymbolFieldName } from '@/lib/av1/field-names'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
+import { AV1_REF_ACTIVE, AV1_REF_COLORS, AV1_REF_IDLE } from '@/lib/av1/ui-constants'
 import { corpusPath, ensureCorpus, runScript } from '../helpers/corpus'
 
 const dir = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
@@ -125,6 +126,11 @@ describe('AV1 panels', () => {
     expect(wrapper.find('[data-testid="av1-motion-anatomy"]').text()).toContain('block')
     expect(wrapper.find('[data-testid="av1-motion-interpolation"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="av1-motion-landing"]').exists()).toBe(true)
+    const skipTint = wrapper.find('[data-testid="av1-motion-skip-tint"]')
+    expect(skipTint.exists()).toBe(true)
+    expect(skipTint.classes()).not.toContain('bg-sky-950/40')
+    await skipTint.trigger('click')
+    expect(skipTint.classes()).toContain('bg-sky-950/40')
   })
 
   it('Playback: decode a small window and render thumbnails', async () => {
@@ -159,7 +165,35 @@ describe('AV1 panels', () => {
     expect(wrapper.find('[data-testid="av1-ec-field"]').text()).toContain(`= ${step.value}`)
   })
 
-  it('EC: a coefficient token scopes the arithmetic symbols of its TU', async () => {
+  it('reference chips use their reference tint, with distinct palette entries', async () => {
+    expect(AV1_REF_COLORS[1]).not.toEqual(AV1_REF_COLORS[2])
+    expect(AV1_REF_COLORS[5]).not.toEqual(AV1_REF_COLORS[6])
+    const { ok } = await setup('av1-modern-inter', 2, modernDir)
+    expect(ok).toBe(true)
+    const wrapper = mount(Av1ImagePanel)
+    const chip = wrapper.find('[data-testid="av1-ref-1"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.classes().join(' ')).toContain(AV1_REF_IDLE[1])
+    await chip.trigger('click')
+    await flushPromises()
+    expect(chip.classes().join(' ')).toContain(AV1_REF_ACTIVE[1])
+    await wrapper.find('[data-testid="av1-ref-frame"]').trigger('click')
+  })
+
+  it('an AV1 open reports dependent-frame progress and clears it', async () => {
+    const store = useFileStore()
+    await store.loadBytes(
+      new Uint8Array(readFileSync(join(dir, 'av1-inter.webm'))),
+      'av1-inter.webm',
+    )
+    const opening = store.openAv1SampleAt(9)
+    expect(store.av1DecodeProgress).not.toBeNull()
+    expect(await opening).toBe(true)
+    expect(store.av1DecodeProgress).toBeNull()
+    expect(store.av1OpenError).toBeNull()
+  })
+
+  it('EC: token steps keep the block symbol table stable', async () => {
     const { store, timeline } = await setup()
     const model = store.activeAv1SampleModel!
     const tokenIndex = model.steps.findIndex((s) => s.type === 'av1:token')
@@ -173,9 +207,16 @@ describe('AV1 panels', () => {
       await flushPromises()
       ready = wrapper.find('[data-testid="av1-ec-interval"]').exists()
     }
-    expect(wrapper.text()).toContain('TU')
+    expect(wrapper.text()).toContain('block 0 · arithmetic symbols')
+    const rows = wrapper.findAll('[data-testid^="av1-ec-value-"]').length
+    expect(rows).toBeGreaterThan(1)
     expect(wrapper.find('[data-testid="av1-ec-cdf"]').text()).toContain('%')
     expect(ready).toBe(true)
+    // Stepping off the token must not swap the table for a TU-sized one.
+    timeline.goTo(tokenIndex + 1)
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid^="av1-ec-value-"]').length).toBe(rows)
+    expect(wrapper.text()).toContain('block 0 · arithmetic symbols')
   })
 
   it('Image: pipeline views, reference chips and literal overlays', async () => {

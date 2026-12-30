@@ -198,7 +198,10 @@ splices the timeline scope.
   The value table lists the block/partition/TU's arithmetic symbols; the
   selected symbol shows its full CDF row, cumulative interval, code
   position, range/dif/cnt state, renormalization bytes and probability
-  adaptation. Full CDF rows are re-derived on demand for the selected
+  adaptation. The table stays at block scope as the timeline moves —
+  token steps select the symbol that produced them instead of swapping
+  in a one-TU table — and the range strip has no animated color
+  transition. Full CDF rows are re-derived on demand for the selected
   scope and cached, never stored in the hot step log.
 - **Motion tab:** macroblock partitions, motion vectors, reference landing
   and the interpolation derivation. AV1 shows all seven reference types,
@@ -210,7 +213,8 @@ splices the timeline scope.
   and a thumbnail grid. Clicking a thumbnail opens that frame's real step
   decode in the Image tab. AV1 decodes the window in one state walk, treats
   hidden pictures as dependencies, and turns only real display events into
-  thumbnails.
+  thumbnails. Opening a far AV1 sample also walks its dependent frames
+  asynchronously with a progress banner; a newer open cancels the stale one.
 - **Vectors overlay:** arrows, outlines and tints are vector paints over the
   picture, not baked pixels, and every element draws at the opacity slider's
   literal value (50% is 50% alpha, 100% is full cover).

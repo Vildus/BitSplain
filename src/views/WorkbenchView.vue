@@ -333,6 +333,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </span>
     </div>
 
+    <!-- AV1's far-frame open: the dependent state chain decodes with
+         visible progress, and a newer sample/track/file cancels it. -->
+    <div
+      v-if="fileStore.av1DecodeProgress"
+      data-testid="av1-decode-progress"
+      class="flex items-center gap-3 border-b border-slate-700/60 bg-sky-950/40 px-4 py-2 text-xs text-sky-200"
+    >
+      <span class="inline-block size-3 animate-pulse rounded-full bg-sky-400" />
+      <span>
+        decoding AV1 sample {{ fileStore.av1DecodeProgress.sampleIndex + 1 }}'s dependent frames —
+        {{ fileStore.av1DecodeProgress.done }} of {{ fileStore.av1DecodeProgress.total }}
+        since the last keyframe (a newer open supersedes this one)
+      </span>
+    </div>
+
     <!-- Timeline scope (zip: container vs. entry) — shown above the controls. -->
     <ScopeBreadcrumb />
 

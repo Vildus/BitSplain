@@ -48,9 +48,11 @@ segmentation, quantization matrices, lossless/WHT, intra block copy,
 separate tile-group OBUs and scaled references.
 
 **Next:** corpus coverage for the remaining modern tool combinations
-(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface.
-The decoder's CDF, transform, mask and MV-projection tables are
-generated from the pinned libaom source; normal tests do not need it.
+(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface,
+then the AV1 intra-block-copy decoder stage (currently a named
+rejection) with its own small fixtures. The decoder's CDF, transform,
+mask and MV-projection tables are generated from the pinned libaom
+source; normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out
 

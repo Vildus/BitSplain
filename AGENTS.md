@@ -351,7 +351,7 @@ The rules that were violated and must not be again:
 | A simpler image tab (PNG-like) | `ImagePanel.vue` | residual/alpha toggles in the info line's right group |
 | Channel/plane views (JPEG-like) | `JpegImagePanel.vue` | right-aligned channel buttons in the header row |
 | An animated-image player | `WebpImagePanel.vue` / `GifImagePanel.vue` / `ApngImagePanel.vue` | frame scrubber, play button, placement/blend/dispose flags; APNG adds a separate default-image role, a frame/raw-canvas switch, progressive scanline reveal over the composited canvas, and lazy fdAT frame scopes |
-| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue`, `Vp9EcPanel.vue`, `Av1EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8/VP9 are the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AV1 is the multi-symbol form: a block/partition symbol table over the selected symbol's CDF row + arithmetic interval, with full CDF rows re-derived on demand by `av1/ec-replay.ts` (never stored per step). AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
+| An entropy-coder tab | `LzmaEcPanel.vue`, `OpusEcPanel.vue`, `Vp8EcPanel.vue`, `Vp9EcPanel.vue`, `Av1EcPanel.vue` | interval bar, probability block, deactivation on raw-bit steps, read-direction strip showing ACTUAL regions. VP8/VP9 are the TWO-SUBTIMELINE form: a semantic value table (MB/header/token) over the selected value's bool decoder. AV1 is the multi-symbol form: a STABLE block/partition symbol table over the selected symbol's CDF row + arithmetic interval, with full CDF rows re-derived on demand by `av1/ec-replay.ts` (never stored per step). Token steps select the symbol that produced them; they never swap the table for a one-TU list (the old 26 → 2 → 26 jump). The range strip has no color transition — cursor moves are immediate. AVC CABAC is the EXCEPTION: the EC view sits INLINE in the codes tab (`AvcCabacEc.vue` inside `AvcCabacDetail.vue`) — the user's decision, since it changes per substep |
 | A codes/tables tab | `AvcCavlcDetail.vue`, `AvcCabacDetail.vue` (CABAC — entropy-mode dispatch), `BlocksPanel.vue` (zstd) | table anatomy with matched entry highlighted, local code cursor walking the step's own codes; CABAC's "table" is the context-init set |
 | A sortable Huffman code table | `HuffmanTableView.vue` | the shared table for every fixed/canonical codebook: default by code (length, then code value), switchable to symbol order; alphabet-specific meaning column; `data-current-code` marks the highlighted row for a panel's auto-scroll. AAC spectral/scalefactor use the `aac-spectral`/`aac-scalefactor` alphabets (the `codebook` prop supplies the vector/tuple mapping) |
 | A stream-defined codebook/setup view | `VorbisBlocksPanel.vue` + `VorbisCodebookView.vue` | the AAC frame-detail treatment: packet header/config, a "decoding now" stage label, a fixed code-table + stage-context row and the Huffman tree full width below; there is NO manual codebook selector or auto button — `vorbisCodebookUseAt` follows the floor/residue read under the timeline and highlights its path and row; raw floor posts and other no-code steps keep the last book dimmed with an explicit reason, and fixed slots + internal-only row scrolling keep step changes from moving the page; floor/residue/mapping/mode cards live only in the no-packet setup state; VQ vector meanings come from `codebookValues` |
@@ -553,8 +553,9 @@ and `av1:symbol` steps carry a stable index into the core
 never a decoder-chunk import from the step inspector).
 The Image tab is the VP9 layout with AV1 pipeline stages (final,
 debanked, CDEF, reconstruction, prediction, residual, Y/Cb/Cr),
-reference-type chips (slot + source sample, ▸ opens the source
-decode), temporal member chips, the macroblock-map column (mode/
+reference-type chips in the shared AV1 reference tint (slot + source
+sample, ▸ opens the source decode), temporal member chips, the
+macroblock-map column (mode/
 partition/skip/tx/ref/motion/compound views + motion vectors with
 literal opacity), residual error/raw auto-gain, raw-sample hover and
 pixel-click jumps. Macroblocks paints the 4×4-MI partition/mode map;
@@ -564,11 +565,17 @@ debanked → CDEF → final pipeline; EC is the two-subtimeline arithmetic
 view with full CDF rows re-derived on demand by a syntax-only replay
 that skips prediction/post-filters and stops at the scope's end
 (`av1/ec-replay.ts`); Motion has the reference
-map, sample-cell derivation (including the exact 8-tap interpolation
-trace), reference landing and thumbnails; Playback decodes a manual
+map in the same tints, sample-cell derivation (including the exact
+8-tap interpolation trace), reference landing and thumbnails; a
+`skip tint` switch (off by default) controls whether skipped blocks
+are dimmed, so reference colors stay readable; Playback decodes a manual
 window in ONE state walk (`decodeAv1TrackRangeAsync`), with hidden
 dependencies decoded silently and only real display events becoming
-thumbnails. The track chip names the profile/bit-depth and the decoded
+thumbnails. Sample opens use the same async state walk with
+`av1DecodeProgress` (done/total/sampleIndex/token): dependent frames
+decode with a visible banner and a newer open cancels the stale one.
+The reference palette is shared and distinct: last amber, last2 red,
+last3 lime, golden sky, bwdref violet, altref2 teal, altref pink. The track chip names the profile/bit-depth and the decoded
 tool set, so a clickable AV1 row never claims more than the decoder
 handles.
 AV1 sample labels use the other video formats' compact row badges:
