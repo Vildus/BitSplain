@@ -29,6 +29,7 @@ visible with an honest capability chip instead of being guessed at.
 | **JPEG** <!-- registry: jpeg --> | `.jpg` `.jpeg` | Baseline and progressive scans, DQT/DHT markers, MCUs, Huffman decode, IDCT and upsampling | Image, DCT, Blocks & Codes |
 | **GIF** <!-- registry: gif --> | `.gif` | GIF87a/89a, LZW, interlacing, animation, transparency and disposal compositing | Image, LZW, animation player |
 | **WebP** <!-- registry: webp --> | `.webp` | RIFF chunks; VP8L transforms, prefix codes and color cache; lossy VP8; ALPH alpha; animated WebP | Image, Blocks & Codes, macroblock/DCT/EC views, animation player |
+| **AVIF** <!-- registry: avif --> | `.avif` | Item-based ISO-BMFF (`pitm`/`iloc`/`iinf`/`iref`/`iprp`), `av1C`/`ispe`/`pixi`/`colr` properties, still `av01` items through the AV1 decoder, cropped grid composition in YUV, `irot`/`imir` display transforms, Exif/XMP metadata items. Alpha auxiliary images, `avis` sequences, clean-aperture and layered/progressive items are named rejections | Item sidebar, Image (composite + tile decode), Macroblocks, DCT, EC, Overview metadata |
 
 ## Audio
 
@@ -70,9 +71,10 @@ visible with an honest capability chip instead of being guessed at.
 | PCM | — | named unsupported |
 | Other / unknown identifiers | named, never guessed | named, never guessed |
 
-Unknown codec identifiers are shown by name and never guessed. AVIF/HEIF
-share MP4's `ftyp` signature but are excluded from MP4 detection rather than
-presented as empty movies.
+Unknown codec identifiers are shown by name and never guessed. AVIF is
+claimed by its item-based parser; HEIF/HEIC and bare `mif1` files stay
+excluded from both AVIF and MP4 detection rather than being presented as
+empty movies.
 
 ## Scope limits and named rejections
 
@@ -87,6 +89,18 @@ object type named. The important boundaries:
   frame's filterbank tail; PNS noise bands use a freshly seeded generator at
   a seek, and the UI marks such segments as approximate (PNS-free seeks are
   byte-exact with a sequential decode).
+- **AVIF:** color still image items and grids, 8-bit 4:2:0 only. The
+  container is item-based (never a fake movie track): `iloc` extents,
+  `dimg` tile order, `auxl`/`auxC` auxiliary types, `ipma` property
+  associations and `cdsc` metadata links are parsed as real steps. Each
+  still item decodes with fresh AV1 state and exactly one sequence header;
+  `ispe` is checked against the decoded post-superres dimensions. Grid
+  tiles compose in YUV with right/bottom cropping, and `irot`/`imir` are
+  display-only transforms over the coded picture. Alpha auxiliary images,
+  `avis` image sequences, `clap`, layered/progressive (`a1op`/`lsel`),
+  HDR/BT.2020, non-4:2:0 and high-bit-depth items are named rejections;
+  alpha-bearing files never silently show an opaque color image. ICC
+  profiles are reported but not color-managed.
 - **AV1:** profile 0, 8-bit 4:2:0. The decoder covers the tool set real
   files use: all intra modes, delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ
   restoration, single/compound references, skip mode, switchable
@@ -171,6 +185,6 @@ object type named. The important boundaries:
 Formats that decode the whole stream up front **opt into** a **10 MiB**
 refusal: gzip, zstd, LZMA, xz, bzip2, Brotli, LZ4, static PNG and static
 WebP. Everything else — Opus, ZIP, FLAC, GIF, APNG, animated WebP, JPEG,
-MP3, AAC, Vorbis, MP4, MKV and 7z — has no size refusal because only the
-opened payload decodes; above **64 MiB** those formats show a dismissible
-note. A separate warning appears when decoded output exceeds **1 MiB**.
+AVIF, MP3, AAC, Vorbis, MP4, MKV and 7z — has no size refusal because only
+the opened payload decodes; above **64 MiB** those formats show a
+dismissible note. A separate warning appears when decoded output exceeds **1 MiB**.

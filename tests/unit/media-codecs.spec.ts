@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { detectFormat, mp4Format } from '@/formats/registry'
+import { avifFormat, detectFormat, mp4Format } from '@/formats/registry'
 import { mp4SampleEntryCodec } from '@/formats/media-codecs'
 
 function ftyp(major: string, compatible: string[] = []): Uint8Array {
@@ -38,8 +38,11 @@ describe('codec capability labels', () => {
 })
 
 describe('format detection does not claim unsupported formats', () => {
-  it('AVIF/HEIF are not MP4 (they are item-based image formats)', () => {
-    for (const brand of ['avif', 'avis', 'heic', 'heix', 'mif1', 'msf1']) {
+  it('AVIF is an item-based image format; HEIF stays unclaimed', () => {
+    for (const brand of ['avif', 'avis']) {
+      expect(detectFormat(ftyp(brand, ['mif1', 'miaf']))).toBe(avifFormat)
+    }
+    for (const brand of ['heic', 'heix', 'mif1', 'msf1']) {
       expect(detectFormat(ftyp(brand, ['mif1', 'miaf']))).toBeNull()
     }
     expect(detectFormat(ftyp('isom', ['iso2', 'avc1']))).toBe(mp4Format)

@@ -15,6 +15,12 @@ import { parseSps, parsePps, type AvcSps, type AvcPps } from '../avc/param-sets'
 import { parseAv1C, type Av1CodecConfig } from '../av1/config'
 import { peekAv1Sample, type Av1FrameKind } from '../av1/peek'
 import { findAv1SequenceHeader, type Av1SequenceHeader } from '../av1/sequence-header'
+import {
+  createAvifItemParseState,
+  finishAvifItems,
+  parseAvifItemBox,
+  type AvifItemParseResult,
+} from '../avif/avif-container'
 
 // ---------------------------------------------------------------------------
 // The container model types
@@ -137,7 +143,12 @@ export interface Mp4BoxNode {
   type: string
   /** Payload byte offset (after the header). */
   byteStart: number
+  /** Total box size in bytes (header included). */
   size: number
+  /** Byte offset just past the box. */
+  payloadEnd: number
+  /** Header bytes before the payload (8, or 16 for a 64-bit size). */
+  headerSize: number
   children: Mp4BoxNode[] | null
   stepIndex: number
 }
@@ -150,6 +161,8 @@ export interface Mp4Container {
   duration: number
   boxes: Mp4BoxNode[]
   tracks: Mp4Track[]
+  /** Present when the walk ran in AVIF item mode. */
+  avif?: AvifItemParseResult
 }
 
 // ---------------------------------------------------------------------------
@@ -174,10 +187,10 @@ const be64 = (bytes: Uint8Array, at: number): number =>
 /** Boxes that contain other boxes (recursed into). */
 const CONTAINER_BOXES = new Set([
   'moov', 'trak', 'edts', 'mdia', 'minf', 'dinf', 'stbl', 'mvex',
-  'moof', 'traf', 'udta', 'mfra', 'sinf', 'schi',
+  'moof', 'traf', 'udta', 'mfra', 'sinf', 'schi', 'iprp', 'ipco',
 ])
 /** Full boxes (version + flags prefix) that are also containers. */
-const FULL_CONTAINER_BOXES = new Set(['meta'])
+const FULL_CONTAINER_BOXES = new Set(['meta', 'iinf'])
 
 /** A field step, with its real byte-aligned bit layout. The
  *  description IS the meaning — a full sentence with units — never a
@@ -431,8 +444,17 @@ function parseEsdsDecoderConfig(
   return result
 }
 
+export interface Mp4WalkOptions {
+  /** Parse AVIF's item tables (meta/pitm/iloc/iinf/iref/iprp) instead
+   *  of treating the file as a track-only movie. */
+  itemMode?: boolean
+  /** The file declares the avis image-sequence brand. */
+  sequenceBrand?: boolean
+}
+
 export function* decodeMp4Steps(
   bytes: Uint8Array,
+  options: Mp4WalkOptions = {},
 ): Generator<DecodeStep, Mp4Container> {
   if (bytes.length < 12 || fourCC(bytes, 4) !== 'ftyp') {
     throw new Error('not an MP4 file (no ftyp box at the start)')
@@ -444,7 +466,11 @@ export function* decodeMp4Steps(
   let brand = ''
   let timescale = 0
   let duration = 0
+  let idatPayloadStart: number | null = null
   const boxes: Mp4BoxNode[] = []
+  const avifState = options.itemMode
+    ? createAvifItemParseState(options.sequenceBrand ?? false)
+    : null
   // Fragmented state.
   let moofBase = 0 // the current moof's start (default-base-is-moof)
   let trafTrackId = 0
@@ -461,6 +487,7 @@ export function* decodeMp4Steps(
     end: number,
     depth: number,
     parentType = '',
+    propertyIndex = 0,
   ): Generator<DecodeStep, Mp4BoxNode | null> {
     if (at + 8 > end) return null
     let size = be32(bytes, at)
@@ -480,7 +507,7 @@ export function* decodeMp4Steps(
     const isContainer = CONTAINER_BOXES.has(type) || FULL_CONTAINER_BOXES.has(type)
     const step: DecodeStep = {
       type: 'mp4:box',
-      category: 'mp4Container',
+      category: avifState ? 'avifContainer' : 'mp4Container',
       bitStart: at * 8,
       bitEnd: payloadStart * 8,
       boxType: type,
@@ -495,8 +522,14 @@ export function* decodeMp4Steps(
       type,
       byteStart: payloadStart,
       size,
+      payloadEnd,
+      headerSize,
       children: isContainer ? [] : null,
       stepIndex: -1,
+    }
+    if (type === 'idat') idatPayloadStart = payloadStart
+    if (avifState) {
+      yield* parseAvifItemBox(bytes, type, payloadStart, payloadEnd, propertyIndex, avifState)
     }
 
     let cursor = payloadStart
@@ -580,7 +613,9 @@ export function* decodeMp4Steps(
             : handler === 'soun'
               ? 'an audio track'
               : `a ${handler} track`
-          : `a ${handler} data handler (the media handler is in mdia)`,
+          : avifState && handler === 'pict'
+            ? 'the AVIF item handler (pict)'
+            : `a ${handler} data handler (the media handler is in mdia)`,
       )
       if (currentTrack && isMediaHandler) currentTrack.handler = handler
     } else if (type === 'stsd') {
@@ -950,7 +985,12 @@ export function* decodeMp4Steps(
       // peeking: if the bytes 4 into the payload look like a box TYPE
       // (printable ASCII), the children start at the payload itself.
       let childStart = payloadStart
-      if (type === 'meta' && payloadStart + 8 <= payloadEnd) {
+      if (type === 'iinf' && payloadStart + 6 <= payloadEnd) {
+        // iinf is a full box with a 16-bit (v0) or 32-bit (v1) entry
+        // count before its infe children.
+        const version = bytes[payloadStart]!
+        childStart = payloadStart + 4 + (version === 0 ? 2 : 4)
+      } else if (type === 'meta' && payloadStart + 8 <= payloadEnd) {
         const peek = bytes.subarray(payloadStart + 4, payloadStart + 8)
         const looksLikeType =
           peek[0]! >= 0x20 && peek[0]! < 0x7f &&
@@ -960,9 +1000,11 @@ export function* decodeMp4Steps(
         if (!looksLikeType) childStart += 4
       }
       cursor = childStart
+      let childIndex = 0
       while (cursor + 8 <= payloadEnd) {
         const childStart = cursor
-        const child = yield* parseBox(cursor, payloadEnd, depth + 1, type)
+        const nextProperty = type === 'ipco' ? ++childIndex : 0
+        const child = yield* parseBox(cursor, payloadEnd, depth + 1, type, nextProperty)
         if (!child) break
         node.children!.push(child)
         cursor = nextBoxEnd(childStart, bytes, payloadEnd)
@@ -978,7 +1020,9 @@ export function* decodeMp4Steps(
         `Box ${type} (depth ${depth}): ${size.toLocaleString()} B — a container; ` +
         `its ${names.length} sub-box${names.length === 1 ? '' : 'es'} (${unique.join(', ')}) are the steps that follow`
     } else if (type === 'mdat') {
-      step.description = `Box mdat (depth ${depth}): ${size.toLocaleString()} B — the media payload: the samples' raw bytes (the sample tables in moov say which bytes belong to which sample)`
+      step.description = avifState
+        ? `Box mdat (depth ${depth}): ${size.toLocaleString()} B — the coded item payloads (iloc says which byte ranges belong to which item)`
+        : `Box mdat (depth ${depth}): ${size.toLocaleString()} B — the media payload: the samples' raw bytes (the sample tables in moov say which bytes belong to which sample)`
     }
     return node
   }
@@ -1155,6 +1199,7 @@ export function* decodeMp4Steps(
     timescale,
     duration,
     boxes,
+    avif: avifState ? finishAvifItems(avifState, idatPayloadStart) : undefined,
     tracks: [...trackList]
       .sort((a, b) => a.id - b.id)
       .map((t) => ({

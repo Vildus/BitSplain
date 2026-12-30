@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import { decodeAll } from '@/lib/model'
-import { brotliFormat, detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
+import { avifFormat, brotliFormat, detectFormat, flacFormat, gzipFormat, lzmaFormat, pngFormat, registry, xzFormat, zipFormat, zstdFormat } from '@/formats/registry'
 import { makeGz } from '../helpers/gz'
 
 describe('format registry', () => {
   it('registers every format plugin', () => {
-    expect(registry).toHaveLength(20)
+    expect(registry).toHaveLength(21)
     expect(registry.map((p) => p.id)).toEqual([
       'gzip',
       'zip',
@@ -26,9 +26,18 @@ describe('format registry', () => {
       'vorbis',
       'aac',
       'mp3',
+      'avif',
       'mp4',
       'mkv',
     ])
+  })
+
+  it('detects AVIF item files by their AVIF brand', () => {
+    const bytes = new Uint8Array(24)
+    bytes[3] = 24
+    bytes.set([0x66, 0x74, 0x79, 0x70], 4) // ftyp
+    bytes.set([0x61, 0x76, 0x69, 0x66], 8) // avif
+    expect(detectFormat(bytes)).toBe(avifFormat)
   })
 
   it('detects gzip files by magic + CM', () => {

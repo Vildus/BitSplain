@@ -33,6 +33,7 @@ export type StepCategory =
   | 'lz4Container'
   | 'webpContainer'
   | 'mp4Container'
+  | 'avifContainer'
   | 'mkvContainer'
   | 'avcHeader'
   | 'avc'
@@ -95,6 +96,11 @@ export interface StepBase {
    * inside the one step. Without it, groups map to global colors.
    */
   localFieldColors?: boolean
+  /** Exact per-fragment ranges when a step's bytes are not physically
+   *  contiguous in the file (an AVIF item with multiple iloc extents).
+   *  `bitStart`/`bitEnd` remain the enclosing range; this list is the
+   *  truth for renderers that can show discontiguous highlights. */
+  bitRanges?: { bitStart: number; bitEnd: number }[]
 }
 
 // ---------------------------------------------------------------------------
@@ -4334,6 +4340,7 @@ const STEP_CATEGORY_LABELS: Record<StepCategory, string> = {
   lz4Container: 'lz4 container',
   webpContainer: 'webp container',
   mp4Container: 'mp4 container',
+  avifContainer: 'avif items',
   mkvContainer: 'mkv container',
   avcHeader: 'avc header',
   avc: 'avc macroblocks',

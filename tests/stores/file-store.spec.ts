@@ -165,7 +165,9 @@ describe('fileStore', () => {
                                           ? model.tracks.length
                                           : model?.kind === 'vorbis'
                                             ? model.audioPackets.length
-                                            : gzipModel(store).members.length
+                                            : model?.kind === 'avif'
+                                              ? model.items.length
+                                              : gzipModel(store).members.length
       expect(count, sample.id).toBeGreaterThan(0)
     }
   })

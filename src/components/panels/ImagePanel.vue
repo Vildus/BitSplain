@@ -14,6 +14,7 @@ import Vp8VideoPanel from '@/components/panels/Vp8VideoPanel.vue'
 // chunk; it loads only when a VP9 sample is actually shown.
 const Vp9VideoPanel = lazyPanel(() => import('@/components/panels/Vp9VideoPanel.vue'))
 const Av1ImagePanel = lazyPanel(() => import('@/components/panels/Av1ImagePanel.vue'))
+const AvifImagePanel = lazyPanel(() => import('@/components/panels/AvifImagePanel.vue'))
 import { FILTER_NAMES } from '@/lib/png/filters'
 import { highlightRects } from '@/lib/png/canvas-math'
 import { gainFromSamples, gainToSlider, lumaDelta, signedDelta, sliderToGain, tintFor } from '@/lib/residual-view'
@@ -402,7 +403,8 @@ function passCellClass(pass: number, cell: number): string {
   <AvcImagePanel v-else-if="fileStore.avcSampleOk" />
   <Vp8VideoPanel v-else-if="fileStore.vp8SampleOk" />
   <Vp9VideoPanel v-else-if="fileStore.vp9SampleOk" />
-  <Av1ImagePanel v-else-if="fileStore.av1SampleOk" />
+  <AvifImagePanel v-else-if="fileStore.activeAvifComposed" />
+  <Av1ImagePanel v-else-if="fileStore.av1SampleOk || fileStore.avifItemOk" />
   <div v-else data-testid="image-panel" class="flex h-full flex-col gap-3 p-4">
     <!-- Image + filter strip -->
     <div class="flex min-h-0 flex-1 gap-3">

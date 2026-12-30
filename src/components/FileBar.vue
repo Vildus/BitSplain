@@ -165,6 +165,16 @@ const stats = computed(() => {
       steps: fileStore.timelineSteps.length,
     }
   }
+  if (model.kind === 'avif') {
+    return {
+      compressed: model.fileSize,
+      output: 0,
+      members: model.items.length,
+      membersLabel: `${model.items.length} item${model.items.length === 1 ? '' : 's'}${model.sequenceBrand ? ' · image sequence brand' : ''}`,
+      blocks: model.boxes.length,
+      steps: fileStore.timelineSteps.length,
+    }
+  }
   if (model.kind === 'mp4') {
     const samples = model.videoTrack?.samples.length ?? 0
     return {

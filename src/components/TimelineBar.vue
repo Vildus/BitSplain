@@ -31,6 +31,7 @@ const categoryColors: Record<StepCategory, string> = {
   lz4Container: 'bg-blue-500',
   webpContainer: 'bg-cyan-400',
   mp4Container: 'bg-cyan-400',
+  avifContainer: 'bg-teal-400',
   mkvContainer: 'bg-teal-400',
   avcHeader: 'bg-cyan-400',
   avc: 'bg-cyan-400',

@@ -9,12 +9,31 @@ import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
 import { useViewStore } from '@/stores/view-store'
 import { aacDuration } from '@/lib/aac/aac-model'
+import { avifItemDimensions, avifItemTypeName } from '@/lib/avif/avif-model'
+import { avifMetadataFor, type AvifMetadataEntry } from '@/lib/avif/avif-metadata'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 const viewStore = useViewStore()
 
 const entry = computed(() => fileStore.activeZipEntry)
+
+const avifModel = computed(() => {
+  const m = fileStore.model
+  return m?.kind === 'avif' ? m : null
+})
+const avifPrimary = computed(() => {
+  const m = avifModel.value
+  if (!m) return null
+  return m.items.find((item) => item.id === m.primaryItemId) ?? null
+})
+const avifMetadata = computed<AvifMetadataEntry[]>(() => {
+  const m = avifModel.value
+  const primary = avifPrimary.value
+  const bytes = fileStore.bytes
+  if (!m || !primary || !bytes) return []
+  return avifMetadataFor(primary, m, bytes)
+})
 
 const zstdModel = computed(() => {
   const m = fileStore.scopeModel
@@ -778,6 +797,7 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           <p class="text-xs text-slate-500">{{ xzModel.steps.length.toLocaleString() }} steps</p>
         </div>
       </section>
+
 
       <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
         <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
@@ -1645,6 +1665,109 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           block borders. The decode shown here is byte-exact with the reference implementation —
           every xxHash32 checksum verified. Watch the <span class="text-slate-200">LZ77 window</span>
           tab for the matches and the output tab for amber copy-written bytes.
+        </p>
+      </section>
+    </template>
+
+    <!-- ============ AVIF ============ -->
+    <template v-else-if="avifModel">
+      <section class="grid gap-3 sm:grid-cols-3">
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">file</p>
+          <p class="mt-1 truncate font-mono text-sm text-sky-300">🖼 {{ avifModel.fileName }}</p>
+          <p class="text-xs text-slate-500">
+            AVIF · brand {{ avifModel.brand || '?' }} ·
+            {{ avifModel.fileSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">item graph</p>
+          <p class="mt-1 font-mono text-sm text-slate-200">
+            {{ avifModel.items.length }} item{{ avifModel.items.length === 1 ? '' : 's' }}
+          </p>
+          <p class="text-xs text-slate-500">
+            primary #{{ avifModel.primaryItemId }}
+            <template v-if="avifPrimary">
+              · {{ avifItemTypeName(avifPrimary.itemType) }}
+              <template v-if="avifItemDimensions(avifPrimary)">
+                · {{ avifItemDimensions(avifPrimary)!.width }}×{{ avifItemDimensions(avifPrimary)!.height }}
+              </template>
+            </template>
+          </p>
+        </div>
+        <div class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">decoded item</p>
+          <p v-if="fileStore.activeAvifItemModel" class="mt-1 font-mono text-sm text-emerald-300">
+            item {{ fileStore.activeAvifItemId }} ·
+            {{ fileStore.activeAvifItemModel.width }}×{{ fileStore.activeAvifItemModel.height }}
+          </p>
+          <p v-else class="mt-1 font-mono text-sm text-slate-400">not decoded</p>
+          <p class="text-xs text-slate-500">
+            {{ fileStore.timelineSteps.length.toLocaleString() }} steps in this scope
+          </p>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">Items and properties</h3>
+        <ul class="space-y-1 font-mono text-[11px] text-slate-300">
+          <li v-for="item in avifModel.items" :key="item.id">
+            #{{ item.id }} · {{ avifItemTypeName(item.itemType) }}
+            <span v-if="item.primary" class="text-sky-300">· primary</span>
+            <span v-if="item.hidden" class="text-slate-500">· hidden</span>
+            <span class="text-slate-500">
+              <template v-for="property in item.properties" :key="property.index">
+                · {{ property.type }}{{ property.essential ? '!' : '' }}
+              </template>
+            </span>
+          </li>
+        </ul>
+        <p v-if="avifModel.sequenceBrand" class="mt-2 text-xs text-amber-300">
+          This file declares the avis image-sequence brand. AVIF image sequences are not
+          implemented yet; only an available still image item can be inspected.
+        </p>
+        <p v-if="fileStore.avifColorNote" class="mt-2 text-xs text-amber-300">
+          {{ fileStore.avifColorNote }}
+        </p>
+      </section>
+
+      <section
+        v-if="avifMetadata.length"
+        class="rounded-xl border border-slate-800 bg-slate-900/40 p-4"
+        data-testid="avif-metadata"
+      >
+        <h3 class="mb-2 text-sm font-bold text-slate-200">Metadata</h3>
+        <div v-for="entry in avifMetadata" :key="entry.item.id" class="mb-3 last:mb-0">
+          <p class="text-[11px] uppercase tracking-wider text-slate-500">
+            {{ entry.kind }} · item {{ entry.item.id }}
+            <span v-if="entry.item.contentType" class="normal-case">· {{ entry.item.contentType }}</span>
+          </p>
+          <p v-if="entry.error" class="text-xs text-rose-300">{{ entry.error }}</p>
+          <template v-else-if="entry.exif">
+            <dl class="mt-1 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 font-mono text-[11px]">
+              <template v-for="tag in entry.exif" :key="tag.tag">
+                <dt class="text-slate-500">{{ tag.tag }}</dt>
+                <dd class="text-slate-300">{{ tag.value }}</dd>
+              </template>
+            </dl>
+            <p v-if="entry.exif.length === 0" class="text-xs text-slate-500">no common tags decoded</p>
+          </template>
+          <pre
+            v-else-if="entry.text"
+            class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-950/60 p-2 font-mono text-[10px] text-slate-300"
+          >{{ entry.text }}</pre>
+        </div>
+      </section>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+        <h3 class="mb-2 text-sm font-bold text-slate-200">What you are looking at</h3>
+        <p class="text-xs leading-relaxed text-slate-400">
+          AVIF stores AV1 images as <span class="text-slate-200">items</span>, not movie tracks.
+          The item table says where each coded payload lives, which properties describe it, and
+          how derived images reference their inputs. Open the primary item to walk its AV1
+          sequence header and frame decode; the item scope replaces the container steps, and the
+          breadcrumb returns here. Alpha auxiliary images and avis image sequences are named
+          rejections in this milestone rather than silently dropped.
         </p>
       </section>
     </template>

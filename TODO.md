@@ -65,6 +65,37 @@ byte-exact against aomdec. The decoder's CDF, transform, mask,
 MV-projection and film-grain Gaussian tables are generated from the
 pinned libaom source; normal tests do not need it.
 
+## AVIF: staged build-out
+
+**Status:** color still-image AVIF is landed. The item-based ISO-BMFF
+parser (`src/lib/avif/`) reads `pitm`, `iloc` (v0/v1/v2, file and idat
+extents), `iinf`/`infe`, `iref` (`dimg`, `auxl`, `thmb`, `cdsc`, `prem`),
+`iprp`/`ipco`/`ipma` (8/16-bit property indices) and the `av1C`, `ispe`,
+`pixi`, `colr`, `auxC`, `irot`, `imir`, `clap` and `pasp` properties.
+Detection claims `avif`/`avio`/`avis` by brand while HEIC/`mif1` stay
+unclaimed; `avis` is named as a not-yet-implemented image sequence.
+Still `av01` items decode through the existing AV1 decoder with fresh
+state per item and exactly one in-band sequence header, and grid items
+compose their `dimg` tiles in YUV with right/bottom cropping. `irot` and
+`imir` are display-only transforms, Exif/XMP `cdsc` metadata renders in
+Overview, and the item scope replaces the container timeline with the
+AV1 steps (breadcrumb back). Alpha auxiliary images, `clap`, layered/
+progressive (`a1op`/`lsel`), HDR/BT.2020, non-4:2:0 and high-bit-depth
+items are named rejections; ICC profiles are reported but not
+color-managed.
+
+The generated corpus (`scripts/make-avif-corpus.py`) covers still, cropped
+2×2 grid, transforms, metadata, alpha, clap and avis fixtures. Color planes
+are byte-exact against ffmpeg/libdav1d with autorotation disabled, and the
+sample picker carries still, grid, rotated and Exif/XMP samples. UI tests
+cover the item sidebar, composite Image tab, tile decode mode, transform
+geometry, metadata and the named alpha/clap errors.
+
+**Next:** alpha as a narrow internal monochrome AV1 path (the decoder
+audit found it is mostly syntax gates; standalone monochrome stays
+rejected), then `avis` image sequences through the existing AV1 track
+walker and Playback tab.
+
 ## Ogg Vorbis: staged build-out
 
 **Status:** Vorbis I decodes end to end in the browser, from native Ogg

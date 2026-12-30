@@ -94,7 +94,9 @@ Three details make the split real rather than cosmetic:
   `workbench-shared`; the tiny shared metadata (Opus's `config.ts`, VP9's
   `names.ts`, AV1's `config.ts`/`obu.ts`/`peek.ts`/`sequence-header.ts`/
   `field-names.ts`/`labels.ts`/`film-grain-params.ts`) rides in core,
-  leaving each codec with exactly two files.
+  leaving each codec with exactly two files. AVIF reuses that boundary:
+  its item parser, item model and sidebar are core, while the AV1 decoder
+  and the AVIF/AV1 image panels load on demand.
 - `npm run check:chunks` builds with a manifest and sourcemaps, walks only
   static imports from the loader/workbench, and fails if a decoder or codec
   UI module is in that startup graph, if a codec is not exactly one

@@ -7,7 +7,7 @@
  */
 import { MsbBitReader } from '../msb-bit-reader'
 import { AV1_OBU, walkAv1Obus, type Av1Obu } from './obu'
-import { findAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
+import { findAv1SequenceHeader, parseAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
 import { decodeAv1FrameWithState, type Av1TileGroupInput } from './frame-decoder'
 import { createAv1DecoderState } from './reference'
 import { buildAv1VideoSampleModel, offsetAv1SampleModel, type Av1VideoSampleModel } from './model'
@@ -15,6 +15,7 @@ import type { Av1FrameKind } from './peek'
 import type { DecodeStep } from '../steps'
 
 export type { Av1VideoSampleModel } from './model'
+export { offsetAv1SampleModel } from './model'
 export type { Av1IntraFrame, Av1BlockInfo } from './frame-decoder'
 
 export interface Av1SampleRef {
@@ -714,4 +715,175 @@ export function decodeAv1TrackSample(
   throw new Error(
     `AV1 sample ${targetIndex} has no coded frame ordinal ${frameOrdinal} (named rejection)`,
   )
+}
+
+export interface Av1ItemByteRange {
+  /** Absolute byte offset in the containing file. */
+  offset: number
+  length: number
+}
+
+export interface Av1ItemDecodeOptions {
+  /** Capture the extra stage planes/references for the Image/DCT tabs.
+   *  Grid composites decode lean; the selected tile re-decodes with it. */
+  captureUi?: boolean
+}
+
+/** Map a logical item byte offset back to its real file range. The
+ *  ranges are the item's iloc extents (or an idat range), so a step
+ *  that stays inside one extent gets an exact file bit range. */
+function mapItemSteps(steps: DecodeStep[], ranges: Av1ItemByteRange[]): void {
+  if (ranges.length === 0) return
+  const logicalStarts: number[] = []
+  let total = 0
+  for (const range of ranges) {
+    logicalStarts.push(total)
+    total += range.length
+  }
+  const startForByte = (byte: number): number => {
+    if (byte >= total) {
+      const last = ranges[ranges.length - 1]!
+      return (last.offset + last.length) * 8
+    }
+    for (let i = 0; i < ranges.length; i++) {
+      const start = logicalStarts[i]!
+      const range = ranges[i]!
+      if (byte >= start && byte < start + range.length) {
+        return (range.offset + (byte - start)) * 8
+      }
+    }
+    return byte * 8
+  }
+  const endForByte = (byte: number): number => {
+    if (byte <= 0) return ranges[0]!.offset * 8
+    if (byte >= total) {
+      const last = ranges[ranges.length - 1]!
+      return (last.offset + last.length) * 8
+    }
+    for (let i = 0; i < ranges.length; i++) {
+      const start = logicalStarts[i]!
+      const range = ranges[i]!
+      if (byte > start && byte <= start + range.length) {
+        return (range.offset + (byte - start)) * 8
+      }
+    }
+    return startForByte(byte)
+  }
+  for (const step of steps) {
+    const startBit = step.bitStart
+    const endBit = step.bitEnd
+    const startByte = Math.floor(startBit / 8)
+    const endByte = Math.ceil(endBit / 8)
+    step.bitStart = startForByte(startByte) + (startBit & 7)
+    step.bitEnd = endForByte(endByte) - ((8 - (endBit & 7)) & 7)
+    if (step.bitEnd < step.bitStart) step.bitEnd = step.bitStart
+    if (ranges.length > 1 && endByte > startByte) {
+      const parts: { bitStart: number; bitEnd: number }[] = []
+      for (let i = 0; i < ranges.length; i++) {
+        const logicalStart = logicalStarts[i]!
+        const range = ranges[i]!
+        const from = Math.max(startByte, logicalStart)
+        const to = Math.min(endByte, logicalStart + range.length)
+        if (from >= to) continue
+        parts.push({
+          bitStart: (range.offset + (from - logicalStart)) * 8,
+          bitEnd: (range.offset + (to - logicalStart)) * 8,
+        })
+      }
+      if (parts.length > 1) {
+        ;(step as DecodeStep & { bitRanges?: { bitStart: number; bitEnd: number }[] }).bitRanges = parts
+      }
+    }
+  }
+}
+
+/** Decode one AVIF AV1 image item. The item data is an AV1 sync sample
+ *  with exactly one sequence header and one coded still frame; grid
+ *  tiles call this independently with fresh decoder state. */
+export function decodeAv1Item(
+  bytes: Uint8Array,
+  ranges: Av1ItemByteRange[],
+  itemId: number,
+  options: Av1ItemDecodeOptions = {},
+): Av1VideoSampleModel {
+  if (ranges.length === 0) throw new Error(`AVIF item ${itemId} has no byte ranges (named rejection)`)
+  const total = ranges.reduce((sum, range) => sum + range.length, 0)
+  const logical = new Uint8Array(total)
+  let at = 0
+  for (const range of ranges) {
+    logical.set(bytes.subarray(range.offset, range.offset + range.length), at)
+    at += range.length
+  }
+  const obus = walkAv1Obus(logical, 0, total)
+  const sequenceObus = obus.filter((obu) => obu.type === AV1_OBU.SEQUENCE_HEADER)
+  if (sequenceObus.length !== 1) {
+    throw new Error(
+      `AVIF item ${itemId} has ${sequenceObus.length} sequence headers; exactly one is required (named rejection)`,
+    )
+  }
+  const events = samplePictureEvents(logical, { byteStart: 0, size: total })
+  const frames = events.filter((event) => event.kind === 'frame')
+  if (frames.length !== 1) {
+    throw new Error(
+      `AVIF item ${itemId} contains ${frames.length} coded frames; one still frame is required (named rejection)`,
+    )
+  }
+  if (events.some((event) => event.kind === 'show')) {
+    throw new Error(`AVIF item ${itemId} is a show-existing display event, not a coded image (named rejection)`)
+  }
+  if (events.some((event) => event.kind === 'unsupported')) {
+    throw new Error(`AVIF item ${itemId} uses unsupported frame-header or tile-list OBUs (named rejection)`)
+  }
+  const frame = frames[0]!
+  if (frame.kind !== 'frame') throw new Error(`AVIF item ${itemId} has no decodable frame`)
+  const seqObu = sequenceObus[0]!
+  const parsedSequence = parseAv1SequenceHeader(logical, seqObu.payloadStart, seqObu.payloadEnd)
+  const seq = parsedSequence.header
+  if (seq.color.monoChrome) {
+    throw new Error(
+      `AVIF item ${itemId} is monochrome; monochrome AV1 items (including alpha auxiliary images) are not implemented yet (named rejection)`,
+    )
+  }
+  const initialState = createAv1DecoderState()
+  const decoded = decodeAv1FrameWithState(logical, frame.start, frame.end, seq, initialState, {
+    captureUi: options.captureUi ?? false,
+    tileGroups: frame.tileGroups,
+  })
+  if (decoded.frame.header.frameType !== 'key' && decoded.frame.header.frameType !== 'intra-only') {
+    throw new Error(
+      `AVIF item ${itemId} has frame type ${decoded.frame.header.frameType}; an AV1 sync sample is required (named rejection)`,
+    )
+  }
+  const obuSteps: DecodeStep[] = obus.map((obu) => ({
+    type: 'av1:obu',
+    category: 'av1Header',
+    bitStart: obu.headerStart * 8,
+    bitEnd: obu.payloadEnd * 8,
+    obuType: obu.type,
+    obuName: obu.typeName,
+    payloadSize: obu.payloadEnd - obu.payloadStart,
+    description: `OBU ${obu.typeName} (${(obu.payloadEnd - obu.payloadStart).toLocaleString()} payload bytes)`,
+  }))
+  const prefix = [...obuSteps, ...parsedSequence.steps]
+  const model = buildAv1VideoSampleModel(
+    decoded.frame,
+    itemId,
+    seq.use128x128Superblock ? 128 : 64,
+    seq.color,
+    [],
+    {
+      bytes: logical,
+      decodeState: initialState,
+      payloadStart: frame.start,
+      payloadEnd: frame.end,
+      sequence: seq,
+      tileGroups: frame.tileGroups,
+    },
+  )
+  const combined = [...prefix, ...model.steps]
+  const shifted = offsetAv1SampleModel(model, prefix.length, combined)
+  shifted.stepStart = 0
+  shifted.stepEnd = combined.length
+  mapItemSteps(shifted.steps, ranges)
+  return shifted
 }

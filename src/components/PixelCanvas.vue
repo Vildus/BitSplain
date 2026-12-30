@@ -16,7 +16,7 @@ import {
   type Viewport,
 } from '@/lib/png/canvas-math'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   pixels: Uint8Array
   /** The toolbar's interaction hint, overriding the default (the
    *  default mentions the pixel click-to-jump — true only when the
@@ -28,6 +28,9 @@ const props = defineProps<{
   scanlines: (ScanlineLike & { filterType: number })[]
   /** Number of scanlines decoded at the current timeline position. */
   completedCount: number
+  /** Draw the amber current-row outline. Off for composite/transformed
+   *  views whose reveal is carried by the pixel alpha mask instead. */
+  showCurrentRow?: boolean
   /**
    * The filtered byte range the current step is decoding ([start, end)), or
    * null — the live highlight covers the pixels these bytes become.
@@ -46,7 +49,9 @@ const props = defineProps<{
    * time, and the revealed-row repaints ride the completedCount watch.
    */
   overlayPaint?: ((ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void) | null
-}>()
+}>(), {
+  showCurrentRow: true,
+})
 
 const emit = defineEmits<{
   hover: [pixel: { x: number; y: number } | null]
@@ -416,7 +421,7 @@ function paint(): void {
   }
 
   // Current scanline highlight: the most recently completed one glows amber.
-  if (props.completedCount > 0) {
+  if (props.showCurrentRow !== false && props.completedCount > 0) {
     const s = props.scanlines[props.completedCount - 1]!
     const geometry = info.interlaced ? ADAM7_PASSES[s.pass]! : null
     const y = geometry ? geometry.yStart + s.rowIndex * geometry.yStep : s.rowIndex

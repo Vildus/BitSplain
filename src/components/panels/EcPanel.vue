@@ -26,7 +26,7 @@ const lzmaFamily = computed(() => {
 
 const vp8 = computed(() => fileStore.isLossyWebp || fileStore.vp8SampleOk)
 const vp9 = computed(() => fileStore.vp9SampleOk)
-const av1 = computed(() => fileStore.av1SampleOk)
+const av1 = computed(() => fileStore.av1SampleOk || fileStore.avifItemOk)
 </script>
 
 <template>

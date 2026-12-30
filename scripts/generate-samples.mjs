@@ -492,6 +492,20 @@ function makeWebpSamples() {
 
 const webpSamples = makeWebpSamples()
 
+// --- AVIF samples (libavif's avifenc) ---
+function makeAvifSamples() {
+  const tmp = join(work, 'avif')
+  execFileSync('python3', [join(here, 'make-avif-samples.py'), tmp], { stdio: 'pipe' })
+  return {
+    'avif-still': readFileSync(join(tmp, 'avif-still.avif')),
+    'avif-grid': readFileSync(join(tmp, 'avif-grid.avif')),
+    'avif-rotated': readFileSync(join(tmp, 'avif-rotated.avif')),
+    'avif-metadata': readFileSync(join(tmp, 'avif-metadata.avif')),
+  }
+}
+
+const avifSamples = makeAvifSamples()
+
 // --- MP4 sample (produced by the reference ffmpeg CLI, deterministic) ---
 function makeMp4Samples() {
   const tmp = join(work, 'mp4')
@@ -801,7 +815,7 @@ const brotliSamples = {
   ),
 }
 
-const allSamples = { ...samples, ...opusSamples, ...vorbisSamples, ...mp3Samples, ...aacSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
+const allSamples = { ...samples, ...opusSamples, ...vorbisSamples, ...mp3Samples, ...aacSamples, ...zipSamples, ...zstdSamples, ...pngSamples, ...lzmaSamples, ...flacSamples, ...bz2Samples, ...gifSamples, ...webpSamples, ...avifSamples, ...mp4Samples, ...mkvSamples, ...sevenzSamples, ...jpegSamples, ...brotliSamples, ...lz4Samples, ...xzFilterSamples, ...sevenzFilterSamples }
 
 // --- write the sample files ---
 // The samples live as real files in public/samples/ (static assets,

@@ -13,10 +13,13 @@ import { useTimelineStore } from '@/stores/timeline-store'
 const props = defineProps<{
   sample: Av1VideoSampleModel | null
   pin: number | null
+  /** What a member is called: a coded frame in video, a tile in AVIF. */
+  noun?: 'coded frame' | 'tile'
 }>()
 const emit = defineEmits<{ 'update:pin': [value: number | null] }>()
 
 const timeline = useTimelineStore()
+const noun = computed(() => props.noun ?? 'coded frame')
 const members = computed(() => props.sample?.members ?? [])
 const autoFrame = computed(() =>
   props.sample ? av1ModelForStep(props.sample, timeline.current) : null,
@@ -35,7 +38,7 @@ const displayedMember = computed(() => {
 
 <template>
   <div v-if="members.length > 1" class="flex flex-wrap items-center gap-1" data-testid="av1-member-chips">
-    <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">coded frame</span>
+    <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">{{ noun }}</span>
     <AutoFollowChip
       :active="pin === null"
       active-class="rounded-full border border-transparent bg-sky-600 px-2 py-0.5 text-[11px] text-white"
@@ -56,10 +59,11 @@ const displayedMember = computed(() => {
             : 'border-slate-700 text-slate-400 hover:bg-slate-800'
       "
       :data-testid="`av1-member-${i}`"
-      :title="`Coded frame ${i + 1}${i === displayedMember ? ' (the displayed picture)' : ' (hidden)'}; click to pin its decode`"
+      :title="`${noun === 'tile' ? 'Tile' : 'Coded frame'} ${i + 1}${i === displayedMember ? ' (the displayed picture)' : ' (hidden)'}; click to pin its decode`"
       @click="emit('update:pin', i)"
     >
-      {{ i + 1 }}{{ i === displayedMember ? ' · frame' : ' · hidden' }}
+      <template v-if="noun === 'tile'">{{ i + 1 }} · tile</template>
+      <template v-else>{{ i + 1 }}{{ i === displayedMember ? ' · frame' : ' · hidden' }}</template>
     </button>
   </div>
 </template>

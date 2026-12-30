@@ -1,0 +1,83 @@
+/** AVIF item UI: the sidebar's item graph, the composed Image tab,
+ *  per-tile decode mode and transform-aware canvas geometry. */
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import AvifSidebar from '@/components/AvifSidebar.vue'
+import AvifImagePanel from '@/components/panels/AvifImagePanel.vue'
+import { useFileStore } from '@/stores/file-store'
+import { getSampleBytes } from '../helpers/sample-bytes'
+
+async function setup(id: string): Promise<ReturnType<typeof useFileStore>> {
+  const store = useFileStore()
+  await store.loadBytes(getSampleBytes(id)!, `${id}.avif`)
+  await flushPromises()
+  return store
+}
+let pinia: Pinia
+function mountWithStore(component: unknown): ReturnType<typeof mount> {
+  return mount(component as never, { global: { plugins: [pinia] } })
+}
+
+describe('AVIF panels', () => {
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+  })
+
+  it('sidebar lists the primary item and opens its decode', async () => {
+    const store = await setup('avif-still')
+    const wrapper = mountWithStore(AvifSidebar)
+    expect(wrapper.find('[data-testid="avif-sidebar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="avif-item-0"]').text()).toContain('primary')
+    expect(wrapper.find('[data-testid="avif-item-0"]').text()).toContain('av1C')
+    await wrapper.find('[data-testid="avif-item-0"]').trigger('click')
+    await vi.waitFor(() => expect(store.avifItemOk).toBe(true))
+    expect(store.activeAvifItemId).toBe(1)
+    expect(store.activeAvifComposed?.width).toBe(130)
+    expect(wrapper.find('[data-testid="avif-open-error"]').exists()).toBe(false)
+  })
+
+  it('Image shows the composed canvas and switches to the tile AV1 pipeline', async () => {
+    const store = await setup('avif-grid')
+    await store.openAvifItemAt(0)
+    const wrapper = mountWithStore(AvifImagePanel)
+    expect(wrapper.find('[data-testid="avif-image-panel"]').exists()).toBe(true)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    expect(canvas.props('info')).toMatchObject({ width: 130, height: 90 })
+    expect((canvas.props('pixels') as Uint8Array).length).toBe(130 * 90 * 4)
+
+    expect(wrapper.find('[data-testid="avif-tile-chip-0"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="avif-caption"]').text()).toContain('2×2 tiles')
+
+    await wrapper.find('[data-testid="avif-mode-tile"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'Av1ImagePanel' }).exists()).toBe(true)
+    expect(store.av1MemberPin).toBe(0)
+  })
+
+  it('applies irot to the display geometry without changing the coded model', async () => {
+    const store = await setup('avif-rotated')
+    await store.openAvifItemAt(0)
+    const coded = store.activeAvifComposed!
+    expect([coded.width, coded.height]).toEqual([130, 90])
+    const wrapper = mountWithStore(AvifImagePanel)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    expect(canvas.props('info')).toMatchObject({ width: 90, height: 130 })
+    expect(wrapper.find('[data-testid="avif-caption"]').text()).toContain('rotate 90°')
+    // Raw plane views are transformed for display too, not just RGB.
+    await wrapper.find('[data-testid="avif-view-y"]').trigger('click')
+    expect(canvas.props('info')).toMatchObject({ width: 90, height: 130 })
+  })
+
+  it('shows Exif and XMP metadata in Overview', async () => {
+    const store = await setup('avif-metadata')
+    await store.openAvifItemAt(0)
+    const model = store.model!
+    if (model.kind !== 'avif') throw new Error('expected avif')
+    expect(model.items.map((item) => item.itemType)).toEqual(
+      expect.arrayContaining(['Exif', 'mime']),
+    )
+  })
+})

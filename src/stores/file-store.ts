@@ -53,6 +53,17 @@ import type { DecodeStep } from '@/lib/steps'
 import type { ZipEntryModel } from '@/lib/zip/zip-model'
 import { decodeZipEntry } from '@/lib/zip/zip-model'
 import { fetchSampleBytes, getSample } from '@/samples'
+import {
+  avifAlphaFor,
+  avifItemByteRanges,
+  avifItemDimensions,
+  avifItemIsAlpha,
+  avifPrimaryItem,
+  composeAvifYuv,
+  parseAvifGrid,
+  type AvifComposedImage,
+  type AvifFileModel,
+} from '@/lib/avif/avif-model'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -297,6 +308,36 @@ export const useFileStore = defineStore('file', () => {
     { done: number; total: number; sampleIndex: number; token: number } | null
   >(null)
 
+  // ---- AVIF still-image scope. The item graph is core metadata; the
+  //      selected item's AV1 decode is lazy and replaces the container
+  //      steps, exactly like an opened video sample. ----
+  const activeAvifItemModel =
+    shallowRef<import('@/lib/av1/model').Av1VideoSampleModel | null>(null)
+  const activeAvifComposed = shallowRef<AvifComposedImage | null>(null)
+  const activeAvifItemId = ref<number | null>(null)
+  const activeAvifItemIndex = ref(-1)
+  const avifOpenError = ref<string | null>(null)
+  const avifColorNote = ref<string | null>(null)
+  let avifDecodeToken = 0
+  watch(activeAvifItemModel, () => {
+    av1MemberPin.value = null
+    av1RefView.value = null
+  })
+
+  function clearAvifItem(): void {
+    activeAvifItemModel.value = null
+    activeAvifComposed.value = null
+    activeAvifItemId.value = null
+    activeAvifItemIndex.value = -1
+    avifOpenError.value = null
+    avifColorNote.value = null
+  }
+
+  function cancelAvifItem(): void {
+    avifDecodeToken++
+    clearAvifItem()
+  }
+
   function clearAv1Sample(): void {
     activeAv1Sample.value = null
     activeAv1SampleModel.value = null
@@ -538,6 +579,9 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'gif') {
       return activeGifFrame.value ? [...m.steps, ...activeGifFrame.value.steps] : m.steps
     }
+    if (m.kind === 'avif') {
+      return activeAvifItemModel.value?.steps ?? m.steps
+    }
     if (m.kind === 'mp4') {
       // An open sample REPLACES the container steps (the Opus
       // segment lesson): walking a slice means walking ITS steps, not
@@ -691,6 +735,7 @@ export const useFileStore = defineStore('file', () => {
     if (m.kind === 'bzip2') return m.blocks
     if (m.kind === 'brotli') return m.blocks
     if (m.kind === 'lz4') return m.blocks
+    if (m.kind === 'avif') return []
     if (m.kind === 'gif') return activeGifFrame.value ? [activeGifFrame.value] : []
     if (m.kind === '7z') return activeSevenzFolder.value ? [activeSevenzFolder.value] : []
     if (m.kind === 'jpeg') return activeJpegScan.value ? [activeJpegScan.value] : []
@@ -771,6 +816,7 @@ export const useFileStore = defineStore('file', () => {
     vp9RefView.value = null
     activeAv1TrackIndex.value = 0
     av1DecodeToken++
+    cancelAvifItem()
     videoKindOverride.value = null
     // The opus machinery is bound to ONE container — a stale decode
     // would decode the new bytes against the old container's state
@@ -942,6 +988,13 @@ export const useFileStore = defineStore('file', () => {
       }
 
       status.value = 'ready'
+      if (decoded.kind === 'avif') {
+        const primary = avifPrimaryItem(decoded)
+        if (primary) {
+          const index = decoded.items.findIndex((item) => item.id === primary.id)
+          if (index >= 0) void openAvifItemAt(index)
+        }
+      }
     }
 
     const failLoad = (caught: unknown): void => {
@@ -2371,6 +2424,17 @@ export const useFileStore = defineStore('file', () => {
   })
   const av1TrackPresent = computed(() => av1VideoTracks.value.length > 0)
   const av1SampleOk = computed(() => activeAv1SampleIndex.value >= 0)
+  /** The AV1 model the Image/Macroblocks/DCT/EC panels inspect: an
+   *  opened AVIF item first, otherwise the open video sample. */
+  const av1PanelModel = computed(
+    () => activeAvifItemModel.value ?? activeAv1SampleModel.value,
+  )
+  const avifItemOk = computed(() => activeAvifItemModel.value !== null)
+  const activeAvifItem = computed(() => {
+    const file = model.value
+    if (file?.kind !== 'avif' || activeAvifItemId.value === null) return null
+    return file.items.find((item) => item.id === activeAvifItemId.value) ?? null
+  })
   const av1SampleInter = computed(
     () => activeAv1SampleModel.value?.blocks.some((block) => block.isInter) ?? false,
   )
@@ -2482,6 +2546,316 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** Why an AVIF item cannot be opened in the color still-image
+   *  milestone, or null when it is decodable. */
+  function avifItemProblem(
+    item: import('@/lib/avif/avif-container').AvifItem,
+    file: AvifFileModel,
+  ): string | null {
+    const isGrid = item.itemType === 'grid'
+    if (!isGrid && item.itemType !== 'av01') {
+      return `AVIF item ${item.id} is ${item.itemType}, not an AV1 coded image or grid (named rejection)`
+    }
+    if (avifItemIsAlpha(item)) {
+      return 'AVIF alpha auxiliary images are monochrome AV1 and are not implemented yet (named rejection)'
+    }
+    const alpha = avifAlphaFor(item, file.items)
+    if (alpha) {
+      return `AVIF alpha auxiliary images are not implemented yet (item ${alpha.id} is this image's alpha; named rejection)`
+    }
+    if (!isGrid) {
+      const av1c = item.properties.find((p) => p.data.type === 'av1C')?.data
+      if (!av1c || av1c.type !== 'av1C') {
+        return `AVIF item ${item.id} has no av1C configuration property (named rejection)`
+      }
+      const config = av1c.config
+      if (config.profile !== 0) {
+        return `AVIF item ${item.id} uses AV1 profile ${config.profile}; only profile 0 is implemented (named rejection)`
+      }
+      const depth = config.highBitDepth ? (config.twelveBit ? 12 : 10) : 8
+      if (depth !== 8) {
+        return `AVIF item ${item.id} is ${depth}-bit; only 8-bit images are implemented (named rejection)`
+      }
+      if (config.monochrome) {
+        return `AVIF item ${item.id} is monochrome; only color images are implemented (named rejection)`
+      }
+      if (config.chromaSubsamplingX !== 1 || config.chromaSubsamplingY !== 1) {
+        return `AVIF item ${item.id} is not 4:2:0; only 8-bit 4:2:0 color is implemented (named rejection)`
+      }
+    }
+    const dimensions = avifItemDimensions(item)
+    if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) {
+      return `AVIF item ${item.id} has no valid ispe spatial extents (named rejection)`
+    }
+    const pixi = item.properties.find((p) => p.data.type === 'pixi')?.data
+    if (pixi && pixi.type === 'pixi') {
+      if (pixi.bitsPerChannel.some((bits) => bits !== 8)) {
+        return `AVIF item ${item.id} pixi declares ${pixi.bitsPerChannel.join('/')} bits per channel; only 8 is implemented (named rejection)`
+      }
+      if (pixi.bitsPerChannel.length !== 3) {
+        return `AVIF item ${item.id} pixi declares ${pixi.bitsPerChannel.length} channels; the color decoder expects three (named rejection)`
+      }
+    }
+    for (const property of item.properties) {
+      if (property.data.type === 'clap') {
+        return `AVIF item ${item.id} uses clean-aperture cropping (clap), which is not implemented yet (named rejection)`
+      }
+      if (property.type === 'a1op' || property.type === 'lsel') {
+        return `AVIF item ${item.id} uses ${property.type} layered/progressive image selection, which is not implemented yet (named rejection)`
+      }
+      if (
+        property.essential &&
+        property.data.type === 'unknown' &&
+        property.type !== 'av1C' &&
+        property.type !== 'ispe' &&
+        property.type !== 'pixi' &&
+        property.type !== 'colr' &&
+        property.type !== 'pasp' &&
+        property.type !== 'irot' &&
+        property.type !== 'imir' &&
+        property.type !== 'auxC'
+      ) {
+        return `AVIF item ${item.id} requires unsupported essential property ${property.type} (named rejection)`
+      }
+    }
+    const colr = item.properties.find((p) => p.data.type === 'colr')?.data
+    if (
+      colr &&
+      colr.type === 'colr' &&
+      colr.colorType === 'nclx' &&
+      (colr.colorPrimaries === 9 ||
+        colr.transferCharacteristics === 16 ||
+        colr.transferCharacteristics === 18 ||
+        colr.matrixCoefficients === 9)
+    ) {
+      return `AVIF item ${item.id} uses HDR / BT.2020 colour metadata, which is not implemented yet (named rejection)`
+    }
+    const pasp = item.properties.find((p) => p.data.type === 'pasp')?.data
+    if (pasp && pasp.type === 'pasp' && (pasp.hSpacing !== pasp.vSpacing || pasp.hSpacing === 0)) {
+      return `AVIF item ${item.id} has non-square pixels (${pasp.hSpacing}:${pasp.vSpacing}); only 1:1 is supported (named rejection)`
+    }
+    return null
+  }
+
+  /** Decode a grid item's tiles, compose the YUV canvas, and build a
+   *  combined timeline whose members are the tile decodes. */
+  async function openAvifGridAt(
+    file: AvifFileModel,
+    item: import('@/lib/avif/avif-container').AvifItem,
+    index: number,
+    raw: Uint8Array,
+    token: number,
+  ): Promise<boolean> {
+    const ranges = avifItemByteRanges(item, raw.length, file.idatPayloadStart)
+    const grid = parseAvifGrid(raw, ranges)
+    const ispe = avifItemDimensions(item)
+    if (!ispe || ispe.width !== grid.width || ispe.height !== grid.height) {
+      throw new Error(
+        `AVIF grid ${item.id} ispe says ${ispe?.width ?? '?'}×${ispe?.height ?? '?'}, but its descriptor says ${grid.width}×${grid.height} (named rejection)`,
+      )
+    }
+    const dimg = item.references.find((r) => r.type === 'dimg')
+    if (!dimg) {
+      throw new Error(`AVIF grid ${item.id} has no dimg tile references (named rejection)`)
+    }
+    if (dimg.toIds.length !== grid.rows * grid.columns) {
+      throw new Error(
+        `AVIF grid ${item.id} references ${dimg.toIds.length} tiles, expected ${grid.rows * grid.columns} (named rejection)`,
+      )
+    }
+    const tileItems = dimg.toIds.map((id) => {
+      const tile = file.items.find((entry) => entry.id === id)
+      if (!tile) throw new Error(`AVIF grid ${item.id} references missing item ${id} (named rejection)`)
+      return tile
+    })
+    for (const tile of tileItems) {
+      if (tile.itemType !== 'av01') {
+        throw new Error(
+          `AVIF grid ${item.id} tile ${tile.id} is ${tile.itemType}; nested derived tiles are not implemented (named rejection)`,
+        )
+      }
+      const problem = avifItemProblem(tile, file)
+      if (problem) throw new Error(`AVIF grid ${item.id} tile ${tile.id}: ${problem}`)
+    }
+    await loadAv1Codec()
+    if (token !== avifDecodeToken || bytes.value !== raw) return false
+    const codec = loadedAv1Codec()
+    if (!codec) throw new Error('the AV1 decoder is not loaded')
+    const decoded: { itemId: number; model: import('@/lib/av1/model').Av1VideoSampleModel }[] = []
+    for (const tile of tileItems) {
+      const tileRanges = avifItemByteRanges(tile, raw.length, file.idatPayloadStart)
+      const model = codec.decodeAv1Item(raw, tileRanges, tile.id, { captureUi: true })
+      const tileIspe = avifItemDimensions(tile)
+      if (!tileIspe || model.width !== tileIspe.width || model.height !== tileIspe.height) {
+        throw new Error(
+          `AVIF grid ${item.id} tile ${tile.id} ispe/decode dimensions disagree (named rejection)`,
+        )
+      }
+      decoded.push({ itemId: tile.id, model })
+    }
+    if (token !== avifDecodeToken || bytes.value !== raw) return false
+    const firstTile = avifItemDimensions(tileItems[0]!)!
+    if (decoded.some((tile) => tile.model.width !== firstTile.width || tile.model.height !== firstTile.height)) {
+      throw new Error(`AVIF grid ${item.id} tiles have different coded dimensions (named rejection)`)
+    }
+    const tileWidth = firstTile.width
+    const tileHeight = firstTile.height
+    if ((tileWidth & 1) !== 0 || (tileHeight & 1) !== 0) {
+      throw new Error(
+        `AVIF grid ${item.id} tiles are ${tileWidth}×${tileHeight}; odd tile dimensions are not supported for 4:2:0 composition (named rejection)`,
+      )
+    }
+    const colr = item.properties.find((p) => p.data.type === 'colr')?.data
+    let color = decoded[0]!.model.color
+    if (colr && colr.type === 'colr' && colr.colorType === 'nclx') {
+      color = {
+        ...color,
+        colorPrimaries: colr.colorPrimaries,
+        transferCharacteristics: colr.transferCharacteristics,
+        matrixCoefficients: colr.matrixCoefficients,
+        colorRange: colr.fullRange ? 1 : 0,
+      }
+    } else if (colr && colr.type === 'colr') {
+      avifColorNote.value =
+        'The grid carries an ICC profile; this view is not color-managed and uses the AV1 sequence color metadata.'
+    }
+    const tiles = decoded.map((tile, i) => ({
+      itemId: tile.itemId,
+      x: (i % grid.columns) * tileWidth,
+      y: Math.floor(i / grid.columns) * tileHeight,
+      width: tileWidth,
+      height: tileHeight,
+      model: tile.model,
+    }))
+    const composed = composeAvifYuv(item.id, grid, tiles, color)
+    const combined: import('@/lib/steps').DecodeStep[] = []
+    const members: import('@/lib/av1/model').Av1VideoSampleModel[] = []
+    for (let i = 0; i < tiles.length; i++) {
+      const offset = combined.length
+      const member = codec.offsetAv1SampleModel(tiles[i]!.model, offset, combined)
+      combined.push(...tiles[i]!.model.steps)
+      member.stepStart = offset
+      member.stepEnd = combined.length
+      member.memberOrdinal = i
+      members.push(member)
+    }
+    const first = members[0]!
+    const synthetic: import('@/lib/av1/model').Av1VideoSampleModel = {
+      ...first,
+      header: {
+        ...first.header,
+        frameWidth: grid.width,
+        frameHeight: grid.height,
+        upscaledWidth: grid.width,
+      },
+      width: grid.width,
+      height: grid.height,
+      y: composed.y,
+      u: composed.u,
+      v: composed.v,
+      color,
+      blocks: [],
+      steps: combined,
+      stepStart: 0,
+      stepEnd: combined.length,
+      sampleIndex: item.id,
+      ui: undefined,
+      references: [],
+      members,
+    }
+    activeAvifComposed.value = composed
+    activeAvifItemModel.value = synthetic
+    activeAvifItemId.value = item.id
+    activeAvifItemIndex.value = index
+    return true
+  }
+
+  /** Open one AVIF item (the sidebar's item index). The AV1 decoder
+   *  loads on demand; the item's steps replace the container steps. */
+  async function openAvifItemAt(index: number): Promise<boolean> {
+    const raw = bytes.value
+    const file = model.value
+    if (!raw || file?.kind !== 'avif') return false
+    const item = file.items[index]
+    if (!item) return false
+    const token = ++avifDecodeToken
+    clearAvifItem()
+    avifOpenError.value = null
+    try {
+      const problem = avifItemProblem(item, file)
+      if (problem) throw new Error(problem)
+      if (item.itemType === 'grid') {
+        return await openAvifGridAt(file, item, index, raw, token)
+      }
+      const dimensions = avifItemDimensions(item)!
+      const ranges = avifItemByteRanges(item, raw.length, file.idatPayloadStart)
+      await loadAv1Codec()
+      if (token !== avifDecodeToken || bytes.value !== raw) return false
+      const codec = loadedAv1Codec()
+      if (!codec) throw new Error('the AV1 decoder is not loaded')
+      const decoded = codec.decodeAv1Item(raw, ranges, item.id, { captureUi: true })
+      if (token !== avifDecodeToken || bytes.value !== raw) return false
+      if (decoded.width !== dimensions.width || decoded.height !== dimensions.height) {
+        throw new Error(
+          `AVIF item ${item.id} ispe says ${dimensions.width}×${dimensions.height}, but the AV1 decode is ${decoded.width}×${decoded.height} (named rejection)`,
+        )
+      }
+      const colr = item.properties.find((p) => p.data.type === 'colr')?.data
+      if (colr && colr.type === 'colr' && colr.colorType === 'nclx') {
+        decoded.color = {
+          ...decoded.color,
+          colorPrimaries: colr.colorPrimaries,
+          transferCharacteristics: colr.transferCharacteristics,
+          matrixCoefficients: colr.matrixCoefficients,
+          colorRange: colr.fullRange ? 1 : 0,
+        }
+      } else if (colr && colr.type === 'colr') {
+        avifColorNote.value =
+          'The item carries an ICC profile; this view is not color-managed and uses the AV1 sequence color metadata.'
+      }
+      activeAvifComposed.value = {
+        itemId: item.id,
+        width: decoded.width,
+        height: decoded.height,
+        color: decoded.color,
+        y: decoded.y,
+        u: decoded.u,
+        v: decoded.v,
+        tiles: [{
+          itemId: item.id,
+          x: 0,
+          y: 0,
+          width: decoded.width,
+          height: decoded.height,
+          model: decoded,
+        }],
+        grid: {
+          version: 0,
+          flags: 0,
+          rows: 1,
+          columns: 1,
+          width: decoded.width,
+          height: decoded.height,
+        },
+      }
+      activeAvifItemModel.value = decoded
+      activeAvifItemId.value = item.id
+      activeAvifItemIndex.value = index
+      return true
+    } catch (error) {
+      if (token === avifDecodeToken) {
+        clearAvifItem()
+        avifOpenError.value = error instanceof Error ? error.message : String(error)
+      }
+      return false
+    }
+  }
+
+  function closeAvifItem(): void {
+    avifDecodeToken++
+    clearAvifItem()
+  }
+
   /** Decode a playback window in one state walk, yielding to the UI
    *  between samples. The caller owns cancellation and progress. */
   async function decodeAv1PlaybackRange(
@@ -2522,6 +2896,17 @@ export const useFileStore = defineStore('file', () => {
     const crumbs: { label: string; level: 'file' | 'container' | 'track' | 'sample'; sampleIndex: number }[] = [
       { label: m.fileName, level: 'file', sampleIndex: -1 },
     ]
+    if (m.kind === 'avif') {
+      if (activeAvifItemId.value !== null) {
+        const item = m.items.find((entry) => entry.id === activeAvifItemId.value)
+        crumbs.push({
+          label: `item ${activeAvifItemId.value}${item ? ` (${item.itemType})` : ''}`,
+          level: 'sample',
+          sampleIndex: activeAvifItemIndex.value,
+        })
+      }
+      return crumbs
+    }
     if (m.kind === 'mkv' && activeMediaTrackScope.value) {
       // The AUDIO track scope: one track crumb (clicking the file
       // crumb closes it — the ScopeTrail's navigate handles that).
@@ -2879,6 +3264,7 @@ export const useFileStore = defineStore('file', () => {
     vp9RefView.value = null
     activeAv1TrackIndex.value = 0
     av1DecodeToken++
+    cancelAvifItem()
     videoKindOverride.value = null
     activeFlacSegment.value = null
     flacOpenError.value = null
@@ -3041,6 +3427,17 @@ export const useFileStore = defineStore('file', () => {
     openAv1SampleAt,
     closeAv1Sample,
     decodeAv1PlaybackRange,
+    activeAvifItemModel,
+    activeAvifComposed,
+    activeAvifItem,
+    activeAvifItemId,
+    activeAvifItemIndex,
+    avifItemOk,
+    avifOpenError,
+    avifColorNote,
+    av1PanelModel,
+    openAvifItemAt,
+    closeAvifItem,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

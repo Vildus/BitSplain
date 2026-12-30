@@ -31,7 +31,7 @@ import { useTimelineStore } from '@/stores/timeline-store'
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const sample = computed(() => fileStore.activeAv1SampleModel)
+const sample = computed(() => fileStore.av1PanelModel)
 const resolved = computed(() => {
   const s = sample.value
   return s ? resolveAv1PanelFrame(s, timeline.current, fileStore.av1MemberPin) : null
@@ -125,7 +125,7 @@ watch([frame, refView], () => {
 async function openSample(index: number): Promise<void> {
   timeline.pause()
   const ok = await fileStore.openAv1SampleAt(index)
-  if (ok) timeline.goTo(fileStore.activeAv1SampleModel?.stepStart ?? 0)
+  if (ok) timeline.goTo(fileStore.av1PanelModel?.stepStart ?? 0)
 }
 
 const displayLabel = computed(() => {
@@ -555,6 +555,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
       <Av1MemberChips
         :sample="sample"
         :pin="fileStore.av1MemberPin"
+        :noun="fileStore.model?.kind === 'avif' ? 'tile' : 'coded frame'"
         @update:pin="fileStore.av1MemberPin = $event"
       />
 

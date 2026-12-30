@@ -22,6 +22,7 @@ import JpegSidebar from '@/components/JpegSidebar.vue'
 import BrSidebar from '@/components/BrSidebar.vue'
 import Lz4Sidebar from '@/components/Lz4Sidebar.vue'
 import Mp4Sidebar from '@/components/Mp4Sidebar.vue'
+import AvifSidebar from '@/components/AvifSidebar.vue'
 import MkvSidebar from '@/components/MkvSidebar.vue'
 import WebpSidebar from '@/components/WebpSidebar.vue'
 import Mp3Sidebar from '@/components/Mp3Sidebar.vue'
@@ -141,7 +142,7 @@ const activePanel = computed(() => {
   )
     return Av1PlaybackPanel
   if (effectiveTab.value === 'playback') return AvcPlaybackPanel
-  if (effectiveTab.value === 'modes' && fileStore.av1SampleOk) return Av1ModesPanel
+  if (effectiveTab.value === 'modes' && (fileStore.av1SampleOk || fileStore.avifItemOk)) return Av1ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.vp9SampleOk) return Vp9ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
   if (effectiveTab.value === 'motion' && fileStore.av1SampleInter) return Av1MotionPanel
@@ -171,12 +172,14 @@ const visibleTabs = computed(() =>
     (tab) =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
-      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk) &&
+      (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk || fileStore.avifItemOk) &&
       (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent || fileStore.vp9TrackPresent || fileStore.av1TrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
         (!fileStore.av1SampleOk &&
+          !fileStore.avifItemOk &&
           scopeKind.value !== 'lzma' &&
+          scopeKind.value !== 'avif' &&
           // An mkv scope hides the generic blocks view — EXCEPT while
           // an AVC sample is open: the AVC codes tab (the CAVLC/CABAC
           // detail with the inline EC view) lives there.
@@ -195,7 +198,8 @@ const visibleTabs = computed(() =>
         fileStore.isLossyWebp ||
         fileStore.vp8SampleOk ||
         fileStore.vp9SampleOk ||
-        fileStore.av1SampleOk) &&
+        fileStore.av1SampleOk ||
+        fileStore.avifItemOk) &&
       (tab.id !== 'spectrum' || scopeKind.value === 'mp3' || scopeKind.value === 'aac' || scopeKind.value === 'vorbis') &&
       (tab.id !== 'reservoir' || scopeKind.value === 'mp3') &&
       (tab.id !== 'blocks' || scopeKind.value !== 'opus') &&
@@ -210,15 +214,16 @@ const visibleTabs = computed(() =>
           scopeKind.value !== 'vorbis' &&
           scopeKind.value !== 'webp' &&
           scopeKind.value !== 'mp4' &&
-          scopeKind.value !== 'mkv')) &&
+          scopeKind.value !== 'mkv' &&
+          scopeKind.value !== 'avif')) &&
       (tab.id !== 'bwt' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk) &&
+      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk || fileStore.avifItemOk) &&
       (tab.id !== 'vp8dct' || fileStore.isLossyWebp || fileStore.vp8SampleOk) &&
       (tab.id !== 'vp9dct' || fileStore.vp9SampleOk) &&
-      (tab.id !== 'av1dct' || fileStore.av1SampleOk) &&
+      (tab.id !== 'av1dct' || fileStore.av1SampleOk || fileStore.avifItemOk) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
       (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter || fileStore.vp9SampleInter || fileStore.av1SampleInter) &&
       (tab.id !== 'contexts' || fileStore.isBrotli || fileStore.avcSampleCabac),
@@ -377,6 +382,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <Mp3Sidebar v-else-if="scopeKind === 'mp3'" />
         <AacSidebar v-else-if="scopeKind === 'aac'" />
         <VorbisSidebar v-else-if="scopeKind === 'vorbis'" />
+        <AvifSidebar v-else-if="fileStore.model?.kind === 'avif'" />
         <Mp4Sidebar v-else-if="fileStore.isMp4" />
         <MkvSidebar v-else-if="fileStore.isMkv" />
         <MemberTree

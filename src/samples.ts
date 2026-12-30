@@ -397,6 +397,42 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['gif', 'animation', 'disposal'],
   },
   {
+    id: 'avif-still',
+    fileName: 'sample-still.avif',
+    group: 'images',
+    title: 'AVIF: AV1 still image',
+    description:
+      'An AV1 image item in the AVIF item container: sequence header, frame header and tile decode, with the item properties that describe it.',
+    tags: ['avif', 'av1', 'still'],
+  },
+  {
+    id: 'avif-grid',
+    fileName: 'sample-grid.avif',
+    group: 'images',
+    title: 'AVIF: 2×2 grid image',
+    description:
+      'Four independently coded AV1 tiles composed into one cropped 130×90 image. Open a tile to inspect its own AV1 decode.',
+    tags: ['avif', 'av1', 'grid'],
+  },
+  {
+    id: 'avif-rotated',
+    fileName: 'sample-rotated.avif',
+    group: 'images',
+    title: 'AVIF: rotation property',
+    description:
+      'The same AV1 still image with an irot transformative property. The coded planes stay in bitstream orientation; the final view rotates for display.',
+    tags: ['avif', 'av1', 'irot'],
+  },
+  {
+    id: 'avif-metadata',
+    fileName: 'sample-metadata.avif',
+    group: 'images',
+    title: 'AVIF: Exif + XMP metadata',
+    description:
+      'An AV1 image item with Exif and XMP metadata items linked by cdsc references. The item graph and decoded metadata sit beside the picture.',
+    tags: ['avif', 'exif', 'xmp'],
+  },
+  {
     id: 'webp-photo',
     fileName: 'sample-photo.webp',
     group: 'images',

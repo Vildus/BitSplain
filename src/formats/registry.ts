@@ -31,6 +31,7 @@ import { decodeAac } from '@/lib/aac/aac-model'
 import { id3v2PrefixLength, isAdtsTrailingMetadata, probeAdif, probeAdtsHeader, probeLatm } from '@/lib/aac/adts'
 import { hdrValid } from '@/lib/mp3/decode-mp3-container'
 import { decodeMp4 } from '@/lib/mp4/mp4-model'
+import { decodeAvif } from '@/lib/avif/avif-model'
 import { decodeMkv } from '@/lib/mkv/mkv-model'
 import { decodeVorbis } from '@/lib/vorbis/vorbis-model'
 
@@ -541,19 +542,40 @@ const HEIF_FAMILY_BRANDS = new Set([
   'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'hevo',
   'mif1', 'mif2', 'msf1',
 ])
-function isHeifFamily(bytes: Uint8Array): boolean {
+function ftypBrands(bytes: Uint8Array): string[] {
+  if (bytes.length < 12 || fourCCAt(bytes, 4) !== 'ftyp') return []
   const brandAt = (at: number): string =>
     String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!)
-  if (bytes.length >= 12 && HEIF_FAMILY_BRANDS.has(brandAt(8))) return true
+  const brands = [brandAt(8)]
+  if (bytes.length < 16) return brands
   // The compatible-brand list lives INSIDE the ftyp box. It used to
   // be scanned to EOF, so every MP4 paid one String.fromCharCode-per-
   // 4-bytes over the whole media payload (11 s on a 333 MB file).
   const declared = bytes[0]! * 0x1000000 + (bytes[1]! << 16) + (bytes[2]! << 8) + bytes[3]!
   const ftypEnd = declared >= 16 && declared <= bytes.length ? declared : Math.min(bytes.length, 16)
-  for (let at = 16; at + 4 <= ftypEnd; at += 4) {
-    if (HEIF_FAMILY_BRANDS.has(brandAt(at))) return true
-  }
-  return false
+  for (let at = 16; at + 4 <= ftypEnd; at += 4) brands.push(brandAt(at))
+  return brands
+}
+
+function isHeifFamily(bytes: Uint8Array): boolean {
+  return ftypBrands(bytes).some((brand) => HEIF_FAMILY_BRANDS.has(brand))
+}
+
+const AVIF_BRANDS = new Set(['avif', 'avio', 'avis'])
+function isAvifFamily(bytes: Uint8Array): boolean {
+  return ftypBrands(bytes).some((brand) => AVIF_BRANDS.has(brand))
+}
+
+export const avifFormat: FormatPlugin = {
+  id: 'avif',
+  name: 'AVIF (AV1 Image File Format)',
+  extensions: ['avif'],
+  detect(bytes) {
+    return isAvifFamily(bytes)
+  },
+  decode(bytes, fileName) {
+    return decodeAvif(bytes, fileName)
+  },
 }
 
 export const mp4Format: FormatPlugin = {
@@ -590,6 +612,7 @@ export const registry: AnyFormatPlugin[] = [
   vorbisFormat,
   aacFormat,
   mp3Format,
+  avifFormat,
   mp4Format,
   mkvFormat,
 ]

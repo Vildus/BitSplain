@@ -676,6 +676,33 @@ fixtures. Profiles 1–2, scalability, monochrome and
 HDR/BT.2020/high-bit-depth variants remain NAMED rejections, never
 silent fallbacks.
 
+- **AVIF is an item graph, not a movie:** still AVIF reuses the AV1
+  decoder but never the track/sample model. `src/lib/avif/avif-container.ts`
+  parses `pitm`/`iloc`/`iinf`/`infe`/`iref`/`iprp`/`ipco`/`ipma` in the
+  shared ISO-BMFF walker's item mode, and `avif-model.ts` resolves item
+  extents, properties and references. `decodeAv1Item` (the codec entry)
+  requires exactly one in-band sequence header and one coded still frame,
+  starts from fresh decoder state per item, and maps multi-extent item
+  bytes back to real file bit ranges (the step log never treats
+  concatenated extents as physically contiguous). `ispe` is checked
+  against the decoded post-superres dimensions; AVIF does not use
+  `render_width`/`render_height` for its canvas.
+  - Grid items are containers, not synthetic AV1 frames: each `dimg`
+    tile decodes independently and the composite is assembled in YUV
+    with right/bottom cropping at the grid `ispe`. The combined timeline
+    carries per-tile member ranges, and Macroblocks/DCT/EC resolve the
+    tile under the cursor; the Image tab has a separate composite view
+    and a `tile decode` switch into the normal AV1 pipeline. Tile rows
+    stay checkerboard until their steps are reached.
+  - Alpha auxiliary images, `avis` sequences, `clap`, `a1op`/`lsel`,
+    HDR/BT.2020, non-4:2:0 and high-bit-depth items are NAMED
+    rejections; an alpha-bearing file must never silently display
+    opaque color. ICC profiles are reported as present but not
+    color-managed. `irot`/`imir` are display-only transforms applied
+    after composition in association order; hover/pixel jumps map back
+    to coded coordinates. The AVIF parser/model/sidebar are core, the
+    AV1 decoder and AVIF image panel stay lazy, and
+    `npm run check:chunks` proves the boundary.
 - **Picture-kind labels (I/P/B) come from a 24-byte peek, never a header
   parse:** `peekSliceType` (nal.ts) walks a sample's length prefixes past
   in-band SPS/PPS to the first slice NAL and reads two ue(v)s

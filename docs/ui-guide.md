@@ -229,6 +229,28 @@ splices the timeline scope.
   picture, not baked pixels, and every element draws at the opacity slider's
   literal value (50% is 50% alpha, 100% is full cover).
 
+## AVIF item views
+
+AVIF is item-first, not track-first. The sidebar lists the primary item,
+coded tiles, auxiliary items and metadata items, with the ISO-BMFF box tree
+underneath. Opening the primary item replaces the container steps with its
+AV1 decode; the scope trail returns to the item graph.
+
+- **Still image:** the Image tab shows the final picture with raw Y/Cb/Cr
+  views and the same hover/pixel-jump behavior as other image formats.
+  Macroblocks, DCT and EC inspect the item's real AV1 steps.
+- **Grid:** the composite canvas is assembled in YUV from the `dimg` tile
+  order, cropped to the grid `ispe`. Tile chips pin a tile; "tile decode"
+  switches to that tile's full AV1 pipeline while the breadcrumb still
+  returns to the grid scope. Undecoded tile rows stay checkerboard until
+  their steps are reached.
+- **Transforms:** `irot`/`imir` are display transforms applied after
+  decode and composition. The coded planes, hover samples and pixel jumps
+  stay in bitstream coordinates; captions name the transform.
+- **Metadata:** Exif and XMP items linked through `cdsc` appear in
+  Overview. Alpha auxiliary images, `avis` sequences and `clap` fail with
+  named errors instead of a partial or misleading picture.
+
 ## Lazy opens and progress
 
 Large payloads open on demand. Far AVC frames decode only their dependency
