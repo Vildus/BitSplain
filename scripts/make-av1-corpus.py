@@ -253,6 +253,18 @@ MODERN = [flag for flag in RESTRICTED if flag not in MODERN_REMOVE]
 build("av1-modern-key", "testsrc2=size=160x120:rate=10:duration=1", [], 0, MODERN)
 build("av1-modern-inter", "mandelbrot=size=160x120:rate=10", [], 5, MODERN)
 build("av1-modern-bars", "smptebars=size=160x120:rate=10:duration=1", [], 5, MODERN)
+# CPU-used 1 keeps the expensive modern tools in the encode: this fixture
+# actually selects inter-intra, wedge/diff-weighted compound, OBMC,
+# local warp, global motion and reference-frame MVs, so the tests can
+# assert the tool coverage instead of just the oracle hash.
+build(
+    "av1-modern-tools",
+    "testsrc2=size=160x120:rate=10:duration=1",
+    [],
+    5,
+    MODERN,
+    cpu_used=1,
+)
 
 # Intra block copy: the encoder only keeps allow_intrabc when it actually
 # selects an IBC block, so the fixture is synthetic screen content with

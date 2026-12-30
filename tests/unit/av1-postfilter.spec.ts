@@ -44,6 +44,7 @@ describe('AV1 post filters and modern tools', () => {
     'av1-modern-key',
     'av1-modern-inter',
     'av1-modern-bars',
+    'av1-modern-tools',
   ]) {
     it(`${name} decodes byte-exactly`, () => {
       const base = name.startsWith('av1-modern') ? modernDir : dir
@@ -77,6 +78,18 @@ describe('AV1 post filters and modern tools', () => {
         expect(models.some((m) => m.header.cdef.bits > 0)).toBe(true)
         expect(models.some((m) => m.header.gmType.some((type) => type !== 0))).toBe(true)
         expect(models.some((m) => m.blocks.some((b) => b.motionMode === 2))).toBe(true)
+        expect(models.some((m) => m.header.useRefFrameMvs)).toBe(true)
+      }
+      if (name === 'av1-modern-tools') {
+        const models = refs.map((_, i) => decodeAv1TrackSample(bytes, refs, track.av1Sequence!, i))
+        const blocks = models.flatMap((m) => m.blocks)
+        expect(blocks.some((b) => b.interIntra)).toBe(true)
+        expect(blocks.some((b) => b.useWedgeInterintra || b.compoundType === 2)).toBe(true)
+        expect(blocks.some((b) => b.compoundType === 3)).toBe(true)
+        expect(blocks.some((b) => b.motionMode === 1)).toBe(true)
+        expect(blocks.some((b) => b.motionMode === 2)).toBe(true)
+        expect(blocks.some((b) => b.refFrame1 > 0)).toBe(true)
+        expect(blocks.some((b) => b.mode === 15 || b.mode === 23)).toBe(true)
         expect(models.some((m) => m.header.useRefFrameMvs)).toBe(true)
       }
     })

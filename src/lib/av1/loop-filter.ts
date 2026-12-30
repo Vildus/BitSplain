@@ -29,6 +29,10 @@ export interface LoopFilterBlock {
   refFrame: number
   deltaLfFromBase: number
   deltaLf: number[]
+  /** MI geometry and per-MI transform sizes for inter TX_MODE_SELECT. */
+  widthMi: number
+  heightMi: number
+  interTxSizes?: number[]
 }
 
 export interface LoopFilterFrame {
@@ -93,7 +97,11 @@ function getFilterLevel(
 ): number {
   const lf = header.loopFilter
   const base = plane === 0 ? lf.level[dir]! : plane === 1 ? lf.level[2]! : lf.level[3]!
-  if (base === 0 && !header.deltaLfPresent) return 0
+  // A zero base level does not disable the edge when reference/mode
+  // deltas are enabled: intra edges can still get ref_deltas[0] (and
+  // inter edges a mode delta). libaom applies the deltas regardless of
+  // the base level.
+  if (base === 0 && !header.deltaLfPresent && !lf.deltaEnabled) return 0
   let level: number
   if (header.deltaLfPresent) {
     const delta = header.deltaLfMulti
@@ -113,10 +121,25 @@ function getFilterLevel(
   return level
 }
 
-function txSizeFor(block: LoopFilterBlock, plane: number): number {
-  if (plane === 0) return block.txSize
-  const pb = planeBsize(block.bsize, 1, 1)
-  return maxUvTxSize(pb)
+function txSizeFor(
+  block: LoopFilterBlock,
+  plane: number,
+  miRow: number,
+  miCol: number,
+): number {
+  if (plane !== 0) {
+    const pb = planeBsize(block.bsize, 1, 1)
+    return maxUvTxSize(pb)
+  }
+  // libaom's get_transform_size: an inter, non-skipped luma block uses
+  // the transform size of the MI cell being filtered, not the block's
+  // nominal tx_size (TX_MODE_SELECT can vary it per TU).
+  if (block.isInter && !block.skip && block.interTxSizes) {
+    const localRow = miRow & (av1MiSizeHigh[block.bsize]! - 1)
+    const localCol = miCol & (av1MiSizeWide[block.bsize]! - 1)
+    return block.interTxSizes[localRow * block.widthMi + localCol] ?? block.txSize
+  }
+  return block.txSize
 }
 
 function filterMask2(limit: number, blimit: number, p1: number, p0: number, q0: number, q1: number): boolean {
@@ -285,7 +308,7 @@ function setLpfParameters(
   if (miRow >= miRows || miCol >= miCols) return { txSize: TX_INVALID, filterLength: 0, limits: null }
   const block = miGrid[miRow * miCols + miCol]
   if (!block) return { txSize: TX_INVALID, filterLength: 0, limits: null }
-  const ts = txSizeFor(block, plane)
+  const ts = txSizeFor(block, plane, miRow, miCol)
   const coord = edgeDir === 0 ? x : y
   const mask = edgeDir === 0 ? av1TxSizeWide[ts]! - 1 : av1TxSizeHigh[ts]! - 1
   if ((coord & mask) !== 0) return { txSize: ts, filterLength: 0, limits: null }
@@ -300,7 +323,7 @@ function setLpfParameters(
     if (prevRow < 0 || prevCol < 0) return { txSize: TX_INVALID, filterLength: 0, limits: null }
     const prev = miGrid[prevRow * miCols + prevCol]
     if (!prev) return { txSize: TX_INVALID, filterLength: 0, limits: null }
-    const pvTs = txSizeFor(prev, plane)
+    const pvTs = txSizeFor(prev, plane, prevRow, prevCol)
     const pvLvl = getFilterLevel(prev, header, plane, edgeDir)
     const pvSkip = prev.skip && prev.isInter
     const pb = planeBsize(block.bsize, ssX, ssY)

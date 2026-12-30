@@ -47,10 +47,11 @@ rejections alongside palette, film grain, multi-tile, super-res,
 segmentation, quantization matrices, lossless/WHT, separate tile-group
 OBUs and scaled references.
 
-**Next:** corpus coverage for the remaining modern tool combinations
-(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface.
-The intra-block-copy stage has landed with its own generated
-screen-content fixture. The decoder's CDF, transform, mask and
+**Next:** any UI gaps the corpus fixtures surface. The generated
+modern-tools fixture (cpu-used 1) covers inter-intra, wedge/diff-weighted
+compound, OBMC, local warp, global motion and reference-frame MVs, and
+the intra-block-copy fixture covers current-frame DVs; both are
+byte-exact against aomdec. The decoder's CDF, transform, mask and
 MV-projection tables are generated from the pinned libaom source;
 normal tests do not need it.
 

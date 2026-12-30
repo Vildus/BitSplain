@@ -494,7 +494,9 @@ step (the step-log diet). The decoder now covers the profile-0 8-bit
     primary, and `cdef_bits > 0` enables it. SGRPROJ's intermediate
     `p * s` is uint32_t in libaom: wrap it with `>>> 0` and shift
     LOGICALLY; a signed 32-bit shift turns high-variance products into
-    a negative table index.
+    a negative table index. Deblock levels also apply the reference/mode
+    deltas when the base level is zero — an early `base === 0` return
+    skipped intra edges' `ref_deltas[0]` and left them unfiltered.
   - Inter: single and compound references, skip mode, DRL, switchable
     interpolation, compound average/distance-weighted/wedge/diff-weighted
     masks, inter-intra (including wedge), local and global warped motion,
