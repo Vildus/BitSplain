@@ -400,6 +400,12 @@ const pipelineStages = computed(() => {
             <template v-if="model.header.quant.deltaQYDc || model.header.quant.deltaQUDc || model.header.quant.deltaQUAc">
               · deltas Y-DC {{ model.header.quant.deltaQYDc }}, U-DC {{ model.header.quant.deltaQUDc }}, U-AC {{ model.header.quant.deltaQUAc }}
             </template>
+            <template v-if="model.header.quant.usingQmatrix">
+              · qmatrix Y {{ model.header.quant.qmY }}, U {{ model.header.quant.qmU }}, V {{ model.header.quant.qmV }}
+            </template>
+            <template v-if="model.header.codedLossless">
+              · lossless (WHT)
+            </template>
           </p>
         </section>
         <section

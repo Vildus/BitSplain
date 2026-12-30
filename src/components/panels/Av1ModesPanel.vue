@@ -48,6 +48,7 @@ const views: { id: View; label: string }[] = [
   { id: 'ref', label: 'references' },
   { id: 'motion', label: 'motion modes' },
   { id: 'compound', label: 'compound / inter-intra' },
+  { id: 'segment', label: 'segments' },
 ]
 const legendEntries = computed(() => av1Legend(view.value))
 
@@ -181,7 +182,7 @@ const readout = computed(() => {
         : block.motionMode === 2
           ? ', warped'
           : ''
-  return `block (${block.miRow},${block.miCol}) ${AV1_BLOCK_SIZE_NAMES[block.bsize] ?? block.bsize}: ${mode}, ${AV1_TX_SIZE_NAMES[block.txSize] ?? block.txSize} ${AV1_TX_TYPE_NAMES[block.txType ?? 0] ?? ''}${extra}${block.skip ? ', no coefficients' : ''}`
+  return `block (${block.miRow},${block.miCol}) ${AV1_BLOCK_SIZE_NAMES[block.bsize] ?? block.bsize}: ${mode}, ${AV1_TX_SIZE_NAMES[block.txSize] ?? block.txSize} ${AV1_TX_TYPE_NAMES[block.txType ?? 0] ?? ''}${extra}${block.skip ? ', no coefficients' : ''}, segment ${block.segmentId}`
 })
 const pinnedLabel = computed(() =>
   pinned.value ? 'pinned — click auto to follow the timeline again' : '',

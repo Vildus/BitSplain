@@ -25,6 +25,9 @@ const dir = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
 const modernDir = ensureCorpus('av1-modern-corpus', () => {
   runScript('make-av1-corpus.py', [corpusPath('av1-modern-corpus')])
 })
+const featureDir = ensureCorpus('av1-feature-corpus', () => {
+  runScript('make-av1-corpus.py', [corpusPath('av1-feature-corpus')])
+})
 
 async function setup(name = 'av1-keyframe', index = 0, base = dir) {
   const store = useFileStore()
@@ -105,6 +108,61 @@ describe('AV1 panels', () => {
     timeline.goTo(block.stepIndex)
     await flushPromises()
     expect(wrapper.find('[data-testid="av1-modes-readout"]').text()).toContain('block (')
+  })
+
+  it('Macroblocks: segment map and per-block segment readout', async () => {
+    const { store, timeline, ok } = await setup('av1-segmentation', 1, featureDir)
+    expect(ok).toBe(true)
+    const model = store.activeAv1SampleModel!
+    expect(model.header.segmentation.enabled).toBe(true)
+    expect(model.blocks.some((b) => b.segmentId > 0)).toBe(true)
+    const block = model.blocks.find((b) => b.segmentId > 0)!
+    timeline.goTo(block.stepIndex)
+    await flushPromises()
+    const wrapper = mount(Av1ModesPanel)
+    await wrapper.find('[data-testid="av1-modes-view-segment"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-modes-view-segment"]').classes()).toContain('bg-sky-600')
+    expect(wrapper.find('[data-testid="av1-modes-legend"]').text()).toContain('segment')
+    expect(wrapper.find('[data-testid="av1-modes-readout"]').text()).toContain(`segment ${block.segmentId}`)
+  })
+
+  it('DCT: qmatrix levels and lossless/WHT are named', async () => {
+    const qm = await setup('av1-qmatrix', 1, featureDir)
+    expect(qm.ok).toBe(true)
+    const qmModel = qm.store.activeAv1SampleModel!
+    expect(qmModel.header.quant.usingQmatrix).toBe(true)
+    const qmToken = qmModel.steps.findIndex((s) => s.type === 'av1:token')
+    expect(qmToken).toBeGreaterThan(0)
+    qm.timeline.goTo(qmToken)
+    await flushPromises()
+    const qmWrapper = mount(Av1DctPanel)
+    expect(qmWrapper.text()).toContain('qmatrix')
+    expect(qmWrapper.text()).toContain(`Y ${qmModel.header.quant.qmY}`)
+
+    const lossless = await setup('av1-lossless', 0, featureDir)
+    expect(lossless.ok).toBe(true)
+    expect(lossless.store.activeAv1SampleModel!.header.codedLossless).toBe(true)
+    const llToken = lossless.store.activeAv1SampleModel!.steps.findIndex((s) => s.type === 'av1:token')
+    expect(llToken).toBeGreaterThan(0)
+    lossless.timeline.goTo(llToken)
+    await flushPromises()
+    const llWrapper = mount(Av1DctPanel)
+    expect(llWrapper.text()).toContain('lossless (WHT)')
+  })
+
+  it('Image: super-resolution and film-grain captions stay honest', async () => {
+    const sr = await setup('av1-superres', 1, featureDir)
+    expect(sr.ok).toBe(true)
+    expect(sr.store.activeAv1SampleModel!.header.superresDenominator).not.toBe(8)
+    expect(sr.store.activeAv1SampleModel!.width).toBe(160)
+    const srWrapper = mount(Av1ImagePanel)
+    expect(srWrapper.find('[data-testid="av1-caption"]').text()).toContain('super-resolution 107')
+
+    const grain = await setup('av1-film-grain', 0, featureDir)
+    expect(grain.ok).toBe(true)
+    expect(grain.store.activeAv1SampleModel!.header.filmGrainApply).toBe(true)
+    const grainWrapper = mount(Av1ImagePanel)
+    expect(grainWrapper.find('[data-testid="av1-caption"]').text()).toContain('film grain applied')
   })
 
   it('DCT: quant cards, natural-order coefficients and the pipeline', async () => {

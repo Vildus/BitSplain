@@ -2,21 +2,24 @@ import { join } from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
-import { ensureCorpus, runScript } from '../helpers/corpus'
+import { corpusPath, ensureCorpus, runScript } from '../helpers/corpus'
 
 const corpus = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
+const featureCorpus = ensureCorpus('av1-feature-corpus', () => {
+  runScript('make-av1-corpus.py', [corpusPath('av1-feature-corpus')])
+})
 
-async function goToFirstInterBlock(page: import('@playwright/test').Page): Promise<void> {
-  await page.evaluate(() => {
+async function goToAv1Block(page: import('@playwright/test').Page, inter = false): Promise<void> {
+  await page.evaluate((wantInter) => {
     const app = document.querySelector('#app') as HTMLElement & {
       __vue_app__: { config: { globalProperties: { $pinia: any } } }
     }
     const pinia = app.__vue_app__.config.globalProperties.$pinia
     const timeline = pinia._s.get('timeline')
     const steps = timeline.steps
-    const at = steps.findIndex((s: any) => s?.type === 'av1:block' && s.isInter)
+    const at = steps.findIndex((s: any) => s?.type === 'av1:block' && (!wantInter || s.isInter))
     if (at >= 0) timeline.goTo(at)
-  })
+  }, inter)
 }
 
 test.describe('AV1 video UI', () => {
@@ -71,7 +74,7 @@ test.describe('AV1 video UI', () => {
     // Motion: the block map, anatomy, interpolation and landing.
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('av1-motion-panel')).toBeVisible()
-    await goToFirstInterBlock(page)
+    await goToAv1Block(page, true)
     await expect(page.getByTestId('av1-motion-anatomy')).toBeVisible()
     await expect(page.getByTestId('av1-motion-interpolation')).toBeVisible()
     await expect(page.getByTestId('av1-motion-landing')).toBeVisible()
@@ -132,6 +135,35 @@ test.describe('AV1 video UI', () => {
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('av1-motion-anatomy')).toContainText('intra block copy')
     await expect(page.getByTestId('av1-motion-anatomy')).toContainText('current frame')
+  })
+
+  test('WebM: segmentation, super-resolution and film-grain fixtures expose their tools', async ({ page }) => {
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(featureCorpus, 'av1-segmentation.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-1').click()
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('av1-modes-panel')).toBeVisible({ timeout: 30000 })
+    await page.getByTestId('av1-modes-view-segment').click()
+    await expect(page.getByTestId('av1-modes-legend')).toContainText('segment')
+    await goToAv1Block(page)
+    await expect(page.getByTestId('av1-modes-readout')).toContainText('segment')
+
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(featureCorpus, 'av1-superres.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-1').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('super-resolution')
+
+    await page.goto('/')
+    await page.setInputFiles('[data-testid="file-input"]', join(featureCorpus, 'av1-film-grain.webm'))
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-0').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('film grain applied')
   })
 
   test('MP4: an av01 keyframe opens the same Image tab', async ({ page }) => {

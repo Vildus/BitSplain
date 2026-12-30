@@ -94,6 +94,14 @@ export const AV1_REF_IDLE: Record<number, string> = {
   7: 'border-pink-800 text-pink-300 hover:border-pink-600',
 }
 
+/** Segment ids 0..7 — a distinct categorical palette, deliberately
+ *  unrelated to the reference colors so a segment map cannot be read as
+ *  a reference map. */
+export const AV1_SEGMENT_COLORS: [number, number, number][] = [
+  [56, 189, 248], [251, 146, 60], [52, 211, 153], [244, 114, 182],
+  [167, 139, 250], [250, 204, 21], [45, 212, 191], [251, 113, 133],
+]
+
 const MODE_PALETTE: [number, number, number][] = [
   [56, 189, 248], [129, 140, 248], [167, 139, 250], [192, 132, 252],
   [244, 114, 182], [251, 113, 133], [251, 146, 60], [250, 204, 21],
@@ -125,6 +133,7 @@ export type Av1ColorMode =
   | 'ref'
   | 'motion'
   | 'compound'
+  | 'segment'
 
 export function av1BlockColor(
   block: Av1BlockInfo,
@@ -175,6 +184,8 @@ export function av1BlockColor(
           : block.isInter
             ? [56, 189, 248]
             : AV1_INTRA_COLOR
+    case 'segment':
+      return AV1_SEGMENT_COLORS[block.segmentId % AV1_SEGMENT_COLORS.length]!
   }
 }
 
@@ -240,6 +251,8 @@ export function av1Legend(
         { label: 'inter-intra', color: [45, 212, 191] },
         { label: 'intra', color: AV1_INTRA_COLOR },
       ]
+    case 'segment':
+      return AV1_SEGMENT_COLORS.map((color, i) => ({ label: `segment ${i}`, color }))
   }
 }
 

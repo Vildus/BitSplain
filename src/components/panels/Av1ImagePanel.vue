@@ -65,6 +65,18 @@ const VIEW_TITLES: Record<View, string> = {
 }
 const VIEWS: View[] = ['final', 'cdef', 'deblocked', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
 
+const captionTitle = computed(() => {
+  const f = frame.value
+  const base = VIEW_TITLES[view.value]
+  if (!f) return base
+  const notes: string[] = []
+  if (f.header.superresDenominator !== 8) {
+    notes.push(`super-resolution ${f.header.frameWidth}→${f.header.upscaledWidth}`)
+  }
+  if (view.value === 'final' && f.header.filmGrainApply) notes.push('film grain applied')
+  return notes.length ? `${base} · ${notes.join(' · ')}` : base
+})
+
 const refView = computed(() => fileStore.av1RefView)
 const refChips = computed(() => {
   const f = frame.value
@@ -327,6 +339,7 @@ const overlayLabels: Record<Exclude<Overlay, 'off'>, string> = {
   ref: 'references',
   motion: 'motion modes',
   compound: 'compound / inter-intra',
+  segment: 'segments',
   vectors: 'motion vectors',
 }
 const overlayLegend = computed(() => {
@@ -631,7 +644,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
           <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
           <div class="flex flex-col gap-1">
             <button
-              v-for="o in (['off', 'partition', 'ymode', 'uvmode', 'skip', 'tx', 'txtype', 'ref', 'motion', 'compound', 'vectors'] as const)"
+              v-for="o in (['off', 'partition', 'ymode', 'uvmode', 'skip', 'tx', 'txtype', 'ref', 'motion', 'compound', 'segment', 'vectors'] as const)"
               :key="o"
               type="button"
               class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
@@ -669,7 +682,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
 
       <p class="min-h-[1rem] text-[11px] text-slate-500" data-testid="av1-caption">
         <template v-if="refView !== null">{{ referenceLabel }} — a silently decoded reference picture (no pipeline stages)</template>
-        <template v-else>{{ VIEW_TITLES[view] }}{{ view === 'final' ? ` · display conversion: ${displayLabel}` : '' }}</template>
+        <template v-else>{{ captionTitle }}{{ view === 'final' ? ` · display conversion: ${displayLabel}` : '' }}</template>
       </p>
 
       <div
