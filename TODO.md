@@ -26,26 +26,31 @@ model (decoding the sample's reference chain through the target),
 `loadAv1Codec()`/`loadedAv1Codec()` fetch it on demand, MP4 and
 MKV/WebM sidebars select AV1 tracks and open samples, the sample
 replaces the container timeline (the `ScopeTrail` pops it), and the
-Image (final/Y/Cb/Cr, row reveal, raw-sample hover, pixel-click block
-jumps), Blocks & Codes and EC tabs are live. `av1.supported` is true
-with the profile/bit-depth note; an unsupported sample opens the
-decoder's named rejection in the sidebar, never a partial picture. The
-lazy bundle boundary is `av1-decoder` + `av1-ui`, and `check:chunks`
-proves both stay out of startup. Symbol steps use the core
-`AV1_SYMBOL_FIELDS` table, so inspector text never loads the decoder.
-The sidebars use the other video formats' compact I/P row badges plus a
-distinct `ref N` badge for `show_existing_frame`; `av1/labels.ts` is
-the core-safe helper. Profile, multi-operating-point/scalability and
-HDR/BT.2020 color are named rejections alongside palette, film grain,
-multi-tile, super-res, segmentation, quantization matrices,
-lossless/WHT, intra block copy, separate tile-group OBUs and scaled
-references.
+full VP9-style video UI is live: Image (final/deblocked/CDEF/
+reconstruction/prediction/residual/Y/Cb/Cr, reference chips, temporal
+member chips, macroblock-map overlays and motion vectors), Macroblocks
+(partition/mode/skip/tx/ref maps), DCT (quant cards, TU coefficient
+grids and the prediction→post-filter pipeline), EC (block/partition
+symbol tables with full CDF rows re-derived on demand), Motion
+(reference map, exact interpolation trace, reference landing) and
+Playback (a manual window decoded in one state walk). `av1.supported`
+is true with the profile/bit-depth note; an unsupported sample opens
+the decoder's named rejection in the sidebar, never a partial picture.
+The lazy bundle boundary is `av1-decoder` + `av1-ui`, and
+`check:chunks` proves both stay out of startup. Symbol steps use the
+core `AV1_SYMBOL_FIELDS` table, so inspector text never loads the
+decoder. The sidebars use the other video formats' compact I/P row
+badges plus a distinct `ref N` badge for `show_existing_frame`;
+`av1/labels.ts` is the core-safe helper. Profile,
+multi-operating-point/scalability and HDR/BT.2020 color are named
+rejections alongside palette, film grain, multi-tile, super-res,
+segmentation, quantization matrices, lossless/WHT, intra block copy,
+separate tile-group OBUs and scaled references.
 
-**Next:** AV1 UI depth (Modes/DCT/Motion/Playback parity with VP9/AVC)
-and corpus coverage for the remaining modern tool combinations
-(inter-intra/wedge/OBMC). The decoder's CDF, transform, mask and
-MV-projection tables are generated from the pinned libaom source;
-normal tests do not need it.
+**Next:** corpus coverage for the remaining modern tool combinations
+(inter-intra/wedge/OBMC) and any UI gaps the corpus fixtures surface.
+The decoder's CDF, transform, mask and MV-projection tables are
+generated from the pinned libaom source; normal tests do not need it.
 
 ## Ogg Vorbis: staged build-out
 

@@ -3254,6 +3254,8 @@ export interface Vp9TokenStep extends StepBase {
   /** Transform-unit index within the plane's block. */
   tuIndex: number
   txSize: number
+  /** Coefficient-buffer size for 64×64 (the scan/grid is 32×32). */
+  scanSize?: number
   txType: number
   kind: 'coeff' | 'zero' | 'eob'
   /** Scan position (coeff/zero's first/eob). */
@@ -3328,6 +3330,8 @@ export interface Av1SymbolStep extends StepBase {
   range: number
   /** CDF adaptation count before the update. */
   count: number
+  /** Fractional bit cost of this symbol (libaom's tell_frac). */
+  cost?: number
   tileIndex: number
   blockIndex: number
 }
@@ -3371,11 +3375,18 @@ export interface Av1TokenStep extends StepBase {
   plane: number
   tuIndex: number
   txSize: number
+  /** Coefficient-buffer size for 64×64 (the scan/grid is 32×32). */
+  scanSize?: number
   txType: number
   kind: 'coeff' | 'zero' | 'eob'
   position: number
   value: number
   dequant?: number
+  /** Right shift after token × dequant (AV1's 32×32/64×64 scale). */
+  dequantShift?: number
+  /** Transform-unit origin in plane pixels. */
+  tuX?: number
+  tuY?: number
   blockIndex: number
 }
 

@@ -1,0 +1,215 @@
+/** AV1 display vocabulary for the UI chunk: mode/reference/partition
+ *  names, transform names and deterministic map colors. Kept out of
+ *  the decoder so the panels share one honest legend. */
+import type { Av1BlockInfo } from './frame-decoder'
+
+export const AV1_INTRA_MODE_NAMES = [
+  'DC', 'vertical', 'horizontal', 'D45', 'D135', 'D113', 'D157', 'D203', 'D67',
+  'smooth', 'smooth-v', 'smooth-h', 'paeth',
+]
+export const AV1_UV_MODE_NAMES = [...AV1_INTRA_MODE_NAMES, 'CfL']
+
+export const AV1_REF_FRAME_NAMES = [
+  'intra', 'last', 'last2', 'last3', 'golden', 'bwdref', 'altref2', 'altref',
+]
+
+export const AV1_INTER_MODE_NAMES: Record<number, string> = {
+  13: 'NEARESTMV',
+  14: 'NEARMV',
+  15: 'GLOBALMV',
+  16: 'NEWMV',
+  17: 'NEAREST_NEAREST',
+  18: 'NEAR_NEAR',
+  19: 'NEAREST_NEW',
+  20: 'NEW_NEAREST',
+  21: 'NEAR_NEW',
+  22: 'NEW_NEAR',
+  23: 'GLOBAL_GLOBAL',
+  24: 'NEW_NEW',
+}
+
+export const AV1_PARTITION_NAMES = [
+  'none', 'horizontal', 'vertical', 'split', 'horz A', 'horz B',
+  'vert A', 'vert B', 'horz 4', 'vert 4',
+]
+
+export const AV1_BLOCK_SIZE_NAMES = [
+  '4×4', '4×8', '8×4', '8×8', '8×16', '16×8', '16×16', '16×32',
+  '32×16', '32×32', '32×64', '64×32', '64×64', '64×128', '128×64',
+  '128×128', '4×16', '16×4', '8×32', '32×8', '16×64', '64×16',
+]
+
+export const AV1_TX_SIZE_NAMES = [
+  '4×4', '8×8', '16×16', '32×32', '64×64', '4×8', '8×4', '8×16', '16×8',
+  '16×32', '32×16', '32×64', '64×32', '4×16', '16×4', '8×32', '32×8',
+  '16×64', '64×16',
+]
+
+export const AV1_TX_TYPE_NAMES = [
+  'DCT_DCT', 'ADST_DCT', 'DCT_ADST', 'ADST_ADST',
+  'FLIPADST_DCT', 'DCT_FLIPADST', 'FLIPADST_FLIPADST',
+  'IDTX', 'V_DCT', 'H_DCT', 'V_ADST', 'H_ADST', 'V_FLIPADST', 'H_FLIPADST',
+]
+
+export const AV1_MOTION_MODE_NAMES = ['simple', 'OBMC', 'warped causal']
+export const AV1_INTERP_FILTER_NAMES = ['eight-tap', 'eight-tap-smooth', 'eight-tap-sharp', 'bilinear']
+export const AV1_COMPOUND_TYPE_NAMES = [
+  'average', 'distance-weighted', 'wedge', 'difference-weighted',
+]
+export const AV1_INTERINTRA_MODE_NAMES = ['DC', 'vertical', 'horizontal', 'smooth']
+
+export const AV1_INTRA_COLOR: [number, number, number] = [100, 116, 139]
+/** Reference-type colors (1..7). LAST is amber like the other video
+ *  formats; the additional AV1 reference types fan out around it. */
+export const AV1_REF_COLORS: Record<number, [number, number, number]> = {
+  1: [245, 158, 11],
+  2: [251, 146, 60],
+  3: [250, 204, 21],
+  4: [56, 189, 248],
+  5: [167, 139, 250],
+  6: [192, 132, 252],
+  7: [244, 114, 182],
+}
+
+const MODE_PALETTE: [number, number, number][] = [
+  [56, 189, 248], [129, 140, 248], [167, 139, 250], [192, 132, 252],
+  [244, 114, 182], [251, 113, 133], [251, 146, 60], [250, 204, 21],
+  [163, 230, 53], [52, 211, 153], [45, 212, 191], [34, 211, 238],
+  [96, 165, 250], [148, 163, 184],
+]
+const SIZE_PALETTE: [number, number, number][] = [
+  [14, 116, 144], [3, 105, 161], [37, 99, 235], [79, 70, 229],
+  [124, 58, 237], [147, 51, 234], [192, 38, 211], [219, 39, 119],
+  [225, 29, 72], [234, 88, 12], [202, 138, 4], [101, 163, 13],
+  [22, 163, 74], [5, 150, 105], [13, 148, 136], [8, 145, 178],
+  [2, 132, 199], [37, 99, 235], [99, 102, 241], [139, 92, 246],
+  [168, 85, 247], [192, 38, 211],
+]
+const TX_PALETTE: [number, number, number][] = [
+  [56, 189, 248], [129, 140, 248], [167, 139, 250], [244, 114, 182],
+  [251, 146, 60], [250, 204, 21], [52, 211, 153], [34, 211, 238],
+  [96, 165, 250], [148, 163, 184], [163, 230, 53], [251, 113, 133],
+  [45, 212, 191], [251, 191, 36],
+]
+
+export type Av1ColorMode =
+  | 'partition'
+  | 'ymode'
+  | 'uvmode'
+  | 'skip'
+  | 'tx'
+  | 'txtype'
+  | 'ref'
+  | 'motion'
+  | 'compound'
+
+export function av1BlockColor(
+  block: Av1BlockInfo,
+  mode: Av1ColorMode,
+): [number, number, number] {
+  switch (mode) {
+    case 'partition':
+      return SIZE_PALETTE[block.bsize % SIZE_PALETTE.length]!
+    case 'ymode':
+      return block.isInter
+        ? [56, 189, 248]
+        : MODE_PALETTE[block.mode % MODE_PALETTE.length]!
+    case 'uvmode':
+      return block.isInter
+        ? [56, 189, 248]
+        : MODE_PALETTE[block.uvMode % MODE_PALETTE.length]!
+    case 'skip':
+      return block.skip ? [20, 184, 166] : [51, 65, 85]
+    case 'tx':
+      return TX_PALETTE[block.txSize % TX_PALETTE.length]!
+    case 'txtype':
+      return TX_PALETTE[(block.txType ?? 0) % TX_PALETTE.length]!
+    case 'ref':
+      return block.isInter
+        ? (AV1_REF_COLORS[block.refFrame] ?? AV1_INTRA_COLOR)
+        : AV1_INTRA_COLOR
+    case 'motion':
+      return block.motionMode === 1
+        ? [52, 211, 153]
+        : block.motionMode === 2
+          ? [244, 114, 182]
+          : block.isInter
+            ? [56, 189, 248]
+            : AV1_INTRA_COLOR
+    case 'compound':
+      return block.interIntra
+        ? [45, 212, 191]
+        : block.refFrame1 > 0
+          ? [167, 139, 250]
+          : block.isInter
+            ? [56, 189, 248]
+            : AV1_INTRA_COLOR
+  }
+}
+
+export function av1Css(color: [number, number, number]): string {
+  return `rgb(${color[0]},${color[1]},${color[2]})`
+}
+
+export function av1Legend(
+  mode: Av1ColorMode,
+): { label: string; color: [number, number, number] }[] {
+  switch (mode) {
+    case 'partition':
+      return AV1_BLOCK_SIZE_NAMES.map((label, i) => ({
+        label,
+        color: SIZE_PALETTE[i % SIZE_PALETTE.length]!,
+      }))
+    case 'ymode':
+      return AV1_INTRA_MODE_NAMES.map((label, i) => ({
+        label,
+        color: MODE_PALETTE[i % MODE_PALETTE.length]!,
+      }))
+    case 'uvmode':
+      return AV1_UV_MODE_NAMES.map((label, i) => ({
+        label,
+        color: MODE_PALETTE[i % MODE_PALETTE.length]!,
+      }))
+    case 'skip':
+      return [
+        { label: 'skip (no residual)', color: [20, 184, 166] },
+        { label: 'coded', color: [51, 65, 85] },
+      ]
+    case 'tx':
+      return AV1_TX_SIZE_NAMES.map((label, i) => ({
+        label,
+        color: TX_PALETTE[i % TX_PALETTE.length]!,
+      }))
+    case 'txtype':
+      return AV1_TX_TYPE_NAMES.map((label, i) => ({
+        label,
+        color: TX_PALETTE[i % TX_PALETTE.length]!,
+      }))
+    case 'ref':
+      return [
+        ...Object.entries(AV1_REF_COLORS).map(([id, color]) => ({
+          label: AV1_REF_FRAME_NAMES[Number(id)]!,
+          color,
+        })),
+        { label: 'intra', color: AV1_INTRA_COLOR },
+      ]
+    case 'motion':
+      return [
+        { label: 'simple', color: [56, 189, 248] },
+        { label: 'OBMC', color: [52, 211, 153] },
+        { label: 'warped causal', color: [244, 114, 182] },
+        { label: 'intra', color: AV1_INTRA_COLOR },
+      ]
+    case 'compound':
+      return [
+        { label: 'single reference', color: [56, 189, 248] },
+        { label: 'compound', color: [167, 139, 250] },
+        { label: 'inter-intra', color: [45, 212, 191] },
+        { label: 'intra', color: AV1_INTRA_COLOR },
+      ]
+  }
+}
+
+export function av1RefName(refFrame: number): string {
+  return AV1_REF_FRAME_NAMES[refFrame] ?? `ref ${refFrame}`
+}

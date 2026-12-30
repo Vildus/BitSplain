@@ -277,6 +277,16 @@ export const useFileStore = defineStore('file', () => {
   /** Position in the filtered AV1 track list (its `.index` is the
    *  container track index the sidebar row carries). */
   const activeAv1TrackIndex = ref(0)
+  /** The pinned reference type (1..7) shown in the Image tab, or null
+   *  for the open frame. Cleared by every sample/file change. */
+  const av1RefView = ref<number | null>(null)
+  /** The pinned coded frame of a temporal unit (null = follow the
+   *  timeline). Shared by Image/Macroblocks/DCT/EC/Motion. */
+  const av1MemberPin = ref<number | null>(null)
+  watch(activeAv1SampleModel, () => {
+    av1MemberPin.value = null
+    av1RefView.value = null
+  })
   /** A failed open is a real ref so the sidebar can show it (the
    *  shallow-model mutation lesson). */
   const av1OpenError = ref<string | null>(null)
@@ -286,6 +296,8 @@ export const useFileStore = defineStore('file', () => {
     activeAv1Sample.value = null
     activeAv1SampleModel.value = null
     activeAv1SampleIndex.value = -1
+    av1RefView.value = null
+    av1MemberPin.value = null
     // A stale AV1 error must not outlive the scope it described (the
     // other video opens call this too).
     av1OpenError.value = null
@@ -2353,6 +2365,15 @@ export const useFileStore = defineStore('file', () => {
   })
   const av1TrackPresent = computed(() => av1VideoTracks.value.length > 0)
   const av1SampleOk = computed(() => activeAv1SampleIndex.value >= 0)
+  const av1SampleInter = computed(
+    () => activeAv1SampleModel.value?.blocks.some((block) => block.isInter) ?? false,
+  )
+  function pinAv1Ref(refType: number): void {
+    av1RefView.value = refType
+  }
+  function clearAv1RefView(): void {
+    av1RefView.value = null
+  }
 
   function closeOtherVideoForAv1(): void {
     activeVp8Sample.value = null
@@ -2443,6 +2464,37 @@ export const useFileStore = defineStore('file', () => {
       }
       return false
     }
+  }
+
+  /** Decode a playback window in one state walk, yielding to the UI
+   *  between samples. The caller owns cancellation and progress. */
+  async function decodeAv1PlaybackRange(
+    startIndex: number,
+    endIndex: number,
+    onSample: (sampleIndex: number, model: import('@/lib/av1/model').Av1VideoSampleModel) => void,
+    isCancelled?: () => boolean,
+  ): Promise<Map<number, import('@/lib/av1/model').Av1VideoSampleModel> | null> {
+    const raw = bytes.value
+    const entry = activeAv1VideoTrack.value
+    if (!entry || !raw) return null
+    await loadAv1Codec()
+    const codec = loadedAv1Codec()
+    if (!codec) throw new Error('the AV1 decoder is not loaded')
+    return codec.decodeAv1TrackRangeAsync(
+      raw,
+      entry.track.samples.map((s) => ({
+        byteStart: s.byteStart,
+        size: s.size,
+        frameType: s.av1FrameType,
+        showExisting: s.av1ShowExisting,
+        showExistingIndex: s.av1ShowExistingIndex,
+      })),
+      entry.track.av1Sequence ?? null,
+      startIndex,
+      endIndex,
+      onSample,
+      isCancelled,
+    )
   }
 
   /** The global breadcrumb trail (the ScopeTrail bar's crumbs) —
@@ -2962,10 +3014,16 @@ export const useFileStore = defineStore('file', () => {
     activeAv1TrackIndex,
     av1TrackPresent,
     av1SampleOk,
+    av1SampleInter,
     av1OpenError,
+    av1RefView,
+    av1MemberPin,
+    pinAv1Ref,
+    clearAv1RefView,
     selectAv1Track,
     openAv1SampleAt,
     closeAv1Sample,
+    decodeAv1PlaybackRange,
     scopeTrail,
     closeAvcSample,
     activeAvcFrame,

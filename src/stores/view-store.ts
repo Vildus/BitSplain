@@ -47,6 +47,7 @@ export type WorkbenchTab =
   | 'modes'
   | 'vp8dct'
   | 'vp9dct'
+  | 'av1dct'
   | 'avcdct'
   | 'motion'
   | 'contexts'
@@ -75,6 +76,7 @@ export const TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'dct', label: 'DCT' },
   { id: 'vp8dct', label: 'DCT' },
   { id: 'vp9dct', label: 'DCT' },
+  { id: 'av1dct', label: 'DCT' },
   { id: 'avcdct', label: 'DCT' },
   { id: 'motion', label: 'Motion' },
   { id: 'contexts', label: 'Contexts' },

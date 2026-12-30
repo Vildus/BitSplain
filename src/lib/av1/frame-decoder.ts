@@ -8,11 +8,11 @@
  * The arithmetic syntax and reconstruction follow libaom, and aomdec's
  * I420 output is the oracle.
  */
-import type { DecodeStep } from '../steps'
+import type { Av1TokenStep, DecodeStep } from '../steps'
 import { av1InverseTransformAdd } from './inverse-transform'
 import { markAv1Decoded, predictAv1FilterIntra, predictAv1Intra, type Av1Plane } from './intra-predict'
-import { Av1ArithmeticDecoder } from './entropy'
-import { av1ReadSymbol, cloneAv1FrameCdf, makeAv1FrameCdf, resetAv1FrameCdfCounters, type Av1FrameCdf, type Cdf } from './decoder-cdf'
+import { Av1ArithmeticDecoder, av1SymbolProbability } from './entropy'
+import { Av1TraceComplete, av1ReadSymbol, cloneAv1FrameCdf, makeAv1FrameCdf, resetAv1FrameCdfCounters, type Av1FrameCdf, type Av1SymbolTrace, type Cdf } from './decoder-cdf'
 import { av1SymbolFieldId } from './field-names'
 import {
   findCompoundMvRefs,
@@ -42,6 +42,7 @@ import { createAv1DecoderState, type Av1DecoderState, type Av1ReferenceFrame } f
 import { buildMotionField, buildReferenceMvField, referenceFrameSides, referenceOrderHints } from './motion-field'
 import { parseAv1FrameHeader, type Av1FrameHeader } from './frame-header'
 import type { Av1SequenceHeader } from './sequence-header'
+import type { Av1FrameKind } from './peek'
 import {
   av1BsizeToMaxDepthTable,
   av1BsizeToTxSizeDepthTable,
@@ -169,6 +170,8 @@ export interface Av1BlockInfo {
   angleUv: number
   skip: boolean
   txSize: number
+  /** First transform type decoded for this block (the DCT tab's map view). */
+  txType?: number
   paletteY: number
   paletteUv: number
   cflAlphaIdx: number
@@ -214,6 +217,43 @@ export interface Av1BlockInfo {
   filterIntraMode: number
 }
 
+export interface Av1PlaneData {
+  y: Uint8Array
+  u: Uint8Array
+  v: Uint8Array
+}
+
+/** A reference picture as the UI needs it: the slot's real planes and
+ *  identity. The codec entry adds the container source sample/frame. */
+export interface Av1ReferenceView {
+  slot: number
+  orderHint: number
+  frameType: Av1FrameKind
+  width: number
+  height: number
+  y: Uint8Array
+  u: Uint8Array
+  v: Uint8Array
+  sourceSample?: number
+  sourceFrame?: number
+}
+
+/** The extra planes the Image/DCT/Motion tabs need. Captured only for
+ *  UI opens (`captureUi`), never for the ordinary decode path. */
+export interface Av1UiCapture {
+  /** Prediction + residual, before any loop filter. */
+  preFilter: Av1PlaneData
+  /** After deblocking. */
+  deblocked: Av1PlaneData
+  /** After CDEF (before loop restoration). */
+  cdef: Av1PlaneData
+  /** The zero-residual prediction, at coded pixels; elsewhere a copy
+   *  of the reconstruction (so an uncoded residual is honestly zero). */
+  prediction: Av1PlaneData
+  /** The reference slots this frame predicted from (pre-refresh). */
+  references: Av1ReferenceView[]
+}
+
 export interface Av1IntraFrame {
   width: number
   height: number
@@ -223,6 +263,8 @@ export interface Av1IntraFrame {
   header: Av1FrameHeader
   steps: DecodeStep[]
   blocks: Av1BlockInfo[]
+  /** Present only for UI opens. */
+  ui?: Av1UiCapture
 }
 
 function planeDimensions(width: number, height: number, plane: number): { width: number; height: number } {
@@ -298,17 +340,56 @@ function readGatheredSymbol(
   field: string,
 ): number {
   const beforeTell = sink.decoder.tell()
+  const beforeFrac = sink.decoder.tellFrac()
+  const rangeBefore = sink.decoder.range
+  const difBefore = sink.decoder.offset
+  const cntBefore = sink.decoder.count
+  const bytesBefore = sink.decoder.bytesRead
+  const stepIndex = sink.steps.length
+  const tracing = sink.trace !== undefined &&
+    (sink.traceBlockIndex === undefined || sink.traceBlockIndex === sink.blockIndex) &&
+    (sink.traceStepStart === undefined || stepIndex >= sink.traceStepStart) &&
+    (sink.traceStepEnd === undefined || stepIndex < sink.traceStepEnd)
+  const cdfBefore = tracing ? new Uint16Array(cdf) : null
   const value = sink.decoder.decodeCdf(cdf, 2)
+  const interval = sink.decoder.symbolInterval
   const fieldId = av1SymbolFieldId(field)
   const startBit = sink.tileStartByte * 8 + Math.max(0, Math.floor(beforeTell))
   const endBit = Math.max(startBit + 1, sink.tileStartByte * 8 + Math.ceil(sink.decoder.tell()))
+  const bitEnd = Math.min(endBit, sink.tileEndByte * 8)
+  const selected = av1SymbolProbability(cdf, value)
   sink.steps.push({
     type: 'av1:symbol', category: 'av1',
-    bitStart: startBit, bitEnd: Math.min(endBit, sink.tileEndByte * 8),
-    field: fieldId, value, context: 0, cdf: cdfElementProb(cdf, value),
+    bitStart: startBit, bitEnd: bitEnd,
+    field: fieldId, value, context: 0, cdf: selected,
     range: sink.decoder.range, count: 0, tileIndex: sink.tileIndex,
     blockIndex: sink.blockIndex,
   })
+  if (tracing && cdfBefore) {
+    const record: Av1SymbolTrace = {
+      field: fieldId,
+      value,
+      context: 0,
+      nsyms: 2,
+      cdfBefore,
+      cdfAfter: new Uint16Array(cdf),
+      probBefore: selected,
+      probAfter: selected,
+      rangeBefore,
+      rangeAfter: sink.decoder.range,
+      difBefore,
+      difAfter: sink.decoder.offset,
+      cntBefore,
+      cntAfter: sink.decoder.count,
+      intervalLow: interval.low,
+      intervalHigh: interval.high,
+      renormBytes: sink.decoder.bytesRead - bytesBefore,
+      bitStart: startBit,
+      bitEnd,
+      cost: (sink.decoder.tellFrac() - beforeFrac) / 8,
+    }
+    sink.trace!(record)
+  }
   return value
 }
 
@@ -398,6 +479,12 @@ interface TileDecoder {
   y: Av1Plane
   u: Av1Plane
   v: Av1Plane
+  /** UI-only zero-residual prediction planes + their written mask. */
+  prediction?: { y: Av1Plane; u: Av1Plane; v: Av1Plane } | null
+  /** UI capture also emits coefficient token steps. */
+  captureUi: boolean
+  /** Syntax-only replay: skip pixel prediction/post-filters. */
+  syntaxOnly: boolean
   aboveEntropy: Uint8Array[]
   leftEntropy: Uint8Array[]
   aboveTxfm: Uint8Array
@@ -644,6 +731,65 @@ interface Coefficients {
   values: Int32Array
 }
 
+function tokenBitRange(
+  tile: TileDecoder,
+  tellStart: number,
+  tellEnd: number,
+): { bitStart: number; bitEnd: number } {
+  const start = tile.sink.tileStartByte * 8 + Math.max(0, Math.floor(tellStart))
+  const end = tile.sink.tileStartByte * 8 + Math.max(Math.floor(tellStart) + 1, Math.ceil(tellEnd))
+  return {
+    bitStart: start,
+    bitEnd: Math.min(Math.max(start + 1, end), tile.sink.tileEndByte * 8),
+  }
+}
+
+/** Emit one coefficient token for the UI's DCT/EC views. The hot
+ *  sequential path does not pay for these records. */
+function emitAv1Token(
+  tile: TileDecoder,
+  block: Av1BlockInfo,
+  plane: number,
+  tuIndex: number,
+  txSize: number,
+  scanSize: number,
+  txType: number,
+  kind: 'coeff' | 'zero' | 'eob',
+  position: number,
+  value: number,
+  dequant: number,
+  dequantShift: number,
+  tuX: number,
+  tuY: number,
+  bitStart: number,
+  bitEnd: number,
+): Av1TokenStep | null {
+  if (!tile.captureUi) return null
+  const step: Av1TokenStep = {
+    type: 'av1:token',
+    category: 'av1',
+    bitStart,
+    bitEnd,
+    miRow: block.miRow,
+    miCol: block.miCol,
+    plane,
+    tuIndex,
+    txSize,
+    scanSize,
+    txType,
+    kind,
+    position,
+    value,
+    dequant,
+    dequantShift,
+    tuX,
+    tuY,
+    blockIndex: tile.blocks.length - 1,
+  }
+  tile.steps.push(step)
+  return step
+}
+
 function decodeCoefficients(
   tile: TileDecoder,
   block: Av1BlockInfo,
@@ -653,7 +799,7 @@ function decodeCoefficients(
   entropyRow: number,
   entropyCol: number,
   blockIndex: number,
-  opts: { txType?: number; isInter?: boolean } = {},
+  opts: { txType?: number; isInter?: boolean; tuIndex?: number; tuX?: number; tuY?: number } = {},
 ): Coefficients {
   const coeffTxSize = getAdjustedTxSize(txSize)
   const w = av1TxSizeWide[coeffTxSize]!
@@ -662,9 +808,18 @@ function decodeCoefficients(
   const txsCtx = txSizeEntropyCtx(txSize)
   const planeType = plane === 0 ? PLANE_TYPE_Y : PLANE_TYPE_UV
   const txb = txbContext(tile, plane, planeBsize, txSize, entropyRow, entropyCol)
+  const skipTell = tile.sink.decoder.tell()
   const allZero = av1ReadSymbol(tile.sink, tile.cdf.txbSkip[txsCtx]![txb.skip]!, 2, 'txb_skip', txb.skip)
   if (allZero) {
     writeEntropyContext(tile, plane, txSize, 0, entropyRow, entropyCol)
+    if (tile.captureUi) {
+      const range = tokenBitRange(tile, skipTell, tile.sink.decoder.tell())
+      emitAv1Token(
+        tile, block, plane, opts.tuIndex ?? 0, txSize, coeffTxSize, opts.txType ?? 0,
+        'eob', 0, 0, 0, 0, opts.tuX ?? 0, opts.tuY ?? 0,
+        range.bitStart, range.bitEnd,
+      )
+    }
     return { culLevel: 0, eob: 0, txType: 0, values: new Int32Array(w * h) }
   }
 
@@ -681,6 +836,7 @@ function decodeCoefficients(
       : opts.isInter
         ? interChromaTxType(0, txSize, tile.header.reducedTxSet)
         : chromaTxType(block.uvMode, txSize)
+  if (block.txType === undefined || block.txType === 0) block.txType = txType
   const txClass = av1TxTypeToClass[txType]!
   const eobMultiSize = av1TxsizeLog2Minus4[txSize]!
   const eobCdf = eobMultiSize === 0 ? tile.cdf.eobMulti16
@@ -691,6 +847,7 @@ function decodeCoefficients(
             : eobMultiSize === 5 ? tile.cdf.eobMulti512
               : tile.cdf.eobMulti1024
   const eobMultiCtx = txClass === 0 ? 0 : 1
+  const eobTellStart = tile.sink.decoder.tell()
   const eobPt = av1ReadSymbol(tile.sink, eobCdf[planeType]![eobMultiCtx]!, eobMultiSize + 5, 'eob_pt', eobMultiCtx) + 1
   const eobOffsetBits = av1EobOffsetBits[eobPt]!
   let eobExtra = 0
@@ -706,11 +863,35 @@ function decodeCoefficients(
   let eob = av1EobGroupStart[eobPt]!
   if (eob > 2) eob += eobExtra
 
+  const txArea = av1TxSizeWide[txSize]! * av1TxSizeHigh[txSize]!
+  const dequantShift = (txArea > 256 ? 1 : 0) + (txArea > 1024 ? 1 : 0)
+  const dequantFor = (pos: number): number => {
+    const isDc = pos === 0
+    if (plane === 0) {
+      const qindex = block.currentQIndex + (isDc ? tile.header.quant.deltaQYDc : 0)
+      return isDc ? dcQuant(qindex) : acQuant(qindex)
+    }
+    const dcDelta = plane === 1 ? tile.header.quant.deltaQUDc : tile.header.quant.deltaQVDc
+    const acDelta = plane === 1 ? tile.header.quant.deltaQUAc : tile.header.quant.deltaQVAc
+    const qindex = block.currentQIndex + (isDc ? dcDelta : acDelta)
+    return isDc ? dcQuant(qindex) : acQuant(qindex)
+  }
+  const tokenByScan = new Map<number, Av1TokenStep>()
+  if (tile.captureUi) {
+    const range = tokenBitRange(tile, eobTellStart, tile.sink.decoder.tell())
+    emitAv1Token(
+      tile, block, plane, opts.tuIndex ?? 0, txSize, coeffTxSize, txType,
+      'eob', eob, 0, 0, dequantShift, opts.tuX ?? 0, opts.tuY ?? 0,
+      range.bitStart, range.bitEnd,
+    )
+  }
+
   const scan = av1ScanOrders[txSize]![txType]!
   const levels = new Uint8Array(w * h)
   const last = eob - 1
   const lastPos = scan[last]!
   const lastCtx = getLowerLevelsCtxEob(bhl, w, last)
+  const lastTell = tile.sink.decoder.tell()
   let level = av1ReadSymbol(tile.sink, tile.cdf.coeffBaseEob[txsCtx]![planeType]![lastCtx]!, 3, 'coeff_base_eob', lastCtx) + 1
   if (level > NUM_BASE_LEVELS) {
     const brCtx = getBrCtxEob(lastPos, bhl, txClass)
@@ -722,9 +903,19 @@ function decodeCoefficients(
     }
   }
   levels[lastPos] = level
+  if (tile.captureUi) {
+    const range = tokenBitRange(tile, lastTell, tile.sink.decoder.tell())
+    const token = emitAv1Token(
+      tile, block, plane, opts.tuIndex ?? 0, txSize, coeffTxSize, txType,
+      level === 0 ? 'zero' : 'coeff', last, level, dequantFor(lastPos),
+      dequantShift, opts.tuX ?? 0, opts.tuY ?? 0, range.bitStart, range.bitEnd,
+    )
+    if (token) tokenByScan.set(last, token)
+  }
 
   const readBaseLevel = (c: number, ctx: number): void => {
     const pos = scan[c]!
+    const levelTell = tile.sink.decoder.tell()
     let lev = av1ReadSymbol(tile.sink, tile.cdf.coeffBase[txsCtx]![planeType]![ctx]!, 4, 'coeff_base', ctx)
     if (lev > NUM_BASE_LEVELS) {
       const brCtx = getBrCtx(levels, pos, bhl, txClass, w, h)
@@ -736,6 +927,15 @@ function decodeCoefficients(
       }
     }
     levels[pos] = lev
+    if (tile.captureUi) {
+      const range = tokenBitRange(tile, levelTell, tile.sink.decoder.tell())
+      const token = emitAv1Token(
+        tile, block, plane, opts.tuIndex ?? 0, txSize, coeffTxSize, txType,
+        lev === 0 ? 'zero' : 'coeff', c, lev, dequantFor(pos),
+        dequantShift, opts.tuX ?? 0, opts.tuY ?? 0, range.bitStart, range.bitEnd,
+      )
+      if (token) tokenByScan.set(c, token)
+    }
   }
   if (txClass === 0) {
     for (let c = eob - 2; c >= 1; c--) {
@@ -778,6 +978,11 @@ function decodeCoefficients(
       }
       if (c === 0) dcVal = sign ? -lev : lev
       lev &= 0xfffff
+      const token = tokenByScan.get(c)
+      if (token) {
+        token.value = sign ? -lev : lev
+        token.kind = lev === 0 ? 'zero' : 'coeff'
+      }
       culLevel += lev
       const isDc = pos === 0
       const q = isDc ? tile.header.quant.baseQIdx : tile.header.quant.baseQIdx
@@ -1007,6 +1212,7 @@ function readIntraBlockMode(
   updateTxfmContexts(tile, txSize, bsize, miRow, miCol)
   return {
     miRow, miCol, bsize, mode, uvMode, angleY, angleUv, skip, txSize,
+    txType: 0,
     x: miCol * 4, y: miRow * 4,
     width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
     widthMi: av1MiSizeWide[bsize]!, heightMi: av1MiSizeHigh[bsize]!,
@@ -1942,6 +2148,7 @@ function readInterBlockModeInfo(
   const block: Av1BlockInfo = {
     miRow, miCol, bsize, mode, uvMode: 0, angleY: 0, angleUv: 0,
     skip, txSize,
+    txType: 0,
     x: miCol * 4, y: miRow * 4,
     width: av1BlockWidth(bsize), height: av1BlockHeight(bsize),
     widthMi, heightMi,
@@ -2020,6 +2227,13 @@ function decodeLeafBlock(
     mode: block.mode, uvMode: block.uvMode,
     mv: block.isInter ? block.mv : undefined,
   })
+  if (
+    tile.sink.trace &&
+    tile.sink.traceStepEnd !== undefined &&
+    tile.steps.length > tile.sink.traceStepEnd
+  ) {
+    throw new Av1TraceComplete()
+  }
   if (block.skip) {
     for (let plane = 0; plane < 3; plane++) {
       if (plane > 0 && !isChromaRef(miRow, miCol, bsize)) break
@@ -2153,23 +2367,26 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
             const planeRef = plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v
             const mode = plane === 0 ? block.mode : block.uvMode
             const angle = plane === 0 ? block.angleY : block.angleUv
-            const pred = new Uint8Array(av1TxSizeWide[txSize]! * av1TxSizeHigh[txSize]!)
-            if (plane === 0 && block.useFilterIntra) {
-              predictAv1FilterIntra(planeRef, pred, txX, txY, txSize, block.filterIntraMode)
-            } else {
-              const edgeType = intraEdgeFilterType(tile, block, plane)
-              predictAv1Intra(
-                planeRef, pred, txX, txY, txSize, mode === 13 ? 0 : mode, angle * 3,
-                { enabled: tile.seq.enableIntraEdgeFilter, type: edgeType },
-              )
-            }
-            if (plane > 0 && mode === 13) predictCflChroma(tile, block, plane, txSize, txX, txY, pred)
-            // predictAv1Intra writes a tightly packed block, so copy it
-            // into the plane at the right stride.
             const w = av1TxSizeWide[txSize]!
             const h = av1TxSizeHigh[txSize]!
-            for (let r = 0; r < h; r++) {
-              planeRef.data.set(pred.subarray(r * w, (r + 1) * w), (txY + r) * planeRef.stride + txX)
+            if (!tile.syntaxOnly) {
+              const pred = new Uint8Array(w * h)
+              if (plane === 0 && block.useFilterIntra) {
+                predictAv1FilterIntra(planeRef, pred, txX, txY, txSize, block.filterIntraMode)
+              } else {
+                const edgeType = intraEdgeFilterType(tile, block, plane)
+                predictAv1Intra(
+                  planeRef, pred, txX, txY, txSize, mode === 13 ? 0 : mode, angle * 3,
+                  { enabled: tile.seq.enableIntraEdgeFilter, type: edgeType },
+                )
+              }
+              if (plane > 0 && mode === 13) predictCflChroma(tile, block, plane, txSize, txX, txY, pred)
+              // predictAv1Intra writes a tightly packed block, so copy it
+              // into the plane at the right stride.
+              for (let r = 0; r < h; r++) {
+                planeRef.data.set(pred.subarray(r * w, (r + 1) * w), (txY + r) * planeRef.stride + txX)
+              }
+              capturePrediction(tile, plane, txX, txY, w, h, pred, w)
             }
             let coeffs: Coefficients | null = null
             if (!block.skip) {
@@ -2177,12 +2394,13 @@ function reconstructBlock(tile: TileDecoder, block: Av1BlockInfo, bsize: number,
                 tile, block, plane, planeBsize, txSize,
                 origin.row + blkRow, origin.col + blkCol,
                 tile.blocks.length - 1,
+                { tuIndex: blkRow * 64 + blkCol, tuX: txX, tuY: txY },
               )
-              if (coeffs.eob > 0) {
+              if (!tile.syntaxOnly && coeffs.eob > 0) {
                 av1InverseTransformAdd(coeffs.values, txSize, coeffs.txType, planeRef.data, planeRef.stride, txX, txY)
               }
             }
-            markAv1Decoded(planeRef, txX, txY, w, h)
+            if (!tile.syntaxOnly) markAv1Decoded(planeRef, txX, txY, w, h)
           }
         }
       }
@@ -2454,25 +2672,27 @@ function reconstructInterLumaTx(
     return
   }
   const origin = entropyOrigin(block.miRow, block.miCol, block.bsize, 0)
+  const txX = block.miCol * 4 + blkCol * 4
+  const txY = block.miRow * 4 + blkRow * 4
   const coeffs = decodeCoefficients(
     tile, block, 0, planeBsize, txSize,
     origin.row + blkRow, origin.col + blkCol,
     tile.blocks.length - 1,
-    { isInter: true },
+    { isInter: true, tuIndex: blkRow * 64 + blkCol, tuX: txX, tuY: txY },
   )
   txTypeMap.set(blkRow * 64 + blkCol, coeffs.txType)
-  if (coeffs.eob > 0) {
-    const txX = block.miCol * 4 + blkCol * 4
-    const txY = block.miRow * 4 + blkRow * 4
+  if (!tile.syntaxOnly && coeffs.eob > 0) {
     av1InverseTransformAdd(coeffs.values, txSize, coeffs.txType, tile.y.data, tile.y.stride, txX, txY)
   }
-  markAv1Decoded(
-    tile.y,
-    block.miCol * 4 + blkCol * 4,
-    block.miRow * 4 + blkRow * 4,
-    av1TxSizeWide[txSize]!,
-    av1TxSizeHigh[txSize]!,
-  )
+  if (!tile.syntaxOnly) {
+    markAv1Decoded(
+      tile.y,
+      block.miCol * 4 + blkCol * 4,
+      block.miRow * 4 + blkRow * 4,
+      av1TxSizeWide[txSize]!,
+      av1TxSizeHigh[txSize]!,
+    )
+  }
 }
 
 
@@ -2585,111 +2805,114 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
     // translational prediction even when the luma block is warped.
     const warp0 = planeWidth >= 8 && planeHeight >= 8 ? (globalWarp0 ?? localWarp) : null
     const warp1 = planeWidth >= 8 && planeHeight >= 8 ? (globalWarp1 ?? localWarp) : null
-    if (plane > 0 && isSub8x8Inter(tile, block, plane)) {
-      predictSub8x8InterPlane(tile, block, plane, planeX, planeY)
-    } else if (ref1) {
-      const ref1Plane = plane === 0 ? ref1.y : plane === 1 ? ref1.u : ref1.v
-      const pred0 = warp0
-        ? predictWarpPlaneCompoundAccum(
-            refPlane, refPlaneWidth, refPlaneHeight,
-            planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp0,
-          )
-        : predictInterPlaneCompoundAccum(
-            refPlane, refPlaneWidth, refPlaneHeight,
-            planeX, planeY, planeWidth, planeHeight,
-            block.mv, ssX, ssY, block.interpFilterX, block.interpFilterY,
-          )
-      const pred1 = warp1
-        ? predictWarpPlaneCompoundAccum(
-            ref1Plane, refPlaneWidth, refPlaneHeight,
-            planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp1,
-          )
-        : predictInterPlaneCompoundAccum(
-            ref1Plane, refPlaneWidth, refPlaneHeight,
-            planeX, planeY, planeWidth, planeHeight,
-            block.mv1, ssX, ssY, block.interpFilterX, block.interpFilterY,
-          )
-      let alpha: number | Uint8Array = compoundAlpha
-      if (compound && block.compoundType === 2) {
-        alpha = plane === 0
-          ? wedgeLumaMask!
-          : av1MaskForPlane(wedgeLumaMask!, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
-      } else if (compound && block.compoundType === 3) {
-        if (plane === 0) {
-          diffLumaMask = av1DiffWeightedMask(pred0, pred1, planeWidth, planeHeight, block.maskType)
-          alpha = diffLumaMask
-        } else {
-          alpha = av1MaskForPlane(diffLumaMask!, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
+    if (!tile.syntaxOnly) {
+      if (plane > 0 && isSub8x8Inter(tile, block, plane)) {
+        predictSub8x8InterPlane(tile, block, plane, planeX, planeY)
+      } else if (ref1) {
+        const ref1Plane = plane === 0 ? ref1.y : plane === 1 ? ref1.u : ref1.v
+        const pred0 = warp0
+          ? predictWarpPlaneCompoundAccum(
+              refPlane, refPlaneWidth, refPlaneHeight,
+              planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp0,
+            )
+          : predictInterPlaneCompoundAccum(
+              refPlane, refPlaneWidth, refPlaneHeight,
+              planeX, planeY, planeWidth, planeHeight,
+              block.mv, ssX, ssY, block.interpFilterX, block.interpFilterY,
+            )
+        const pred1 = warp1
+          ? predictWarpPlaneCompoundAccum(
+              ref1Plane, refPlaneWidth, refPlaneHeight,
+              planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp1,
+            )
+          : predictInterPlaneCompoundAccum(
+              ref1Plane, refPlaneWidth, refPlaneHeight,
+              planeX, planeY, planeWidth, planeHeight,
+              block.mv1, ssX, ssY, block.interpFilterX, block.interpFilterY,
+            )
+        let alpha: number | Uint8Array = compoundAlpha
+        if (compound && block.compoundType === 2) {
+          alpha = plane === 0
+            ? wedgeLumaMask!
+            : av1MaskForPlane(wedgeLumaMask!, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
+        } else if (compound && block.compoundType === 3) {
+          if (plane === 0) {
+            diffLumaMask = av1DiffWeightedMask(pred0, pred1, planeWidth, planeHeight, block.maskType)
+            alpha = diffLumaMask
+          } else {
+            alpha = av1MaskForPlane(diffLumaMask!, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
+          }
         }
-      }
-      combineCompoundAccum(
-        pred0, pred1, outPlane.data, outPlane.stride,
-        planeX, planeY, planeWidth, planeHeight, alpha,
-      )
-    } else if (warp0) {
-      const pred = new Uint8Array(planeWidth * planeHeight)
-      predictWarpPlane(
-        refPlane, refPlaneWidth, refPlaneHeight,
-        pred, planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp0,
-      )
-      for (let y = 0; y < planeHeight; y++) {
-        outPlane.data.set(
-          pred.subarray(y * planeWidth, (y + 1) * planeWidth),
-          (planeY + y) * outPlane.stride + planeX,
+        combineCompoundAccum(
+          pred0, pred1, outPlane.data, outPlane.stride,
+          planeX, planeY, planeWidth, planeHeight, alpha,
+        )
+      } else if (warp0) {
+        const pred = new Uint8Array(planeWidth * planeHeight)
+        predictWarpPlane(
+          refPlane, refPlaneWidth, refPlaneHeight,
+          pred, planeX, planeY, planeWidth, planeHeight, ssX, ssY, warp0,
+        )
+        for (let y = 0; y < planeHeight; y++) {
+          outPlane.data.set(
+            pred.subarray(y * planeWidth, (y + 1) * planeWidth),
+            (planeY + y) * outPlane.stride + planeX,
+          )
+        }
+      } else {
+        predictInterPlane(
+          refPlane, refPlaneWidth, refPlaneHeight,
+          outPlane.data,
+          outPlane.stride,
+          planeX,
+          planeY,
+          planeWidth,
+          planeHeight,
+          block.mv,
+          ssX,
+          ssY,
+          block.interpFilterX,
+          block.interpFilterY,
         )
       }
-    } else {
-      predictInterPlane(
-        refPlane, refPlaneWidth, refPlaneHeight,
-        outPlane.data,
-        outPlane.stride,
-        planeX,
-        planeY,
-        planeWidth,
-        planeHeight,
-        block.mv,
-        ssX,
-        ssY,
-        block.interpFilterX,
-        block.interpFilterY,
-      )
-    }
-    if (block.interIntra) {
-      const intraModes = [0, 1, 2, 9]
-      const intraMode = intraModes[block.interIntraMode] ?? 0
-      const intra = new Uint8Array(planeWidth * planeHeight)
-      const planeBsize = av1SsSizeLookup[bsize]![ssX]![ssY]!
-      const txSize = av1MaxTxsizeRectLookup[planeBsize]!
-      const edgeType = intraEdgeFilterType(tile, block, plane)
-      predictAv1Intra(
-        outPlane, intra, planeX, planeY, txSize, intraMode, 0,
-        { enabled: tile.seq.enableIntraEdgeFilter, type: edgeType },
-      )
-      let mask: Uint8Array
-      if (block.useWedgeInterintra) {
-        const lumaMask = av1WedgeMask(bsize, block.interIntraWedgeIndex, 0)
-        mask = av1MaskForPlane(lumaMask, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
-      } else {
-        const smooth = av1InterIntraMasks[block.interIntraMode]?.[planeBsize]
-        if (!smooth) throw new Error(`AV1 inter-intra mask for plane block ${planeBsize} is not generated`)
-        mask = Uint8Array.from(smooth)
-      }
-      for (let y = 0; y < planeHeight; y++) {
-        for (let x = 0; x < planeWidth; x++) {
-          const m = mask[y * planeWidth + x]!
-          const inter = outPlane.data[(planeY + y) * outPlane.stride + planeX + x]!
-          const value = (m * intra[y * planeWidth + x]! + (64 - m) * inter + 32) >> 6
-          outPlane.data[(planeY + y) * outPlane.stride + planeX + x] = value
+      if (block.interIntra) {
+        const intraModes = [0, 1, 2, 9]
+        const intraMode = intraModes[block.interIntraMode] ?? 0
+        const intra = new Uint8Array(planeWidth * planeHeight)
+        const planeBsize = av1SsSizeLookup[bsize]![ssX]![ssY]!
+        const txSize = av1MaxTxsizeRectLookup[planeBsize]!
+        const edgeType = intraEdgeFilterType(tile, block, plane)
+        predictAv1Intra(
+          outPlane, intra, planeX, planeY, txSize, intraMode, 0,
+          { enabled: tile.seq.enableIntraEdgeFilter, type: edgeType },
+        )
+        let mask: Uint8Array
+        if (block.useWedgeInterintra) {
+          const lumaMask = av1WedgeMask(bsize, block.interIntraWedgeIndex, 0)
+          mask = av1MaskForPlane(lumaMask, block.width, block.height, planeWidth, planeHeight, ssX, ssY)
+        } else {
+          const smooth = av1InterIntraMasks[block.interIntraMode]?.[planeBsize]
+          if (!smooth) throw new Error(`AV1 inter-intra mask for plane block ${planeBsize} is not generated`)
+          mask = Uint8Array.from(smooth)
+        }
+        for (let y = 0; y < planeHeight; y++) {
+          for (let x = 0; x < planeWidth; x++) {
+            const m = mask[y * planeWidth + x]!
+            const inter = outPlane.data[(planeY + y) * outPlane.stride + planeX + x]!
+            const value = (m * intra[y * planeWidth + x]! + (64 - m) * inter + 32) >> 6
+            outPlane.data[(planeY + y) * outPlane.stride + planeX + x] = value
+          }
         }
       }
-    }
-    if (block.motionMode === 1) {
-      applyObmc(tile, block, plane, planeX, planeY, ssX, ssY)
+      if (block.motionMode === 1) {
+        applyObmc(tile, block, plane, planeX, planeY, ssX, ssY)
+      }
+      capturePrediction(tile, plane, planeX, planeY, planeWidth, planeHeight)
     }
     if (block.skip) {
       // Skip blocks have no residual TUs, but their prediction is
       // still reconstructed and available to later intra predictors.
-      markAv1Decoded(outPlane, planeX, planeY, planeWidth, planeHeight)
+      if (!tile.syntaxOnly) markAv1Decoded(outPlane, planeX, planeY, planeWidth, planeHeight)
       continue
     }
 
@@ -2722,7 +2945,7 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
               tile, block, plane, planeBsize, txSize,
               origin.row + blkRow, origin.col + blkCol,
               tile.blocks.length - 1,
-              { isInter: true },
+              { isInter: true, tuIndex: blkRow * 64 + blkCol, tuX: txX, tuY: txY },
             )
             txType = coeffs.txType
             txTypeMap.set(key(blkRow, blkCol), txType)
@@ -2733,7 +2956,7 @@ function reconstructInterBlock(tile: TileDecoder, block: Av1BlockInfo): void {
               tile, block, plane, planeBsize, txSize,
               origin.row + blkRow, origin.col + blkCol,
               tile.blocks.length - 1,
-              { txType, isInter: true },
+              { txType, isInter: true, tuIndex: blkRow * 64 + blkCol, tuX: txX, tuY: txY },
             )
           }
           if (coeffs.eob > 0) {
@@ -3032,12 +3255,100 @@ function cloneAv1Plane(plane: Av1Plane): Av1Plane {
   }
 }
 
+function cropPlane(plane: Av1Plane): Uint8Array {
+  const out = new Uint8Array(plane.width * plane.height)
+  for (let y = 0; y < plane.height; y++) {
+    out.set(plane.data.subarray(y * plane.stride, y * plane.stride + plane.width), y * plane.width)
+  }
+  return out
+}
+
+function cropMask(plane: Av1Plane): Uint8Array {
+  const out = new Uint8Array(plane.width * plane.height)
+  for (let y = 0; y < plane.height; y++) {
+    out.set(plane.decoded.subarray(y * plane.width, (y + 1) * plane.width), y * plane.width)
+  }
+  return out
+}
+
+/** Copy a coded prediction region into the UI-only prediction planes. */
+function capturePrediction(
+  tile: TileDecoder,
+  plane: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  source?: Uint8Array,
+  sourceStride = w,
+): void {
+  const pred = tile.prediction
+  if (!pred) return
+  const dst = plane === 0 ? pred.y : plane === 1 ? pred.u : pred.v
+  const src = source ?? (plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v).data
+  const srcStride = source ? sourceStride : (plane === 0 ? tile.y : plane === 1 ? tile.u : tile.v).stride
+  for (let row = 0; row < h; row++) {
+    const dy = y + row
+    if (dy < 0 || dy >= dst.height) continue
+    const dx0 = Math.max(0, x)
+    const dx1 = Math.min(dst.width, x + w)
+    if (dx1 <= dx0) continue
+    const sx = dx0 - x
+    dst.data.set(src.subarray(row * srcStride + sx, row * srcStride + sx + (dx1 - dx0)), dy * dst.stride + dx0)
+    dst.decoded.fill(1, dy * dst.width + dx0, dy * dst.width + dx1)
+  }
+}
+
+/** Build the UI prediction picture. Coded pixels use the captured
+ *  zero-residual prediction; everything else keeps the reconstruction,
+ *  so the residual is zero wherever no prediction was recorded. */
+function assemblePrediction(
+  preFilter: Av1PlaneData,
+  captured: { y: Av1Plane; u: Av1Plane; v: Av1Plane } | null | undefined,
+): Av1PlaneData {
+  if (!captured) {
+    return {
+      y: preFilter.y.slice(),
+      u: preFilter.u.slice(),
+      v: preFilter.v.slice(),
+    }
+  }
+  const build = (base: Uint8Array, plane: Av1Plane): Uint8Array => {
+    const out = base.slice()
+    const data = cropPlane(plane)
+    const mask = cropMask(plane)
+    for (let i = 0; i < out.length; i++) if (mask[i]) out[i] = data[i]!
+    return out
+  }
+  return {
+    y: build(preFilter.y, captured.y),
+    u: build(preFilter.u, captured.u),
+    v: build(preFilter.v, captured.v),
+  }
+}
+
+export interface Av1DecodeOptions {
+  /** Capture the extra planes, references and token steps the UI needs.
+   *  The ordinary sequential/oracle path stays lean. */
+  captureUi?: boolean
+  /** Replay-only full-CDF trace for one block (the EC tab). */
+  traceSymbols?: {
+    blockIndex: number
+    fromStep?: number
+    toStep?: number
+    sink: (record: Av1SymbolTrace) => void
+  }
+  /** Syntax-only replay (no prediction/reconstruction/post-filters). */
+  syntaxOnly?: boolean
+}
+
 export function decodeAv1FrameWithState(
   bytes: Uint8Array,
   payloadStart: number,
   payloadEnd: number,
   seq: Av1SequenceHeader,
   state: Av1DecoderState,
+  options: Av1DecodeOptions = {},
 ): Av1FrameDecode {
   const refFrames = state.refs.map((ref) =>
     ref
@@ -3093,8 +3404,31 @@ export function decodeAv1FrameWithState(
   }
   const decoder = new Av1ArithmeticDecoder(bytes, tileStart, tileEnd)
   const steps: DecodeStep[] = [...parsed.steps]
+  const syntaxOnly = options.syntaxOnly === true
+  // Token steps are part of the UI timeline, so a syntax-only replay
+  // emits them too; plane/reference capture stays off in that mode.
+  const captureUi = options.captureUi === true || syntaxOnly
+  const capturePlanes = options.captureUi === true && !syntaxOnly
   const miRows = 2 * ((height + 7) >> 3)
   const miCols = 2 * ((width + 7) >> 3)
+  // The reference slots are captured before this frame refreshes any of
+  // them; the codec entry adds the source sample/frame identities.
+  const uiReferences: Av1ReferenceView[] = capturePlanes
+    ? state.refs.flatMap((ref, slot) =>
+        ref
+          ? [{
+              slot,
+              orderHint: ref.orderHint,
+              frameType: ref.frameType,
+              width: ref.width,
+              height: ref.height,
+              y: ref.y,
+              u: ref.u,
+              v: ref.v,
+            }]
+          : [],
+      )
+    : []
   const motion = buildMotionField(seq, header, state, miRows, miCols)
   const globalWarp: (Av1WarpModel | null)[] = [null]
   for (let ref = 1; ref <= 7; ref++) {
@@ -3118,6 +3452,10 @@ export function decodeAv1FrameWithState(
     sink: {
       steps, decoder, tileStartByte: tileStart, tileEndByte: tileEnd,
       tileIndex: 0, blockIndex: 0, disableCdfUpdate: header.disableCdfUpdate,
+      trace: options.traceSymbols?.sink,
+      traceBlockIndex: options.traceSymbols?.blockIndex,
+      traceStepStart: options.traceSymbols?.fromStep,
+      traceStepEnd: options.traceSymbols?.toStep,
     },
     steps, blocks: [], miRows, miCols,
     motion,
@@ -3126,6 +3464,15 @@ export function decodeAv1FrameWithState(
     y: makePlane(yDim.width, yDim.height),
     u: makePlane(uDim.width, uDim.height),
     v: makePlane(vDim.width, vDim.height),
+    prediction: capturePlanes
+      ? {
+          y: makePlane(yDim.width, yDim.height),
+          u: makePlane(uDim.width, uDim.height),
+          v: makePlane(vDim.width, vDim.height),
+        }
+      : null,
+    captureUi,
+    syntaxOnly,
     aboveEntropy: [
       new Uint8Array(miCols + 64),
       new Uint8Array(((miCols + 1) >> 1) + 64),
@@ -3174,6 +3521,26 @@ export function decodeAv1FrameWithState(
       sbSize: seq.use128x128Superblock ? 128 : 64,
     })
   }
+  if (syntaxOnly) {
+    // EC replay only needs the symbol/step stream; pixel reconstruction
+    // and post filters are irrelevant and are skipped for speed.
+    const frame: Av1IntraFrame = {
+      width,
+      height,
+      y: new Uint8Array(0),
+      u: new Uint8Array(0),
+      v: new Uint8Array(0),
+      header,
+      steps,
+      blocks: tile.blocks,
+    }
+    return { frame, state }
+  }
+  // Capture the reconstruction before any loop filter. The UI's
+  // prediction/residual views are relative to this exact picture.
+  const preFilter = captureUi
+    ? { y: cropPlane(tile.y), u: cropPlane(tile.u), v: cropPlane(tile.v) }
+    : null
   applyAv1LoopFilter({
     header,
     miRows,
@@ -3184,8 +3551,9 @@ export function decodeAv1FrameWithState(
     v: tile.v,
   })
   // Loop restoration needs the deblocked pixels at internal stripe
-  // boundaries, so snapshot them before CDEF replaces the frame.
-  const deblocked = header.restoration.type.some((type) => type !== LR_TYPE_NONE)
+  // boundaries, so snapshot them before CDEF replaces the frame. The
+  // UI also shows this stage when restoration is off.
+  const deblocked = captureUi || header.restoration.type.some((type) => type !== LR_TYPE_NONE)
     ? {
         y: cloneAv1Plane(tile.y),
         u: cloneAv1Plane(tile.u),
@@ -3202,6 +3570,9 @@ export function decodeAv1FrameWithState(
     u: tile.u,
     v: tile.v,
   })
+  const cdefPlanes = captureUi
+    ? { y: cropPlane(tile.y), u: cropPlane(tile.u), v: cropPlane(tile.v) }
+    : null
   applyAv1Restoration({
     header,
     y: tile.y,
@@ -3210,17 +3581,24 @@ export function decodeAv1FrameWithState(
     deblocked: deblocked ?? { y: tile.y, u: tile.u, v: tile.v },
     units: tile.restorationUnits,
   })
-  const crop = (plane: Av1Plane): Uint8Array => {
-    const out = new Uint8Array(plane.width * plane.height)
-    for (let y = 0; y < plane.height; y++) {
-      out.set(plane.data.subarray(y * plane.stride, y * plane.stride + plane.width), y * plane.width)
-    }
-    return out
-  }
   const frame: Av1IntraFrame = {
     width, height,
-    y: crop(tile.y), u: crop(tile.u), v: crop(tile.v),
+    y: cropPlane(tile.y), u: cropPlane(tile.u), v: cropPlane(tile.v),
     header, steps, blocks: tile.blocks,
+  }
+  if (captureUi && preFilter && deblocked && cdefPlanes) {
+    const prediction = assemblePrediction(preFilter, tile.prediction)
+    frame.ui = {
+      preFilter,
+      deblocked: {
+        y: cropPlane(deblocked.y),
+        u: cropPlane(deblocked.u),
+        v: cropPlane(deblocked.v),
+      },
+      cdef: cdefPlanes,
+      prediction,
+      references: uiReferences,
+    }
   }
   const currentRef: Av1ReferenceFrame = {
     width,

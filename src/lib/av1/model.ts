@@ -3,8 +3,14 @@
  *  its TYPES and use the pixels/planes it already carries. */
 import type { DecodeStep } from '../steps'
 import type { Av1FrameHeader } from './frame-header'
-import type { Av1ColorConfig } from './sequence-header'
-import type { Av1BlockInfo, Av1IntraFrame } from './frame-decoder'
+import type { Av1ColorConfig, Av1SequenceHeader } from './sequence-header'
+import type { Av1DecoderState } from './reference'
+import type {
+  Av1BlockInfo,
+  Av1IntraFrame,
+  Av1ReferenceView,
+  Av1UiCapture,
+} from './frame-decoder'
 
 export interface Av1VideoSampleModel {
   header: Av1FrameHeader
@@ -23,6 +29,31 @@ export interface Av1VideoSampleModel {
   stepEnd: number
   sampleIndex: number
   sbSize: number
+  /** Extra stage planes captured for UI opens. */
+  ui?: Av1UiCapture
+  /** The reference slots this frame predicted from (pre-refresh). */
+  references?: Av1ReferenceView[]
+  /** For a temporal unit: every coded frame's model. Each member has
+   *  the SAME combined step array and its own stepStart/stepEnd. */
+  members?: Av1VideoSampleModel[]
+  /** The timeline step of a trailing show-existing display event, when
+   *  the top-level model is the displayed source picture. */
+  displayStep?: number
+  /** For a show-existing source from another sample: the source
+   *  decode's step range inside the combined timeline. */
+  sourceStepStart?: number
+  sourceStepEnd?: number
+  /** Temporal-unit member ordinal (for member chips). */
+  memberOrdinal?: number
+  /** The source picture a show-existing display event presents. */
+  displaySourceSample?: number
+  displaySourceFrame?: number
+  /** Replay inputs for the EC tab's on-demand full-CDF trace. */
+  decodeState?: Av1DecoderState
+  bytes?: Uint8Array
+  payloadStart?: number
+  payloadEnd?: number
+  sequence?: Av1SequenceHeader
 }
 
 export function buildAv1VideoSampleModel(
@@ -30,7 +61,21 @@ export function buildAv1VideoSampleModel(
   sampleIndex: number,
   sbSize: number,
   color: Av1ColorConfig,
+  referenceSources: ({ sample: number; frame: number } | null)[] = [],
+  replay?: {
+    bytes: Uint8Array
+    decodeState: Av1DecoderState
+    payloadStart: number
+    payloadEnd: number
+    sequence: Av1SequenceHeader
+  },
 ): Av1VideoSampleModel {
+  const references = frame.ui?.references.map((ref) => {
+    const source = referenceSources[ref.slot]
+    return source
+      ? { ...ref, sourceSample: source.sample, sourceFrame: source.frame }
+      : ref
+  })
   return {
     header: frame.header,
     width: frame.width,
@@ -45,5 +90,64 @@ export function buildAv1VideoSampleModel(
     stepEnd: frame.steps.length,
     sampleIndex,
     sbSize,
+    ui: frame.ui,
+    references,
+    decodeState: replay?.decodeState,
+    bytes: replay?.bytes,
+    payloadStart: replay?.payloadStart,
+    payloadEnd: replay?.payloadEnd,
+    sequence: replay?.sequence,
   }
+}
+
+/** Shift a member's block/token step indices into a combined temporal
+ *  unit timeline. The member's own planes/blocks stay intact. */
+export function offsetAv1SampleModel(
+  model: Av1VideoSampleModel,
+  offset: number,
+  steps: DecodeStep[],
+): Av1VideoSampleModel {
+  const stepEnd = offset + model.steps.length
+  if (offset === 0) return { ...model, steps, stepStart: 0, stepEnd }
+  const blocks = model.blocks.map((block) => ({
+    ...block,
+    stepIndex: block.stepIndex + offset,
+  }))
+  return { ...model, blocks, steps, stepStart: offset, stepEnd }
+}
+
+/** The member whose steps contain the cursor; the top-level display
+ *  model is the fallback (including a trailing show-existing event). */
+export function av1ModelForStep(
+  sample: Av1VideoSampleModel,
+  stepIndex: number,
+): Av1VideoSampleModel {
+  const members = sample.members
+  if (!members || members.length === 0) return sample
+  if (sample.displayStep === stepIndex) return sample
+  for (const member of members) {
+    if (stepIndex >= member.stepStart && stepIndex < member.stepEnd) return member
+  }
+  return sample
+}
+
+/** Resolve the frame model, the temporal-member pin and a cursor
+ *  clamped into that member's step range. Auto follows the member under
+ *  the timeline cursor; a pin keeps its own decode. */
+export function resolveAv1PanelFrame(
+  sample: Av1VideoSampleModel,
+  stepIndex: number,
+  memberPin: number | null,
+): { model: Av1VideoSampleModel; cursor: number; pinned: boolean } {
+  if (memberPin !== null) {
+    const member = sample.members?.[memberPin]
+    if (member) {
+      const cursor = Math.min(
+        Math.max(stepIndex, member.stepStart),
+        Math.max(member.stepStart, member.stepEnd - 1),
+      )
+      return { model: member, cursor, pinned: true }
+    }
+  }
+  return { model: av1ModelForStep(sample, stepIndex), cursor: stepIndex, pinned: false }
 }

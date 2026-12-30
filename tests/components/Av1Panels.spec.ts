@@ -7,21 +7,28 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import Av1CodesPanel from '@/components/panels/Av1CodesPanel.vue'
+import Av1ModesPanel from '@/components/panels/Av1ModesPanel.vue'
+import Av1DctPanel from '@/components/panels/Av1DctPanel.vue'
+import Av1MotionPanel from '@/components/panels/Av1MotionPanel.vue'
+import Av1PlaybackPanel from '@/components/panels/Av1PlaybackPanel.vue'
+import Av1MemberChips from '@/components/panels/Av1MemberChips.vue'
 import Av1EcPanel from '@/components/panels/Av1EcPanel.vue'
 import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
 import { av1DisplayPixels } from '@/lib/av1/display'
 import { av1SymbolFieldName } from '@/lib/av1/field-names'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { ensureCorpus, runScript } from '../helpers/corpus'
+import { corpusPath, ensureCorpus, runScript } from '../helpers/corpus'
 
 const dir = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
+const modernDir = ensureCorpus('av1-modern-corpus', () => {
+  runScript('make-av1-corpus.py', [corpusPath('av1-modern-corpus')])
+})
 
-async function setup(name = 'av1-keyframe', index = 0) {
+async function setup(name = 'av1-keyframe', index = 0, base = dir) {
   const store = useFileStore()
   await store.loadBytes(
-    new Uint8Array(readFileSync(join(dir, `${name}.webm`))),
+    new Uint8Array(readFileSync(join(base, `${name}.webm`))),
     `${name}.webm`,
   )
   const ok = await store.openAv1SampleAt(index)
@@ -67,26 +74,79 @@ describe('AV1 panels', () => {
     expect(timeline.current).toBe(block.stepIndex)
   })
 
-  it('Codes: rows follow the timeline and open their block step', async () => {
+  it('Macroblocks: partition/mode map with follow/pin and a readout', async () => {
     const { store, timeline } = await setup()
     const model = store.activeAv1SampleModel!
-    const wrapper = mount(Av1CodesPanel)
-    // The list is virtualized: the scrollbar covers every block, only
-    // the visible window exists as DOM.
-    const scroll = wrapper.find('[data-testid="av1-codes-scroll"]')
-    expect(scroll.exists()).toBe(true)
-    expect(wrapper.find('[data-testid="av1-code-row-0"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid^="av1-code-row-"]').length).toBeLessThanOrEqual(
-      model.blocks.length,
-    )
-    await wrapper.find('[data-testid="av1-code-row-1"]').trigger('click')
-    expect(timeline.current).toBe(model.blocks[1]!.stepIndex)
+    const wrapper = mount(Av1ModesPanel)
+    expect(wrapper.find('[data-testid="av1-modes-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-modes-readout"]').text()).toContain('block')
+    expect(wrapper.find('[data-testid="av1-modes-legend"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="av1-modes-view-ymode"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-modes-view-ymode"]').classes()).toContain('bg-sky-600')
+    const block = model.blocks[0]!
+    timeline.goTo(block.stepIndex)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="av1-modes-readout"]').text()).toContain('block (')
+  })
+
+  it('DCT: quant cards, natural-order coefficients and the pipeline', async () => {
+    const { store, timeline } = await setup()
+    const model = store.activeAv1SampleModel!
+    const tokenIndex = (() => {
+      for (let i = model.steps.length - 1; i >= 0; i--) {
+        if (model.steps[i]!.type === 'av1:token') return i
+      }
+      return -1
+    })()
+    expect(tokenIndex).toBeGreaterThan(0)
+    timeline.goTo(tokenIndex)
+    await flushPromises()
+    const wrapper = mount(Av1DctPanel)
+    expect(wrapper.find('[data-testid="av1-dct-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-dct-quant"]').text()).toContain('DC')
+    expect(wrapper.find('[data-testid="av1-dct-coeffs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-dct-pipeline"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-dct-selector"]').exists()).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="av1-dct-prediction"]').exists()).toBe(true)
+  })
+
+  it('Motion: anatomy, reference colors and the landing view', async () => {
+    const { store, timeline, ok } = await setup('av1-inter', 1)
+    expect(ok).toBe(true)
+    const model = store.activeAv1SampleModel!
+    const block = model.blocks.find((b) => b.isInter)
+    expect(block).toBeTruthy()
+    timeline.goTo(block!.stepIndex)
+    await flushPromises()
+    const wrapper = mount(Av1MotionPanel)
+    expect(wrapper.find('[data-testid="av1-motion-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-motion-anatomy"]').text()).toContain('block')
+    expect(wrapper.find('[data-testid="av1-motion-interpolation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-motion-landing"]').exists()).toBe(true)
+  })
+
+  it('Playback: decode a small window and render thumbnails', async () => {
+    const { store } = await setup('av1-inter', 0)
+    const wrapper = mount(Av1PlaybackPanel)
+    expect(wrapper.find('[data-testid="av1-playback-panel"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="av1-play-range-length"]').setValue('2')
+    await wrapper.find('[data-testid="av1-play-decode"]').trigger('click')
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await flushPromises()
+    expect(store.activeAv1SampleIndex).toBe(0)
+    expect(wrapper.find('[data-testid="av1-play-thumbs"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="av1-play-thumb-"]').length).toBeGreaterThan(0)
   })
 
   it('EC: the symbol under the cursor has its global field name', async () => {
     const { store, timeline } = await setup()
     const model = store.activeAv1SampleModel!
-    const index = model.steps.findIndex((s) => s.type === 'av1:symbol')
+    const index = model.steps.findIndex(
+      (s, i) => s.type === 'av1:symbol' && s.blockIndex > 0 && i >= model.blocks[s.blockIndex]!.stepIndex,
+    )
     expect(index).toBeGreaterThan(0)
     timeline.goTo(index)
     await flushPromises()
@@ -97,6 +157,150 @@ describe('AV1 panels', () => {
       av1SymbolFieldName(step.field),
     )
     expect(wrapper.find('[data-testid="av1-ec-field"]').text()).toContain(`= ${step.value}`)
+  })
+
+  it('EC: a coefficient token scopes the arithmetic symbols of its TU', async () => {
+    const { store, timeline } = await setup()
+    const model = store.activeAv1SampleModel!
+    const tokenIndex = model.steps.findIndex((s) => s.type === 'av1:token')
+    expect(tokenIndex).toBeGreaterThan(0)
+    timeline.goTo(tokenIndex)
+    await flushPromises()
+    const wrapper = mount(Av1EcPanel)
+    let ready = false
+    for (let i = 0; i < 30 && !ready; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await flushPromises()
+      ready = wrapper.find('[data-testid="av1-ec-interval"]').exists()
+    }
+    expect(wrapper.text()).toContain('TU')
+    expect(wrapper.find('[data-testid="av1-ec-cdf"]').text()).toContain('%')
+    expect(ready).toBe(true)
+  })
+
+  it('Image: pipeline views, reference chips and literal overlays', async () => {
+    const { store, timeline, ok } = await setup('av1-modern-inter', 2, modernDir)
+    expect(ok).toBe(true)
+    const model = store.activeAv1SampleModel!
+    expect(model.ui).toBeTruthy()
+    expect(model.references?.length ?? 0).toBeGreaterThan(0)
+    const wrapper = mount(Av1ImagePanel)
+    expect(wrapper.find('[data-testid="av1-ref-chips"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-ref-frame"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="av1-view-reconstruction"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-view-reconstruction"]').classes()).toContain('text-sky-200')
+    await wrapper.find('[data-testid="av1-view-residual"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-residual-gain"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-residual-auto"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="av1-overlay-ymode"]').trigger('click')
+    expect(wrapper.find('[data-testid="av1-overlay-legend"]').exists()).toBe(true)
+    const ref = wrapper.find('[data-testid="av1-ref-1"]')
+    if (ref.exists()) {
+      await ref.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="av1-overlay-panel"]').classes()).toContain('opacity-30')
+      await wrapper.find('[data-testid="av1-ref-frame"]').trigger('click')
+      await wrapper.find('[data-testid="av1-view-final"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="av1-overlay-panel"]').classes()).not.toContain('opacity-30')
+    }
+    timeline.goTo(model.stepEnd - 1)
+    await flushPromises()
+  })
+
+  it('Image: overlay opacity is literal for fills, outlines and arrows', async () => {
+    const { store, timeline } = await setup('av1-modern-inter', 2, modernDir)
+    timeline.goTo(store.activeAv1SampleModel!.stepEnd - 1)
+    const wrapper = mount(Av1ImagePanel)
+    await flushPromises()
+    const paintOf = () =>
+      wrapper.findComponent({ name: 'PixelCanvas' }).props('overlayPaint') as
+        | ((ctx: CanvasRenderingContext2D, vp: { zoom: number }) => void)
+        | null
+    const draws: { kind: 'fill' | 'stroke'; style: string; alpha: number }[] = []
+    let currentAlpha = 1
+    let currentFill = ''
+    let currentStroke = ''
+    const recordCtx = {
+      save() {}, restore() {}, beginPath() {}, rect() {}, moveTo() {}, lineTo() {},
+      fillRect() { draws.push({ kind: 'fill', style: currentFill, alpha: currentAlpha }) },
+      stroke() { draws.push({ kind: 'stroke', style: currentStroke, alpha: currentAlpha }) },
+      set globalAlpha(v: number) { currentAlpha = v },
+      get globalAlpha(): number { return currentAlpha },
+      set fillStyle(v: string) { currentFill = v },
+      get fillStyle(): string { return currentFill },
+      set strokeStyle(v: string) { currentStroke = v },
+      get strokeStyle(): string { return currentStroke },
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D
+
+    await wrapper.find('[data-testid="av1-overlay-ymode"]').trigger('click')
+    await flushPromises()
+    let paint = paintOf()
+    expect(paint).toBeTypeOf('function')
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 0.5) < 1e-6)).toBe(true)
+    expect(draws.every((d) => !d.style.includes('rgba'))).toBe(true)
+
+    await wrapper.find('[data-testid="av1-overlay-vectors"]').trigger('click')
+    await flushPromises()
+    draws.length = 0
+    paint = paintOf()
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.some((d) => d.kind === 'fill')).toBe(true)
+    expect(draws.some((d) => d.kind === 'stroke')).toBe(true)
+    expect(draws.every((d) => Math.abs(d.alpha - 0.5) < 1e-6)).toBe(true)
+    expect(draws.every((d) => !d.style.includes('rgba'))).toBe(true)
+
+    await wrapper.find('[data-testid="av1-overlay-opacity"]').setValue(100)
+    await flushPromises()
+    draws.length = 0
+    paint = paintOf()
+    paint!(recordCtx, { zoom: 1 })
+    expect(draws.length).toBeGreaterThan(0)
+    expect(draws.every((d) => Math.abs(d.alpha - 1) < 1e-6)).toBe(true)
+  })
+
+  it('temporal member chips follow the shared auto/pin rule', async () => {
+    const sample = {
+      members: [
+        { header: { showFrame: true }, steps: [], stepStart: 0, stepEnd: 0 },
+        { header: { showFrame: false }, steps: [], stepStart: 0, stepEnd: 0 },
+      ],
+      steps: [],
+      stepStart: 0,
+      stepEnd: 0,
+    } as any
+    const wrapper = mount(Av1MemberChips, { props: { sample, pin: null } })
+    expect(wrapper.find('[data-testid="av1-member-chips"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-member-0"]').text()).toContain('frame')
+    expect(wrapper.find('[data-testid="av1-member-1"]').text()).toContain('hidden')
+    await wrapper.find('[data-testid="av1-member-1"]').trigger('click')
+    expect(wrapper.emitted('update:pin')?.at(-1)).toEqual([1])
+    await wrapper.find('[data-testid="auto-follow-chip"]').trigger('click')
+    expect(wrapper.emitted('update:pin')?.at(-1)).toEqual([null])
+  })
+
+  it('EC: the selected symbol carries a full CDF row and interval', async () => {
+    const { store, timeline } = await setup()
+    const model = store.activeAv1SampleModel!
+    const index = model.steps.findIndex((s) => s.type === 'av1:symbol')
+    expect(index).toBeGreaterThan(0)
+    timeline.goTo(index)
+    await flushPromises()
+    const wrapper = mount(Av1EcPanel)
+    let ready = false
+    for (let i = 0; i < 30 && !ready; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await flushPromises()
+      ready = wrapper.find('[data-testid="av1-ec-interval"]').exists()
+    }
+    expect(wrapper.find('[data-testid="av1-ec-values"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-ec-anatomy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-ec-bits"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="av1-ec-cdf"]').text()).toContain('%')
+    expect(ready).toBe(true)
   })
 
   it('an inter sample opens the lazy decoder with inter blocks', async () => {

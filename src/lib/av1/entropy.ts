@@ -21,6 +21,9 @@ export class Av1ArithmeticDecoder {
   private rng = 0x8000
   private cnt = -15
   private tellOffs = 10 - (32 - 8)
+  /** The selected sub-interval of the most recent symbol, in the
+   *  pre-normalization range units (low inclusive, high exclusive). */
+  private lastInterval = { low: 0, high: 0 }
 
   constructor(bytes: Uint8Array, start: number, end: number) {
     this.bytes = bytes
@@ -72,6 +75,7 @@ export class Av1ArithmeticDecoder {
       ret++
       v = ((r >> 8) * (cdf[ret]! >> 6) >> 1) + EC_MIN_PROB * (n - ret)
       if (c >= v) {
+        this.lastInterval = { low: v, high: u }
         this.normalize((dif - v * 0x10000) >>> 0, u - v)
         return ret
       }
@@ -94,6 +98,7 @@ export class Av1ArithmeticDecoder {
       nextDif = (dif - vw) >>> 0
       bit = 0
     }
+    this.lastInterval = bit === 0 ? { low: v, high: r } : { low: 0, high: v }
     this.normalize(nextDif, rNew)
     return bit
   }
@@ -112,6 +117,21 @@ export class Av1ArithmeticDecoder {
 
   get range(): number {
     return this.rng
+  }
+
+  /** The arithmetic offset window (libaom's `dif`). */
+  get offset(): number {
+    return this.dif
+  }
+
+  /** Bits remaining in the current window (libaom's `cnt`). */
+  get count(): number {
+    return this.cnt
+  }
+
+  /** The selected sub-interval of the most recent symbol. */
+  get symbolInterval(): { low: number; high: number } {
+    return this.lastInterval
   }
 
   /** Bits used by the decoded symbols so far (libaom's od_ec_dec_tell). */

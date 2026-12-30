@@ -10,8 +10,9 @@ import { AV1_OBU, walkAv1Obus } from './obu'
 import { findAv1SequenceHeader, type Av1SequenceHeader } from './sequence-header'
 import { decodeAv1FrameWithState } from './frame-decoder'
 import { createAv1DecoderState } from './reference'
-import { buildAv1VideoSampleModel, type Av1VideoSampleModel } from './model'
+import { buildAv1VideoSampleModel, offsetAv1SampleModel, type Av1VideoSampleModel } from './model'
 import type { Av1FrameKind } from './peek'
+import type { DecodeStep } from '../steps'
 
 export type { Av1VideoSampleModel } from './model'
 export type { Av1IntraFrame, Av1BlockInfo } from './frame-decoder'
@@ -70,26 +71,6 @@ function showExistingSlotForObu(
   }
 }
 
-/** Append the display event to the referenced picture's decode. The
- *  source steps stay at their own indices (block steps point into this
- *  array), and the show-existing step is the final timeline event. */
-function withShowExistingStep(
-  model: Av1VideoSampleModel,
-  slot: number,
-  obu: { payloadStart: number; payloadEnd: number },
-  sampleIndex: number,
-): Av1VideoSampleModel {
-  const step = {
-    type: 'av1:show-existing' as const,
-    category: 'av1' as const,
-    bitStart: obu.payloadStart * 8,
-    bitEnd: obu.payloadEnd * 8,
-    slot,
-  }
-  const steps = [...model.steps, step]
-  return { ...model, sampleIndex, steps, stepStart: 0, stepEnd: steps.length }
-}
-
 function frameObuFor(bytes: Uint8Array, start: number, end: number) {
   const obus = walkAv1Obus(bytes, start, end)
   const frame = obus.find((obu) => obu.type === AV1_OBU.FRAME)
@@ -138,7 +119,8 @@ export function decodeAv1Sample(
 ): Av1VideoSampleModel {
   const { obus, frame } = frameObuFor(bytes, start, end)
   const seq = sequenceForSample(bytes, start, end, sequence, obus)
-  const decoded = decodeAv1FrameWithState(bytes, frame.payloadStart, frame.payloadEnd, seq, createAv1DecoderState())
+  const initialState = createAv1DecoderState()
+  const decoded = decodeAv1FrameWithState(bytes, frame.payloadStart, frame.payloadEnd, seq, initialState, { captureUi: true })
   if (decoded.frame.header.frameType !== 'key' && decoded.frame.header.frameType !== 'intra-only') {
     throw new Error(
       `AV1 frame type ${decoded.frame.header.frameType} needs the track's reference state; ` +
@@ -150,6 +132,14 @@ export function decodeAv1Sample(
     sampleIndex,
     seq.use128x128Superblock ? 128 : 64,
     seq.color,
+    [],
+    {
+      bytes,
+      decodeState: initialState,
+      payloadStart: frame.payloadStart,
+      payloadEnd: frame.payloadEnd,
+      sequence: seq,
+    },
   )
 }
 
@@ -160,50 +150,183 @@ export function decodeAv1Sample(
  *  decoder's named rejection. `frameOrdinal` selects one coded frame
  *  inside the target temporal unit (show-existing source lookup).
  */
-export function decodeAv1TrackSample(
+type Av1TemporalEvent =
+  | { kind: 'frame'; model: Av1VideoSampleModel; ordinal: number; showFrame: boolean; offset?: number }
+  | {
+      kind: 'show'
+      slot: number
+      obu: { payloadStart: number; payloadEnd: number }
+      origin: { sample: number; frame: number } | null
+      stepIndex?: number
+    }
+
+function findAv1Seed(samples: Av1SampleRef[], targetIndex: number): number {
+  for (let i = targetIndex; i >= 0; i--) {
+    const kind = samples[i]!.frameType
+    if (kind === 'key' || kind === 'intra-only') return i
+  }
+  return -1
+}
+
+/** Assemble one temporal unit's combined timeline and display model
+ *  from its OBU-order events. */
+function buildAv1TemporalModel(
   bytes: Uint8Array,
   samples: Av1SampleRef[],
   sequence: Av1SequenceHeader | null,
   targetIndex: number,
-  frameOrdinal?: number,
+  events: Av1TemporalEvent[],
 ): Av1VideoSampleModel {
-  const target = samples[targetIndex]
-  if (!target) throw new Error(`AV1 sample ${targetIndex} is out of range`)
-  // Find a self-contained seed: a keyframe, or an intra-only frame
-  // (which needs no references of its own).
-  let start = -1
-  for (let i = targetIndex; i >= 0; i--) {
-    const kind = samples[i]!.frameType
-    if (kind === 'key' || kind === 'intra-only') { start = i; break }
+  // The last display event wins; a hidden-only temporal unit still
+  // previews its last coded picture.
+  let display: Av1TemporalEvent | null = null
+  for (const event of events) {
+    if (event.kind === 'show' || event.showFrame) display = event
   }
+  if (!display) {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]!.kind === 'frame') { display = events[i]!; break }
+    }
+  }
+  if (!display) throw new Error('AV1 sample did not decode')
+
+  // A show-existing event displays a reference picture. When that
+  // picture comes from another sample, its own decode steps are part
+  // of this scope too — otherwise the DCT/EC/Motion tabs would have no
+  // data for the picture the user is looking at.
+  let externalSource: Av1VideoSampleModel | null = null
+  if (display.kind === 'show' && display.origin && display.origin.sample !== targetIndex) {
+    externalSource = decodeAv1TrackSample(
+      bytes,
+      samples,
+      sequence,
+      display.origin.sample,
+      display.origin.frame,
+    )
+  }
+
+  const combined: DecodeStep[] = []
+  let externalSourceOffset = 0
+  for (const event of events) {
+    if (event.kind === 'frame') {
+      event.offset = combined.length
+      combined.push(...event.model.steps)
+      continue
+    }
+    if (event === display && externalSource) {
+      externalSourceOffset = combined.length
+      combined.push(...externalSource.steps)
+    }
+    const step: import('../steps').Av1ShowExistingStep = {
+      type: 'av1:show-existing',
+      category: 'av1',
+      bitStart: event.obu.payloadStart * 8,
+      bitEnd: event.obu.payloadEnd * 8,
+      slot: event.slot,
+    }
+    event.stepIndex = combined.length
+    combined.push(step)
+  }
+
+  const members: Av1VideoSampleModel[] = []
+  const memberByOrdinal = new Map<number, Av1VideoSampleModel>()
+  for (const event of events) {
+    if (event.kind !== 'frame') continue
+    const member = {
+      ...offsetAv1SampleModel(event.model, event.offset!, combined),
+      memberOrdinal: event.ordinal,
+    }
+    members.push(member)
+    memberByOrdinal.set(event.ordinal, member)
+  }
+
+  if (display.kind === 'frame') {
+    const base = memberByOrdinal.get(display.ordinal)!
+    return {
+      ...base,
+      steps: combined,
+      stepStart: 0,
+      stepEnd: combined.length,
+      members: members.length > 1 ? members : undefined,
+      sourceStepStart: base.stepStart,
+      sourceStepEnd: base.stepEnd,
+      sampleIndex: targetIndex,
+    }
+  }
+
+  const origin = display.origin
+  if (!origin) {
+    throw new Error(
+      `AV1 show_existing_frame displays reference slot ${display.slot}, ` +
+        'but that slot has not been decoded in this track (named rejection)',
+    )
+  }
+  const showStepIndex = display.stepIndex!
+  if (externalSource) {
+    const source = offsetAv1SampleModel(externalSource, externalSourceOffset, combined)
+    return {
+      ...source,
+      steps: combined,
+      stepStart: 0,
+      stepEnd: combined.length,
+      members: members.length > 1 ? members : undefined,
+      displayStep: showStepIndex,
+      sourceStepStart: externalSourceOffset,
+      sourceStepEnd: externalSourceOffset + externalSource.steps.length,
+      displaySourceSample: origin.sample,
+      displaySourceFrame: origin.frame,
+      sampleIndex: targetIndex,
+    }
+  }
+  const same = memberByOrdinal.get(origin.frame)
+  if (!same) {
+    throw new Error(
+      `AV1 show_existing_frame displays slot ${display.slot} from this temporal unit, ` +
+        'but its coded frame was not found (named rejection)',
+    )
+  }
+  return {
+    ...same,
+    steps: combined,
+    stepStart: 0,
+    stepEnd: combined.length,
+    members: members.length > 1 ? members : undefined,
+    displayStep: showStepIndex,
+    sourceStepStart: same.stepStart,
+    sourceStepEnd: same.stepEnd,
+    displaySourceSample: origin.sample,
+    displaySourceFrame: origin.frame,
+    sampleIndex: targetIndex,
+  }
+}
+
+/** One state walk over a range of temporal units. The generator form
+ *  lets the sync sample open and the async playback range share the
+ *  exact same decode path. */
+function* av1RangeModels(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  startIndex: number,
+  endIndex: number,
+): Generator<{ sampleIndex: number; model: Av1VideoSampleModel }> {
+  if (startIndex < 0 || endIndex < startIndex || endIndex >= samples.length) return
+  const start = findAv1Seed(samples, startIndex)
   if (start < 0) {
     throw new Error('AV1 sample has no preceding keyframe or intra-only seed in the track (named rejection)')
   }
   let state = createAv1DecoderState()
-  // Reference slot -> the sample and the coded frame within that
-  // sample that produced the picture currently in the slot.
-  // show_existing_frame displays a slot, and the only honest way to
-  // rebuild its full interactive model is to re-decode that exact
-  // coded frame (a temporal unit may contain several).
   const refOrigins: ({ sample: number; frame: number } | null)[] = Array(8).fill(null)
   let trackSequence = sequence
-  let model: Av1VideoSampleModel | null = null
-  let targetCodedModel: Av1VideoSampleModel | null = null
-  let targetDisplaySeen = false
-  for (let i = start; i <= targetIndex; i++) {
+  for (let i = start; i <= endIndex; i++) {
     const sample = samples[i]!
+    const collect = i >= startIndex
+    const events: Av1TemporalEvent[] = []
     const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
     let decodedInSample = 0
     let frameOrdinalInSample = 0
     let sawShowExisting = false
     let sawUnsupportedPictureObu = false
-    let lastDisplayWasShow = false
-    let showSlot: number | null = null
-    let showObu: { payloadStart: number; payloadEnd: number } | null = null
-    // Models for frames coded earlier in the target sample, keyed by
-    // the reference slots they refreshed. A show-existing OBU later in
-    // the same temporal unit may display one of them.
-    const targetSlotModels: (Av1VideoSampleModel | null)[] = Array(8).fill(null)
     for (const obu of obus) {
       if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
         const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
@@ -214,15 +337,8 @@ export function decodeAv1TrackSample(
         const slot = showExistingSlotForObu(bytes, obu)
         if (slot !== null) {
           sawShowExisting = true
-          if (i === targetIndex) {
-            lastDisplayWasShow = true
-            targetDisplaySeen = true
-            showSlot = slot
-            showObu = obu
-          }
+          if (collect) events.push({ kind: 'show', slot, obu, origin: refOrigins[slot] ?? null })
         } else {
-          // A separate frame header means the picture uses a separate
-          // tile-group OBU, which this decoder does not walk yet.
           sawUnsupportedPictureObu = true
         }
         continue
@@ -239,90 +355,172 @@ export function decodeAv1TrackSample(
       if (!trackSequence) {
         throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
       }
+      const referenceSources = refOrigins.slice()
+      const decodeState = state
       const decoded = decodeAv1FrameWithState(
         bytes,
         obu.payloadStart,
         obu.payloadEnd,
         trackSequence,
         state,
+        { captureUi: collect },
       )
       state = decoded.state
       const thisFrameOrdinal = frameOrdinalInSample++
       decodedInSample++
+      if (collect) {
+        events.push({
+          kind: 'frame',
+          model: buildAv1VideoSampleModel(
+            decoded.frame,
+            i,
+            trackSequence.use128x128Superblock ? 128 : 64,
+            trackSequence.color,
+            referenceSources,
+            {
+              bytes,
+              decodeState,
+              payloadStart: obu.payloadStart,
+              payloadEnd: obu.payloadEnd,
+              sequence: trackSequence,
+            },
+          ),
+          ordinal: thisFrameOrdinal,
+          showFrame: decoded.frame.header.showFrame,
+        })
+      }
       for (let slot = 0; slot < 8; slot++) {
         if ((decoded.frame.header.refreshFrameFlags >> slot) & 1) {
           refOrigins[slot] = { sample: i, frame: thisFrameOrdinal }
         }
       }
-      if (i === targetIndex) {
-        const frameModel = buildAv1VideoSampleModel(
-          decoded.frame,
-          targetIndex,
-          trackSequence.use128x128Superblock ? 128 : 64,
-          trackSequence.color,
-        )
-        // With a requested ordinal, keep only that coded frame's model
-        // and ignore later display events in the source sample.
-        if (frameOrdinal !== undefined) {
-          if (frameOrdinal === thisFrameOrdinal) model = frameModel
-        } else {
-          targetCodedModel = frameModel
-          // Only a shown coded picture is a display event. A later
-          // hidden frame in the same temporal unit must not replace an
-          // earlier show_frame/show_existing display.
-          if (decoded.frame.header.showFrame) {
-            model = frameModel
-            lastDisplayWasShow = false
-            targetDisplaySeen = true
-          }
-        }
-        for (let slot = 0; slot < 8; slot++) {
-          if ((decoded.frame.header.refreshFrameFlags >> slot) & 1) targetSlotModels[slot] = frameModel
-        }
-      }
     }
-    if (
-      i === targetIndex &&
-      frameOrdinal === undefined &&
-      lastDisplayWasShow &&
-      showSlot !== null
-    ) {
-      const origin = refOrigins[showSlot]
-      if (origin === null || origin === undefined) {
-        throw new Error(
-          `AV1 show_existing_frame displays reference slot ${showSlot}, ` +
-            'but that slot has not been decoded in this track (named rejection)',
-        )
-      }
-      if (origin.sample === targetIndex) {
-        const sameSample = targetSlotModels[showSlot]
-        if (!sameSample) {
-          throw new Error(
-            `AV1 show_existing_frame displays slot ${showSlot} from this temporal unit, ` +
-              'but its coded frame was not found (named rejection)',
-          )
-        }
-        model = withShowExistingStep(sameSample, showSlot, showObu!, targetIndex)
-      } else {
-        const displayed = decodeAv1TrackSample(
-          bytes, samples, sequence, origin.sample, origin.frame,
-        )
-        model = withShowExistingStep(displayed, showSlot, showObu!, targetIndex)
-      }
-    }
-    if (decodedInSample === 0 && !sawShowExisting && (i === targetIndex || sawUnsupportedPictureObu)) {
+    if (decodedInSample === 0 && !sawShowExisting && (collect || sawUnsupportedPictureObu)) {
       throw new Error(
         `AV1 sample ${i} has no decodable OBU_FRAME or show_existing display event ` +
           '(separate tile-group OBUs are not implemented yet)',
       )
     }
-    if (i === targetIndex && frameOrdinal === undefined && !targetDisplaySeen) {
-      // A hidden-only temporal unit still has coded pictures to inspect;
-      // show the last one as a decode preview, but never let it replace a
-      // real display event.
-      model = targetCodedModel
+    if (collect) {
+      yield { sampleIndex: i, model: buildAv1TemporalModel(bytes, samples, sequence, i, events) }
     }
   }
-  if (!model) throw new Error('AV1 sample did not decode')
-  return model
+}
+
+/** Decode a range of temporal units in one state walk. */
+export function decodeAv1TrackRange(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  startIndex: number,
+  endIndex: number,
+  onSample?: (sampleIndex: number, model: Av1VideoSampleModel) => void,
+): Map<number, Av1VideoSampleModel> {
+  const out = new Map<number, Av1VideoSampleModel>()
+  for (const { sampleIndex, model } of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
+    out.set(sampleIndex, model)
+    onSample?.(sampleIndex, model)
+  }
+  return out
+}
+
+/** Async playback form: yields to the UI between samples so progress
+ *  and cancellation stay live. */
+export async function decodeAv1TrackRangeAsync(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  startIndex: number,
+  endIndex: number,
+  onSample: (sampleIndex: number, model: Av1VideoSampleModel) => void,
+  isCancelled?: () => boolean,
+): Promise<Map<number, Av1VideoSampleModel>> {
+  const out = new Map<number, Av1VideoSampleModel>()
+  for (const { sampleIndex, model } of av1RangeModels(bytes, samples, sequence, startIndex, endIndex)) {
+    if (isCancelled?.()) return out
+    out.set(sampleIndex, model)
+    onSample(sampleIndex, model)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  return out
+}
+
+export function decodeAv1TrackSample(
+  bytes: Uint8Array,
+  samples: Av1SampleRef[],
+  sequence: Av1SequenceHeader | null,
+  targetIndex: number,
+  frameOrdinal?: number,
+): Av1VideoSampleModel {
+  const target = samples[targetIndex]
+  if (!target) throw new Error(`AV1 sample ${targetIndex} is out of range`)
+  if (frameOrdinal === undefined) {
+    const decoded = decodeAv1TrackRange(bytes, samples, sequence, targetIndex, targetIndex)
+    const model = decoded.get(targetIndex)
+    if (!model) throw new Error('AV1 sample did not decode')
+    return model
+  }
+
+  // A show-existing source lookup wants exactly one coded frame of the
+  // source sample, not the source temporal unit's last display event.
+  const start = findAv1Seed(samples, targetIndex)
+  if (start < 0) {
+    throw new Error('AV1 sample has no preceding keyframe or intra-only seed in the track (named rejection)')
+  }
+  let state = createAv1DecoderState()
+  const refOrigins: ({ sample: number; frame: number } | null)[] = Array(8).fill(null)
+  let trackSequence = sequence
+  for (let i = start; i <= targetIndex; i++) {
+    const sample = samples[i]!
+    const obus = walkAv1Obus(bytes, sample.byteStart, sample.byteStart + sample.size)
+    let ordinalInSample = 0
+    for (const obu of obus) {
+      if (obu.type === AV1_OBU.SEQUENCE_HEADER) {
+        const parsed = findAv1SequenceHeader(bytes, obu.headerStart, obu.payloadEnd)
+        if (parsed) trackSequence = parsed.header
+        continue
+      }
+      if (obu.type !== AV1_OBU.FRAME) continue
+      if (!trackSequence) {
+        throw new Error('AV1 sample has no sequence header (config OBUs and sample OBUs both lack one)')
+      }
+      const wanted = i === targetIndex && ordinalInSample === frameOrdinal
+      const referenceSources = wanted ? refOrigins.slice() : []
+      const decodeState = state
+      const decoded = decodeAv1FrameWithState(
+        bytes,
+        obu.payloadStart,
+        obu.payloadEnd,
+        trackSequence,
+        state,
+        { captureUi: wanted },
+      )
+      state = decoded.state
+      if (wanted) {
+        return buildAv1VideoSampleModel(
+          decoded.frame,
+          targetIndex,
+          trackSequence.use128x128Superblock ? 128 : 64,
+          trackSequence.color,
+          referenceSources,
+          {
+            bytes,
+            decodeState,
+            payloadStart: obu.payloadStart,
+            payloadEnd: obu.payloadEnd,
+            sequence: trackSequence,
+          },
+        )
+      }
+      ordinalInSample++
+      for (let slot = 0; slot < 8; slot++) {
+        if ((decoded.frame.header.refreshFrameFlags >> slot) & 1) {
+          refOrigins[slot] = { sample: i, frame: ordinalInSample - 1 }
+        }
+      }
+    }
+  }
+  throw new Error(
+    `AV1 sample ${targetIndex} has no coded frame ordinal ${frameOrdinal} (named rejection)`,
+  )
 }

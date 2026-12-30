@@ -191,10 +191,13 @@ export function stepDescription(step: DecodeStep): string {
         return `${plane} TU ${step.tuIndex}: end of block — scan positions ${step.position} onward are zero`
       }
       if (step.kind === 'zero') {
-        return `${plane} TU ${step.tuIndex}: run of ${step.value} zero coefficient${step.value === 1 ? '' : 's'} (scan ${step.position}–${step.position + step.value - 1})`
+        return `${plane} TU ${step.tuIndex}: zero coefficient at scan position ${step.position}`
       }
       const dequant = step.dequant ?? 1
-      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant} = ${step.value * dequant}`
+      const shift = step.dequantShift ?? 0
+      const magnitude = (Math.abs(step.value) * dequant) >> shift
+      const value = step.value < 0 ? -magnitude : magnitude
+      return `${plane} TU ${step.tuIndex}, scan ${step.position}: token ${step.value} × dequant ${dequant}${shift ? ` >> ${shift}` : ''} = ${value}`
     }
     case 'av1:tile':
       return step.description ?? `AV1 tile (${step.tileRow},${step.tileCol}) MI rows ${step.miRowStart}–${step.miRowEnd}, columns ${step.miColStart}–${step.miColEnd}`

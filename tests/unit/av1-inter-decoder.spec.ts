@@ -142,6 +142,7 @@ describe('AV1 inter decoder', () => {
     const displayed = decodeAv1TrackSample(show, withShow, track.av1Sequence!, 1)
     expect(frameHash(displayed)).toBe(frameHash(key))
     expect(displayed.sampleIndex).toBe(1)
+    expect(displayed.displayStep).toBe(displayed.steps.length - 1)
     const showStep = displayed.steps[displayed.steps.length - 1]!
     expect(showStep.type).toBe('av1:show-existing')
     expect(stepDescription(showStep)).toContain('reference slot')
@@ -176,9 +177,15 @@ describe('AV1 inter decoder', () => {
         showExistingIndex: slot,
       },
     ]
+    const temporal = decodeAv1TrackSample(combined, multi, track.av1Sequence!, 0)
+    expect(temporal.members?.length).toBe(2)
+    expect(temporal.members![0]!.stepStart).toBe(0)
+    expect(temporal.members![1]!.stepStart).toBeGreaterThan(0)
+    expect(temporal.steps.length).toBe(temporal.members![1]!.stepEnd)
     const displayed = decodeAv1TrackSample(combined, multi, track.av1Sequence!, 1)
     expect(frameHash(displayed)).toBe(frameHash(key))
     expect(frameHash(displayed)).not.toBe(frameHash(second))
+    expect(displayed.displayStep).toBe(displayed.steps.length - 1)
     const showStep = displayed.steps[displayed.steps.length - 1]!
     expect(showStep.type).toBe('av1:show-existing')
     expect(stepDescription(showStep)).toContain('reference slot')

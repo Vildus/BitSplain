@@ -6,7 +6,20 @@ import { ensureCorpus, runScript } from '../helpers/corpus'
 
 const corpus = ensureCorpus('av1-corpus', () => runScript('make-av1-corpus.py'))
 
-test.describe('AV1 decode preview', () => {
+async function goToFirstInterBlock(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(() => {
+    const app = document.querySelector('#app') as HTMLElement & {
+      __vue_app__: { config: { globalProperties: { $pinia: any } } }
+    }
+    const pinia = app.__vue_app__.config.globalProperties.$pinia
+    const timeline = pinia._s.get('timeline')
+    const steps = timeline.steps
+    const at = steps.findIndex((s: any) => s?.type === 'av1:block' && s.isInter)
+    if (at >= 0) timeline.goTo(at)
+  })
+}
+
+test.describe('AV1 video UI', () => {
   test('WebM: track/sample scope, image views, codes, EC and breadcrumb', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-keyframe.webm'))
@@ -20,20 +33,22 @@ test.describe('AV1 decode preview', () => {
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
     await expect(page.getByTestId('av1-image-canvas')).toBeVisible()
-    await expect(page.getByTestId('av1-caption')).toContainText('reconstructed')
+    await expect(page.getByTestId('av1-caption')).toContainText('decoded picture')
 
     // Single-image template: right-aligned switcher, raw plane views.
     await expect(page.getByTestId('av1-view-switcher')).toHaveClass(/ml-auto/)
     await page.getByTestId('av1-view-y').click()
     await expect(page.getByTestId('av1-caption')).toContainText('luma')
 
-    // Blocks & Codes and the arithmetic-symbol view are real panels.
-    await page.getByTestId('tab-blocks').click()
-    await expect(page.getByTestId('av1-codes-panel')).toBeVisible()
-    await page.getByTestId('av1-code-row-1').click()
+    // Macroblocks, DCT and the arithmetic-symbol view are real panels.
+    await page.getByTestId('tab-modes').click()
+    await expect(page.getByTestId('av1-modes-panel')).toBeVisible()
+    await page.getByTestId('av1-modes-view-ymode').click()
+    await page.getByTestId('tab-av1dct').click()
+    await expect(page.getByTestId('av1-dct-panel')).toBeVisible()
     await page.getByTestId('tab-ec').click()
     await expect(page.getByTestId('av1-ec-panel')).toBeVisible()
-    await page.locator('[data-testid^="av1-ec-symbol-"]').first().click()
+    await page.locator('[data-testid^="av1-ec-value-"]').first().click()
     await expect(page.getByTestId('av1-ec-field')).toBeVisible()
 
     // The global breadcrumb pops the sample back to the container.
@@ -50,8 +65,26 @@ test.describe('AV1 decode preview', () => {
     await page.getByTestId('mkv-sample-1').click()
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
-    await expect(page.getByTestId('av1-caption')).toContainText('reconstructed')
+    await expect(page.getByTestId('av1-caption')).toContainText('decoded picture')
     await expect(page.getByTestId('mkv-open-error')).toHaveCount(0)
+
+    // Motion: the block map, anatomy, interpolation and landing.
+    await page.getByTestId('tab-motion').click()
+    await expect(page.getByTestId('av1-motion-panel')).toBeVisible()
+    await goToFirstInterBlock(page)
+    await expect(page.getByTestId('av1-motion-anatomy')).toBeVisible()
+    await expect(page.getByTestId('av1-motion-interpolation')).toBeVisible()
+    await expect(page.getByTestId('av1-motion-landing')).toBeVisible()
+
+    // Playback: a manual window decodes in one state walk and shows
+    // thumbnails that open the real sample decode.
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('av1-playback-panel')).toBeVisible()
+    await page.getByTestId('av1-play-range-length').fill('2')
+    await page.getByTestId('av1-play-decode').click()
+    await expect(page.getByTestId('av1-play-thumbs')).toBeVisible({ timeout: 30000 })
+    await page.locator('[data-testid^="av1-play-thumb-"]').first().click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
   })
 
   test('MP4: an av01 keyframe opens the same Image tab', async ({ page }) => {
@@ -62,5 +95,11 @@ test.describe('AV1 decode preview', () => {
     await page.getByTestId('mp4-sample-0').click()
     await page.getByTestId('tab-image').click()
     await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+
+    await page.getByTestId('tab-playback').click()
+    await expect(page.getByTestId('av1-playback-panel')).toBeVisible()
+    await page.getByTestId('av1-play-range-length').fill('2')
+    await page.getByTestId('av1-play-decode').click()
+    await expect(page.getByTestId('av1-play-thumbs')).toBeVisible({ timeout: 30000 })
   })
 })

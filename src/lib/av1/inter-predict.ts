@@ -257,3 +257,178 @@ export function predictInterPlane(
     }
   }
 }
+
+export interface Av1InterpTap {
+  x: number
+  y: number
+  value: number
+  weight: number
+}
+
+export interface Av1InterpRow {
+  taps: Av1InterpTap[]
+  weighted: number
+  value: number
+}
+
+export interface Av1InterpTrace {
+  refFrame: number
+  filterX: number
+  filterY: number
+  phaseX: number
+  phaseY: number
+  /** Integer anchor of the selected sample in the reference. */
+  anchorX: number
+  anchorY: number
+  kind: 'copy' | 'horizontal' | 'vertical' | '2d'
+  /** 1D support (horizontal/vertical). */
+  taps: Av1InterpTap[]
+  /** 2D: the eight horizontal rows and their vertical combination. */
+  rows: Av1InterpRow[]
+  verticalTaps: { rowIndex: number; value: number; weight: number }[]
+  result: number
+}
+
+/** Derive one luma prediction sample exactly as predictInterPlane does
+ *  for its containing block. The block dimensions matter: libaom clamps
+ *  the MV against the whole block's extent, so a 1×1 trace must use the
+ *  same clamp before picking the sample's filter support. */
+export function traceAv1InterSample(args: {
+  ref: Uint8Array
+  refWidth: number
+  refHeight: number
+  refFrame: number
+  dstX: number
+  dstY: number
+  blockWidth: number
+  blockHeight: number
+  sampleX: number
+  sampleY: number
+  mv: Mv
+  ssX: number
+  ssY: number
+  interpFilter: number
+  interpFilterY: number
+}): Av1InterpTrace {
+  const {
+    ref, refWidth, refHeight, refFrame, dstX, dstY, blockWidth, blockHeight,
+    sampleX, sampleY, mv, ssX, ssY, interpFilter, interpFilterY,
+  } = args
+  const mvPlane = {
+    row: mv.row * (1 << (1 - ssY)),
+    col: mv.col * (1 << (1 - ssX)),
+  }
+  const spelLeft = (AOM_INTERP_EXTEND + blockWidth) << SUBPEL_BITS
+  const spelRight = spelLeft - (1 << SUBPEL_BITS)
+  const spelTop = (AOM_INTERP_EXTEND + blockHeight) << SUBPEL_BITS
+  const spelBottom = spelTop - (1 << SUBPEL_BITS)
+  const left = -dstX * 16 - spelLeft
+  const right = (refWidth - dstX - blockWidth) * 16 + spelRight
+  const top = -dstY * 16 - spelTop
+  const bottom = (refHeight - dstY - blockHeight) * 16 + spelBottom
+  const mvX = Math.max(left, Math.min(right, mvPlane.col))
+  const mvY = Math.max(top, Math.min(bottom, mvPlane.row))
+  const posX = ((dstX + sampleX) << SUBPEL_BITS) + mvX
+  const posY = ((dstY + sampleY) << SUBPEL_BITS) + mvY
+  const refX = posX >> SUBPEL_BITS
+  const refY = posY >> SUBPEL_BITS
+  const subX = posX & SUBPEL_MASK
+  const subY = posY & SUBPEL_MASK
+  const filterX = filterFor(interpFilter, blockWidth)[subX]!
+  const filterY = filterFor(interpFilterY, blockHeight)[subY]!
+  const sample = (x: number, y: number): number => {
+    const cx = x < 0 ? 0 : x >= refWidth ? refWidth - 1 : x
+    const cy = y < 0 ? 0 : y >= refHeight ? refHeight - 1 : y
+    return ref[cy * refWidth + cx]!
+  }
+  const base = {
+    refFrame,
+    filterX: interpFilter,
+    filterY: interpFilterY,
+    phaseX: subX,
+    phaseY: subY,
+    anchorX: refX,
+    anchorY: refY,
+  }
+  if (subX === 0 && subY === 0) {
+    return {
+      ...base,
+      kind: 'copy',
+      taps: [],
+      rows: [],
+      verticalTaps: [],
+      result: sample(refX, refY),
+    }
+  }
+  if (subY === 0) {
+    const taps: Av1InterpTap[] = []
+    let sum = 0
+    for (let k = 0; k < 8; k++) {
+      const x = refX - 3 + k
+      const value = sample(x, refY)
+      taps.push({ x, y: refY + sampleY, value, weight: filterX[k]! })
+      sum += filterX[k]! * value
+    }
+    const res = roundPow2(sum, ROUND0_BITS)
+    return {
+      ...base,
+      kind: 'horizontal',
+      taps,
+      rows: [],
+      verticalTaps: [],
+      result: clip(roundPow2(res, FILTER_BITS - ROUND0_BITS)),
+    }
+  }
+  if (subX === 0) {
+    const taps: Av1InterpTap[] = []
+    let sum = 0
+    for (let k = 0; k < 8; k++) {
+      const y = refY - 3 + k
+      const value = sample(refX, y)
+      taps.push({ x: refX + sampleX, y, value, weight: filterY[k]! })
+      sum += filterY[k]! * value
+    }
+    return {
+      ...base,
+      kind: 'vertical',
+      taps,
+      rows: [],
+      verticalTaps: [],
+      result: clip(roundPow2(sum, FILTER_BITS)),
+    }
+  }
+  const rows: Av1InterpRow[] = []
+  const im = new Int16Array(8)
+  for (let y = 0; y < 8; y++) {
+    const taps: Av1InterpTap[] = []
+    let sum = 1 << (8 + FILTER_BITS - 1)
+    for (let k = 0; k < 8; k++) {
+      const x = refX - 3 + k
+      const value = sample(x, refY - 3 + y)
+      taps.push({ x, y: refY + sampleY - 3 + y, value, weight: filterX[k]! })
+      sum += filterX[k]! * value
+    }
+    const value = roundPow2(sum, ROUND0_BITS)
+    im[y] = value
+    rows.push({ taps, weighted: sum, value })
+  }
+  const verticalTaps: { rowIndex: number; value: number; weight: number }[] = []
+  let sum = 1 << (8 + 2 * FILTER_BITS - ROUND0_BITS)
+  for (let k = 0; k < 8; k++) {
+    verticalTaps.push({ rowIndex: k, value: im[k]!, weight: filterY[k]! })
+    sum += filterY[k]! * im[k]!
+  }
+  const offsetBits = 8 + 2 * FILTER_BITS - ROUND0_BITS
+  const result = clip(
+    roundPow2(sum, ROUND1_BITS) -
+      ((1 << (offsetBits - ROUND1_BITS)) + (1 << (offsetBits - ROUND1_BITS - 1))),
+  )
+  return {
+    ...base,
+    kind: '2d',
+    taps: [],
+    rows,
+    verticalTaps,
+    result,
+  }
+}

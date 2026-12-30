@@ -1,35 +1,117 @@
 <script setup lang="ts">
-/** AV1 Image tab (keyframes, inter and post-filter tools): the final
- *  reconstructed picture by default, with raw Y/Cb/Cr plane views, a
- *  progressive superblock-row reveal, honest raw-sample hover and
- *  pixel-click jumps to the block's own mode step. */
-import { computed, ref } from 'vue'
+/** AV1 Image tab (the VP9 layout): the decoded picture by default,
+ *  the AV1 post-filter pipeline, reference-slot views, temporal-unit
+ *  member selection, block-map overlays and motion vectors. Raw
+ *  samples are always the ones the current view actually shows. */
+import { computed, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
+import Av1MemberChips from '@/components/panels/Av1MemberChips.vue'
+import { av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
+import {
+  AV1_INTER_MODE_NAMES,
+  AV1_INTRA_MODE_NAMES,
+  AV1_REF_FRAME_NAMES,
+  AV1_TX_SIZE_NAMES,
+  AV1_TX_TYPE_NAMES,
+  AV1_UV_MODE_NAMES,
+  av1BlockColor,
+  av1Css,
+  av1Legend,
+  type Av1ColorMode,
+} from '@/lib/av1/ui-constants'
+import { resolveAv1PanelFrame, type Av1VideoSampleModel } from '@/lib/av1/model'
+import type { Av1BlockInfo } from '@/lib/av1/frame-decoder'
+import { gainToSlider, lumaDelta, residualAutoGain, sliderToGain, tintFor } from '@/lib/residual-view'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
-import { av1DisplayPixels } from '@/lib/av1/display'
-import type { Av1BlockInfo } from '@/lib/av1/frame-decoder'
 
 const fileStore = useFileStore()
 const timeline = useTimelineStore()
 
-const frame = computed(() => fileStore.activeAv1SampleModel)
-type View = 'final' | 'y' | 'cb' | 'cr'
-const view = ref<View>('final')
-const hovered = ref<{ x: number; y: number } | null>(null)
+const sample = computed(() => fileStore.activeAv1SampleModel)
+const resolved = computed(() => {
+  const s = sample.value
+  return s ? resolveAv1PanelFrame(s, timeline.current, fileStore.av1MemberPin) : null
+})
+const frame = computed(() => resolved.value?.model ?? null)
+const frameCursor = computed(() => resolved.value?.cursor ?? timeline.current)
 
+type View = 'final' | 'deblocked' | 'cdef' | 'reconstruction' | 'prediction' | 'residual' | 'y' | 'cb' | 'cr'
+const view = ref<View>('final')
 const VIEW_LABELS: Record<View, string> = {
   final: 'final',
+  deblocked: 'deblocked',
+  cdef: 'CDEF',
+  reconstruction: 'reconstruction',
+  prediction: 'prediction',
+  residual: 'residual',
   y: 'Y',
   cb: 'Cb',
   cr: 'Cr',
 }
 const VIEW_TITLES: Record<View, string> = {
-  final: 'The reconstructed AV1 picture, converted from YUV for display (the raw planes are in the Y/Cb/Cr views)',
-  y: 'The raw luma plane at full resolution',
-  cb: 'The raw Cb chroma plane — real half-resolution samples, nearest-upsampled for display',
-  cr: 'The raw Cr chroma plane — real half-resolution samples, nearest-upsampled for display',
+  final: 'The decoded picture after deblocking, CDEF and loop restoration — what the decoder outputs',
+  deblocked: 'The picture after the deblocking loop filter, before CDEF and loop restoration',
+  cdef: 'The picture after CDEF, before loop restoration',
+  reconstruction: 'Prediction + inverse-transform residual, before any loop filter',
+  prediction: 'What the blocks predict with zero residual — intra neighbours or motion-compensated references',
+  residual: 'The luma prediction error (amber + / sky −), or the raw delta bytes',
+  y: 'The luma reconstruction plane at full resolution',
+  cb: 'The Cb reconstruction plane — real half-resolution samples, nearest-upsampled for display',
+  cr: 'The Cr reconstruction plane — real half-resolution samples, nearest-upsampled for display',
+}
+const VIEWS: View[] = ['final', 'deblocked', 'cdef', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
+
+const refView = computed(() => fileStore.av1RefView)
+const refChips = computed(() => {
+  const f = frame.value
+  if (!f) return []
+  const out: { type: number; name: string; slot: number; sourceSample?: number }[] = []
+  for (let type = 1; type <= 7; type++) {
+    const slot = f.header.refFrameIdx[type - 1]
+    if (slot === undefined) continue
+    const ref = f.references?.find((r) => r.slot === slot)
+    if (!ref) continue
+    out.push({
+      type,
+      name: AV1_REF_FRAME_NAMES[type]!,
+      slot,
+      sourceSample: ref.sourceSample,
+    })
+  }
+  return out
+})
+const trackHasInter = computed(() => {
+  const track = fileStore.activeAv1VideoTrack?.track
+  return track?.samples.some((s) => s.av1FrameType === 'inter' || s.av1FrameType === 'switch') ?? false
+})
+const reference = computed(() => {
+  const f = frame.value
+  const type = refView.value
+  if (!f || type === null) return null
+  const slot = f.header.refFrameIdx[type - 1]
+  if (slot === undefined) return null
+  return f.references?.find((r) => r.slot === slot) ?? null
+})
+const referenceLabel = computed(() => {
+  const type = refView.value
+  const ref = reference.value
+  if (type === null || !ref) return ''
+  return `${AV1_REF_FRAME_NAMES[type]} reference · slot ${ref.slot}${ref.sourceSample !== undefined ? ` · sample ${ref.sourceSample + 1}` : ''}`
+})
+
+// A reference pin belongs to the frame it was pinned on. Switching to a
+// member that does not use that reference type releases it (a pin on a
+// picture this frame never reads would be a lie).
+watch([frame, refView], () => {
+  if (refView.value !== null && !reference.value) fileStore.clearAv1RefView()
+})
+
+async function openSample(index: number): Promise<void> {
+  timeline.pause()
+  const ok = await fileStore.openAv1SampleAt(index)
+  if (ok) timeline.goTo(fileStore.activeAv1SampleModel?.stepStart ?? 0)
 }
 
 const displayLabel = computed(() => {
@@ -69,35 +151,154 @@ function planeRgba(plane: Uint8Array, width: number, height: number, half: boole
   return out
 }
 
-const pixels = computed(() => {
+const stageCache = new WeakMap<Av1VideoSampleModel, Map<string, Uint8Array>>()
+function stagePixels(f: Av1VideoSampleModel, v: View): Uint8Array {
+  let cache = stageCache.get(f)
+  if (!cache) {
+    cache = new Map()
+    stageCache.set(f, cache)
+  }
+  const hit = cache.get(v)
+  if (hit) return hit
+  let out: Uint8Array
+  if (v === 'final') out = av1DisplayPixels(f)
+  else if (v === 'y') out = planeRgba(f.ui?.preFilter.y ?? f.y, f.width, f.height, false)
+  else if (v === 'cb') out = planeRgba(f.ui?.preFilter.u ?? f.u, f.width, f.height, true)
+  else if (v === 'cr') out = planeRgba(f.ui?.preFilter.v ?? f.v, f.width, f.height, true)
+  else if (v === 'residual') out = new Uint8Array(f.width * f.height * 4)
+  else {
+    const planes = v === 'deblocked'
+      ? f.ui?.deblocked
+      : v === 'cdef'
+        ? f.ui?.cdef
+        : v === 'reconstruction'
+          ? f.ui?.preFilter
+          : f.ui?.prediction
+    out = planes
+      ? av1PlanesToRgba(planes.y, planes.u, planes.v, f.width, f.height, f.color)
+      : av1DisplayPixels(f)
+  }
+  cache.set(v, out)
+  return out
+}
+
+// ---- Residual view (luma prediction error, VP9's treatment). ----
+const residualCache = new WeakMap<Av1VideoSampleModel, { base: Uint8Array; gain: number }>()
+function residualBase(f: Av1VideoSampleModel): { base: Uint8Array; gain: number } {
+  const cached = residualCache.get(f)
+  if (cached) return cached
+  const base = new Uint8Array(f.width * f.height * 4)
+  const pre = f.ui?.preFilter.y
+  const pred = f.ui?.prediction.y
+  if (pre && pred) {
+    for (let i = 0; i < f.width * f.height; i++) {
+      const d = (pre[i]! - pred[i]!) & 0xff
+      const o = i * 4
+      base[o] = d
+      base[o + 1] = d
+      base[o + 2] = d
+      base[o + 3] = 255
+    }
+  }
+  const gain = residualAutoGain(f.width * f.height, (i) => {
+    const d = base[i * 4]!
+    return lumaDelta(d, d, d)
+  })
+  const result = { base, gain }
+  residualCache.set(f, result)
+  return result
+}
+const gainIsAuto = ref(true)
+const gainSlider = ref(50)
+const residualMode = ref<'error' | 'raw'>('error')
+const residualGainAuto = computed(() => {
   const f = frame.value
-  if (!f) return new Uint8Array(0)
-  if (view.value === 'final') return av1DisplayPixels(f)
-  if (view.value === 'y') return planeRgba(f.y, f.width, f.height, false)
-  return planeRgba(view.value === 'cb' ? f.u : f.v, f.width, f.height, true)
+  return f ? residualBase(f).gain : 1
+})
+const residualGain = computed(() => (gainIsAuto.value ? residualGainAuto.value : sliderToGain(gainSlider.value)))
+watch(residualGainAuto, (auto) => {
+  if (gainIsAuto.value) gainSlider.value = gainToSlider(auto)
+}, { immediate: true })
+function useAutoGain(): void {
+  gainIsAuto.value = true
+  gainSlider.value = gainToSlider(residualGainAuto.value)
+}
+
+function hold(_f: Av1VideoSampleModel, pixels: Uint8Array): Uint8Array {
+  return pixels
+}
+
+const referencePixels = computed<Uint8Array | null>(() => {
+  const f = frame.value
+  const ref = reference.value
+  if (!f || !ref) return null
+  return av1PlanesToRgba(ref.y, ref.u, ref.v, ref.width, ref.height, f.color)
 })
 
-/** One scanline per pixel row; the row steps reveal the picture as the
- *  superblock rows complete (the AV1 decoder emits one row step per SB
- *  row, in raster order). */
+const canvasPixels = computed<Uint8Array>(() => {
+  const f = frame.value
+  if (!f) return new Uint8Array(0)
+  if (referencePixels.value) return hold(f, referencePixels.value)
+  if (view.value !== 'residual') return hold(f, stagePixels(f, view.value))
+  const { base } = residualBase(f)
+  if (residualMode.value === 'raw') {
+    const out = new Uint8Array(base.length)
+    out.set(base)
+    return hold(f, out)
+  }
+  const out = new Uint8Array(base.length)
+  const gain = residualGain.value
+  for (let i = 0; i < out.length; i += 4) {
+    const d = base[i]!
+    const [r, g, b] = tintFor(lumaDelta(d, d, d), gain)
+    out[i] = r
+    out[i + 1] = g
+    out[i + 2] = b
+    out[i + 3] = 255
+  }
+  return hold(f, out)
+})
+
+// ---- Row reveal from the real av1:row steps (absolute indices in the
+//      temporal unit's combined timeline). ----
 const scanlines = computed(() => {
   const f = frame.value
   if (!f) return []
+  if (f.displayStep !== undefined && frameCursor.value >= f.displayStep) {
+    return Array.from({ length: f.height }, (_, rowIndex) => ({
+      pass: 0,
+      rowIndex,
+      filteredStart: rowIndex * f.width * 4 - 1,
+      filteredEnd: (rowIndex + 1) * f.width * 4,
+      stepIndex: f.displayStep!,
+      filterType: 0,
+    }))
+  }
   const rows: { pass: number; rowIndex: number; filteredStart: number; filteredEnd: number; stepIndex: number; filterType: number }[] = []
-  for (let i = 0; i < f.steps.length; i++) {
+  const rowStart = f.sourceStepStart ?? f.stepStart
+  const rowEnd = f.sourceStepEnd ?? f.stepEnd
+  for (let i = rowStart; i < rowEnd && i < f.steps.length; i++) {
     const step = f.steps[i]!
     if (step.type !== 'av1:row') continue
     const sb = step.sbSize ?? f.sbSize
     const start = step.miRow * 4
     const end = Math.min(f.height, start + sb)
     for (let y = start; y < end; y++) {
-      rows.push({ pass: 0, rowIndex: y, filteredStart: 0, filteredEnd: 0, stepIndex: i, filterType: 0 })
+      rows.push({
+        pass: 0,
+        rowIndex: y,
+        filteredStart: y * f.width * 4 - 1,
+        filteredEnd: (y + 1) * f.width * 4,
+        stepIndex: i,
+        filterType: 0,
+      })
     }
   }
   return rows
 })
 const completedCount = computed(() => {
-  const cur = timeline.current
+  if (refView.value) return frame.value?.height ?? 0
+  const cur = frameCursor.value
   let n = 0
   for (const row of scanlines.value) {
     if (row.stepIndex <= cur) n++
@@ -106,20 +307,113 @@ const completedCount = computed(() => {
   return n
 })
 
-const MODE_NAMES = [
-  'DC', 'vertical', 'horizontal', 'D45', 'D135', 'D113', 'D157', 'D203', 'D67',
-  'smooth', 'smooth-v', 'smooth-h', 'paeth',
-]
-const UV_MODE_NAMES = [...MODE_NAMES, 'CfL']
-const TX_NAMES = [
-  '4×4', '8×8', '16×16', '32×32', '64×64', '4×8', '8×4', '8×16', '16×8',
-  '16×32', '32×16', '32×64', '64×32', '4×16', '16×4', '8×32', '32×8',
-  '16×64', '64×16',
-]
+// ---- Overlay map: block tints (modes/references) and vector arrows.
+//      All elements use the slider's literal alpha; strokes are vector
+//      with constant screen width, never baked hairlines. ----
+type Overlay = 'off' | Av1ColorMode | 'vectors'
+const overlay = ref<Overlay>('off')
+const overlayPct = ref(50)
+const overlayStrength = computed(() => (Math.round(overlayPct.value / 5) * 5) / 100)
+const overlayInactive = computed(() => view.value === 'residual' || refView.value !== null)
+const overlayLabels: Record<Exclude<Overlay, 'off'>, string> = {
+  partition: 'block sizes',
+  ymode: 'luma modes',
+  uvmode: 'chroma modes',
+  skip: 'skip bit',
+  tx: 'transform sizes',
+  txtype: 'transform types',
+  ref: 'references',
+  motion: 'motion modes',
+  compound: 'compound / inter-intra',
+  vectors: 'motion vectors',
+}
+const overlayLegend = computed(() => {
+  if (overlay.value === 'off') return []
+  if (overlay.value === 'vectors') {
+    return [
+      ...Object.entries(AV1_REF_FRAME_NAMES).slice(1).map(([id, label]) => ({
+        label,
+        color: av1BlockColor({ refFrame: Number(id), isInter: true } as Av1BlockInfo, 'ref'),
+      })),
+      { label: 'intra', color: av1BlockColor({ isInter: false } as Av1BlockInfo, 'ref') },
+    ]
+  }
+  return av1Legend(overlay.value)
+})
 
-/** A 4×4-MI lookup grid, built once per frame. Hover must be O(1):
- *  scanning every leaf block per mouse move is six figures of work on
- *  a 1080p keyframe. */
+function paintOverlay(ctx: CanvasRenderingContext2D, vp: { zoom: number }): void {
+  const f = frame.value
+  if (!f || overlay.value === 'off') return
+  const zoom = vp.zoom || 1
+  const cur = frameCursor.value
+  const strength = overlayStrength.value
+  ctx.save()
+  for (const block of f.blocks) {
+    if (block.stepIndex > cur) continue
+    ctx.globalAlpha = strength
+    ctx.fillStyle = av1Css(
+      overlay.value === 'vectors'
+        ? av1BlockColor(block, 'ref')
+        : av1BlockColor(block, overlay.value),
+    )
+    ctx.fillRect(block.x, block.y, block.width, block.height)
+  }
+  // Block boundaries are vector strokes, never baked hairlines.
+  ctx.globalAlpha = strength
+  ctx.strokeStyle = 'rgb(15, 23, 42)'
+  ctx.lineWidth = 0.5 / zoom
+  ctx.beginPath()
+  for (const block of f.blocks) {
+    if (block.stepIndex > cur) continue
+    ctx.rect(block.x, block.y, block.width, block.height)
+  }
+  ctx.stroke()
+  if (overlay.value === 'vectors') {
+    ctx.lineWidth = 1.25 / zoom
+    const head = 4 / zoom
+    for (const block of f.blocks) {
+      if (!block.isInter || block.stepIndex > cur) continue
+      const color = av1BlockColor(block, 'ref')
+      ctx.globalAlpha = strength
+      ctx.strokeStyle = av1Css(color)
+      ctx.fillStyle = ctx.strokeStyle
+      const x0 = block.x + block.width / 2
+      const y0 = block.y + block.height / 2
+      const draw = (mv: { row: number; col: number }): void => {
+        const x1 = x0 + mv.col / 8
+        const y1 = y0 + mv.row / 8
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        const dx = x1 - x0
+        const dy = y1 - y0
+        const len = Math.hypot(dx, dy)
+        if (len * zoom > head * 2.5) {
+          const ux = (dx / len) * head
+          const uy = (dy / len) * head
+          const px = -uy * 0.45
+          const py = ux * 0.45
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x1 - ux + px, y1 - uy + py)
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x1 - ux - px, y1 - uy - py)
+        }
+        ctx.stroke()
+      }
+      draw(block.mv)
+      if (block.refFrame1 > 0) draw(block.mv1)
+    }
+  }
+  ctx.restore()
+}
+const overlayPainter = computed(() => {
+  void frameCursor.value
+  void overlay.value
+  void overlayStrength.value
+  return (ctx: CanvasRenderingContext2D, vp: { zoom: number }): void => paintOverlay(ctx, vp)
+})
+
+// ---- Hover: the raw samples of the CURRENT view, plus the block. ----
 const blockGrid = computed(() => {
   const f = frame.value
   if (!f) return null
@@ -128,17 +422,14 @@ const blockGrid = computed(() => {
   const cells = new Int32Array(cols * rows).fill(-1)
   for (let i = 0; i < f.blocks.length; i++) {
     const b = f.blocks[i]!
-    const x0 = Math.max(0, b.miCol)
-    const y0 = Math.max(0, b.miRow)
-    const x1 = Math.min(cols, b.miCol + Math.ceil(b.width / 4))
-    const y1 = Math.min(rows, b.miRow + Math.ceil(b.height / 4))
-    for (let my = y0; my < y1; my++) {
-      for (let mx = x0; mx < x1; mx++) cells[my * cols + mx] = i
+    for (let my = b.miRow; my < Math.min(rows, b.miRow + b.heightMi); my++) {
+      for (let mx = b.miCol; mx < Math.min(cols, b.miCol + b.widthMi); mx++) {
+        cells[my * cols + mx] = i
+      }
     }
   }
   return { cells, cols, rows }
 })
-
 function blockAt(x: number, y: number): Av1BlockInfo | null {
   const f = frame.value
   const grid = blockGrid.value
@@ -147,22 +438,57 @@ function blockAt(x: number, y: number): Av1BlockInfo | null {
   const my = y >> 2
   if (mx < 0 || my < 0 || mx >= grid.cols || my >= grid.rows) return null
   const index = grid.cells[my * grid.cols + mx]!
-  return index >= 0 ? f.blocks[index]! : null
+  const block = index >= 0 ? f.blocks[index]! : null
+  return block && block.stepIndex <= frameCursor.value ? block : null
 }
-
+const hovered = ref<{ x: number; y: number } | null>(null)
 const hover = computed(() => {
   const f = frame.value
   const h = hovered.value
   if (!f || !h || h.x < 0 || h.y < 0 || h.x >= f.width || h.y >= f.height) return null
-  const cw = (f.width + 1) >> 1
-  const y = f.y[h.y * f.width + h.x]!
-  const cb = f.u[(h.y >> 1) * cw + (h.x >> 1)]!
-  const cr = f.v[(h.y >> 1) * cw + (h.x >> 1)]!
+  const ref = reference.value
+  const withDims = (planes: { y: Uint8Array; u: Uint8Array; v: Uint8Array } | undefined) =>
+    planes ? { ...planes, width: f.width, height: f.height } : null
+  const source = ref
+    ? { y: ref.y, u: ref.u, v: ref.v, width: ref.width, height: ref.height }
+    : view.value === 'deblocked'
+      ? withDims(f.ui?.deblocked)
+      : view.value === 'cdef'
+        ? withDims(f.ui?.cdef)
+        : view.value === 'reconstruction' || view.value === 'y' || view.value === 'cb' || view.value === 'cr' || view.value === 'residual'
+          ? withDims(f.ui?.preFilter)
+          : view.value === 'prediction'
+            ? withDims(f.ui?.prediction)
+            : { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
+  const src = source ?? { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
+  const cw = (src.width + 1) >> 1
+  const sx = Math.min(h.x, src.width - 1)
+  const sy = Math.min(h.y, src.height - 1)
+  const yv = src.y[sy * src.width + sx]!
+  const cb = src.u[(sy >> 1) * cw + (sx >> 1)]!
+  const cr = src.v[(sy >> 1) * cw + (sx >> 1)]!
   const block = blockAt(h.x, h.y)
-  return { x: h.x, y: h.y, yv: y, cb, cr, block }
+  const mode = block
+    ? block.isInter
+      ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
+      : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma · UV ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode}`
+    : ''
+  return {
+    x: h.x,
+    y: h.y,
+    yv,
+    cb,
+    cr,
+    block,
+    text: block
+      ? `block (${block.miRow},${block.miCol}) ${block.width}×${block.height} · ${mode} · tx ${AV1_TX_SIZE_NAMES[block.txSize] ?? block.txSize} ${AV1_TX_TYPE_NAMES[block.txType ?? 0] ?? block.txType} · ${block.skip ? 'skip (no residual)' : 'coded'}`
+      : '',
+  }
 })
 
 function onImageClick({ x, y }: { x: number; y: number }): void {
+  const f = frame.value
+  if (!f || refView.value !== null) return
   const block = blockAt(x, y)
   if (!block) return
   timeline.pause()
@@ -173,10 +499,97 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
 <template>
   <div data-testid="av1-image-panel" class="flex h-full min-h-0 flex-col gap-2 p-4">
     <template v-if="frame">
+      <!-- Reference-role row (the VP9 layout): the frame, then the
+           reference types this frame actually uses. -->
+      <div v-if="trackHasInter" class="flex flex-wrap items-center gap-1" data-testid="av1-ref-chips">
+        <span class="mr-1 shrink-0 text-[10px] uppercase tracking-wider text-slate-600">reference</span>
+        <button
+          type="button"
+          class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="refView === null ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          data-testid="av1-ref-frame"
+          title="Show the open coded frame itself"
+          @click="fileStore.clearAv1RefView()"
+        >frame</button>
+        <button
+          v-for="chip in refChips"
+          :key="chip.type"
+          type="button"
+          class="rounded-full border px-2 py-0.5 font-mono text-[11px] transition-colors"
+          :class="refView === chip.type ? 'border-sky-400 bg-sky-600 text-white' : 'border-slate-700 text-slate-400 hover:bg-slate-800'"
+          :data-testid="`av1-ref-${chip.type}`"
+          :title="`${chip.name} reference — slot ${chip.slot}${chip.sourceSample !== undefined ? ` (sample ${chip.sourceSample + 1})` : ''}; click to pin, ▸ opens its sample`"
+          @click="fileStore.pinAv1Ref(chip.type)"
+        >
+          {{ chip.name }} · slot {{ chip.slot }}{{ chip.sourceSample !== undefined ? ` · s${chip.sourceSample + 1}` : '' }}
+          <span
+            v-if="chip.sourceSample !== undefined"
+            class="ml-1 cursor-pointer underline"
+            @click.stop="openSample(chip.sourceSample!)"
+          >▸</span>
+        </button>
+        <span v-if="refChips.length === 0" class="text-[10px] text-slate-600" data-testid="av1-ref-none">
+          this frame is intra-coded — it references nothing
+        </span>
+      </div>
+
+      <Av1MemberChips
+        :sample="sample"
+        :pin="fileStore.av1MemberPin"
+        @update:pin="fileStore.av1MemberPin = $event"
+      />
+
+      <!-- One right-aligned toolbar group: conditional residual controls
+           grow LEFT of the stable view chips. -->
       <div class="flex items-center gap-2">
-        <div class="ml-auto flex flex-wrap items-center justify-end gap-1" data-testid="av1-view-switcher">
+        <div
+          class="ml-auto flex flex-wrap items-center justify-end gap-1"
+          data-testid="av1-view-switcher"
+          :class="refView !== null ? 'pointer-events-none opacity-30' : ''"
+          :title="refView !== null ? 'a reference picture is a finished frame — the open frame\'s pipeline stages do not apply' : undefined"
+        >
+          <template v-if="view === 'residual' && refView === null">
+            <template v-if="residualMode === 'error'">
+              <input
+                v-model.number="gainSlider"
+                type="range"
+                min="0"
+                max="100"
+                class="w-20"
+                data-testid="av1-residual-gain"
+                title="Amplify the error tint"
+                @input="gainIsAuto = false"
+              />
+              <button
+                type="button"
+                class="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="gainIsAuto ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="av1-residual-auto"
+                title="Auto-gain: the image's 99th-percentile error maps to full intensity"
+                @click="useAutoGain"
+              >auto ×{{ residualGainAuto.toFixed(1) }}</button>
+            </template>
+            <div class="flex items-center overflow-hidden rounded border border-slate-700" data-testid="av1-residual-mode">
+              <button
+                type="button"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'error' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="av1-residual-error"
+                title="The luma delta, amber +/sky −, amplified"
+                @click="residualMode = 'error'"
+              >error</button>
+              <button
+                type="button"
+                class="px-1.5 py-0.5 text-[10px] transition-colors"
+                :class="residualMode === 'raw' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:bg-slate-800'"
+                data-testid="av1-residual-raw"
+                title="The raw delta bytes (small +δ ≈ black, small −δ ≈ saturated)"
+                @click="residualMode = 'raw'"
+              >raw</button>
+            </div>
+          </template>
           <button
-            v-for="v in (['final', 'y', 'cb', 'cr'] as const)"
+            v-for="v in VIEWS"
             :key="v"
             type="button"
             class="rounded border px-2 py-0.5 text-[11px] transition-colors"
@@ -188,21 +601,69 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
         </div>
       </div>
 
-      <div class="flex min-h-0 flex-1" data-testid="av1-image-canvas">
-        <PixelCanvas
-          :pixels="pixels"
-          :info="info"
-          :scanlines="scanlines"
-          :completed-count="completedCount"
-          :byte-range="null"
-          hint="scroll = zoom · drag = pan · click a pixel to open its block"
-          @pixel-click="onImageClick"
-          @hover="hovered = $event"
-        />
+      <div class="flex min-h-0 flex-1 gap-3" data-testid="av1-image-canvas">
+        <div class="flex min-w-0 flex-1 flex-col">
+          <PixelCanvas
+            :pixels="canvasPixels"
+            :info="info"
+            :scanlines="scanlines"
+            :completed-count="completedCount"
+            :byte-range="null"
+            :overlay-paint="!overlayInactive && overlay !== 'off' ? overlayPainter : null"
+            hint="scroll = zoom · drag = pan · click a pixel to open its block"
+            @pixel-click="onImageClick"
+            @hover="hovered = $event"
+          />
+        </div>
+
+        <div
+          class="flex w-36 shrink-0 flex-col gap-2 transition-opacity"
+          :class="overlayInactive ? 'pointer-events-none opacity-30' : ''"
+          :title="overlayInactive ? 'the residual stream or a reference picture has no macroblock map over it' : undefined"
+          data-testid="av1-overlay-panel"
+        >
+          <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
+          <div class="flex flex-col gap-1">
+            <button
+              v-for="o in (['off', 'partition', 'ymode', 'uvmode', 'skip', 'tx', 'txtype', 'ref', 'motion', 'compound', 'vectors'] as const)"
+              :key="o"
+              type="button"
+              class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
+              :class="overlay === o ? 'border-sky-500 bg-sky-950/40 text-sky-200' : 'border-slate-800 text-slate-400 hover:bg-slate-800'"
+              :data-testid="`av1-overlay-${o}`"
+              @click="overlay = o"
+            >{{ o === 'off' ? 'off' : overlayLabels[o] }}</button>
+          </div>
+          <div class="min-h-[4.5rem] text-[9px] text-slate-500" data-testid="av1-overlay-legend">
+            <template v-if="overlay !== 'off'">
+              <p class="mb-1 uppercase tracking-wider">{{ overlay === 'vectors' ? 'reference tint' : overlayLabels[overlay] }}</p>
+              <div class="flex flex-wrap gap-x-2 gap-y-1">
+                <span v-for="entry in overlayLegend" :key="entry.label" class="flex items-center gap-1">
+                  <span class="size-2.5 rounded-[1px] border border-black/30" :style="{ backgroundColor: av1Css(entry.color) }" />
+                  {{ entry.label }}
+                </span>
+              </div>
+            </template>
+          </div>
+          <label class="flex flex-col gap-1 text-[9px] text-slate-500" title="Overlay opacity">
+            opacity {{ overlayPct }}%
+            <input
+              v-model.number="overlayPct"
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              class="accent-sky-500"
+              data-testid="av1-overlay-opacity"
+              :disabled="overlay === 'off'"
+            />
+          </label>
+        </div>
       </div>
 
-      <p class="text-[11px] text-slate-500" data-testid="av1-caption">
-        {{ view === 'final' ? `reconstructed YUV picture · display conversion: ${displayLabel}` : VIEW_TITLES[view] }}
+      <p class="min-h-[1rem] text-[11px] text-slate-500" data-testid="av1-caption">
+        <template v-if="refView !== null">{{ referenceLabel }} — a silently decoded reference picture (no pipeline stages)</template>
+        <template v-else>{{ VIEW_TITLES[view] }}{{ view === 'final' ? ` · display conversion: ${displayLabel}` : '' }}</template>
       </p>
 
       <div
@@ -214,15 +675,9 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
           <span class="ml-3">Y <span class="font-mono text-slate-200">{{ hover.yv }}</span></span>
           <span class="ml-2">Cb <span class="font-mono text-slate-200">{{ hover.cb }}</span></span>
           <span class="ml-2">Cr <span class="font-mono text-slate-200">{{ hover.cr }}</span></span>
-          <span class="ml-2 text-slate-600">raw samples from the {{ view === 'final' ? 'reconstructed' : view.toUpperCase() }} view</span>
+          <span class="ml-2 text-slate-600">raw samples from the {{ refView !== null ? 'reference' : view }} view</span>
           <template v-if="hover.block">
-            <span class="ml-3 text-slate-500">
-              block {{ hover.block.width }}×{{ hover.block.height }} at MI ({{ hover.block.miRow }}, {{ hover.block.miCol }}) ·
-              {{ MODE_NAMES[hover.block.mode] ?? `mode ${hover.block.mode}` }} ·
-              UV {{ UV_MODE_NAMES[hover.block.uvMode] ?? hover.block.uvMode }} ·
-              tx {{ TX_NAMES[hover.block.txSize] ?? hover.block.txSize }}
-              {{ hover.block.skip ? '· skip (no residual)' : '' }}
-            </span>
+            <span class="ml-3 text-slate-500">{{ hover.text }}</span>
           </template>
         </template>
         <span v-else class="text-slate-600">hover the picture for its raw Y/Cb/Cr samples and block mode</span>

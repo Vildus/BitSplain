@@ -186,13 +186,31 @@ splices the timeline scope.
 - **Image tab:** final/deblocked picture by default, with pre-filter,
   prediction, residual and plane views. Reference-role chips pin a reference
   picture without leaving the step scope; the ▸ segment opens that sample's
-  own decode.
+  own decode. AV1 adds its own post-filter stages (deblocked, CDEF,
+  reconstruction, prediction, residual), seven reference types and
+  temporal-unit member chips.
+- **Macroblocks / DCT tabs:** AV1 uses the VP9 treatment with its own 4×4-MI
+  geometry: partition/mode/skip/transform/reference maps, quant cards,
+  token-driven transform-unit coefficient grids in natural scan order, and
+  the selected TU's prediction → residual → reconstruction → deblocked →
+  CDEF → final pipeline.
+- **EC tab:** AV1 is a multi-symbol arithmetic view, not a bool decoder.
+  The value table lists the block/partition/TU's arithmetic symbols; the
+  selected symbol shows its full CDF row, cumulative interval, code
+  position, range/dif/cnt state, renormalization bytes and probability
+  adaptation. Full CDF rows are re-derived on demand for the selected
+  scope and cached, never stored in the hot step log.
 - **Motion tab:** macroblock partitions, motion vectors, reference landing
-  and the interpolation derivation. Pins are explicit and release when the
-  subject moves.
+  and the interpolation derivation. AV1 shows all seven reference types,
+  compound pairs, sample cells and the exact 8-tap interpolation trace;
+  warp/OBMC/inter-intra blocks keep their parameter/source views with an
+  honest derivation note. Pins are explicit and release when the subject
+  moves.
 - **Playback tab:** a chosen display-order window, real per-frame durations,
   and a thumbnail grid. Clicking a thumbnail opens that frame's real step
-  decode in the Image tab.
+  decode in the Image tab. AV1 decodes the window in one state walk, treats
+  hidden pictures as dependencies, and turns only real display events into
+  thumbnails.
 - **Vectors overlay:** arrows, outlines and tints are vector paints over the
   picture, not baked pixels, and every element draws at the opacity slider's
   literal value (50% is 50% alpha, 100% is full cover).

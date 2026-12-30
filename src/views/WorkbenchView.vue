@@ -76,7 +76,10 @@ const Vp9ModesPanel = lazyPanel(() => import('@/components/panels/Vp9ModesPanel.
 const Vp9DctPanel = lazyPanel(() => import('@/components/panels/Vp9DctPanel.vue'))
 const Vp9MotionPanel = lazyPanel(() => import('@/components/panels/Vp9MotionPanel.vue'))
 const Vp9PlaybackPanel = lazyPanel(() => import('@/components/panels/Vp9PlaybackPanel.vue'))
-const Av1CodesPanel = lazyPanel(() => import('@/components/panels/Av1CodesPanel.vue'))
+const Av1ModesPanel = lazyPanel(() => import('@/components/panels/Av1ModesPanel.vue'))
+const Av1DctPanel = lazyPanel(() => import('@/components/panels/Av1DctPanel.vue'))
+const Av1MotionPanel = lazyPanel(() => import('@/components/panels/Av1MotionPanel.vue'))
+const Av1PlaybackPanel = lazyPanel(() => import('@/components/panels/Av1PlaybackPanel.vue'))
 
 const router = useRouter()
 const fileStore = useFileStore()
@@ -103,6 +106,7 @@ const panels = {
   modes: Vp8ModesPanel,
   vp8dct: Vp8DctPanel,
   vp9dct: Vp9DctPanel,
+  av1dct: Av1DctPanel,
   avcdct: AvcDctPanel,
   contexts: BrotliPanel,  spectrum: Mp3SpectrumPanel,
   reservoir: Mp3ReservoirPanel,
@@ -129,10 +133,18 @@ const activePanel = computed(() => {
     (fileStore.activeVideoKind === 'vp8' || !fileStore.avcTrackPresent)
   )
     return Vp8PlaybackPanel
+  if (
+    effectiveTab.value === 'playback' &&
+    fileStore.av1TrackPresent &&
+    (fileStore.activeVideoKind === 'av1' ||
+      (!fileStore.avcTrackPresent && !fileStore.vp8TrackPresent && !fileStore.vp9TrackPresent))
+  )
+    return Av1PlaybackPanel
   if (effectiveTab.value === 'playback') return AvcPlaybackPanel
-  if (effectiveTab.value === 'blocks' && fileStore.av1SampleOk) return Av1CodesPanel
+  if (effectiveTab.value === 'modes' && fileStore.av1SampleOk) return Av1ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.vp9SampleOk) return Vp9ModesPanel
   if (effectiveTab.value === 'modes' && fileStore.avcSampleOk) return AvcModesPanel
+  if (effectiveTab.value === 'motion' && fileStore.av1SampleInter) return Av1MotionPanel
   if (effectiveTab.value === 'motion' && fileStore.vp9SampleOk) return Vp9MotionPanel
   if (effectiveTab.value === 'motion' && fileStore.vp8SampleOk) return Vp8MotionPanel
   if (effectiveTab.value === 'motion') return AvcMotionPanel
@@ -160,14 +172,15 @@ const visibleTabs = computed(() =>
       (tab.id !== 'files' || fileStore.isZip || fileStore.is7z) &&
       (tab.id !== 'literals' || scopeKind.value === 'zstd') &&
       (tab.id !== 'image' || fileStore.isPng || fileStore.isGif || fileStore.isJpeg || fileStore.isWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk) &&
-      (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent || fileStore.vp9TrackPresent) &&
+      (tab.id !== 'playback' || fileStore.avcTrackPresent || fileStore.vp8TrackPresent || fileStore.vp9TrackPresent || fileStore.av1TrackPresent) &&
       (tab.id !== 'model' || scopeKind.value === 'lzma' || scopeKind.value === 'xz' || fileStore.is7z) &&
       (tab.id !== 'blocks' ||
-        (scopeKind.value !== 'lzma' &&
+        (!fileStore.av1SampleOk &&
+          scopeKind.value !== 'lzma' &&
           // An mkv scope hides the generic blocks view — EXCEPT while
           // an AVC sample is open: the AVC codes tab (the CAVLC/CABAC
           // detail with the inline EC view) lives there.
-          !(scopeKind.value === 'mkv' && !fileStore.avcSampleOk && !fileStore.av1SampleOk) &&
+          !(scopeKind.value === 'mkv' && !fileStore.avcSampleOk) &&
           !fileStore.isJpeg &&
           !fileStore.isLz4 &&
           !(fileStore.isLossyWebp && !fileStore.isLossyWebpWithAlpha))) &&
@@ -202,11 +215,12 @@ const visibleTabs = computed(() =>
       (tab.id !== 'mtf' || scopeKind.value === 'bzip2') &&
       (tab.id !== 'lzw' || fileStore.isGif) &&
       (tab.id !== 'dct' || fileStore.isJpeg) &&
-      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk) &&
+      (tab.id !== 'modes' || fileStore.isLossyWebp || fileStore.avcSampleOk || fileStore.vp8SampleOk || fileStore.vp9SampleOk || fileStore.av1SampleOk) &&
       (tab.id !== 'vp8dct' || fileStore.isLossyWebp || fileStore.vp8SampleOk) &&
       (tab.id !== 'vp9dct' || fileStore.vp9SampleOk) &&
+      (tab.id !== 'av1dct' || fileStore.av1SampleOk) &&
       (tab.id !== 'avcdct' || fileStore.avcSampleOk) &&
-      (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter || fileStore.vp9SampleInter) &&
+      (tab.id !== 'motion' || fileStore.avcSampleInter || fileStore.vp8SampleInter || fileStore.vp9SampleInter || fileStore.av1SampleInter) &&
       (tab.id !== 'contexts' || fileStore.isBrotli || fileStore.avcSampleCabac),
   ),
 )

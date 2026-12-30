@@ -239,6 +239,41 @@ export function makeAv1FrameCdf(baseQIdx: number): Av1FrameCdf {
   }
 }
 
+/** Thrown to stop a syntax-only EC replay once the requested symbol
+ *  range has been traced. Not an error condition. */
+export class Av1TraceComplete extends Error {
+  constructor() {
+    super('AV1 trace complete')
+    this.name = 'Av1TraceComplete'
+  }
+}
+
+export interface Av1SymbolTrace {
+  field: number
+  value: number
+  context: number
+  nsyms: number
+  /** Full ICDF row before/after the adaptive update (replay only). */
+  cdfBefore: Uint16Array
+  cdfAfter: Uint16Array
+  /** Selected symbol probability in Q15, before/after adaptation. */
+  probBefore: number
+  probAfter: number
+  rangeBefore: number
+  rangeAfter: number
+  difBefore: number
+  difAfter: number
+  cntBefore: number
+  cntAfter: number
+  /** Selected sub-interval in pre-normalization range units. */
+  intervalLow: number
+  intervalHigh: number
+  renormBytes: number
+  bitStart: number
+  bitEnd: number
+  cost: number
+}
+
 export interface Av1SymbolSink {
   steps: DecodeStep[]
   decoder: Av1ArithmeticDecoder
@@ -247,6 +282,11 @@ export interface Av1SymbolSink {
   tileIndex: number
   blockIndex: number
   disableCdfUpdate: boolean
+  /** Replay-only full-symbol trace (the EC tab's CDF rows). */
+  trace?: (record: Av1SymbolTrace) => void
+  traceBlockIndex?: number
+  traceStepStart?: number
+  traceStepEnd?: number
 }
 
 /** Read one arithmetic-coded symbol and leave one honest step. The
@@ -262,23 +302,31 @@ export function av1ReadSymbol(
 ): number {
   const beforeTell = sink.decoder.tell()
   const beforeFrac = sink.decoder.tellFrac()
-  const dbgBefore = sink.decoder as unknown as { rng: number; dif: number; cnt: number }
-  const stateBefore = [dbgBefore.rng, dbgBefore.dif, dbgBefore.cnt]
+  const rangeBefore = sink.decoder.range
+  const difBefore = sink.decoder.offset
+  const cntBefore = sink.decoder.count
+  const bytesBefore = sink.decoder.bytesRead
+  const stepIndex = sink.steps.length
+  const tracing = sink.trace !== undefined &&
+    (sink.traceBlockIndex === undefined || sink.traceBlockIndex === sink.blockIndex) &&
+    (sink.traceStepStart === undefined || stepIndex >= sink.traceStepStart) &&
+    (sink.traceStepEnd === undefined || stepIndex < sink.traceStepEnd)
+  const cdfBefore = tracing ? new Uint16Array(cdf) : null
   const count = cdf[nsyms] ?? 0
   const value = sink.decoder.decodeCdf(cdf, nsyms)
-  const dbgAfter = sink.decoder as unknown as { rng: number; dif: number; cnt: number }
-  const stateAfter = [dbgAfter.rng, dbgAfter.dif, dbgAfter.cnt]
+  const interval = sink.decoder.symbolInterval
   const selected = av1SymbolProbability(cdf, value)
   const fieldId = av1SymbolFieldId(field)
   const afterTell = sink.decoder.tell()
   const cost = (sink.decoder.tellFrac() - beforeFrac) / 8
   const startBit = sink.tileStartByte * 8 + Math.max(0, Math.floor(beforeTell))
   const endBit = Math.max(startBit + 1, sink.tileStartByte * 8 + Math.ceil(afterTell))
+  const bitEnd = Math.min(endBit, sink.tileEndByte * 8)
   const step = {
     type: 'av1:symbol',
     category: 'av1',
     bitStart: startBit,
-    bitEnd: Math.min(endBit, sink.tileEndByte * 8),
+    bitEnd,
     field: fieldId,
     value,
     context,
@@ -288,10 +336,36 @@ export function av1ReadSymbol(
     tileIndex: sink.tileIndex,
     blockIndex: sink.blockIndex,
     cost,
-    dbg: { before: stateBefore, after: stateAfter },
   } as unknown as DecodeStep
   sink.steps.push(step)
   if (!sink.disableCdfUpdate) av1UpdateCdf(cdf, value, nsyms)
+  if (tracing && cdfBefore) {
+    sink.trace!({
+      field: fieldId,
+      value,
+      context,
+      nsyms,
+      cdfBefore,
+      cdfAfter: new Uint16Array(cdf),
+      probBefore: selected,
+      probAfter: av1SymbolProbability(cdf, value),
+      rangeBefore,
+      rangeAfter: sink.decoder.range,
+      difBefore,
+      difAfter: sink.decoder.offset,
+      cntBefore,
+      cntAfter: sink.decoder.count,
+      intervalLow: interval.low,
+      intervalHigh: interval.high,
+      renormBytes: sink.decoder.bytesRead - bytesBefore,
+      bitStart: startBit,
+      bitEnd,
+      cost,
+    })
+    if (sink.traceStepEnd !== undefined && stepIndex + 1 >= sink.traceStepEnd) {
+      throw new Av1TraceComplete()
+    }
+  }
   return value
 }
 
