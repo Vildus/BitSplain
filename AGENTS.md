@@ -559,7 +559,9 @@ and `av1:symbol` steps carry a stable index into the core
 `AV1_SYMBOL_FIELDS` table (never per-sample numeric field ids, and
 never a decoder-chunk import from the step inspector).
 The Image tab is the VP9 layout with AV1 pipeline stages (final,
-debanked, CDEF, reconstruction, prediction, residual, Y/Cb/Cr),
+CDEF, deblocked, reconstruction, prediction, residual, Y/Cb/Cr), with
+the buttons reading right-to-left in pipeline order (reconstruction →
+deblocked → CDEF → final, final leftmost),
 reference-type chips in the shared AV1 reference tint (slot + source
 sample, ▸ opens the source decode), temporal member chips, the
 macroblock-map column (mode/
@@ -568,7 +570,7 @@ literal opacity), residual error/raw auto-gain, raw-sample hover and
 pixel-click jumps. Macroblocks paints the 4×4-MI partition/mode map;
 DCT shows per-block quant cards, token-driven TU coefficient grids in
 natural scan order and the prediction → residual → reconstruction →
-debanked → CDEF → final pipeline; EC is the two-subtimeline arithmetic
+deblocked → CDEF → final pipeline; EC is the two-subtimeline arithmetic
 view with full CDF rows re-derived on demand by a syntax-only replay
 that skips prediction/post-filters and stops at the scope's end
 (`av1/ec-replay.ts`); Motion has the reference

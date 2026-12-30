@@ -186,8 +186,9 @@ splices the timeline scope.
 - **Image tab:** final/deblocked picture by default, with pre-filter,
   prediction, residual and plane views. Reference-role chips pin a reference
   picture without leaving the step scope; the ▸ segment opens that sample's
-  own decode. AV1 adds its own post-filter stages (deblocked, CDEF,
-  reconstruction, prediction, residual), seven reference types and
+  own decode. AV1 adds its own post-filter stages (CDEF, deblocked,
+  reconstruction, prediction, residual; right-to-left reads in pipeline
+  order with final leftmost), seven reference types and
   temporal-unit member chips.
 - **Macroblocks / DCT tabs:** AV1 uses the VP9 treatment with its own 4×4-MI
   geometry: partition/mode/skip/transform/reference maps, quant cards,

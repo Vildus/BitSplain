@@ -26,7 +26,7 @@ model (decoding the sample's reference chain through the target),
 `loadAv1Codec()`/`loadedAv1Codec()` fetch it on demand, MP4 and
 MKV/WebM sidebars select AV1 tracks and open samples, the sample
 replaces the container timeline (the `ScopeTrail` pops it), and the
-full VP9-style video UI is live: Image (final/deblocked/CDEF/
+full VP9-style video UI is live: Image (final/CDEF/deblocked/
 reconstruction/prediction/residual/Y/Cb/Cr, reference chips, temporal
 member chips, macroblock-map overlays and motion vectors), Macroblocks
 (partition/mode/skip/tx/ref maps), DCT (quant cards, TU coefficient

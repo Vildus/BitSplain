@@ -48,6 +48,23 @@ describe('AV1 panels', () => {
     const wrapper = mount(Av1ImagePanel)
     expect(wrapper.find('[data-testid="av1-image-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="av1-view-switcher"]').classes()).toContain('ml-auto')
+    // Right-to-left reads in pipeline order: reconstruction -> deblocked
+    // -> CDEF -> final, so the final output stays leftmost.
+    const viewOrder = wrapper
+      .findAll('[data-testid^="av1-view-"]')
+      .map((button) => button.attributes('data-testid'))
+      .filter((id) => id !== 'av1-view-switcher')
+    expect(viewOrder).toEqual([
+      'av1-view-final',
+      'av1-view-cdef',
+      'av1-view-deblocked',
+      'av1-view-reconstruction',
+      'av1-view-prediction',
+      'av1-view-residual',
+      'av1-view-y',
+      'av1-view-cb',
+      'av1-view-cr',
+    ])
     const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
     expect(canvas.props('pixels')).toBe(av1DisplayPixels(model))
     expect(canvas.props('completedCount')).toBe(0)

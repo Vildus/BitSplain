@@ -63,7 +63,7 @@ const VIEW_TITLES: Record<View, string> = {
   cb: 'The Cb reconstruction plane — real half-resolution samples, nearest-upsampled for display',
   cr: 'The Cr reconstruction plane — real half-resolution samples, nearest-upsampled for display',
 }
-const VIEWS: View[] = ['final', 'deblocked', 'cdef', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
+const VIEWS: View[] = ['final', 'cdef', 'deblocked', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
 
 const refView = computed(() => fileStore.av1RefView)
 const refChips = computed(() => {
