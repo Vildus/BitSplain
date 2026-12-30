@@ -11,7 +11,7 @@ import ZoomableCanvas from '@/components/ZoomableCanvas.vue'
 import { av1PlanesToRgba } from '@/lib/av1/display'
 import type { Av1BlockInfo, Av1ReferenceView } from '@/lib/av1/frame-decoder'
 import { traceAv1InterSample, type Av1InterpTrace } from '@/lib/av1/inter-predict'
-import { resolveAv1PanelFrame } from '@/lib/av1/model'
+import { resolveAv1PanelFrame, type Av1VideoSampleModel } from '@/lib/av1/model'
 import {
   AV1_BLOCK_SIZE_NAMES,
   AV1_COMPOUND_TYPE_NAMES,
@@ -348,6 +348,9 @@ interface Landing {
   slot: number
   sample: number | null
   rects: LandingRect[]
+  /** Intra block copy: the picture is this frame's own reconstruction. */
+  current?: boolean
+  color: [number, number, number]
 }
 function landingFor(refFrame: number): Landing | null {
   const m = model.value
@@ -362,6 +365,7 @@ function landingFor(refFrame: number): Landing | null {
     refName: AV1_REF_FRAME_NAMES[refFrame] ?? `reference ${refFrame}`,
     slot: ref.slot,
     sample: ref.sourceSample ?? null,
+    color: AV1_REF_COLORS[refFrame] ?? [148, 163, 184],
     rects: [{
       x: cell.x + mv.col / 8,
       y: cell.y + mv.row / 8,
@@ -370,9 +374,39 @@ function landingFor(refFrame: number): Landing | null {
     }],
   }
 }
+function currentFrameLanding(): Landing | null {
+  const m = model.value
+  const block = selected.value
+  const cell = selectedCell.value
+  if (!m || !block || !cell || !block.useIntrabc || !m.ui) return null
+  // IBC copies from the current frame's already-reconstructed samples,
+  // i.e. the pre-filter picture, not a reference slot. Scale the coded
+  // rectangle into the displayed (possibly super-resolved) picture.
+  const sx = m.width / m.header.frameWidth
+  const sy = m.height / m.header.frameHeight
+  return {
+    refFrame: 0,
+    refName: 'current frame',
+    slot: -1,
+    sample: null,
+    current: true,
+    color: AV1_INTRABC_COLOR,
+    rects: [{
+      x: (cell.x + block.mv.col / 8) * sx,
+      y: (cell.y + block.mv.row / 8) * sy,
+      w: cell.w * sx,
+      h: cell.h * sy,
+    }],
+  }
+}
 const liveLandings = computed<Landing[]>(() => {
   const block = selected.value
-  if (!block || !block.isInter) return []
+  if (!block) return []
+  if (block.useIntrabc) {
+    const current = currentFrameLanding()
+    return current ? [current] : []
+  }
+  if (!block.isInter) return []
   const out: Landing[] = []
   const first = landingFor(block.refFrame)
   if (first) out.push(first)
@@ -391,12 +425,32 @@ const shownLandings = computed(() => liveLandings.value.length > 0 ? liveLanding
 const landingActive = computed(() => liveLandings.value.length > 0)
 
 const landingCanvasCache = new WeakMap<Av1ReferenceView, HTMLCanvasElement>()
+const currentLandingCanvasCache = new WeakMap<Av1VideoSampleModel, HTMLCanvasElement>()
 function landingCanvasFor(landing: Landing): HTMLCanvasElement | null {
+  const m = model.value
+  if (!m) return null
+  if (landing.current) {
+    const cached = currentLandingCanvasCache.get(m)
+    if (cached) return cached
+    if (!m.ui) return null
+    const rgba = av1PlanesToRgba(
+      m.ui.preFilter.y, m.ui.preFilter.u, m.ui.preFilter.v,
+      m.width, m.height, m.color,
+    )
+    const canvas = document.createElement('canvas')
+    canvas.width = m.width
+    canvas.height = m.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), m.width, m.height), 0, 0)
+    currentLandingCanvasCache.set(m, canvas)
+    return canvas
+  }
   const ref = refForType(landing.refFrame)
   if (!ref) return null
   const cached = landingCanvasCache.get(ref)
   if (cached) return cached
-  const rgba = av1PlanesToRgba(ref.y, ref.u, ref.v, ref.width, ref.height, model.value?.color)
+  const rgba = av1PlanesToRgba(ref.y, ref.u, ref.v, ref.width, ref.height, m.color)
   const canvas = document.createElement('canvas')
   canvas.width = ref.width
   canvas.height = ref.height
@@ -435,6 +489,10 @@ function paintLandingMinimap(ctx: CanvasRenderingContext2D, landing: Landing): v
 function landingNote(landing: Landing): string {
   if (!landingActive.value) {
     return 'this block is intra-coded — it references nothing; the last landing stays, dimmed'
+  }
+  if (landing.current) {
+    const mv = selected.value?.mv ?? { row: 0, col: 0 }
+    return `current frame · DV (${mv.row},${mv.col}) · the rectangle is the block origin + DV/8 in the pre-filter reconstruction`
   }
   return `approximate source: ${landing.refName} · slot ${landing.slot}${landing.sample !== null ? ` · sample ${landing.sample + 1}` : ''} · the rectangle is origin + MV/8`
 }
@@ -730,7 +788,7 @@ function openReference(type: number): void {
                 </div>
                 <p
                   class="mt-1 min-h-[1rem] font-mono text-[10px]"
-                  :style="{ color: av1Css(AV1_REF_COLORS[landing.refFrame] ?? [148, 163, 184]) }"
+                  :style="{ color: av1Css(landing.color) }"
                   :data-testid="i === 0 ? 'av1-motion-landing-caption' : `av1-motion-landing-caption-${i}`"
                 >
                   {{ landingNote(landing) }}
@@ -738,7 +796,7 @@ function openReference(type: number): void {
               </div>
             </div>
             <p v-else class="flex h-[220px] items-center justify-center text-[11px] text-slate-500">
-              {{ selected?.isInter ? 'this reference slot is empty' : 'intra blocks predict from neighbors, not a reference' }}
+              {{ selected?.useIntrabc ? 'current-frame reconstruction unavailable' : selected?.isInter ? 'this reference slot is empty' : 'intra blocks predict from neighbors, not a reference' }}
             </p>
           </section>
           <div v-if="refThumbs.length > 0" class="flex flex-wrap items-start gap-3">

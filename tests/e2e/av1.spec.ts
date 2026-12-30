@@ -135,6 +135,11 @@ test.describe('AV1 video UI', () => {
     await page.getByTestId('tab-motion').click()
     await expect(page.getByTestId('av1-motion-anatomy')).toContainText('intra block copy')
     await expect(page.getByTestId('av1-motion-anatomy')).toContainText('current frame')
+    // IBC has no reference slot: its landing is the current frame.
+    await expect(page.getByTestId('av1-motion-landing')).toBeVisible()
+    await expect(page.getByTestId('av1-motion-landing-caption')).toContainText('current frame')
+    await expect(page.getByTestId('av1-motion-landing-caption')).toContainText('DV')
+    await expect(page.getByTestId('av1-motion-panel')).not.toContainText('this reference slot is empty')
   })
 
   test('WebM: segmentation, super-resolution and film-grain fixtures expose their tools', async ({ page }) => {

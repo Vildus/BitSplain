@@ -216,8 +216,9 @@ splices the timeline scope.
   and the interpolation derivation. AV1 shows all seven reference types,
   compound pairs, sample cells and the exact 8-tap interpolation trace;
   warp/OBMC/inter-intra blocks keep their parameter/source views with an
-  honest derivation note. Pins are explicit and release when the subject
-  moves.
+  honest derivation note. Intra-block-copy blocks have no reference slot,
+  so their landing is the current frame's pre-filter reconstruction with
+  the DV rectangle. Pins are explicit and release when the subject moves.
 - **Playback tab:** a chosen display-order window, real per-frame durations,
   and a thumbnail grid. Clicking a thumbnail opens that frame's real step
   decode in the Image tab. AV1 decodes the window in one state walk, treats

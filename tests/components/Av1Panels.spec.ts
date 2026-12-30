@@ -249,6 +249,12 @@ describe('AV1 panels', () => {
     const motion = mount(Av1MotionPanel)
     expect(motion.find('[data-testid="av1-motion-anatomy"]').text()).toContain('intra block copy')
     expect(motion.find('[data-testid="av1-motion-anatomy"]').text()).toContain('current frame')
+    // IBC has no reference slot: the landing is the current frame's own
+    // pre-filter reconstruction, not "this reference slot is empty".
+    expect(motion.find('[data-testid="av1-motion-landing"]').exists()).toBe(true)
+    expect(motion.find('[data-testid="av1-motion-landing-caption"]').text()).toContain('current frame')
+    expect(motion.find('[data-testid="av1-motion-landing-caption"]').text()).toContain('DV')
+    expect(motion.text()).not.toContain('this reference slot is empty')
   })
 
   it('Playback: decode a small window and render thumbnails', async () => {
