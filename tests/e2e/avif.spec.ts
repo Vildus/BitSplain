@@ -99,11 +99,22 @@ test.describe('AVIF still images', () => {
     await expect(page.getByTestId('avif-metadata')).toContainText('BitSplain AVIF')
   })
 
-  test('alpha and clap fail visibly instead of showing a false picture', async ({ page }) => {
+  test('alpha auxiliary still and sequence composite instead of failing', async ({ page }) => {
     await load(page, join(corpus, 'avif-alpha.avif'))
-    await expect(page.getByTestId('avif-open-error')).toContainText('alpha auxiliary images')
-    await expect(page.getByTestId('avif-image-panel')).toHaveCount(0)
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('straight alpha auxiliary')
 
+    await load(page, join(corpus, 'avif-sequence-alpha.avif'))
+    await page.getByTestId('avif-sequence-track-0').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('straight alpha auxiliary')
+    await page.getByTestId('avif-sequence-sample-1').click()
+    await expect(page.getByTestId('scope-trail-sample-2')).toContainText('frame 2')
+    await expect(page.getByTestId('av1-caption')).toContainText('straight alpha auxiliary')
+  })
+
+  test('clap fails visibly instead of showing a false picture', async ({ page }) => {
     await load(page, join(corpus, 'avif-clap.avif'))
     await expect(page.getByTestId('avif-open-error')).toContainText('clap')
     await expect(page.getByTestId('avif-image-panel')).toHaveCount(0)

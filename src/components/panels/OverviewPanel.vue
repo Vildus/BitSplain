@@ -1770,8 +1770,9 @@ function jumpToBlock(memberIndex: number, blockIndex: number): void {
           The item table says where each coded payload lives, which properties describe it, and
           how derived images reference their inputs. Open the primary item to walk its AV1
           sequence header and frame decode; the item scope replaces the container steps, and the
-          breadcrumb returns here. Alpha auxiliary still images and alpha avis tracks are named
-          rejections rather than silently dropped.
+          breadcrumb returns here. Alpha auxiliary still images and avis tracks decode as
+          monochrome mattes and composite with the color picture; unsupported alpha forms are
+          named rejections.
         </p>
       </section>
     </template>

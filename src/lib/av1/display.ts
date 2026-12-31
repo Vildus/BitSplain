@@ -19,9 +19,23 @@ export function av1PlanesToRgba(
   color?: Pick<
     Av1ColorConfig,
     'matrixCoefficients' | 'colorRange' | 'subsamplingX' | 'subsamplingY'
-  >,
+  > & { monoChrome?: boolean },
 ): Uint8Array {
   const out = new Uint8Array(width * height * 4)
+  // Monochrome (the internal AVIF alpha path) has no chroma samples.
+  // Display the luma plane as grayscale; callers that composite the
+  // alpha auxiliary apply its Y values as the alpha channel.
+  if (color?.monoChrome) {
+    for (let i = 0; i < width * height; i++) {
+      const value = y[i] ?? 0
+      const o = i * 4
+      out[o] = value
+      out[o + 1] = value
+      out[o + 2] = value
+      out[o + 3] = 255
+    }
+    return out
+  }
   const ssX = color?.subsamplingX ?? 1
   const ssY = color?.subsamplingY ?? 1
   const cw = (width + (1 << ssX) - 1) >> ssX
@@ -72,6 +86,35 @@ export function av1PlanesToRgba(
       out[o + 1] = g < 0 ? 0 : g > 255 ? 255 : Math.round(g)
       out[o + 2] = b < 0 ? 0 : b > 255 ? 255 : Math.round(b)
       out[o + 3] = 255
+    }
+  }
+  return out
+}
+
+/** Apply a straight (non-premultiplied) alpha plane to an RGBA buffer.
+ *  When the AVIF color item declares a `prem` reference to its alpha,
+ *  the coded RGB is premultiplied: undo that in RGB space after the
+ *  YUV→RGB conversion. `a === 0` has no recoverable color. */
+export function applyAlphaPlane(
+  rgba: Uint8Array,
+  alpha: Uint8Array,
+  premultiplied = false,
+): Uint8Array {
+  const out = rgba.slice()
+  const count = Math.min(alpha.length, Math.floor(out.length / 4))
+  for (let i = 0; i < count; i++) {
+    const a = alpha[i]!
+    const o = i * 4
+    out[o + 3] = a
+    if (!premultiplied) continue
+    if (a === 0) {
+      out[o] = 0
+      out[o + 1] = 0
+      out[o + 2] = 0
+    } else {
+      out[o] = Math.min(255, Math.round((out[o]! * 255) / a))
+      out[o + 1] = Math.min(255, Math.round((out[o + 1]! * 255) / a))
+      out[o + 2] = Math.min(255, Math.round((out[o + 2]! * 255) / a))
     }
   }
   return out

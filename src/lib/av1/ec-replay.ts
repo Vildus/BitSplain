@@ -42,6 +42,7 @@ export function traceAv1BlockSymbols(
         captureUi: true,
         syntaxOnly: true,
         tileGroups: model.tileGroups,
+        allowMonochrome: model.color.monoChrome,
         traceSymbols: {
           blockIndex,
           fromStep: fromStep - base,

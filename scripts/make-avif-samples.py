@@ -30,8 +30,21 @@ def source(path, width, height):
 
 still_png = os.path.join(out_dir, "avif-still-src.png")
 grid_png = os.path.join(out_dir, "avif-grid-src.png")
+alpha_png = os.path.join(out_dir, "avif-alpha-src.png")
 source(still_png, 130, 90)
 source(grid_png, 130, 90)
+# A straight-alpha gradient for the auxiliary-alpha sample.
+alpha_image = Image.new("RGBA", (130, 90))
+alpha_pixels = alpha_image.load()
+for y in range(90):
+    for x in range(130):
+        alpha_pixels[x, y] = (
+            (x * 2) % 256,
+            (y * 3) % 256,
+            (x + y) % 256,
+            (x * 255) // 129,
+        )
+alpha_image.save(alpha_png)
 
 subprocess.run(
     ["avifenc", "--speed", "10", "-y", "420", "--qcolor", "90", still_png,
@@ -52,6 +65,12 @@ subprocess.run(
 subprocess.run(
     ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", still_png,
      os.path.join(out_dir, "avif-high444.avif")],
+    check=True,
+)
+# Straight alpha: the color item and a monochrome auxiliary alpha item.
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--qalpha", "90",
+     alpha_png, os.path.join(out_dir, "avif-alpha.avif")],
     check=True,
 )
 # An avis image sequence: three frames in a pict track (plus the still

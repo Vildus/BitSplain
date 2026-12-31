@@ -7,7 +7,7 @@ import { computed, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import Av1MemberChips from '@/components/panels/Av1MemberChips.vue'
-import { av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
+import { applyAlphaPlane, av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
 import {
   AV1_INTER_MODE_NAMES,
   AV1_INTRA_MODE_NAMES,
@@ -71,6 +71,39 @@ const VIEW_TITLES: Record<View, string> = {
   cr: 'The Cr reconstruction plane at its real chroma resolution, nearest-upsampled for display',
 }
 const VIEWS: View[] = ['final', 'cdef', 'deblocked', 'reconstruction', 'prediction', 'residual', 'y', 'cb', 'cr']
+const availableViews = computed<View[]>(() =>
+  frame.value?.color.monoChrome ? VIEWS.filter((v) => v !== 'cb' && v !== 'cr') : VIEWS,
+)
+watch(frame, (f) => {
+  if (f?.color.monoChrome && (view.value === 'cb' || view.value === 'cr')) view.value = 'final'
+})
+
+/** The straight alpha plane for the current AVIF picture: the still
+ *  composite's alpha, or the matching avis alpha sample. */
+const alphaPlane = computed<Uint8Array | null>(() => {
+  const f = frame.value
+  if (!f) return null
+  if (fileStore.avifItemOk) {
+    // A grid tile's own decode has no per-tile alpha; the composite
+    // alpha belongs to the whole canvas and must not be pasted onto
+    // the selected tile.
+    if (fileStore.avifGridOk) return null
+    return fileStore.activeAvifComposed?.alpha ?? null
+  }
+  if (fileStore.av1SampleOk) {
+    const alpha = fileStore.activeAv1AlphaSampleModel
+    if (alpha && alpha.width === f.width && alpha.height === f.height) return alpha.y
+  }
+  return null
+})
+const alphaPremultiplied = computed(() => {
+  if (fileStore.avifItemOk) {
+    if (fileStore.avifGridOk) return false
+    return fileStore.activeAvifComposed?.alphaPremultiplied ?? false
+  }
+  if (fileStore.av1SampleOk) return fileStore.activeAv1AlphaPremultiplied
+  return false
+})
 
 const captionTitle = computed(() => {
   const f = frame.value
@@ -86,6 +119,7 @@ const captionTitle = computed(() => {
       ? 'full-resolution chroma'
       : 'half-resolution chroma')
   }
+  if (view.value === 'final' && alphaPlane.value) notes.push('straight alpha auxiliary')
   return notes.length ? `${base} · ${notes.join(' · ')}` : base
 })
 
@@ -159,6 +193,7 @@ async function openSample(index: number): Promise<void> {
 
 const displayLabel = computed(() => {
   const color = frame.value?.color
+  if (color?.monoChrome) return 'monochrome (alpha matte)'
   const matrix = color?.matrixCoefficients === 0
     ? 'RGB identity (G = Y, B = Cb, R = Cr)'
     : color?.matrixCoefficients === 1
@@ -308,7 +343,12 @@ const codedCanvasPixels = computed<Uint8Array>(() => {
   const f = frame.value
   if (!f) return new Uint8Array(0)
   if (referencePixels.value) return hold(f, referencePixels.value)
-  if (view.value !== 'residual') return hold(f, stagePixels(f, view.value))
+  if (view.value !== 'residual') {
+    const base = stagePixels(f, view.value)
+    const alpha = view.value === 'final' ? alphaPlane.value : null
+    if (!alpha) return hold(f, base)
+    return hold(f, applyAlphaPlane(base, alpha, alphaPremultiplied.value))
+  }
   const { base } = residualBase(f)
   if (residualMode.value === 'raw') {
     const out = new Uint8Array(base.length)
@@ -441,6 +481,13 @@ const overlayLabels: Record<Exclude<Overlay, 'off'>, string> = {
   segment: 'segments',
   vectors: 'motion vectors',
 }
+const overlayModes = computed<Exclude<Overlay, 'off'>[]>(() => {
+  const modes: Exclude<Overlay, 'off'>[] = [
+    'partition', 'ymode', 'uvmode', 'skip', 'tx', 'txtype',
+    'ref', 'motion', 'compound', 'segment', 'vectors',
+  ]
+  return frame.value?.color.monoChrome ? modes.filter((m) => m !== 'uvmode') : modes
+})
 const overlayLegend = computed(() => {
   if (overlay.value === 'off') return []
   if (overlay.value === 'vectors') {
@@ -579,14 +626,16 @@ const hover = computed(() => {
             ? withDims(f.ui?.prediction)
             : { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
   const src = source ?? { y: f.y, u: f.u, v: f.v, width: f.width, height: f.height }
-  const ssX = f.color.subsamplingX
-  const ssY = f.color.subsamplingY
+  const mono = f.color.monoChrome
+  const ssX = mono ? 0 : f.color.subsamplingX
+  const ssY = mono ? 0 : f.color.subsamplingY
   const cw = (src.width + (1 << ssX) - 1) >> ssX
   const sx = Math.min(coded.x, src.width - 1)
   const sy = Math.min(coded.y, src.height - 1)
   const yv = src.y[sy * src.width + sx]!
-  const cb = src.u[(sy >> ssY) * cw + (sx >> ssX)]!
-  const cr = src.v[(sy >> ssY) * cw + (sx >> ssX)]!
+  const cb = mono ? 0 : src.u[(sy >> ssY) * cw + (sx >> ssX)]!
+  const cr = mono ? 0 : src.v[(sy >> ssY) * cw + (sx >> ssX)]!
+  const alpha = !mono && alphaPlane.value ? alphaPlane.value[sy * f.width + sx]! : null
   const block = blockAt(coded.x, coded.y)
   const mode = block
     ? block.useIntrabc
@@ -603,6 +652,8 @@ const hover = computed(() => {
     yv,
     cb,
     cr,
+    mono,
+    alpha,
     block,
     text: block
       ? `block (${block.miRow},${block.miCol}) ${block.width}×${block.height} · ${mode} · tx ${AV1_TX_SIZE_NAMES[block.txSize] ?? block.txSize} ${AV1_TX_TYPE_NAMES[block.txType ?? 0] ?? block.txType} · ${block.skip ? 'skip (no residual)' : 'coded'}`
@@ -718,7 +769,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
             </div>
           </template>
           <button
-            v-for="v in VIEWS"
+            v-for="v in availableViews"
             :key="v"
             type="button"
             class="rounded border px-2 py-0.5 text-[11px] transition-colors"
@@ -755,7 +806,7 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
           <p class="text-[10px] uppercase tracking-wider text-slate-500">macroblock map</p>
           <div class="flex flex-col gap-1">
             <button
-              v-for="o in (['off', 'partition', 'ymode', 'uvmode', 'skip', 'tx', 'txtype', 'ref', 'motion', 'compound', 'segment', 'vectors'] as const)"
+              v-for="o in (['off', ...overlayModes] as const)"
               :key="o"
               type="button"
               class="w-full rounded border px-2 py-1 text-left text-[10px] transition-colors"
@@ -802,9 +853,12 @@ function onImageClick({ x, y }: { x: number; y: number }): void {
       >
         <template v-if="hover">
           <span class="font-mono text-slate-300">({{ hover.x }}, {{ hover.y }})</span>
-          <span class="ml-3">Y <span class="font-mono text-slate-200">{{ hover.yv }}</span></span>
-          <span class="ml-2">Cb <span class="font-mono text-slate-200">{{ hover.cb }}</span></span>
-          <span class="ml-2">Cr <span class="font-mono text-slate-200">{{ hover.cr }}</span></span>
+          <span class="ml-3">{{ hover.mono ? 'alpha' : 'Y' }} <span class="font-mono text-slate-200">{{ hover.yv }}</span></span>
+          <template v-if="!hover.mono">
+            <span class="ml-2">Cb <span class="font-mono text-slate-200">{{ hover.cb }}</span></span>
+            <span class="ml-2">Cr <span class="font-mono text-slate-200">{{ hover.cr }}</span></span>
+          </template>
+          <span v-if="hover.alpha !== null" class="ml-2">alpha <span class="font-mono text-slate-200">{{ hover.alpha }}</span></span>
           <span class="ml-2 text-slate-600">raw samples from the {{ refView !== null ? 'reference' : view }} view</span>
           <template v-if="hover.block">
             <span class="ml-3 text-slate-500">{{ hover.text }}</span>

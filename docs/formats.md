@@ -29,7 +29,7 @@ visible with an honest capability chip instead of being guessed at.
 | **JPEG** <!-- registry: jpeg --> | `.jpg` `.jpeg` | Baseline and progressive scans, DQT/DHT markers, MCUs, Huffman decode, IDCT and upsampling | Image, DCT, Blocks & Codes |
 | **GIF** <!-- registry: gif --> | `.gif` | GIF87a/89a, LZW, interlacing, animation, transparency and disposal compositing | Image, LZW, animation player |
 | **WebP** <!-- registry: webp --> | `.webp` | RIFF chunks; VP8L transforms, prefix codes and color cache; lossy VP8; ALPH alpha; animated WebP | Image, Blocks & Codes, macroblock/DCT/EC views, animation player |
-| **AVIF / AVIF sequence** <!-- registry: avif --> | `.avif` | Item-based ISO-BMFF (`pitm`/`iloc`/`iinf`/`iref`/`iprp`), `av1C`/`ispe`/`pixi`/`colr` properties, still `av01` items through the AV1 decoder, cropped grid composition in YUV (4:2:0 and 4:4:4, including odd 4:4:4 tile origins), `irot`/`imir` display transforms, Exif/XMP metadata items, and `avis` pict-track image sequences with frame/playback scopes. Alpha auxiliary images/tracks, clean-aperture and layered/progressive items are named rejections | Item/sequence sidebar, Image (composite + tile decode), Macroblocks, DCT, EC, Playback, Overview metadata |
+| **AVIF / AVIF sequence** <!-- registry: avif --> | `.avif` | Item-based ISO-BMFF (`pitm`/`iloc`/`iinf`/`iref`/`iprp`), `av1C`/`ispe`/`pixi`/`colr` properties, still `av01` items through the AV1 decoder, cropped grid composition in YUV (4:2:0 and 4:4:4, including odd 4:4:4 tile origins), `irot`/`imir` display transforms, Exif/XMP metadata items, `avis` pict-track image sequences with frame/playback scopes, and straight or premultiplied alpha auxiliary images/grids/tracks composited from an internal monochrome AV1 decode. Clean-aperture, per-tile alpha and layered/progressive items are named rejections | Item/sequence sidebar, Image (composite + tile decode), Macroblocks, DCT, EC, Playback, Overview metadata |
 
 ## Audio
 
@@ -101,11 +101,14 @@ object type named. The important boundaries:
   tracks: frames open through the AV1 track walker, the sequence scope
   replaces the container timeline, and the Playback tab decodes a manual
   window with real tick-to-millisecond timing. An `auxv` alpha track is
-  linked to its color track through `tref/auxl` + `auxi` and rejected by
-  name, never silently dropped. Alpha still images, `clap`,
-  layered/progressive (`a1op`/`lsel`), HDR/BT.2020 and high-bit-depth
-  items are named rejections; alpha-bearing files never silently show an
-  opaque color image. ICC profiles are reported but not color-managed.
+  linked to its color track through `tref/auxl` + `auxi` and decoded as a
+  monochrome matte, never silently dropped. Alpha still images, grids
+  and sequence tracks composite through the internal monochrome AV1
+  path; straight and `prem`-referenced premultiplied alpha are supported
+  (unpremultiplied in RGB after YUV conversion). Standalone monochrome,
+  per-tile alpha, `clap`, layered/progressive (`a1op`/`lsel`),
+  HDR/BT.2020 and high-bit-depth items are named rejections; ICC
+  profiles are reported but not color-managed.
 - **AV1:** profile 0 (8-bit 4:2:0) and profile 1 (8-bit 4:4:4). The
   decoder covers the tool set real files use: all intra modes,
   delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration,
@@ -117,8 +120,9 @@ object type named. The important boundaries:
   quantization matrices, lossless/WHT, multi-tile and separate
   tile-group OBUs, super-resolution/scaled references and film grain.
   4:4:4 super-resolution and film grain are named rejections in this
-  increment; profile 2, scalability, monochrome and HDR/high-bit-depth
-  variants stay rejected by name. A
+  increment; profile 2, scalability, standalone monochrome and
+  HDR/high-bit-depth variants stay rejected by name (monochrome is
+  accepted only through AVIF's internal auxiliary-alpha path). A
   sample decodes from the nearest keyframe through the target with
   reference slots and frame contexts; a sample may contain several coded
   frame OBUs and show-existing display events, and the last display event

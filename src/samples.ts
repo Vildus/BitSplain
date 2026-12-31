@@ -451,6 +451,15 @@ export const SAMPLES: SampleInfo[] = [
     tags: ['avif', 'avis', 'av1', '4:4:4', 'sequence'],
   },
   {
+    id: 'avif-alpha',
+    fileName: 'sample-alpha.avif',
+    group: 'images',
+    title: 'AVIF: alpha auxiliary image',
+    description:
+      'A color AV1 item with a separate monochrome alpha auxiliary item. The matte decodes as AV1 and composites over the checkerboard.',
+    tags: ['avif', 'av1', 'alpha', 'auxiliary'],
+  },
+  {
     id: 'webp-photo',
     fileName: 'sample-photo.webp',
     group: 'images',

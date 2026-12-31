@@ -105,6 +105,40 @@ describe('AVIF panels', () => {
     expect(store.avifItemOk).toBe(false)
   })
 
+  it('composites a straight-alpha auxiliary item over the color picture', async () => {
+    const store = await setup('avif-alpha')
+    await store.openAvifItemAt(0)
+    const c = store.activeAvifComposed!
+    expect(c.alpha).toBeTruthy()
+    expect(c.alphaPremultiplied).toBe(false)
+    const wrapper = mountWithStore(Av1ImagePanel)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels = canvas.props('pixels') as Uint8Array
+    expect(pixels[3]).toBe(0)
+    expect(pixels[(50 * 130 + 64) * 4 + 3]).toBe(c.alpha![50 * 130 + 64])
+    expect(wrapper.find('[data-testid="av1-caption"]').text()).toContain(
+      'straight alpha auxiliary',
+    )
+  })
+
+  it('opens the alpha auxiliary item itself as monochrome without chroma controls', async () => {
+    const store = await setup('avif-alpha')
+    await store.openAvifItemAt(1)
+    const model = store.activeAvifItemModel!
+    expect(model.color.monoChrome).toBe(true)
+    expect(model.u).toHaveLength(0)
+    expect(model.v).toHaveLength(0)
+    const wrapper = mountWithStore(Av1ImagePanel)
+    expect(wrapper.find('[data-testid="av1-view-cb"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="av1-view-cr"]').exists()).toBe(false)
+    const canvas = wrapper.findComponent({ name: 'PixelCanvas' })
+    const pixels = canvas.props('pixels') as Uint8Array
+    // Grayscale alpha matte, no self-matte.
+    expect(pixels[0]).toBe(pixels[1])
+    expect(pixels[1]).toBe(pixels[2])
+    expect(pixels[3]).toBe(255)
+  })
+
   it('shows Exif and XMP metadata in Overview', async () => {
     const store = await setup('avif-metadata')
     await store.openAvifItemAt(0)

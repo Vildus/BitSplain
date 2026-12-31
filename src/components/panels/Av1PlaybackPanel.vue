@@ -8,7 +8,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import RgbaThumb from '@/components/RgbaThumb.vue'
-import { av1DisplayPixels } from '@/lib/av1/display'
+import { applyAlphaPlane, av1DisplayPixels } from '@/lib/av1/display'
 import { av1SampleBadgeClass, av1SampleKind } from '@/lib/av1/labels'
 import type { Av1VideoSampleModel } from '@/lib/av1/model'
 import { useFileStore } from '@/stores/file-store'
@@ -46,6 +46,7 @@ const rangeStartInput = ref(1)
 const rangeLengthInput = ref(1)
 const playRange = ref<{ start: number; length: number } | null>(null)
 const playPictures = ref<Map<number, Av1VideoSampleModel>>(new Map())
+const playAlphas = ref<Map<number, Av1VideoSampleModel>>(new Map())
 const playPos = ref(0)
 const playing = ref(false)
 const decodeProgress = ref<{ done: number; total: number } | null>(null)
@@ -59,6 +60,7 @@ watch(
     stopPlayback()
     playToken++
     playPictures.value = new Map()
+    playAlphas.value = new Map()
     playRange.value = null
     playPos.value = 0
     decodeProgress.value = null
@@ -83,7 +85,7 @@ const canvasInfo = computed(() => ({
   width: currentPicture.value?.width ?? track.value?.width ?? 0,
   height: currentPicture.value?.height ?? track.value?.height ?? 0,
   bitDepth: 8,
-  colorType: 2 as const,
+  colorType: (playAlphas.value.has(currentSampleIndex.value) ? 6 : 2) as 2 | 6,
   interlaced: false,
 }))
 const canvasScanlines = computed(() => {
@@ -115,6 +117,7 @@ async function decodeRange(): Promise<void> {
   const token = ++playToken
   playRange.value = { start, length }
   playPictures.value = new Map()
+  playAlphas.value = new Map()
   playPos.value = 0
   decodeError.value = ''
   const firstSample = shownIndices.value[start]!
@@ -137,6 +140,12 @@ async function decodeRange(): Promise<void> {
         }
       },
       () => token !== playToken,
+      (sampleIndex, model) => {
+        if (token !== playToken) return
+        const next = new Map(playAlphas.value)
+        next.set(sampleIndex, model)
+        playAlphas.value = next
+      },
     )
   } catch (error) {
     if (token !== playToken) return
@@ -215,6 +224,13 @@ async function openFromThumbnail(sampleIndex: number): Promise<void> {
   }
 }
 
+function picturePixels(sampleIndex: number, model: Av1VideoSampleModel): Uint8Array {
+  const base = av1DisplayPixels(model)
+  const alpha = playAlphas.value.get(sampleIndex)
+  if (!alpha || alpha.width !== model.width || alpha.height !== model.height) return base
+  return applyAlphaPlane(base, alpha.y, fileStore.activeAv1AlphaPremultiplied)
+}
+
 function badge(model: Av1VideoSampleModel): string {
   if (model.displayStep !== undefined) {
     const step = model.steps[model.displayStep]
@@ -275,7 +291,7 @@ function badgeClass(model: Av1VideoSampleModel): string {
       <div class="flex h-[45vh] min-h-[240px]" data-testid="av1-play-canvas">
         <PixelCanvas
           v-if="currentPicture"
-          :pixels="av1DisplayPixels(currentPicture)"
+          :pixels="picturePixels(currentSampleIndex, currentPicture)"
           :info="canvasInfo"
           :scanlines="canvasScanlines"
           :completed-count="canvasScanlines.length"
@@ -322,7 +338,7 @@ function badgeClass(model: Av1VideoSampleModel): string {
           :title="`shown frame ${pos + 1} (sample ${sampleIndex + 1}) — open its decode`"
           @click="openFromThumbnail(sampleIndex)"
         >
-          <RgbaThumb :pixels="av1DisplayPixels(playPictures.get(sampleIndex)!)" :width="playPictures.get(sampleIndex)!.width" :height="playPictures.get(sampleIndex)!.height" />
+          <RgbaThumb :pixels="picturePixels(sampleIndex, playPictures.get(sampleIndex)!)" :width="playPictures.get(sampleIndex)!.width" :height="playPictures.get(sampleIndex)!.height" />
           <span class="mt-1 block font-mono text-[10px] text-slate-400">
             {{ pos + 1 }} · sample {{ sampleIndex + 1 }}
             <span :class="badgeClass(playPictures.get(sampleIndex)!)"> · {{ badge(playPictures.get(sampleIndex)!) }}</span>

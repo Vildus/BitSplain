@@ -7,7 +7,7 @@ import { computed, ref, watch } from 'vue'
 import AutoFollowChip from '@/components/AutoFollowChip.vue'
 import PixelCanvas from '@/components/PixelCanvas.vue'
 import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
-import { av1PlanesToRgba } from '@/lib/av1/display'
+import { applyAlphaPlane, av1PlanesToRgba } from '@/lib/av1/display'
 import { av1ModelForStep, type Av1VideoSampleModel } from '@/lib/av1/model'
 import { avifRowRevealRecords, type AvifRowReveal } from '@/lib/avif/avif-model'
 import {
@@ -48,6 +48,14 @@ const VIEW_LABELS: Record<View, string> = {
   cb: 'Cb',
   cr: 'Cr',
 }
+const availableViews = computed<View[]>(() =>
+  composed.value?.color.monoChrome ? ['final', 'y'] : ['final', 'y', 'cb', 'cr'],
+)
+watch(composed, () => {
+  if (composed.value?.color.monoChrome && (view.value === 'cb' || view.value === 'cr')) {
+    view.value = 'final'
+  }
+})
 
 const members = computed(() => sample.value?.members ?? [])
 /** A single-item AVIF has no members array; its one model is the tile. */
@@ -128,7 +136,11 @@ function planeRgba(
 const fullPixels = computed<Uint8Array>(() => {
   const c = composed.value
   if (!c) return new Uint8Array(0)
-  if (view.value === 'final') return av1PlanesToRgba(c.y, c.u, c.v, c.width, c.height, c.color)
+  if (view.value === 'final') {
+    const base = av1PlanesToRgba(c.y, c.u, c.v, c.width, c.height, c.color)
+    if (!c.alpha) return base
+    return applyAlphaPlane(base, c.alpha, c.alphaPremultiplied === true)
+  }
   if (view.value === 'y') return planeRgba(c.y, c.width, c.height, 0, 0)
   return planeRgba(
     view.value === 'cb' ? c.u : c.v,
@@ -291,13 +303,18 @@ const hoverText = computed(() => {
   }
   const index = tileAt(coded.x, coded.y)
   const tile = index >= 0 ? c.tiles[index] : null
-  const ssX = c.color.subsamplingX
-  const ssY = c.color.subsamplingY
+  const mono = c.color.monoChrome
+  const ssX = mono ? 0 : c.color.subsamplingX
+  const ssY = mono ? 0 : c.color.subsamplingY
   const cw = (c.width + (1 << ssX) - 1) >> ssX
   const y = c.y[coded.y * c.width + coded.x]!
-  const u = c.u[(coded.y >> ssY) * cw + (coded.x >> ssX)]!
-  const v = c.v[(coded.y >> ssY) * cw + (coded.x >> ssX)]!
-  return `(${coded.x}, ${coded.y}) · Y ${y} · Cb ${u} · Cr ${v}${tile ? ` · tile ${index + 1} · item ${tile.itemId}` : ''}`
+  const u = mono ? 0 : c.u[(coded.y >> ssY) * cw + (coded.x >> ssX)]!
+  const v = mono ? 0 : c.v[(coded.y >> ssY) * cw + (coded.x >> ssX)]!
+  const alpha = c.alpha?.[coded.y * c.width + coded.x]
+  const samples = mono
+    ? `Y ${y}`
+    : `Y ${y} · Cb ${u} · Cr ${v}${alpha !== undefined ? ` · alpha ${alpha}` : ''}`
+  return `(${coded.x}, ${coded.y}) · ${samples}${tile ? ` · tile ${index + 1} · item ${tile.itemId}` : ''}`
 })
 </script>
 
@@ -356,7 +373,7 @@ const hoverText = computed(() => {
         </button>
         <template v-if="mode === 'composite'">
           <button
-            v-for="v in (['final', 'y', 'cb', 'cr'] as const)"
+            v-for="v in availableViews"
             :key="v"
             type="button"
             class="rounded border px-2 py-0.5 text-[11px]"

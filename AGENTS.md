@@ -500,6 +500,11 @@ against aomdec:
     explicit named rejections in this increment; the existing 4:2:0
     superres/film-grain paths are unchanged. MC_IDENTITY is displayed
     as full-range GBR (G=Y, B=Cb, R=Cr), never as YUV.
+  - Monochrome is an INTERNAL AVIF auxiliary-alpha path only:
+    `isChromaRef` returns false for `numPlanes === 1`, so chroma syntax
+    and plane loops stop after luma; `delta_lf_multi` reads two values
+    (Y vertical/horizontal) rather than four; standalone monochrome
+    remains a named rejection.
   - Post filters, in pipeline order: delta-Q/delta-LF, deblocking,
     CDEF, loop restoration (Wiener and SGRPROJ; restoration type values
     are remapped 0=none, 1=switchable, 2=wiener, 3=SGRPROJ), filter-intra
@@ -728,19 +733,28 @@ silent fallbacks.
   - Still color items and grids may be 8-bit 4:2:0 or 4:4:4; 4:4:4
     grid composition uses full-resolution chroma and may place tiles at
     odd origins (only subsampled chroma has the even-origin rule).
-    Alpha auxiliary images, `clap`, `a1op`/`lsel`, HDR/BT.2020 and
-    high-bit-depth items are NAMED rejections; an alpha-bearing file
-    must never silently display opaque color. ICC profiles are
-    reported as present but not color-managed. `irot`/`imir` are
-    display-only transforms applied after composition in association
-    order; hover/pixel jumps map back to coded coordinates.
+    Alpha auxiliary still images, grids and `avis` tracks decode through
+    the internal monochrome AV1 path and composite with the color
+    picture; their alpha planes are byte-exact against libavif. A `prem`
+    reference means the coded RGB is premultiplied, so `applyAlphaPlane`
+    unpremultiplies AFTER the YUV→RGB conversion (never a Y-plane
+    multiply), and `a === 0` has no recoverable color. Alpha `colr` is
+    ignored. Standalone monochrome, per-tile alpha, `clap`,
+    `a1op`/`lsel`, HDR/BT.2020 and high-bit-depth items are NAMED
+    rejections; an alpha-bearing file must never silently display
+    opaque color. ICC profiles are reported as present but not
+    color-managed. `irot`/`imir` are display-only transforms applied
+    after composition in association order; hover/pixel jumps map back
+    to coded coordinates.
   - `avis` is a `pict` track, not a movie: `av1VideoTracks` includes
     the AVIF `pict` track (never the `auxv` alpha track), still-item
     and sequence scopes are mutually exclusive, the AVIF sidebar has a
     sequence track/frame list, and the Playback tab reuses the AV1
     range decoder. `tref/auxl` + `auxi` are parsed so an alpha
-    auxiliary track is linked to its color track and rejected by name
-    (`hasAlpha`/`alphaTrackId`), never silently dropped. AVIF playback
+    auxiliary track is linked to its color track and decoded as a
+    monochrome matte (`hasAlpha`/`alphaTrackId`), never silently dropped.
+    Straight and `prem`-referenced premultiplied alpha are supported.
+    AVIF playback
     timing converts track ticks to milliseconds (512 ticks at
     15360 Hz = 33.33 ms; 1 tick at 2 Hz = 500 ms). Show-existing
     source models are rebuilt from the reference slot's saved

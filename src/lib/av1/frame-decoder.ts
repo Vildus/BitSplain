@@ -341,6 +341,9 @@ function isChromaRef(
   bsize: number,
   seq: Av1SequenceHeader,
 ): boolean {
+  // Monochrome has no chroma syntax at all; every plane loop stops
+  // after luma (the chroma-ref break becomes the loop exit).
+  if (seq.color.numPlanes === 1) return false
   const bw = av1MiSizeWide[bsize]!
   const bh = av1MiSizeHigh[bsize]!
   const ssX = seq.color.subsamplingX
@@ -1183,7 +1186,10 @@ function readDeltaQParams(
     )
     if (header.deltaLfPresent) {
       if (header.deltaLfMulti) {
-        for (let i = 0; i < 4; i++) {
+        // FRAME_LF_COUNT is 4 for color (Y vertical/horizontal, U,
+        // V) and 2 for monochrome (Y vertical/horizontal only).
+        const lfCount = tile.seq.color.numPlanes > 1 ? 4 : 2
+        for (let i = 0; i < lfCount; i++) {
           tile.deltaLf[i] = clamp(
             tile.deltaLf[i]! + readDeltaLfLevel(tile, tile.cdf.deltaLfMulti[i]!, i) * header.deltaLfRes,
             -63,
@@ -3996,7 +4002,7 @@ function readRestorationUnits(
   // coordinates into that upscaled grid.
   const width = header.upscaledWidth
   const height = header.frameHeight
-  for (let plane = 0; plane < 3; plane++) {
+  for (let plane = 0; plane < seq.color.numPlanes; plane++) {
     const frameType = header.restoration.type[plane]!
     if (frameType === LR_TYPE_NONE) continue
     const unitSize = header.restoration.unitSize[plane]!
@@ -4136,7 +4142,12 @@ function getRelativeDist(seq: Av1SequenceHeader, a: number, b: number): number {
   return (diff & (m - 1)) - (diff & m)
 }
 
-function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, allowInter: boolean): void {
+function validateFrameSupport(
+  header: Av1FrameHeader,
+  seq: Av1SequenceHeader,
+  allowInter: boolean,
+  allowMonochrome: boolean,
+): void {
   if (header.showExistingFrame) {
     throw new Error(
       `AV1 show_existing_frame displays reference slot ${header.frameToShowMapIdx} ` +
@@ -4155,6 +4166,27 @@ function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, al
   if (seq.operatingPointsCount !== 1 || (seq.operatingPointIdc[0] ?? 0) !== 0) {
     throw new Error('AV1 scalability / multiple operating points are not implemented yet (named rejection)')
   }
+  if (seq.color.bitDepth !== 8) {
+    throw new Error(`AV1 decoder currently requires 8-bit samples, got ${seq.color.bitDepth} (named rejection)`)
+  }
+  if (allowMonochrome && !seq.color.monoChrome) {
+    throw new Error('the internal AV1 alpha path requires a monochrome stream (named rejection)')
+  }
+  if (seq.color.monoChrome) {
+    // The internal AVIF auxiliary-alpha path may decode monochrome;
+    // every public/standalone entry keeps the named rejection. Alpha
+    // color metadata is ignored (the Y samples are the matte).
+    if (!allowMonochrome) {
+      throw new Error('AV1 decoder currently requires color, not monochrome (named rejection)')
+    }
+    if (header.superresDenominator !== 8) {
+      throw new Error('AV1 super-resolution for monochrome is not implemented yet (named rejection)')
+    }
+    if (header.filmGrainApply) {
+      throw new Error('AV1 film grain for monochrome is not implemented yet (named rejection)')
+    }
+    return
+  }
   if (
     seq.color.colorPrimaries === 9 ||
     seq.color.transferCharacteristics === 16 ||
@@ -4162,12 +4194,6 @@ function validateFrameSupport(header: Av1FrameHeader, seq: Av1SequenceHeader, al
     seq.color.matrixCoefficients === 9
   ) {
     throw new Error('AV1 HDR / BT.2020 color is not implemented yet (named rejection)')
-  }
-  if (seq.color.bitDepth !== 8) {
-    throw new Error(`AV1 decoder currently requires 8-bit samples, got ${seq.color.bitDepth} (named rejection)`)
-  }
-  if (seq.color.monoChrome) {
-    throw new Error('AV1 decoder currently requires color, not monochrome (named rejection)')
   }
   const ssX = seq.color.subsamplingX
   const ssY = seq.color.subsamplingY
@@ -4414,6 +4440,10 @@ export interface Av1DecodeOptions {
   }
   /** Syntax-only replay (no prediction/reconstruction/post-filters). */
   syntaxOnly?: boolean
+  /** Internal AVIF auxiliary-alpha path: allow the monochrome stream
+   *  the container has already identified as an alpha plane. Standalone
+   *  monochrome stays rejected. */
+  allowMonochrome?: boolean
 }
 
 export function decodeAv1FrameWithState(
@@ -4462,7 +4492,7 @@ export function decodeAv1FrameWithState(
     previousSegmentation,
   })
   const header = parsed.header
-  validateFrameSupport(header, seq, true)
+  validateFrameSupport(header, seq, true, options.allowMonochrome === true)
   const frameIsIntra = header.frameType === 'key' || header.frameType === 'intra-only'
   const cdf = initialFrameContext(header, state)
   // A frame with disable_frame_end_update_cdf keeps the context it

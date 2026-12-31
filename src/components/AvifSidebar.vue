@@ -232,9 +232,9 @@ async function openSequenceSample(index: number): Promise<void> {
             :title="
               entry.track.handler === 'pict'
                 ? entry.track.hasAlpha
-                  ? `Color track #${entry.track.id} has alpha auxiliary track #${entry.track.alphaTrackId}; opening it is a named rejection`
+                  ? `Color track #${entry.track.id} composites alpha auxiliary track #${entry.track.alphaTrackId} (auxv)`
                   : `Open image-sequence track #${entry.track.id}`
-                : `Alpha auxiliary track #${entry.track.id} (auxv) is not implemented`
+                : `Alpha auxiliary track #${entry.track.id} (auxv) decodes with its color track`
             "
             @click="selectSequenceTrack(entry.index)"
           >

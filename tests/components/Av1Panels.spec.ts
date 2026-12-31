@@ -14,7 +14,7 @@ import Av1PlaybackPanel from '@/components/panels/Av1PlaybackPanel.vue'
 import Av1MemberChips from '@/components/panels/Av1MemberChips.vue'
 import Av1EcPanel from '@/components/panels/Av1EcPanel.vue'
 import Av1ImagePanel from '@/components/panels/Av1ImagePanel.vue'
-import { av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
+import { applyAlphaPlane, av1DisplayPixels, av1PlanesToRgba } from '@/lib/av1/display'
 import { av1SymbolFieldName } from '@/lib/av1/field-names'
 import { useFileStore } from '@/stores/file-store'
 import { useTimelineStore } from '@/stores/timeline-store'
@@ -43,6 +43,23 @@ async function setup(name = 'av1-keyframe', index = 0, base = dir) {
 
 describe('AV1 panels', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it('display: applies straight alpha and unpremultiplies RGB in RGB space', () => {
+    const base = new Uint8Array([
+      100, 50, 25, 255,
+      10, 20, 30, 255,
+    ])
+    const straight = applyAlphaPlane(base, new Uint8Array([128, 0]), false)
+    expect(Array.from(straight)).toEqual([
+      100, 50, 25, 128,
+      10, 20, 30, 0,
+    ])
+    const premul = applyAlphaPlane(base, new Uint8Array([128, 0]), true)
+    expect(Array.from(premul)).toEqual([
+      199, 100, 50, 128,
+      0, 0, 0, 0,
+    ])
+  })
 
   it('display: full-resolution 4:4:4 chroma and identity GBR', () => {
     const y = new Uint8Array([10, 20, 30, 40])

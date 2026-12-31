@@ -236,7 +236,8 @@ const quantCards = computed(() => {
   const m = model.value
   const b = block.value
   if (!m || !b) return []
-  return [0, 1, 2].map((plane) => ({
+  const planes = m.color.monoChrome ? [0] : [0, 1, 2]
+  return planes.map((plane) => ({
     plane,
     label: plane === 0 ? 'Y' : plane === 1 ? 'U' : 'V',
     ...quantFor(plane),

@@ -24,6 +24,9 @@ export interface Av1SampleRef {
   frameType?: Av1FrameKind
   showExisting?: boolean
   showExistingIndex?: number
+  /** Internal AVIF auxiliary-alpha path: this sample is a monochrome
+   *  alpha plane (the container already identified it). */
+  allowMonochrome?: boolean
 }
 
 function sequenceForSample(
@@ -170,6 +173,7 @@ export function decodeAv1Sample(
   end: number,
   sequence: Av1SequenceHeader | null,
   sampleIndex: number,
+  options: { allowMonochrome?: boolean } = {},
 ): Av1VideoSampleModel {
   const { frame } = frameObuFor(bytes, start, end)
   const obus = walkAv1Obus(bytes, start, end)
@@ -178,6 +182,7 @@ export function decodeAv1Sample(
   const decoded = decodeAv1FrameWithState(bytes, frame.start, frame.end, seq, initialState, {
     captureUi: true,
     tileGroups: frame.tileGroups,
+    allowMonochrome: options.allowMonochrome,
   })
   if (decoded.frame.header.frameType !== 'key' && decoded.frame.header.frameType !== 'intra-only') {
     throw new Error(
@@ -382,6 +387,7 @@ interface Av1FrameSourceRecord {
   sequence: Av1SequenceHeader
   state: Av1DecoderState
   referenceSources: ({ sample: number; frame: number } | null)[]
+  allowMonochrome?: boolean
 }
 
 /** One state walk over a range of temporal units. The generator form
@@ -420,7 +426,11 @@ function* av1RangeModels(
       record.end,
       record.sequence,
       record.state,
-      { captureUi: true, tileGroups: record.tileGroups },
+      {
+        captureUi: true,
+        tileGroups: record.tileGroups,
+        allowMonochrome: record.allowMonochrome,
+      },
     )
     const model = buildAv1VideoSampleModel(
       decoded.frame,
@@ -502,7 +512,11 @@ function* av1RangeModels(
         event.end,
         trackSequence,
         state,
-        { captureUi: collect, tileGroups: event.tileGroups },
+        {
+          captureUi: collect,
+          tileGroups: event.tileGroups,
+          allowMonochrome: sample.allowMonochrome,
+        },
       )
       state = decoded.state
       const thisFrameOrdinal = frameOrdinalInSample++
@@ -519,6 +533,7 @@ function* av1RangeModels(
         sequence: trackSequence,
         state: decodeState,
         referenceSources,
+        allowMonochrome: sample.allowMonochrome,
       })
       if (collect) {
         events.push({
@@ -696,7 +711,11 @@ async function decodeAv1FrameOrdinalAsync(
         event.end,
         trackSequence,
         state,
-        { captureUi: wanted, tileGroups: event.tileGroups },
+        {
+          captureUi: wanted,
+          tileGroups: event.tileGroups,
+          allowMonochrome: sample.allowMonochrome,
+        },
       )
       state = decoded.state
       if (wanted) {
@@ -777,7 +796,11 @@ export function decodeAv1TrackSample(
         event.end,
         trackSequence,
         state,
-        { captureUi: wanted, tileGroups: event.tileGroups },
+        {
+          captureUi: wanted,
+          tileGroups: event.tileGroups,
+          allowMonochrome: sample.allowMonochrome,
+        },
       )
       state = decoded.state
       if (wanted) {
@@ -820,6 +843,8 @@ export interface Av1ItemDecodeOptions {
   /** Capture the extra stage planes/references for the Image/DCT tabs.
    *  Grid composites decode lean; the selected tile re-decodes with it. */
   captureUi?: boolean
+  /** Internal AVIF auxiliary-alpha path. */
+  allowMonochrome?: boolean
 }
 
 /** Map a logical item byte offset back to its real file range. The
@@ -932,15 +957,16 @@ export function decodeAv1Item(
   const seqObu = sequenceObus[0]!
   const parsedSequence = parseAv1SequenceHeader(logical, seqObu.payloadStart, seqObu.payloadEnd)
   const seq = parsedSequence.header
-  if (seq.color.monoChrome) {
+  if (seq.color.monoChrome && !options.allowMonochrome) {
     throw new Error(
-      `AVIF item ${itemId} is monochrome; monochrome AV1 items (including alpha auxiliary images) are not implemented yet (named rejection)`,
+      `AVIF item ${itemId} is monochrome; monochrome AV1 items are only supported as auxiliary alpha (named rejection)`,
     )
   }
   const initialState = createAv1DecoderState()
   const decoded = decodeAv1FrameWithState(logical, frame.start, frame.end, seq, initialState, {
     captureUi: options.captureUi ?? false,
     tileGroups: frame.tileGroups,
+    allowMonochrome: options.allowMonochrome,
   })
   if (decoded.frame.header.frameType !== 'key' && decoded.frame.header.frameType !== 'intra-only') {
     throw new Error(

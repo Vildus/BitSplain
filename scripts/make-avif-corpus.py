@@ -7,9 +7,11 @@ oracles are raw yuv420p/yuv444p bytes from ffmpeg's independent AVIF
 demux/decode, with autorotation disabled so they describe the coded
 picture; presentation transforms are tested separately.
 """
+import glob
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -19,6 +21,16 @@ out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".corpus", "avif-corpus"
 )
 os.makedirs(out_dir, exist_ok=True)
+
+
+def require(tool):
+    if shutil.which(tool) is None:
+        raise SystemExit(f"the AVIF corpus needs '{tool}' on PATH")
+
+
+require("avifenc")
+require("avifdec")
+require("ffmpeg")
 
 
 def source(path, width, height, alpha=False):
@@ -63,6 +75,34 @@ def oracle_pixels(name, width, height, pix_fmt):
     }
 
 
+def decoded_rgba_frames(name):
+    """Independent libavif composite decode: straight RGBA plus the alpha
+    channel, for still images, grids and image sequences."""
+    pattern = os.path.join(out_dir, name + "-decoded-*.png")
+    for stale in glob.glob(pattern):
+        os.remove(stale)
+    subprocess.run(
+        ["avifdec", "--index", "all", os.path.join(out_dir, name + ".avif"),
+         os.path.join(out_dir, name + "-decoded.png")],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    frames = []
+    for path in sorted(glob.glob(pattern)):
+        image = Image.open(path).convert("RGBA")
+        raw = image.tobytes()
+        frames.append({
+            "width": image.width,
+            "height": image.height,
+            "rgbaSha256": hashlib.sha256(raw).hexdigest(),
+            "alphaSha256": hashlib.sha256(raw[3::4]).hexdigest(),
+        })
+        os.remove(path)
+    if not frames:
+        raise SystemExit(f"{name}: avifdec produced no frames")
+    return frames
+
+
 def oracle_frames(name, width, height, pix_fmt):
     # An avis file also carries the still primary item as a one-frame
     # video stream; the image-sequence track is stream 1.
@@ -105,6 +145,23 @@ encode("avif-clap", rgb, "--crop", "0,0,100,80")
 # subsampling parity restriction.
 encode_444("avif-still-444", rgb)
 encode_444("avif-grid-444", rgb, "-g", "2x2")
+# A grid whose tiles are color + alpha auxiliary pairs. avifenc writes
+# one alpha auxiliary item per color tile; the app's alpha grid path
+# composes them with the same tile geometry.
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--qalpha", "90",
+     "-g", "2x2", rgba, os.path.join(out_dir, "avif-grid-alpha.avif")],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+# Premultiplied alpha: the color item carries a `prem` reference, so
+# the display path must unpremultiply RGB after YUV conversion.
+subprocess.run(
+    ["avifenc", "--speed", "10", "-y", "444", "--qcolor", "90", "--qalpha", "90",
+     "--premultiply", rgba, os.path.join(out_dir, "avif-alpha-premul.avif")],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
 
 # Exif from a JPEG source plus an explicit XMP packet.
 meta_jpg = os.path.join(out_dir, "source-meta.jpg")
@@ -160,6 +217,26 @@ manifest = {
         "width": 130,
         "height": 90,
         "frames": oracle_frames("avif-sequence-444", 130, 90, "yuv444p"),
+    },
+    "alpha": {
+        "width": 130,
+        "height": 90,
+        "frames": decoded_rgba_frames("avif-alpha"),
+    },
+    "alphaPremul": {
+        "width": 130,
+        "height": 90,
+        "frames": decoded_rgba_frames("avif-alpha-premul"),
+    },
+    "alphaGrid": {
+        "width": 130,
+        "height": 90,
+        "frames": decoded_rgba_frames("avif-grid-alpha"),
+    },
+    "sequenceAlpha": {
+        "width": 130,
+        "height": 90,
+        "frames": decoded_rgba_frames("avif-sequence-alpha"),
     },
 }
 with open(os.path.join(out_dir, "oracle.json"), "w", encoding="utf-8") as handle:

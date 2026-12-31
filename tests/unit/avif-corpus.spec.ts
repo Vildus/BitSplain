@@ -37,6 +37,22 @@ function oracle(
 function sequence444(): { width: number; height: number; frames: StillOracle[] } {
   return JSON.parse(readFileSync(join(dir, 'oracle.json'), 'utf8')).sequence444
 }
+type RgbaOracle = {
+  width: number
+  height: number
+  rgbaSha256: string
+  alphaSha256: string
+}
+function alphaOracle(name: 'alpha' | 'alphaPremul' | 'alphaGrid' | 'sequenceAlpha'): {
+  width: number
+  height: number
+  frames: RgbaOracle[]
+} {
+  return JSON.parse(readFileSync(join(dir, 'oracle.json'), 'utf8'))[name]
+}
+function hashBytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
 function hashPlanes(y: Uint8Array, u: Uint8Array, v: Uint8Array): string {
   const all = new Uint8Array(y.length + u.length + v.length)
   all.set(y)
@@ -130,7 +146,7 @@ describe('AVIF corpus', () => {
     }
   })
 
-  it('rejects an avis alpha auxiliary track by name', async () => {
+  it('decodes an avis alpha auxiliary track alongside color', async () => {
     const store = await open('avif-sequence-alpha')
     const entry = store.av1VideoTracks[0]!
     const track = entry.track
@@ -139,9 +155,18 @@ describe('AVIF corpus', () => {
     expect(track.hasAlpha).toBe(true)
     expect(track.alphaTrackId).toBeDefined()
     store.selectAv1Track(entry.index)
-    expect(await store.openAv1SampleAt(0)).toBe(false)
-    expect(store.av1OpenError).toMatch(/alpha auxiliary track/i)
-    expect(store.av1OpenError).toMatch(/named rejection/i)
+    const expected = alphaOracle('sequenceAlpha')
+    for (let i = 0; i < expected.frames.length; i++) {
+      expect(await store.openAv1SampleAt(i), `frame ${i}`).toBe(true)
+      const color = store.activeAv1SampleModel!
+      const alpha = store.activeAv1AlphaSampleModel!
+      expect(color.color.monoChrome).toBe(false)
+      expect(alpha.color.monoChrome).toBe(true)
+      expect(hashBytes(alpha.y), `alpha frame ${i}`).toBe(
+        expected.frames[i]!.alphaSha256,
+      )
+      expect(store.activeAv1AlphaPremultiplied).toBe(false)
+    }
   })
 
   it('keeps coded planes in bitstream orientation and exposes transforms separately', async () => {
@@ -175,12 +200,47 @@ describe('AVIF corpus', () => {
     expect(xmp.text).toContain('BitSplain AVIF Corpus')
   })
 
-  it('rejects alpha and clean-aperture items by name', async () => {
-    const alpha = await open('avif-alpha')
-    expect(await alpha.openAvifItemAt(0)).toBe(false)
-    expect(alpha.avifOpenError).toMatch(/alpha auxiliary images are not implemented/i)
-    expect(alpha.activeAvifItemModel).toBeNull()
+  it('decodes a still alpha auxiliary item and composites it', async () => {
+    const store = await open('avif-alpha')
+    const expected = alphaOracle('alpha').frames[0]!
+    expect(await store.openAvifItemAt(0)).toBe(true)
+    const c = store.activeAvifComposed!
+    expect(c.alpha).toBeTruthy()
+    expect(c.alphaPremultiplied).toBe(false)
+    expect(hashBytes(c.alpha!)).toBe(expected.alphaSha256)
+    // The color item opens as color, not as the monochrome alpha plane.
+    expect(c.color.monoChrome).toBe(false)
 
+    // The alpha item is also inspectable on its own as a monochrome
+    // picture (no self-matte).
+    expect(await store.openAvifItemAt(1)).toBe(true)
+    const alpha = store.activeAvifComposed!
+    expect(alpha.color.monoChrome).toBe(true)
+    expect(alpha.alpha).toBeUndefined()
+    expect(hashBytes(alpha.y)).toBe(expected.alphaSha256)
+  })
+
+  it('composes an alpha grid with the color grid geometry', async () => {
+    const store = await open('avif-grid-alpha')
+    const expected = alphaOracle('alphaGrid').frames[0]!
+    expect(await store.openAvifItemAt(0)).toBe(true)
+    const c = store.activeAvifComposed!
+    expect(c.tiles).toHaveLength(4)
+    expect(c.alpha).toBeTruthy()
+    expect(hashBytes(c.alpha!)).toBe(expected.alphaSha256)
+  })
+
+  it('detects premultiplied alpha from the color item prem reference', async () => {
+    const store = await open('avif-alpha-premul')
+    const expected = alphaOracle('alphaPremul').frames[0]!
+    expect(await store.openAvifItemAt(0)).toBe(true)
+    const c = store.activeAvifComposed!
+    expect(c.alpha).toBeTruthy()
+    expect(c.alphaPremultiplied).toBe(true)
+    expect(hashBytes(c.alpha!)).toBe(expected.alphaSha256)
+  })
+
+  it('rejects clean-aperture items by name', async () => {
     const clap = await open('avif-clap')
     expect(await clap.openAvifItemAt(0)).toBe(false)
     expect(clap.avifOpenError).toMatch(/clap/i)

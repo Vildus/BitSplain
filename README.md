@@ -52,7 +52,7 @@ scratch and runs locally in your browser.
 | Area | Formats | What you can inspect |
 | --- | --- | --- |
 | Archives & compression | gzip, ZIP, Zstandard, LZMA, XZ, bzip2, 7z, Brotli, LZ4 | DEFLATE blocks and Huffman tables, FSE state machines, BWT/MTF, adaptive probability models, coder chains, delta/BCJ filters |
-| Images | PNG / APNG, JPEG, GIF, WebP, AVIF / AVIF sequences | Scanline filters and Adam7, APNG frame compositing/disposal, DCT/IDCT and progressive scans, LZW and animation, VP8L transforms and lossy VP8 macroblocks, AVIF item graphs, AV1 still/grid decode (4:2:0 and 4:4:4), avis pict tracks and display transforms |
+| Images | PNG / APNG, JPEG, GIF, WebP, AVIF / AVIF sequences | Scanline filters and Adam7, APNG frame compositing/disposal, DCT/IDCT and progressive scans, LZW and animation, VP8L transforms and lossy VP8 macroblocks, AVIF item graphs, AV1 still/grid decode (4:2:0 and 4:4:4), straight/premultiplied alpha auxiliary mattes, avis pict tracks and display transforms |
 | Audio | FLAC, MP3, AAC-LC, Ogg Opus, Ogg Vorbis | LPC/Rice residuals, Huffman and spectral decode, MDCT/IMDCT, SILK/CELT, Vorbis floor/residue codebooks, the MP3 bit reservoir, waveforms, coefficient spectra and exact overlap inspectors |
 | Video & containers | MP4 / QuickTime, Matroska/WebM, H.264/AVC, VP8, VP9 (profile 0), AV1 (profiles 0/1, 8-bit 4:2:0/4:4:4, inter + post-filter tools) | Box/EBML trees, tracks and sample tables, CAVLC/CABAC, VP8/VP9/AV1 boolean/arithmetic coding, intra/inter prediction, motion compensation, deblocking and playback |
 

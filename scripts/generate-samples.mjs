@@ -503,6 +503,7 @@ function makeAvifSamples() {
     'avif-metadata': readFileSync(join(tmp, 'avif-metadata.avif')),
     'avif-high444': readFileSync(join(tmp, 'avif-high444.avif')),
     'avif-sequence': readFileSync(join(tmp, 'avif-sequence.avif')),
+    'avif-alpha': readFileSync(join(tmp, 'avif-alpha.avif')),
   }
 }
 

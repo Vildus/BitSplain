@@ -261,6 +261,12 @@ export interface AvifComposedImage {
   y: Uint8Array
   u: Uint8Array
   v: Uint8Array
+  /** One alpha sample per output pixel, when the color image has an
+   *  AVIF alpha auxiliary item. Straight (non-premultiplied) alpha. */
+  alpha?: Uint8Array
+  /** The color item has a `prem` reference to this alpha, so the coded
+   *  RGB is premultiplied and must be unpremultiplied for display. */
+  alphaPremultiplied?: boolean
   tiles: AvifDecodedTile[]
   grid: AvifGridInfo
 }
@@ -328,8 +334,10 @@ export function composeAvifYuv(
       `AVIF grid ${itemId} is ${width}×${height}, beyond the 32768-pixel dimension / 268435456-pixel area limit (named rejection)`,
     )
   }
-  const ssX = color.subsamplingX
-  const ssY = color.subsamplingY
+  // Monochrome has no chroma planes; the sequence parser's
+  // subsampling fields are 1/1 placeholders, not real chroma geometry.
+  const ssX = color.monoChrome ? 0 : color.subsamplingX
+  const ssY = color.monoChrome ? 0 : color.subsamplingY
   const chromaWidth = (width + (1 << ssX) - 1) >> ssX
   const chromaHeight = (height + (1 << ssY) - 1) >> ssY
   const y = new Uint8Array(width * height)
@@ -368,6 +376,49 @@ export function composeAvifYuv(
     }
   }
   return { itemId, width, height, color, y, u, v, tiles, grid }
+}
+
+/** Compose monochrome alpha tiles into the grid's output canvas. The
+ *  tile models are AV1 monochrome pictures, so only their luma plane is
+ *  meaningful; no chroma geometry is involved (odd origins are legal). */
+export function composeAvifAlpha(
+  itemId: number,
+  grid: AvifGridInfo,
+  tiles: AvifDecodedTile[],
+): Uint8Array {
+  if (tiles.length !== grid.rows * grid.columns) {
+    throw new Error(
+      `AVIF alpha grid ${itemId} references ${tiles.length} tiles, expected ${grid.rows * grid.columns} (named rejection)`,
+    )
+  }
+  const width = grid.width
+  const height = grid.height
+  if (width > 32768 || height > 32768 || width * height > 268435456) {
+    throw new Error(
+      `AVIF alpha grid ${itemId} is ${width}×${height}, beyond the 32768-pixel dimension / 268435456-pixel area limit (named rejection)`,
+    )
+  }
+  const out = new Uint8Array(width * height)
+  for (const tile of tiles) {
+    if (tile.x < 0 || tile.y < 0 || tile.x >= width || tile.y >= height) {
+      throw new Error(`AVIF alpha grid ${itemId} has a tile outside the output canvas (named rejection)`)
+    }
+    if (tile.model.width !== tile.width || tile.model.height !== tile.height) {
+      throw new Error(
+        `AVIF alpha grid ${itemId} tile ${tile.itemId} is ${tile.model.width}×${tile.model.height}, expected ${tile.width}×${tile.height} (named rejection)`,
+      )
+    }
+    const w = Math.min(tile.width, width - tile.x)
+    const h = Math.min(tile.height, height - tile.y)
+    if (w <= 0 || h <= 0) continue
+    for (let row = 0; row < h; row++) {
+      out.set(
+        tile.model.y.subarray(row * tile.width, row * tile.width + w),
+        (tile.y + row) * width + tile.x,
+      )
+    }
+  }
+  return out
 }
 
 export interface AvifRowReveal {

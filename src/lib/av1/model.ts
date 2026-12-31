@@ -85,8 +85,10 @@ export function buildAv1VideoSampleModel(
     width: frame.width,
     height: frame.height,
     y: frame.y,
-    u: frame.u,
-    v: frame.v,
+    // Monochrome has no chroma samples; expose empty planes rather
+    // than the decoder's dummy allocation.
+    u: color.monoChrome ? new Uint8Array(0) : frame.u,
+    v: color.monoChrome ? new Uint8Array(0) : frame.v,
     color,
     blocks: frame.blocks,
     steps: frame.steps,

@@ -40,7 +40,7 @@ const cursor = computed(() => resolved.value?.cursor ?? timeline.current)
 
 type View = Av1ColorMode
 const view = ref<View>('partition')
-const views: { id: View; label: string }[] = [
+const allViews: { id: View; label: string }[] = [
   { id: 'partition', label: 'block sizes' },
   { id: 'ymode', label: 'luma modes' },
   { id: 'uvmode', label: 'chroma modes' },
@@ -52,6 +52,9 @@ const views: { id: View; label: string }[] = [
   { id: 'compound', label: 'compound / inter-intra' },
   { id: 'segment', label: 'segments' },
 ]
+const views = computed(() =>
+  model.value?.color.monoChrome ? allViews.filter((v) => v.id !== 'uvmode') : allViews,
+)
 const legendEntries = computed(() => av1Legend(view.value))
 const sizeList = computed(() =>
   AV1_BLOCK_SIZE_ORDER.map((i) => AV1_BLOCK_SIZE_NAMES[i]).join(' · '),
@@ -180,7 +183,9 @@ const readout = computed(() => {
       ? `palette${block.paletteY ? ` Y ${block.paletteY}` : ''}${block.paletteUv ? ` UV ${block.paletteUv}` : ''} colors`
       : block.isInter
         ? `${AV1_INTER_MODE_NAMES[block.mode] ?? `inter ${block.mode}`} from ${AV1_REF_FRAME_NAMES[block.refFrame] ?? block.refFrame}${block.refFrame1 > 0 ? ` + ${AV1_REF_FRAME_NAMES[block.refFrame1] ?? block.refFrame1}` : ''}, MV (${block.mv.row},${block.mv.col})${block.refFrame1 > 0 ? ` / (${block.mv1.row},${block.mv1.col})` : ''}`
-        : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma, ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode} chroma`
+        : model.value?.color.monoChrome
+          ? `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma`
+          : `${AV1_INTRA_MODE_NAMES[block.mode] ?? block.mode} luma, ${AV1_UV_MODE_NAMES[block.uvMode] ?? block.uvMode} chroma`
   const extra = block.interIntra
     ? ', inter-intra'
     : block.refFrame1 > 0

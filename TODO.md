@@ -44,7 +44,11 @@ The lazy bundle boundary is `av1-decoder` + `av1-ui`, and
 core `AV1_SYMBOL_FIELDS` table, so inspector text never loads the
 decoder. The sidebars use the other video formats' compact I/P row
 badges plus a distinct `ref N` badge for `show_existing_frame`;
-`av1/labels.ts` is the core-safe helper. Profile 1 (High) is 4:4:4:
+`av1/labels.ts` is the core-safe helper. Monochrome is available only
+through the internal AVIF auxiliary-alpha path: `isChromaRef` stops the
+plane loops after luma, delta-LF reads two values (not four), and the
+standalone decoder still rejects monochrome by name. Profile 1 (High)
+is 4:4:4:
 plane geometry, entropy contexts, post-filter unit sizes, CFL,
 palette, prediction and UI plane views are subsampling-parameterized,
 with profile 0 = 4:2:0 and profile 1 = 4:4:4 enforced. The 4:4:4
@@ -86,16 +90,21 @@ are supported; 4:4:4 grids may use odd tile origins and MC_IDENTITY
 displays as full-range GBR. `irot` and `imir` are display-only
 transforms, Exif/XMP `cdsc` metadata renders in Overview, and the item
 scope replaces the container timeline with the AV1 steps (breadcrumb
-back). Alpha auxiliary images, `clap`, layered/progressive
-(`a1op`/`lsel`), HDR/BT.2020 and high-bit-depth items are named
-rejections; ICC profiles are reported but not color-managed.
+back). Alpha auxiliary still images, alpha grids and alpha `avis` tracks
+are decoded through an INTERNAL monochrome AV1 path and composited over
+the color picture. `prem` references are honored by unpremultiplying RGB
+after YUV conversion; alpha color metadata is ignored. Standalone
+monochrome, per-tile alpha, `clap`, layered/progressive (`a1op`/`lsel`),
+HDR/BT.2020 and high-bit-depth items remain named rejections; ICC
+profiles are reported but not color-managed.
 
 `avis` is a `pict` track: the AVIF sidebar lists the color sequence and
 any alpha `auxv` track, frame opens replace the timeline with the real
 AV1 decode, and the Playback tab decodes a manual range with track-tick
 timing. `tref/auxl` and the `auxi` sample-entry URN link an alpha track
-to its color track; opening the sequence is a named rejection instead
-of silently dropping alpha. Show-existing display events rebuild the
+to its color track; the alpha track decodes through the same internal
+monochrome path and composites instead of being silently dropped.
+Show-existing display events rebuild the
 referenced slot's exact frame from its saved pre-state (one frame
 decode), so a 445-frame sequence is one state walk rather than
 O(samples × distance), and playback does not retain a second copy of
@@ -107,13 +116,17 @@ The generated corpus (`scripts/make-avif-corpus.py`) covers still, cropped
 ffmpeg/libdav1d with autorotation disabled, and the sample picker
 carries still, grid, rotated, Exif/XMP, High-4:4:4 and sequence samples.
 UI tests cover the item sidebar, composite Image tab, tile decode mode,
-transform geometry, metadata, sequence frames, Playback and the named
-alpha/clap errors.
+transform geometry, metadata, sequence frames, Playback and alpha
+compositing. The corpus also includes an alpha grid, premultiplied
+alpha and an alpha `avis` track; alpha mattes are byte-exact against
+libavif's decoded PNG alpha channel.
 
-**Next:** alpha as a narrow internal monochrome AV1 path (the decoder
-audit found it is mostly syntax gates; standalone monochrome stays
-rejected). AV1 4:4:4 super-resolution and film grain remain named
-rejections until they are ported and verified.
+**Next:** AV1 4:4:4 super-resolution and film grain remain named
+rejections until they are ported and verified. Alpha is now decoded
+through the narrow internal monochrome path (standalone monochrome
+stays rejected): the frame decoder runs luma-only, the alpha item/track
+is linked by the container's aux references, and the display path
+applies straight or premultiplied alpha.
 
 ## Ogg Vorbis: staged build-out
 
