@@ -496,10 +496,14 @@ against aomdec:
     intra-edge chroma neighbour rule only applies its sub-2-MI
     adjustment when the corresponding subsampling bit is set — in
     4:4:4 every MI owns chroma, so MI row/column 1 has a real
-    above/left neighbour. 4:4:4 super-resolution and film grain are
-    explicit named rejections in this increment; the existing 4:2:0
-    superres/film-grain paths are unchanged. MC_IDENTITY is displayed
-    as full-range GBR (G=Y, B=Cb, R=Cr), never as YUV.
+    above/left neighbour. Super-resolution and film grain are
+    subsampling-parameterized too: the normative upscale and the grain
+    template/overlap geometry use the sequence's chroma subsampling
+    (chroma subblock = 32 >> ss, chroma block pads scale with
+    2 >> ss, and the display output is cropped back to visible chroma).
+    Odd-size and superres+grain 4:4:4 fixtures are byte-exact against
+    aomdec. MC_IDENTITY is displayed as full-range GBR (G=Y, B=Cb, R=Cr),
+    never as YUV.
   - Monochrome is an INTERNAL AVIF auxiliary-alpha path only:
     `isChromaRef` returns false for `numPlanes === 1`, so chroma syntax
     and plane loops stop after luma; `delta_lf_multi` reads two values

@@ -50,7 +50,7 @@ visible with an honest capability chip instead of being guessed at.
 | **H.264 / AVC** | in MP4/MKV | CAVLC and CABAC, intra and inter prediction, multi-slice pictures, motion compensation, deblocking, reference-picture management | Image, Motion, Playback, codes/contexts/DCT |
 | **VP8 video** | in WebM/MKV | Keyframes and inter frames, last/golden/alt-ref state, NEAREST/NEAR/ZERO/NEW/SPLITMV motion, sub-pixel compensation, loop-filter deltas, hidden alt-ref pictures | Image, Motion, Playback, Macroblocks/DCT/EC |
 | **VP9 video (profile 0)** | in WebM/MKV | 8-bit 4:2:0 keyframes, intra-only and inter frames, eight reference slots, compound prediction, superframes and show_existing_frame, tiles, segmentation, all transform sizes, lossless/WHT, switchable interpolation, loop filter and adaptive frame contexts | Image, Motion, Playback, Macroblocks/DCT/EC |
-| **AV1 video (profiles 0/1, 8-bit 4:2:0/4:4:4)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, intra block copy, palette prediction, segmentation, quantization matrices, lossless/WHT, multi-tile/tile-group OBUs, super-resolution/scaled references, film grain, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Profile 1 is 4:4:4; 4:4:4 super-resolution/film grain, profile 2, scalability, monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
+| **AV1 video (profiles 0/1, 8-bit 4:2:0/4:4:4)** | in MP4/MKV/WebM | `av01`/`av1C` and `V_AV1` CodecPrivate, OBU/sequence-header metadata, and a from-scratch decoder: 4×4 MI units, 128×128 superblocks, all intra modes (CFL, directional, filter-intra, edge filtering), delta-Q/LF, deblocking, CDEF, Wiener/SGRPROJ restoration, single/compound references, skip mode, DRL, switchable interpolation, compound/inter-intra/wedge/diff-weighted masks, local/global warp, OBMC, reference-frame MVs, global motion, TX_MODE_SELECT, non-DCT transforms, sub-8×8 and rectangular partitions, intra block copy, palette prediction, segmentation, quantization matrices, lossless/WHT, multi-tile/tile-group OBUs, super-resolution/scaled references, film grain, multi-frame temporal units and show-existing display events. Byte-exact against aomdec. Profile 1 is 4:4:4, including super-resolution and film grain; profile 2, scalability, standalone monochrome and HDR/BT.2020/high-bit-depth variants are named rejections | Image, Macroblocks, DCT, EC, Motion, Playback; the track/sample scope replaces the container timeline |
 
 ### Container codec matrix
 
@@ -119,10 +119,11 @@ object type named. The important boundaries:
   the separate ndvc context), palette prediction, segmentation,
   quantization matrices, lossless/WHT, multi-tile and separate
   tile-group OBUs, super-resolution/scaled references and film grain.
-  4:4:4 super-resolution and film grain are named rejections in this
-  increment; profile 2, scalability, standalone monochrome and
-  HDR/high-bit-depth variants stay rejected by name (monochrome is
-  accepted only through AVIF's internal auxiliary-alpha path). A
+  Super-resolution and film grain are implemented for both 4:2:0 and
+  4:4:4, including odd sizes and combined superres+grain; profile 2,
+  scalability, standalone monochrome and HDR/high-bit-depth variants
+  stay rejected by name (monochrome is accepted only through AVIF's
+  internal auxiliary-alpha path). A
   sample decodes from the nearest keyframe through the target with
   reference slots and frame contexts; a sample may contain several coded
   frame OBUs and show-existing display events, and the last display event

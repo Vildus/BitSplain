@@ -51,11 +51,11 @@ standalone decoder still rejects monochrome by name. Profile 1 (High)
 is 4:4:4:
 plane geometry, entropy contexts, post-filter unit sizes, CFL,
 palette, prediction and UI plane views are subsampling-parameterized,
-with profile 0 = 4:2:0 and profile 1 = 4:4:4 enforced. The 4:4:4
-super-resolution and film-grain combinations are named rejections in
-this increment. Profile 2, multi-operating-point/scalability and
-HDR/BT.2020 color are named rejections alongside monochrome and
-high-bit-depth variants.
+with profile 0 = 4:2:0 and profile 1 = 4:4:4 enforced. Super-resolution
+and film grain are subsampling-parameterized too, including odd-size
+4:4:4 and combined superres+grain fixtures byte-exact against aomdec.
+Profile 2, multi-operating-point/scalability and HDR/BT.2020 color are
+named rejections alongside monochrome and high-bit-depth variants.
 
 The generated feature corpus covers segmentation, quantization
 matrices, lossless/WHT, multi-tile and separate tile-group OBUs,
@@ -121,12 +121,11 @@ compositing. The corpus also includes an alpha grid, premultiplied
 alpha and an alpha `avis` track; alpha mattes are byte-exact against
 libavif's decoded PNG alpha channel.
 
-**Next:** AV1 4:4:4 super-resolution and film grain remain named
-rejections until they are ported and verified. Alpha is now decoded
-through the narrow internal monochrome path (standalone monochrome
-stays rejected): the frame decoder runs luma-only, the alpha item/track
-is linked by the container's aux references, and the display path
-applies straight or premultiplied alpha.
+**Next:** no known AV1/AVIF feature gap in the current scope. Alpha
+is decoded through the narrow internal monochrome path (standalone
+monochrome stays rejected): the frame decoder runs luma-only, the
+alpha item/track is linked by the container's aux references, and the
+display path applies straight or premultiplied alpha.
 
 ## Ogg Vorbis: staged build-out
 

@@ -4208,12 +4208,7 @@ function validateFrameSupport(
   if (seq.seqProfile === 1 && !is444) {
     throw new Error('AV1 profile 1 requires 4:4:4 color (named rejection)')
   }
-  if (is444 && header.superresDenominator !== 8) {
-    throw new Error('AV1 super-resolution for 4:4:4 is not implemented yet (named rejection)')
-  }
-  if (is444 && header.filmGrainApply) {
-    throw new Error('AV1 film grain for 4:4:4 is not implemented yet (named rejection)')
-  }
+
 }
 
 function initialFrameContext(
@@ -4859,6 +4854,8 @@ export function decodeAv1FrameWithState(
         header.filmGrain, finalPlanes.y, finalPlanes.u, finalPlanes.v,
         finalPlanes.width, finalPlanes.height,
         seq.color.matrixCoefficients === 0,
+        seq.color.subsamplingX,
+        seq.color.subsamplingY,
       )
     : finalPlanes
   const frame: Av1IntraFrame = {

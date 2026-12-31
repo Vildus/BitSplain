@@ -41,7 +41,14 @@ function frameHash(model: { y: Uint8Array; u: Uint8Array; v: Uint8Array }): stri
 }
 
 describe('AV1 High profile 4:4:4', () => {
-  for (const name of ['av1-high444-edge', 'av1-high444-inter']) {
+  for (const name of [
+    'av1-high444-edge',
+    'av1-high444-inter',
+    'av1-high444-superres',
+    'av1-high444-grain',
+    'av1-high444-grain-odd',
+    'av1-high444-superres-grain',
+  ]) {
     for (const ext of ['webm', 'mp4']) {
       it(`decodes every ${name}.${ext} frame byte-exactly`, () => {
         const bytes = corpus(`${name}.${ext}`)
@@ -68,14 +75,14 @@ describe('AV1 High profile 4:4:4', () => {
     }
   }
 
-  it('names the deferred 4:4:4 super-resolution and film-grain combinations', () => {
-    for (const [name, message] of [
-      ['av1-high444-superres', /super-resolution for 4:4:4/],
-      ['av1-high444-grain', /film grain for 4:4:4/],
-    ] as const) {
+  it('keeps odd-sized 4:4:4 film-grain and superres+grain output at visible dimensions', () => {
+    for (const name of ['av1-high444-grain-odd', 'av1-high444-superres-grain']) {
       const bytes = corpus(`${name}.ivf`)
-      // IVF header (32 bytes) + per-frame header (12 bytes).
-      expect(() => decodeAv1Sample(bytes, 44, bytes.length, null, 0)).toThrow(message)
+      const model = decodeAv1Sample(bytes, 44, bytes.length, null, 0)
+      expect([model.width, model.height]).toEqual([63, 63])
+      expect(model.y).toHaveLength(63 * 63)
+      expect(model.u).toHaveLength(63 * 63)
+      expect(model.v).toHaveLength(63 * 63)
     }
   })
 

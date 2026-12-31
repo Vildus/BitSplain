@@ -171,6 +171,22 @@ test.describe('AV1 video UI', () => {
     await expect(page.getByTestId('av1-caption')).toContainText('film grain applied')
   })
 
+  test('WebM: 4:4:4 super-resolution and film grain compose in the Image tab', async ({ page }) => {
+    await page.goto('/')
+    await page.setInputFiles(
+      '[data-testid="file-input"]',
+      join(featureCorpus, 'av1-high444-superres-grain.webm'),
+    )
+    await expect(page.getByTestId('workbench')).toBeVisible()
+    await page.getByTestId('mkv-sample-0').click()
+    await page.getByTestId('tab-image').click()
+    await expect(page.getByTestId('av1-image-panel')).toBeVisible({ timeout: 30000 })
+    await expect(page.getByTestId('av1-caption')).toContainText('super-resolution')
+    await expect(page.getByTestId('av1-caption')).toContainText('film grain applied')
+    await page.getByTestId('av1-view-cb').click()
+    await expect(page.getByTestId('av1-caption')).toContainText('full-resolution chroma')
+  })
+
   test('MP4: an av01 keyframe opens the same Image tab', async ({ page }) => {
     await page.goto('/')
     await page.setInputFiles('[data-testid="file-input"]', join(corpus, 'av1-keyframe.mp4'))

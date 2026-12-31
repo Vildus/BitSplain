@@ -500,11 +500,11 @@ def make_noise_444_source(name, seed, frames, width=64, height=64):
     return path
 
 
-def encode_444(name, src, frames, keyframe_interval, cq, extra=()):
+def encode_444(name, src, frames, keyframe_interval, cq, extra=(), width=64, height=64):
     ivf = OUT / f"{name}.ivf"
     run([
         "aomenc", "--codec=av1", "--profile=1", "--i444", "--ivf",
-        "--width=64", "--height=64", f"--fps={FPS}",
+        f"--width={width}", f"--height={height}", f"--fps={FPS}",
         f"--limit={frames}", "--cpu-used=4", "--end-usage=q", f"--cq-level={cq}",
         f"--kf-min-dist={keyframe_interval}", f"--kf-max-dist={keyframe_interval}",
         "--lag-in-frames=0", "--auto-alt-ref=0",
@@ -541,10 +541,10 @@ def make_oracle_444(name, ivf, frames, width=64, height=64):
     }, indent=2))
 
 
-def build_444(name, src, frames, keyframe_interval, cq):
-    ivf = encode_444(name, src, frames, keyframe_interval, cq)
+def build_444(name, src, frames, keyframe_interval, cq, width=64, height=64):
+    ivf = encode_444(name, src, frames, keyframe_interval, cq, width=width, height=height)
     mux(name, ivf)
-    make_oracle_444(name, ivf, frames)
+    make_oracle_444(name, ivf, frames, width=width, height=height)
     src.unlink()
     print(f"  {name}: {frames} frames, webm + mp4 + ivf + 4:4:4 oracle")
 
@@ -569,6 +569,30 @@ for name, extra in [
     ivf = encode_444(name, reject_src, frames=1, keyframe_interval=0, cq=45, extra=extra)
     mux(name, ivf)
     make_oracle_444(name, ivf, frames=1)
-    print(f"  {name}: 1 frame, webm + mp4 + ivf + 4:4:4 oracle (named rejection)")
+    print(f"  {name}: 1 frame, webm + mp4 + ivf + 4:4:4 oracle")
+
+odd_src = make_noise_444_source("av1-high444-grain-odd", seed=0x12345678, frames=1, width=63, height=63)
+ivf = encode_444(
+    "av1-high444-grain-odd", odd_src, frames=1, keyframe_interval=0, cq=45,
+    extra=["--film-grain-test=2"], width=63, height=63,
+)
+mux("av1-high444-grain-odd", ivf)
+make_oracle_444("av1-high444-grain-odd", ivf, frames=1, width=63, height=63)
+odd_src.unlink()
+print("  av1-high444-grain-odd: 1 frame, webm + mp4 + ivf + 4:4:4 oracle")
+
+combo_src = make_noise_444_source("av1-high444-superres-grain", seed=0x12345678, frames=1, width=63, height=63)
+ivf = encode_444(
+    "av1-high444-superres-grain", combo_src, frames=1, keyframe_interval=0, cq=45,
+    extra=[
+        "--superres-mode=1", "--superres-denominator=12", "--superres-kf-denominator=12",
+        "--film-grain-test=2",
+    ],
+    width=63, height=63,
+)
+mux("av1-high444-superres-grain", ivf)
+make_oracle_444("av1-high444-superres-grain", ivf, frames=1, width=63, height=63)
+combo_src.unlink()
+print("  av1-high444-superres-grain: 1 frame, webm + mp4 + ivf + 4:4:4 oracle")
 reject_src.unlink()
 print("done")
